@@ -117,6 +117,49 @@ fn get_string(env: &mut JNIEnv<'_>, s: &JString<'_>) -> String {
     env.get_string(s).map(|s| s.into()).unwrap_or_default()
 }
 
+/// Reads an optional Java string argument: `null` means "not given".
+///
+/// Unlike [`get_string`], a blank string stays a real value, so a caller that
+/// passes `""` gets that value validated rather than silently treated as absent.
+fn get_optional_string(env: &mut JNIEnv<'_>, s: &JString<'_>) -> Option<String> {
+    if s.is_null() { None } else { Some(get_string(env, s)) }
+}
+
+/// Parses a caller-supplied currency code, refusing anything that is not a
+/// real ISO code. `None` (a Java `null`) lets the engine use the store's base
+/// currency; a malformed code is never coerced to a default.
+fn parse_optional_currency(value: Option<&str>) -> Result<Option<CurrencyCode>, String> {
+    value
+        .map(|code| {
+            code.parse::<CurrencyCode>()
+                .map_err(|error| format!("Invalid currency code '{code}': {error}"))
+        })
+        .transpose()
+}
+
+/// Parses an order line's `unit_price` from its exact decimal text.
+///
+/// Accepts a JSON number or a JSON string (`"19.99"`), and refuses anything
+/// else. Both are read through their decimal representation rather than an
+/// `f64`, and a price that cannot be parsed is an error instead of a free line.
+fn parse_unit_price(value: Option<&serde_json::Value>) -> Result<Decimal, String> {
+    use std::str::FromStr;
+
+    let text = match value {
+        None | Some(serde_json::Value::Null) => return Ok(Decimal::ZERO),
+        Some(serde_json::Value::Number(number)) => number.to_string(),
+        Some(serde_json::Value::String(text)) => text.trim().to_string(),
+        Some(other) => {
+            return Err(format!(
+                "Invalid unit_price {other}: expected a number or a decimal string"
+            ));
+        }
+    };
+    Decimal::from_str(&text)
+        .or_else(|_| Decimal::from_scientific(&text))
+        .map_err(|_| format!("Invalid unit_price '{text}': expected a decimal amount"))
+}
+
 fn throw_exception(env: &mut JNIEnv<'_>, msg: &str) {
     let _ = env.throw_new("com/stateset/embedded/StateSetException", msg);
 }
@@ -195,11 +238,7 @@ fn parse_order_items(items_json: &str) -> Result<Vec<CreateOrderItem>, String> {
                 item.get("name").and_then(serde_json::Value::as_str).unwrap_or(&sku).to_string();
             let quantity =
                 item.get("quantity").and_then(serde_json::Value::as_i64).unwrap_or(1) as i32;
-            let unit_price = item
-                .get("unit_price")
-                .and_then(serde_json::Value::as_f64)
-                .and_then(|value| Decimal::try_from(value).ok())
-                .unwrap_or_default();
+            let unit_price = parse_unit_price(item.get("unit_price"))?;
 
             let product_id = item
                 .get("product_id")
@@ -397,6 +436,12 @@ fn create_order_object<'a>(env: &mut JNIEnv<'a>, order: &stateset_core::Order) -
         None => return JObject::null(),
     };
     let total: f64 = to_f64_or_nan(order.total_amount);
+    let total_exact_result = env.new_string(order.total_amount.to_string());
+    let total_exact =
+        match jni_or_throw(env, total_exact_result, "Failed to create order exact total") {
+            Some(value) => value,
+            None => return JObject::null(),
+        };
     let currency_result = env.new_string(order.currency.as_str());
     let currency = match jni_or_throw(env, currency_result, "Failed to create order currency") {
         Some(value) => value,
@@ -432,13 +477,14 @@ fn create_order_object<'a>(env: &mut JNIEnv<'a>, order: &stateset_core::Order) -
 
     let obj_result = env.new_object(
         class,
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
         &[
             JValue::Object(&id),
             JValue::Object(&order_number),
             JValue::Object(&customer_id),
             JValue::Object(&status),
             JValue::Double(total),
+            JValue::Object(&total_exact),
             JValue::Object(&currency),
             JValue::Object(&payment_status),
             JValue::Object(&fulfillment_status),
@@ -1280,12 +1326,19 @@ pub extern "system" fn Java_com_stateset_embedded_Orders_nativeCreate<'local>(
 ) -> JObject<'local> {
     let customer_id_str = get_string(&mut env, &customer_id);
     let items_json_str = get_string(&mut env, &items_json);
-    let currency_str = get_string(&mut env, &currency);
+    let currency_str = get_optional_string(&mut env, &currency);
 
     let uuid = match uuid::Uuid::parse_str(&customer_id_str) {
         Ok(u) => u,
         Err(_) => {
             throw_exception(&mut env, "Invalid customer UUID");
+            return JObject::null();
+        }
+    };
+    let currency = match parse_optional_currency(currency_str.as_deref()) {
+        Ok(currency) => currency,
+        Err(e) => {
+            throw_exception(&mut env, &e);
             return JObject::null();
         }
     };
@@ -1300,16 +1353,7 @@ pub extern "system" fn Java_com_stateset_embedded_Orders_nativeCreate<'local>(
     let result = use_handle(ptr, |commerce| {
         commerce
             .orders()
-            .create(CreateOrder {
-                customer_id: uuid.into(),
-                currency: Some(if currency_str.is_empty() {
-                    CurrencyCode::USD
-                } else {
-                    currency_str.parse::<CurrencyCode>().unwrap_or(CurrencyCode::USD)
-                }),
-                items,
-                ..Default::default()
-            })
+            .create(CreateOrder { customer_id: uuid.into(), currency, items, ..Default::default() })
             .map_err(|e| e.to_string())
     });
 
@@ -1594,12 +1638,27 @@ pub extern "system" fn Java_com_stateset_embedded_Carts_nativeCreate<'local>(
     currency: JString<'local>,
 ) -> JObject<'local> {
     let customer_id_str = get_string(&mut env, &customer_id);
-    let currency_str = get_string(&mut env, &currency);
+    let currency_str = get_optional_string(&mut env, &currency);
 
+    // A blank customer id is the wrapper's "guest cart" sentinel; anything else
+    // must be a real UUID, or the cart would silently become a guest cart.
     let customer_uuid = if customer_id_str.is_empty() {
         None
     } else {
-        uuid::Uuid::parse_str(&customer_id_str).ok()
+        match uuid::Uuid::parse_str(&customer_id_str) {
+            Ok(uuid) => Some(uuid),
+            Err(_) => {
+                throw_exception(&mut env, "Invalid customer UUID");
+                return JObject::null();
+            }
+        }
+    };
+    let currency = match parse_optional_currency(currency_str.as_deref()) {
+        Ok(currency) => currency,
+        Err(e) => {
+            throw_exception(&mut env, &e);
+            return JObject::null();
+        }
     };
 
     let result = use_handle(ptr, |commerce| {
@@ -1611,11 +1670,7 @@ pub extern "system" fn Java_com_stateset_embedded_Carts_nativeCreate<'local>(
                     .is_none()
                     .then(|| format!("guest-{}@stateset.local", uuid::Uuid::new_v4())),
                 customer_name: customer_uuid.is_none().then(|| "Guest Customer".to_string()),
-                currency: if currency_str.is_empty() {
-                    None
-                } else {
-                    currency_str.parse::<CurrencyCode>().ok()
-                },
+                currency,
                 ..Default::default()
             })
             .map_err(|e| e.to_string())

@@ -16,14 +16,16 @@ public final class Carts {
     /**
      * Create a new cart.
      *
-     * @param customerId Customer UUID (optional for guest carts)
-     * @param currency Currency code (optional, defaults to "USD")
+     * @param customerId Customer UUID, or {@code null} for a guest cart
+     * @param currency ISO currency code, case-insensitive, or {@code null} for the store's base currency.
+     *                 A malformed code (including a blank one) is refused, never replaced with a default.
      * @return The created cart
+     * @throws StateSetException if the customer ID or currency is invalid
      */
     public Cart create(String customerId, String currency) {
         return nativeCreate(nativePtr,
             customerId != null ? customerId : "",
-            currency != null ? currency : "");
+            currency);
     }
 
     /**

@@ -161,6 +161,6 @@ still. `bindings/python/tests/test_semantics_vectors.py` is the reference:
 its declaration check is what revealed that the whole Tax API was registered
 in the native module but never exported from the Python package.
 
-Current consumers: Rust (ground truth) and Python. Node's strict-input
-surface lands with the phase-B binding round; Go, .NET, Swift, Java, Kotlin,
-PHP and WASM have not adopted it yet.
+Current consumers: Rust (ground truth), Python, Node, Go, WASM and Java
+(`bindings/java/java/src/test/java/com/stateset/embedded/SemanticsVectorTests.java`).
+.NET, Swift, Kotlin, PHP and Ruby have not adopted it yet.
