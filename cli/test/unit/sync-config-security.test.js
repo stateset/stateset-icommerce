@@ -5,9 +5,11 @@ import os from 'os';
 import path from 'path';
 
 import {
+  SyncConfig,
   createSyncConfig,
   loadSyncConfig,
   normalizeSequencerPublicKey,
+  normalizeSequencerPublicKeyBundle,
   updateSyncConfig,
   validateSyncConfig,
 } from '../../src/sync/config.js';
@@ -144,5 +146,89 @@ describe('sequencerPublicKey configuration', () => {
     const result = validateSyncConfig(broken);
     assert.equal(result.valid, false);
     assert.ok(result.errors.some((error) => /64 hex characters/.test(error)));
+  });
+
+  it('normalizes and persists sequencerPublicKeyBundle for hybrid/PQ sequencer verification', () => {
+    const dir = makeTempDir();
+    const mlDsa65Hex = 'b'.repeat(1952 * 2);
+    const mlDsa87Hex = 'c'.repeat(2592 * 2);
+    const slhDsaHex = 'd'.repeat(32 * 2);
+
+    const normalized = normalizeSequencerPublicKeyBundle({
+      ed25519_public_key: RAW_HEX,
+      ml_dsa_65_public_key: mlDsa65Hex,
+      ml_dsa_87_public_key: mlDsa87Hex,
+      pq_signing_public_key: slhDsaHex,
+      key_algorithm: 5,
+    });
+    assert.deepEqual(normalized, {
+      ed25519PublicKey: `0x${RAW_HEX}`,
+      mlDsa65PublicKey: `0x${mlDsa65Hex}`,
+      mlDsa87PublicKey: `0x${mlDsa87Hex}`,
+      pqSigningPublicKey: `0x${slhDsaHex}`,
+      keyAlgorithm: 5,
+    });
+
+    const created = createSyncConfig(
+      {
+        ...IDENTITY,
+        sequencerPublicKeyBundle: { ed25519PublicKey: RAW_HEX, mlDsa65PublicKey: mlDsa65Hex },
+      },
+      dir,
+    );
+    assert.equal(created.sequencerPublicKeyBundle.mlDsa65PublicKey, `0x${mlDsa65Hex}`);
+    const loaded = loadSyncConfig(dir);
+    assert.equal(loaded.sequencerPublicKeyBundle.mlDsa65PublicKey, `0x${mlDsa65Hex}`);
+    assert.equal(new SyncConfig(loaded).sequencerPublicKeyBundle.ed25519PublicKey, `0x${RAW_HEX}`);
+    assert.equal(validateSyncConfig(loaded).valid, true);
+
+    assert.throws(() => normalizeSequencerPublicKeyBundle({}), /at least one public key/);
+    assert.throws(
+      () => normalizeSequencerPublicKeyBundle({ mlDsa65PublicKey: 'deadbeef' }),
+      /1952 raw bytes/,
+    );
+    assert.throws(
+      () => normalizeSequencerPublicKeyBundle({ mlDsa87PublicKey: 'deadbeef' }),
+      /2592 raw bytes/,
+    );
+    const badBundleConfig = { ...loaded, sequencerPublicKeyBundle: { mlDsa65PublicKey: 'bad' } };
+    assert.equal(validateSyncConfig(badBundleConfig).valid, false);
+  });
+});
+
+describe('securityProfile transition policy', () => {
+  const IDENTITY = {
+    sequencerUrl: 'https://sequencer.example.com',
+    tenantId: '550e8400-e29b-41d4-a716-446655440001',
+    storeId: '550e8400-e29b-41d4-a716-446655440002',
+  };
+
+  it('allows switching from pqc-strict back to hybrid without forcing (retains PQC + adds classical hedge)', () => {
+    const dir = makeTempDir();
+    createSyncConfig({ ...IDENTITY, securityProfile: 'pqc-strict' }, dir);
+    const updated = updateSyncConfig({ sync: { securityProfile: 'hybrid' } }, dir);
+    assert.equal(updated.sync.securityProfile, 'hybrid');
+  });
+
+  it('still blocks downgrading from hybrid or pqc-strict to legacy unless forced', () => {
+    const dirHybrid = makeTempDir();
+    createSyncConfig({ ...IDENTITY, securityProfile: 'hybrid' }, dirHybrid);
+    assert.throws(
+      () => updateSyncConfig({ sync: { securityProfile: 'legacy' } }, dirHybrid),
+      /removes post-quantum protection/,
+    );
+
+    const dirStrict = makeTempDir();
+    createSyncConfig({ ...IDENTITY, securityProfile: 'pqc-strict' }, dirStrict);
+    assert.throws(
+      () => updateSyncConfig({ sync: { securityProfile: 'legacy' } }, dirStrict),
+      /removes post-quantum protection/,
+    );
+
+    const forced = updateSyncConfig(
+      { sync: { securityProfile: 'legacy' }, _forceProfileDowngrade: true },
+      dirStrict,
+    );
+    assert.equal(forced.sync.securityProfile, 'legacy');
   });
 });

@@ -97,6 +97,19 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`aesGcmEncrypt`](#aesgcmencrypt)
   - [`aesGcmDecrypt`](#aesgcmdecrypt)
   - [`merkleRoot`](#merkleroot)
+  - [`vesAgileGenerateSigningKeypair`](#vesagilegeneratesigningkeypair)
+  - [`vesAgileSignEventHash`](#vesagilesigneventhash)
+  - [`vesAgileVerifyEventSignature`](#vesagileverifyeventsignature)
+  - [`vesAgileGenerateSigningPop`](#vesagilegeneratesigningpop)
+  - [`vesAgileVerifySigningPop`](#vesagileverifysigningpop)
+  - [`vesAgileGenerateRecipientKeypair`](#vesagilegeneraterecipientkeypair)
+  - [`vesAgileEncryptPayload`](#vesagileencryptpayload)
+  - [`vesAgileDecryptPayload`](#vesagiledecryptpayload)
+  - [`vesSignBatchCommitmentRoot`](#vessignbatchcommitmentroot)
+  - [`vesVerifyBatchCommitmentRoot`](#vesverifybatchcommitmentroot)
+  - [`vesTestVectorMlDsa87PublicKey`](#vestestvectormldsa87publickey)
+  - [`vesTestVectorMlKem1024PublicKey`](#vestestvectormlkem1024publickey)
+  - [`vesTestVectorSlhDsaSha2128SPublicKey`](#vestestvectorslhdsasha2128spublickey)
   - [`jcsCanonicalize`](#jcscanonicalize)
   - [`domainHash`](#domainhash)
   - [`ed25519Sign`](#ed25519sign)
@@ -130,6 +143,12 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`AgentWalletProofInput`](#agentwalletproofinput)
   - [`AgentWalletProofType`](#agentwalletprooftype)
   - [`AgentWalletProofTypeInput`](#agentwalletprooftypeinput)
+  - [`AgileEncryptionResultOutput`](#agileencryptionresultoutput)
+  - [`AgileRecipientKeypairOutput`](#agilerecipientkeypairoutput)
+  - [`AgileRecipientPrivateKeyInput`](#agilerecipientprivatekeyinput)
+  - [`AgileRecipientPublicKeyInput`](#agilerecipientpublickeyinput)
+  - [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+  - [`AgileSigningKeypairOutput`](#agilesigningkeypairoutput)
   - [`AllocateBackorderInput`](#allocatebackorderinput)
   - [`AnalyticsGranularity`](#analyticsgranularity)
   - [`AnalyticsPeriod`](#analyticsperiod)
@@ -159,6 +178,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`BackupManifestOutput`](#backupmanifestoutput)
   - [`BackupReportOutput`](#backupreportoutput)
   - [`BalanceSheetOutput`](#balancesheetoutput)
+  - [`BatchRootSigningParamsInput`](#batchrootsigningparamsinput)
   - [`BillFilterInput`](#billfilterinput)
   - [`BillItemOutput`](#billitemoutput)
   - [`BillOutput`](#billoutput)
@@ -5294,6 +5314,130 @@ function merkleRoot(leaves: Array<Buffer>): Buffer
 
 Compute Merkle root from an array of 32-byte leaf hashes
 
+### vesAgileGenerateSigningKeypair
+
+```ts
+function vesAgileGenerateSigningKeypair(algorithm: string): AgileSigningKeypairOutput
+```
+
+Generate a crypto-agile signing keypair (`ed25519`, `mldsa65`, `ed25519+mldsa65`,
+`mldsa87`, `ed25519+mldsa87`, `slh-dsa-sha2-128s`, `ed25519+slh-dsa-sha2-128s`).
+
+Types: [`AgileSigningKeypairOutput`](#agilesigningkeypairoutput)
+
+### vesAgileSignEventHash
+
+```ts
+function vesAgileSignEventHash(algorithm: string, hash: Buffer, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+```
+
+Sign a 32-byte hash with a crypto-agile signing private key.
+
+Types: [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+
+### vesAgileVerifyEventSignature
+
+```ts
+function vesAgileVerifyEventSignature(algorithm: string, hash: Buffer, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+```
+
+Verify a 32-byte hash against a crypto-agile signature bundle and public key.
+
+### vesAgileGenerateSigningPop
+
+```ts
+function vesAgileGenerateSigningPop(algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): AgileSignatureBundleOutput
+```
+
+Generate a proof-of-possession signature bundle for an agile signing keypair.
+
+Types: [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+
+### vesAgileVerifySigningPop
+
+```ts
+function vesAgileVerifySigningPop(algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+```
+
+Verify a proof-of-possession signature bundle for an agile signing public key.
+
+### vesAgileGenerateRecipientKeypair
+
+```ts
+function vesAgileGenerateRecipientKeypair(kid: number, algorithm: string): AgileRecipientKeypairOutput
+```
+
+Generate a crypto-agile recipient KEM keypair (`mlkem768`, `x25519+mlkem768`,
+`mlkem1024`, `x25519+mlkem1024`).
+
+Types: [`AgileRecipientKeypairOutput`](#agilerecipientkeypairoutput)
+
+### vesAgileEncryptPayload
+
+```ts
+function vesAgileEncryptPayload(payloadJson: string, aadParams: HybridPayloadAadParamsInput, recipients: Array<AgileRecipientPublicKeyInput>): AgileEncryptionResultOutput
+```
+
+Encrypt a JSON payload using crypto-agile PQ or hybrid KEM recipient wrapping.
+
+Types: [`HybridPayloadAadParamsInput`](#hybridpayloadaadparamsinput), [`AgileRecipientPublicKeyInput`](#agilerecipientpublickeyinput), [`AgileEncryptionResultOutput`](#agileencryptionresultoutput)
+
+### vesAgileDecryptPayload
+
+```ts
+function vesAgileDecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer, recipientKid: number, recipientPrivateKey: AgileRecipientPrivateKeyInput, expectedPlainHash: Buffer): string
+```
+
+Decrypt a crypto-agile encrypted payload (`enc_version` 2, 3, or 4).
+
+Types: [`AgileRecipientPrivateKeyInput`](#agilerecipientprivatekeyinput)
+
+### vesSignBatchCommitmentRoot
+
+```ts
+function vesSignBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+```
+
+Sign a sequencer batch commitment Merkle root (supports hash-based `SLH-DSA-SHA2-128s`
+for PQ hard finality).
+
+Types: [`BatchRootSigningParamsInput`](#batchrootsigningparamsinput), [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+
+### vesVerifyBatchCommitmentRoot
+
+```ts
+function vesVerifyBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer, requireHashBased?: boolean | undefined | null): boolean
+```
+
+Verify a sequencer batch commitment Merkle root signature.
+Set `requireHashBased: true` to enforce FIPS 205 `SLH-DSA` (zero lattice assumptions).
+
+Types: [`BatchRootSigningParamsInput`](#batchrootsigningparamsinput)
+
+### vesTestVectorMlDsa87PublicKey
+
+```ts
+function vesTestVectorMlDsa87PublicKey(seed: Buffer): Buffer
+```
+
+Derive a deterministic ML-DSA-87 public key from a 32-byte seed (test vectors).
+
+### vesTestVectorMlKem1024PublicKey
+
+```ts
+function vesTestVectorMlKem1024PublicKey(seed: Buffer): Buffer
+```
+
+Derive a deterministic ML-KEM-1024 public key from a 64-byte seed (test vectors).
+
+### vesTestVectorSlhDsaSha2128SPublicKey
+
+```ts
+function vesTestVectorSlhDsaSha2128SPublicKey(seed: Buffer): Buffer
+```
+
+Derive a deterministic SLH-DSA-SHA2-128s public key from a 48-byte seed (test vectors).
+
 ### jcsCanonicalize
 
 ```ts
@@ -5669,6 +5813,62 @@ type AgentWalletProofTypeInput = 'eip712' | 'eip_712' | 'erc1271' | 'erc_1271'
 
 One of: `'eip712'`, `'eip_712'`, `'erc1271'`, `'erc_1271'`.
 
+### AgileEncryptionResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `payloadEncryptedJson` | `string` |  |
+| `salt` | `Buffer` |  |
+| `payloadPlainHash` | `Buffer` |  |
+| `payloadCipherHash` | `Buffer` |  |
+
+### AgileRecipientKeypairOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `kid` | `number` |  |
+| `algorithm` | `string` |  |
+| `x25519PublicKey?` | `Buffer` |  |
+| `x25519PrivateKey?` | `Buffer` |  |
+| `pqPublicKey` | `Buffer` |  |
+| `pqSeed` | `Buffer` |  |
+
+### AgileRecipientPrivateKeyInput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `x25519PrivateKey?` | `Buffer` |  |
+| `pqSeed` | `Buffer` |  |
+
+### AgileRecipientPublicKeyInput
+
+| Field | Type | Description |
+|---|---|---|
+| `kid` | `number` |  |
+| `algorithm` | `string` |  |
+| `x25519PublicKey?` | `Buffer` |  |
+| `pqPublicKey` | `Buffer` |  |
+
+### AgileSignatureBundleOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `ed25519Signature?` | `Buffer` |  |
+| `pqSignature` | `Buffer` |  |
+
+### AgileSigningKeypairOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `ed25519PublicKey?` | `Buffer` |  |
+| `ed25519PrivateKey?` | `Buffer` |  |
+| `pqPublicKey` | `Buffer` |  |
+| `pqSeed` | `Buffer` |  |
+
 ### AllocateBackorderInput
 
 | Field | Type | Description |
@@ -6015,6 +6215,19 @@ Result of a database backup.
 | `totalLiabilitiesExact` | `string` | Exact base-10 total liabilities, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `totalEquity` | `number` | **Deprecated.** Use the `totalEquityExact` twin; float money will be removed in 2.0. |
 | `totalEquityExact` | `string` | Exact base-10 total equity, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+
+### BatchRootSigningParamsInput
+
+| Field | Type | Description |
+|---|---|---|
+| `tenantId` | `string` |  |
+| `storeId` | `string` |  |
+| `batchId` | `string` |  |
+| `merkleRoot` | `Buffer` |  |
+| `previousRoot?` | `Buffer` |  |
+| `startSequence` | `number` |  |
+| `endSequence` | `number` |  |
+| `eventCount` | `number` |  |
 
 ### BillFilterInput
 

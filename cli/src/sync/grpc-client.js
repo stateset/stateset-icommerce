@@ -28,19 +28,31 @@ import {
   computeLegacyPayloadHash,
   hexToBuffer,
   verifyEventSignature,
+  verifyEventSignatureAgile,
   verifyEventSignatureHybrid,
   verifyEventSignatureStrict,
 } from './crypto.js';
 import {
   KEY_WRAP_SCHEME_X25519_HKDF_SHA256,
   SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+  SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
   SIGNATURE_SCHEME_ML_DSA_65,
+  SIGNATURE_SCHEME_ML_DSA_87,
+  SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
   assertEventMatchesSecurityProfile,
   assertKeyRegistrationMatchesSecurityProfile,
   assertReceiptMatchesSecurityProfile,
   assertSecureTransportForProfile,
   resolveSecurityProfile,
 } from './pqc.js';
+
+const GRPC_AGILE_SCHEME_TO_ALGORITHM = {
+  [SIGNATURE_SCHEME_ML_DSA_87]: 'mldsa87',
+  [SIGNATURE_SCHEME_ED25519_ML_DSA_87]: 'ed25519+mldsa87',
+  [SIGNATURE_SCHEME_SLH_DSA_SHA2_128S]: 'slh-dsa-sha2-128s',
+  [SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S]: 'ed25519+slh-dsa-sha2-128s',
+};
 
 // Dynamic imports for gRPC (optional dependency)
 let grpc = null;
@@ -89,10 +101,15 @@ function toProtoSignatureBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519_signature: bundle.ed25519Signature ?? bundle.ed25519_signature ?? null,
     ml_dsa_65_signature: bundle.mlDsa65Signature ?? bundle.ml_dsa_65_signature ?? null,
   };
+  const pqSignature = bundle.pqSignature ?? bundle.pq_signature ?? null;
+  if (pqSignature !== null) {
+    out.pq_signature = pqSignature;
+  }
+  return out;
 }
 
 function fromProtoSignatureBundle(bundle) {
@@ -100,10 +117,15 @@ function fromProtoSignatureBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519Signature: bundle.ed25519_signature ?? bundle.ed25519Signature ?? null,
     mlDsa65Signature: bundle.ml_dsa_65_signature ?? bundle.mlDsa65Signature ?? null,
   };
+  const pqSignature = bundle.pq_signature ?? bundle.pqSignature ?? null;
+  if (pqSignature !== null && pqSignature.length > 0) {
+    out.pqSignature = pqSignature;
+  }
+  return out;
 }
 
 function toProtoPublicKeyBundle(bundle) {
@@ -111,12 +133,22 @@ function toProtoPublicKeyBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519_public_key: bundle.ed25519PublicKey ?? bundle.ed25519_public_key ?? null,
     ml_dsa_65_public_key: bundle.mlDsa65PublicKey ?? bundle.ml_dsa_65_public_key ?? null,
     x25519_public_key: bundle.x25519PublicKey ?? bundle.x25519_public_key ?? null,
     ml_kem_768_public_key: bundle.mlKem768PublicKey ?? bundle.ml_kem_768_public_key ?? null,
   };
+  const pqSigningPublicKey = bundle.pqSigningPublicKey ?? bundle.pq_signing_public_key ?? null;
+  const pqEncryptionPublicKey =
+    bundle.pqEncryptionPublicKey ?? bundle.pq_encryption_public_key ?? null;
+  if (pqSigningPublicKey !== null) {
+    out.pq_signing_public_key = pqSigningPublicKey;
+  }
+  if (pqEncryptionPublicKey !== null) {
+    out.pq_encryption_public_key = pqEncryptionPublicKey;
+  }
+  return out;
 }
 
 function fromProtoPublicKeyBundle(bundle) {
@@ -124,12 +156,22 @@ function fromProtoPublicKeyBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519PublicKey: bundle.ed25519_public_key ?? bundle.ed25519PublicKey ?? null,
     mlDsa65PublicKey: bundle.ml_dsa_65_public_key ?? bundle.mlDsa65PublicKey ?? null,
     x25519PublicKey: bundle.x25519_public_key ?? bundle.x25519PublicKey ?? null,
     mlKem768PublicKey: bundle.ml_kem_768_public_key ?? bundle.mlKem768PublicKey ?? null,
   };
+  const pqSigningPublicKey = bundle.pq_signing_public_key ?? bundle.pqSigningPublicKey ?? null;
+  const pqEncryptionPublicKey =
+    bundle.pq_encryption_public_key ?? bundle.pqEncryptionPublicKey ?? null;
+  if (pqSigningPublicKey !== null && pqSigningPublicKey.length > 0) {
+    out.pqSigningPublicKey = pqSigningPublicKey;
+  }
+  if (pqEncryptionPublicKey !== null && pqEncryptionPublicKey.length > 0) {
+    out.pqEncryptionPublicKey = pqEncryptionPublicKey;
+  }
+  return out;
 }
 
 function toProtoProofOfPossessionBundle(bundle) {
@@ -137,10 +179,15 @@ function toProtoProofOfPossessionBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519_pop: bundle.ed25519Pop ?? bundle.ed25519_pop ?? null,
     ml_dsa_65_pop: bundle.mlDsa65Pop ?? bundle.ml_dsa_65_pop ?? null,
   };
+  const pqPop = bundle.pqPop ?? bundle.pq_pop ?? null;
+  if (pqPop !== null) {
+    out.pq_pop = pqPop;
+  }
+  return out;
 }
 
 function fromHexOrBuffer(value) {
@@ -211,7 +258,7 @@ function toProtoRecipientWrap(wrap) {
     return null;
   }
 
-  return {
+  const out = {
     recipient_kid: Number(wrap.recipientKid ?? wrap.recipient_kid ?? 0),
     wrap_scheme: Number(wrap.wrapScheme ?? wrap.wrap_scheme ?? 0),
     x25519_enc: fromBase64UrlOrBuffer(
@@ -231,6 +278,16 @@ function toProtoRecipientWrap(wrap) {
       wrap.wrappedKey ?? wrap.wrapped_key ?? wrap.wrapped_key_b64u ?? wrap.ct_b64u ?? null,
     ),
   };
+  const pqKemCiphertext =
+    wrap.pqKemCiphertext ??
+    wrap.pq_kem_ciphertext ??
+    wrap.pq_kem_ciphertext_b64u ??
+    wrap.pq_kem_ct_b64u ??
+    null;
+  if (pqKemCiphertext !== null) {
+    out.pq_kem_ciphertext = fromBase64UrlOrBuffer(pqKemCiphertext);
+  }
+  return out;
 }
 
 function fromProtoRecipientWrap(wrap) {
@@ -238,7 +295,7 @@ function fromProtoRecipientWrap(wrap) {
     return null;
   }
 
-  return {
+  const out = {
     recipientKid: Number(wrap.recipient_kid ?? wrap.recipientKid ?? 0),
     wrapScheme: Number(wrap.wrap_scheme ?? wrap.wrapScheme ?? 0),
     x25519Enc: wrap.x25519_enc?.length ? toBase64Url(wrap.x25519_enc) : null,
@@ -246,6 +303,10 @@ function fromProtoRecipientWrap(wrap) {
     wrapNonce: wrap.wrap_nonce?.length ? toBase64Url(wrap.wrap_nonce) : null,
     wrappedKey: wrap.wrapped_key?.length ? toBase64Url(wrap.wrapped_key) : null,
   };
+  if (wrap.pq_kem_ciphertext?.length) {
+    out.pqKemCiphertext = toBase64Url(wrap.pq_kem_ciphertext);
+  }
+  return out;
 }
 
 function deriveProtoKeyWrapParams(payloadEncrypted) {
@@ -1367,7 +1428,8 @@ export class GrpcSequencerClient extends EventEmitter {
         ? sequencerPublicKey
         : { ed25519PublicKey: sequencerPublicKey };
 
-    if (scheme === SIGNATURE_SCHEME_ML_DSA_65 && bundle?.mlDsa65Signature && pk?.mlDsa65PublicKey) {
+    if (scheme === SIGNATURE_SCHEME_ML_DSA_65) {
+      if (!bundle?.mlDsa65Signature || !pk?.mlDsa65PublicKey) return false;
       try {
         const sig =
           typeof bundle.mlDsa65Signature === 'string'
@@ -1379,18 +1441,27 @@ export class GrpcSequencerClient extends EventEmitter {
       }
     }
 
-    if (
-      scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_65 &&
-      bundle &&
-      pk?.ed25519PublicKey &&
-      pk?.mlDsa65PublicKey
-    ) {
+    if (scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_65) {
+      if (!bundle || !pk?.ed25519PublicKey || !pk?.mlDsa65PublicKey) return false;
       try {
         return verifyEventSignatureHybrid(receiptHash, bundle, pk);
       } catch {
         return false;
       }
     }
+
+    const agileReceiptAlg = GRPC_AGILE_SCHEME_TO_ALGORITHM[scheme];
+    if (agileReceiptAlg) {
+      if (!bundle || !pk) return false;
+      try {
+        return verifyEventSignatureAgile(agileReceiptAlg, receiptHash, bundle, pk);
+      } catch {
+        return false;
+      }
+    }
+
+    // Never silently downgrade PQ or unknown receipt schemes to Ed25519.
+    if (scheme !== 0 && scheme !== 1) return false;
 
     const sigHex = bundle?.ed25519Signature;
     const edPk = pk?.ed25519PublicKey ?? sequencerPublicKey;

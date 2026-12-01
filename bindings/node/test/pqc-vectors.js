@@ -5,10 +5,55 @@ const { test } = require('node:test');
 const {
   vesTestVectorMlDsaPublicKey,
   vesTestVectorMlKemPublicKey,
+  vesTestVectorMlDsa87PublicKey,
+  vesTestVectorMlKem1024PublicKey,
+  vesTestVectorSlhDsaSha2128SPublicKey,
+  vesAgileGenerateSigningKeypair,
+  vesAgileSignEventHash,
+  vesAgileVerifyEventSignature,
+  vesAgileGenerateSigningPop,
+  vesAgileVerifySigningPop,
+  vesAgileGenerateRecipientKeypair,
+  vesAgileEncryptPayload,
+  vesAgileDecryptPayload,
+  vesSignBatchCommitmentRoot,
+  vesVerifyBatchCommitmentRoot,
 } = require('../index.js');
 
 function sha256Hex(buffer) {
   return `0x${createHash('sha256').update(buffer).digest('hex')}`;
+}
+
+function u32BE(n) {
+  const b = Buffer.alloc(4);
+  b.writeUInt32BE(n, 0);
+  return b;
+}
+
+function uuidToBytes(uuid) {
+  return Buffer.from(uuid.replace(/-/g, ''), 'hex');
+}
+
+function encodeString(str) {
+  const bytes = Buffer.from(str, 'utf8');
+  return Buffer.concat([u32BE(bytes.length), bytes]);
+}
+
+function computePayloadAad(params) {
+  const hasher = createHash('sha256');
+  hasher.update(Buffer.from('VES_PAYLOAD_AAD_V1', 'ascii'));
+  hasher.update(u32BE(params.vesVersion));
+  hasher.update(uuidToBytes(params.tenantId));
+  hasher.update(uuidToBytes(params.storeId));
+  hasher.update(uuidToBytes(params.eventId));
+  hasher.update(uuidToBytes(params.sourceAgentId));
+  hasher.update(u32BE(params.agentKeyId));
+  hasher.update(encodeString(params.entityType));
+  hasher.update(encodeString(params.entityId));
+  hasher.update(encodeString(params.eventType));
+  hasher.update(encodeString(params.createdAt));
+  hasher.update(params.payloadPlainHash);
+  return hasher.digest();
 }
 
 test('PQC vector helpers expose the fixed-seed ML-DSA-65 public key', () => {
@@ -26,5 +71,221 @@ test('PQC vector helpers expose the fixed-seed ML-KEM-768 public key', () => {
   assert.strictEqual(
     sha256Hex(publicKey),
     '0x63ae13ddb2f35156d69304a1783fa465e87414e38bf6aac6931797368235d296',
+  );
+});
+
+test('PQC vector helpers derive deterministic Level 5 and SLH-DSA public keys', () => {
+  const seed32 = Buffer.from(
+    '0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20',
+    'hex',
+  );
+  const mlDsa87Pk1 = vesTestVectorMlDsa87PublicKey(seed32);
+  const mlDsa87Pk2 = vesTestVectorMlDsa87PublicKey(seed32);
+  assert.strictEqual(mlDsa87Pk1.length, 2592);
+  assert.ok(mlDsa87Pk1.equals(mlDsa87Pk2));
+
+  const seed64 = Buffer.concat([seed32, Buffer.alloc(32, 0x21)]);
+  const mlKem1024Pk1 = vesTestVectorMlKem1024PublicKey(seed64);
+  const mlKem1024Pk2 = vesTestVectorMlKem1024PublicKey(seed64);
+  assert.strictEqual(mlKem1024Pk1.length, 1568);
+  assert.ok(mlKem1024Pk1.equals(mlKem1024Pk2));
+
+  const seed48 = Buffer.alloc(48, 0x33);
+  const slhPk1 = vesTestVectorSlhDsaSha2128SPublicKey(seed48);
+  const slhPk2 = vesTestVectorSlhDsaSha2128SPublicKey(seed48);
+  assert.strictEqual(slhPk1.length, 32);
+  assert.ok(slhPk1.equals(slhPk2));
+});
+
+test('Agile PQC signing and PoP roundtrips for Level 5 ML-DSA-87 and FIPS 205 SLH-DSA-SHA2-128s', () => {
+  const cases = [
+    { alg: 'ed25519+mldsa87', pkLen: 2592, sigLen: 4627, hybrid: true },
+    { alg: 'mldsa87', pkLen: 2592, sigLen: 4627, hybrid: false },
+    { alg: 'ed25519+slh-dsa-sha2-128s', pkLen: 32, sigLen: 7856, hybrid: true },
+    { alg: 'slh-dsa-sha2-128s', pkLen: 32, sigLen: 7856, hybrid: false },
+  ];
+
+  const hash = Buffer.alloc(32, 0x5a);
+  for (const { alg, pkLen, sigLen, hybrid } of cases) {
+    const kp = vesAgileGenerateSigningKeypair(alg);
+    assert.strictEqual(kp.algorithm, alg);
+    assert.strictEqual(kp.pqPublicKey.length, pkLen);
+    assert.strictEqual(Boolean(kp.ed25519PublicKey), hybrid);
+
+    const sig = vesAgileSignEventHash(alg, hash, kp.ed25519PrivateKey ?? null, kp.pqSeed);
+    assert.strictEqual(sig.pqSignature.length, sigLen);
+    assert.strictEqual(
+      vesAgileVerifyEventSignature(
+        alg,
+        hash,
+        sig.ed25519Signature ?? null,
+        sig.pqSignature,
+        kp.ed25519PublicKey ?? null,
+        kp.pqPublicKey,
+      ),
+      true,
+    );
+
+    // Tampered PQ signature must fail
+    const tamperedPq = Buffer.from(sig.pqSignature);
+    tamperedPq[0] ^= 0xff;
+    assert.strictEqual(
+      vesAgileVerifyEventSignature(
+        alg,
+        hash,
+        sig.ed25519Signature ?? null,
+        tamperedPq,
+        kp.ed25519PublicKey ?? null,
+        kp.pqPublicKey,
+      ),
+      false,
+    );
+
+    // Agile proof of possession roundtrip
+    const pop = vesAgileGenerateSigningPop(
+      alg,
+      kp.ed25519PrivateKey ?? null,
+      kp.pqSeed,
+      kp.ed25519PublicKey ?? null,
+      kp.pqPublicKey,
+    );
+    assert.strictEqual(
+      vesAgileVerifySigningPop(
+        alg,
+        pop.ed25519Signature ?? null,
+        pop.pqSignature,
+        kp.ed25519PublicKey ?? null,
+        kp.pqPublicKey,
+      ),
+      true,
+    );
+  }
+});
+
+test('Agile Level 5 KEM encrypt/decrypt roundtrips for x25519+mlkem1024 and mlkem1024', () => {
+  for (const alg of ['x25519+mlkem1024', 'mlkem1024']) {
+    const rk = vesAgileGenerateRecipientKeypair(7, alg);
+    assert.strictEqual(rk.pqPublicKey.length, 1568);
+
+    const payload = JSON.stringify({ order_id: 'ORD-L5', amount: '149.95' });
+    const provisionalAad = {
+      vesVersion: 1,
+      tenantId: '550e8400-e29b-41d4-a716-446655440000',
+      storeId: '550e8400-e29b-41d4-a716-446655440001',
+      eventId: '550e8400-e29b-41d4-a716-446655440002',
+      sourceAgentId: '550e8400-e29b-41d4-a716-446655440003',
+      agentKeyId: 1,
+      entityType: 'order',
+      entityId: 'ord_l5',
+      eventType: 'order.created',
+      createdAt: '2026-11-30T00:00:00Z',
+      payloadPlainHash: Buffer.alloc(32, 0),
+    };
+
+    const recipientInput = {
+      kid: 7,
+      algorithm: alg,
+      x25519PublicKey: rk.x25519PublicKey ?? undefined,
+      pqPublicKey: rk.pqPublicKey,
+    };
+
+    const encrypted = vesAgileEncryptPayload(payload, provisionalAad, [recipientInput]);
+    const parsedEnvelope = JSON.parse(encrypted.payloadEncryptedJson);
+    assert.strictEqual(parsedEnvelope.enc_version, 4);
+
+    const aadHash = computePayloadAad({
+      ...provisionalAad,
+      payloadPlainHash: encrypted.payloadPlainHash,
+    });
+    const decrypted = vesAgileDecryptPayload(
+      encrypted.payloadEncryptedJson,
+      aadHash,
+      7,
+      {
+        algorithm: alg,
+        x25519PrivateKey: rk.x25519PrivateKey ?? undefined,
+        pqSeed: rk.pqSeed,
+      },
+      encrypted.payloadPlainHash,
+    );
+    assert.deepStrictEqual(JSON.parse(decrypted), { order_id: 'ORD-L5', amount: '149.95' });
+  }
+});
+
+test('Batch commitment root signing enforces hash-based SLH-DSA when requireHashBased is true', () => {
+  const params = {
+    tenantId: '550e8400-e29b-41d4-a716-446655440000',
+    storeId: '550e8400-e29b-41d4-a716-446655440001',
+    batchId: '550e8400-e29b-41d4-a716-446655440099',
+    merkleRoot: Buffer.alloc(32, 0xab),
+    previousRoot: Buffer.alloc(32, 0x01),
+    startSequence: 1,
+    endSequence: 500,
+    eventCount: 500,
+  };
+
+  const slhHybrid = vesAgileGenerateSigningKeypair('ed25519+slh-dsa-sha2-128s');
+  const slhSig = vesSignBatchCommitmentRoot(
+    params,
+    'ed25519+slh-dsa-sha2-128s',
+    slhHybrid.ed25519PrivateKey,
+    slhHybrid.pqSeed,
+  );
+  assert.strictEqual(
+    vesVerifyBatchCommitmentRoot(
+      params,
+      'ed25519+slh-dsa-sha2-128s',
+      slhSig.ed25519Signature,
+      slhSig.pqSignature,
+      slhHybrid.ed25519PublicKey,
+      slhHybrid.pqPublicKey,
+      true,
+    ),
+    true,
+  );
+  assert.strictEqual(
+    vesVerifyBatchCommitmentRoot(
+      { ...params, endSequence: 501 },
+      'ed25519+slh-dsa-sha2-128s',
+      slhSig.ed25519Signature,
+      slhSig.pqSignature,
+      slhHybrid.ed25519PublicKey,
+      slhHybrid.pqPublicKey,
+      true,
+    ),
+    false,
+  );
+
+  // Lattice-based ML-DSA-87 verifies generally, but is rejected when requireHashBased=true.
+  const latticeHybrid = vesAgileGenerateSigningKeypair('ed25519+mldsa87');
+  const latticeSig = vesSignBatchCommitmentRoot(
+    params,
+    'ed25519+mldsa87',
+    latticeHybrid.ed25519PrivateKey,
+    latticeHybrid.pqSeed,
+  );
+  assert.strictEqual(
+    vesVerifyBatchCommitmentRoot(
+      params,
+      'ed25519+mldsa87',
+      latticeSig.ed25519Signature,
+      latticeSig.pqSignature,
+      latticeHybrid.ed25519PublicKey,
+      latticeHybrid.pqPublicKey,
+      false,
+    ),
+    true,
+  );
+  assert.strictEqual(
+    vesVerifyBatchCommitmentRoot(
+      params,
+      'ed25519+mldsa87',
+      latticeSig.ed25519Signature,
+      latticeSig.pqSignature,
+      latticeHybrid.ed25519PublicKey,
+      latticeHybrid.pqPublicKey,
+      true,
+    ),
+    false,
   );
 });

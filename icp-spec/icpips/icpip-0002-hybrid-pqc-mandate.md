@@ -60,7 +60,7 @@ SaaS billing aggregations) is the most attractive harvest target.
 
 Tightening at a value threshold rather than universally:
 
-1. **Preserves throughput**. ML-DSA-65 signatures are ~3293 bytes vs
+1. **Preserves throughput**. FIPS 204 ML-DSA-65 signatures are 3,309 bytes vs
    Ed25519's 64 bytes (51× larger) and ~10× slower to verify on a CPU.
    For a $0.01 micro-purchase, the overhead is disproportionate. For a
    $100,000 wholesale order, the overhead is rounding.
@@ -131,19 +131,23 @@ For high-value Intents, the signature envelope MUST be:
 {
   "alg": "ed25519+ml-dsa-65",
   "kid": <AID-string>,
-  "sig": <ed25519_sig (64 bytes) || ml_dsa_65_sig (3293 bytes)>
+  "sig": <ed25519_sig (64 bytes) || ml_dsa_65_sig (3309 bytes)>
 }
 ```
 
 The `sig` field is the concatenation `ed25519_sig || ml_dsa_65_sig`
-(64 + 3293 = 3357 bytes total). Verifiers MUST:
+(64 + 3309 = 3373 bytes total per FIPS 204 Table 2). Verifiers MUST:
 
 1. Split `sig` at offset 64.
 2. Verify the first 64 bytes as an Ed25519 signature over the canonical
    payload.
-3. Verify the remaining 3293 bytes as an ML-DSA-65 signature over the
+3. Verify the remaining 3309 bytes as an ML-DSA-65 signature over the
    same canonical payload.
 4. Both signatures MUST validate for the Intent to be accepted.
+
+Implementations MAY also support `ed25519+ml-dsa-87` (64 + 4627 = 4691 bytes,
+NIST Category 5) for higher-assurance flows via the same `alg` negotiation
+mechanism.
 
 If `alg` is `ed25519` (legacy) on a high-value Intent, verifiers MUST
 reject with `signature.hybrid_required` (new error code, see below).
@@ -190,7 +194,7 @@ New normative error codes (added to `schemas/error-codes.md`):
 | Code | When emitted |
 |---|---|
 | `signature.hybrid_required` | High-value Intent (over threshold) signed with `alg: ed25519` only |
-| `signature.hybrid_incomplete` | High-value Intent `sig` field is wrong length (not exactly 3357 bytes) |
+| `signature.hybrid_incomplete` | High-value Intent `sig` field is wrong length (not 3373 bytes for `ed25519+ml-dsa-65` or 4691 bytes for `ed25519+ml-dsa-87`) |
 | `signature.ml_dsa_invalid` | Ed25519 component verified but ML-DSA-65 component failed |
 | `signature.ml_dsa_pubkey_missing` | PrincipalBinding for high-value Intent omits `ml_dsa_65_pubkey_hex` |
 | `auth.ml_dsa_pubkey_mismatch` | Submitted Intent's pubkey doesn't match PrincipalBinding |
@@ -253,12 +257,23 @@ $10,000 matches the existing BSA CTR threshold and ICP's existing
 disproportionately burden mid-market commerce; higher thresholds would
 leave too much HNDL surface unprotected.
 
-**Alternative 5: SLH-DSA (formerly SPHINCS+) instead of ML-DSA-65.**
-Rejected — SLH-DSA signatures are ~10× larger than ML-DSA-65 (~30 KB
-vs 3.3 KB), and ~100× slower. The security margin is higher but the
-throughput cost is impractical for ICP's transaction volume.
-SLH-DSA may become viable for very-high-value transactions
-(>$10M) in a future ICPIP.
+**Alternative 5: SLH-DSA (formerly SPHINCS+, FIPS 205) instead of ML-DSA-65.**
+Rejected for general Intent signing — SLH-DSA signatures are 2.4×–9× larger
+than ML-DSA-65 (7,856 bytes for `SLH-DSA-SHA2-128s` up to 29,792 bytes for
+`SLH-DSA-SHA2-256s`), and signing is ~100× slower, making it impractical for
+high-frequency Intent traffic. However, because SLH-DSA depends solely on hash
+functions (zero lattice assumptions), it is a strong candidate for low-frequency,
+long-lived roots (Settler batch commitments, PrincipalBinding root attestations,
+and >$10M archival settlements) in a future ICPIP.
+
+*Cryptanalytic note (Nov 2026):* Anthropic's Lean-formalized lattice research
+(*Galactic quasi-polynomial quantum algorithms for integral and module lattices*)
+and CIRG Statement #1 confirmed that FIPS 204 ML-DSA concrete parameters are not
+practically affected (as NIST fixes $n=256$ and scales module rank rather than
+ring degree), while reinforcing three principles already reflected here:
+keep **hybrid** mandatory rather than rushing to pure PQC, preserve crypto-agility
+to NIST Category 5 (`ed25519+ml-dsa-87`), and reserve hash-based `SLH-DSA` for
+foundation diversity on long-lived roots.
 
 ### Comparison to other agentic-commerce protocols
 
@@ -423,7 +438,7 @@ expected.json:
   "ml_dsa_65_pubkey_hex": "...",
   "aid": "aid:v1:z...",                     // unchanged from ICP-1.0
   "intent_canonical_string": "...",
-  "intent_signature_hex": "<3357 bytes hex>" // ed25519_sig || ml_dsa_65_sig
+  "intent_signature_hex": "<3373 bytes hex>" // ed25519_sig (64B) || ml_dsa_65_sig (3309B)
 }
 ```
 
@@ -457,6 +472,12 @@ hard precondition for ICP-2.0 ratification per the migration window §.
 
 - FIPS 204 — Module-Lattice-Based Digital Signature Algorithm
   (https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf)
+- FIPS 205 — Stateless Hash-Based Digital Signature Standard (SLH-DSA)
+  (https://csrc.nist.gov/pubs/fips/205/final)
+- CIRG — Initial Assessment of Anthropic's Findings on Lattice Cryptography
+  (https://cirg.org/statements/1/)
+- Anthropic — Four papers on lattice cryptography and Lean formalizations
+  (https://github.com/anthropics/formal-math/tree/main/lattices)
 - NIST IR 8547 — Considerations for Achieving Crypto Agility (2025)
 - CNSA 2.0 — Commercial National Security Algorithm Suite 2.0 (NSA, 2022)
 - ENISA Post-Quantum Cryptography report (2024)

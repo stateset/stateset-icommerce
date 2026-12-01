@@ -2987,6 +2987,92 @@ export declare function aesGcmEncrypt(plaintext: Buffer, key: Buffer, aad: Buffe
 export declare function aesGcmDecrypt(encrypted: Buffer, key: Buffer, aad: Buffer): Buffer
 /** Compute Merkle root from an array of 32-byte leaf hashes */
 export declare function merkleRoot(leaves: Array<Buffer>): Buffer
+export interface AgileSigningKeypairOutput {
+  algorithm: string
+  ed25519PublicKey?: Buffer
+  ed25519PrivateKey?: Buffer
+  pqPublicKey: Buffer
+  pqSeed: Buffer
+}
+export interface AgileSignatureBundleOutput {
+  algorithm: string
+  ed25519Signature?: Buffer
+  pqSignature: Buffer
+}
+export interface AgileRecipientKeypairOutput {
+  kid: number
+  algorithm: string
+  x25519PublicKey?: Buffer
+  x25519PrivateKey?: Buffer
+  pqPublicKey: Buffer
+  pqSeed: Buffer
+}
+export interface AgileRecipientPublicKeyInput {
+  kid: number
+  algorithm: string
+  x25519PublicKey?: Buffer
+  pqPublicKey: Buffer
+}
+export interface AgileRecipientPrivateKeyInput {
+  algorithm: string
+  x25519PrivateKey?: Buffer
+  pqSeed: Buffer
+}
+export interface AgileEncryptionResultOutput {
+  algorithm: string
+  payloadEncryptedJson: string
+  salt: Buffer
+  payloadPlainHash: Buffer
+  payloadCipherHash: Buffer
+}
+export interface BatchRootSigningParamsInput {
+  tenantId: string
+  storeId: string
+  batchId: string
+  merkleRoot: Buffer
+  previousRoot?: Buffer
+  startSequence: number
+  endSequence: number
+  eventCount: number
+}
+/**
+ * Generate a crypto-agile signing keypair (`ed25519`, `mldsa65`, `ed25519+mldsa65`,
+ * `mldsa87`, `ed25519+mldsa87`, `slh-dsa-sha2-128s`, `ed25519+slh-dsa-sha2-128s`).
+ */
+export declare function vesAgileGenerateSigningKeypair(algorithm: string): AgileSigningKeypairOutput
+/** Sign a 32-byte hash with a crypto-agile signing private key. */
+export declare function vesAgileSignEventHash(algorithm: string, hash: Buffer, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+/** Verify a 32-byte hash against a crypto-agile signature bundle and public key. */
+export declare function vesAgileVerifyEventSignature(algorithm: string, hash: Buffer, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+/** Generate a proof-of-possession signature bundle for an agile signing keypair. */
+export declare function vesAgileGenerateSigningPop(algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): AgileSignatureBundleOutput
+/** Verify a proof-of-possession signature bundle for an agile signing public key. */
+export declare function vesAgileVerifySigningPop(algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+/**
+ * Generate a crypto-agile recipient KEM keypair (`mlkem768`, `x25519+mlkem768`,
+ * `mlkem1024`, `x25519+mlkem1024`).
+ */
+export declare function vesAgileGenerateRecipientKeypair(kid: number, algorithm: string): AgileRecipientKeypairOutput
+/** Encrypt a JSON payload using crypto-agile PQ or hybrid KEM recipient wrapping. */
+export declare function vesAgileEncryptPayload(payloadJson: string, aadParams: HybridPayloadAadParamsInput, recipients: Array<AgileRecipientPublicKeyInput>): AgileEncryptionResultOutput
+/** Decrypt a crypto-agile encrypted payload (`enc_version` 2, 3, or 4). */
+export declare function vesAgileDecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer, recipientKid: number, recipientPrivateKey: AgileRecipientPrivateKeyInput, expectedPlainHash: Buffer): string
+/**
+ * Sign a sequencer batch commitment Merkle root (supports hash-based `SLH-DSA-SHA2-128s`
+ * for PQ hard finality).
+ */
+export declare function vesSignBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+/**
+ * Verify a sequencer batch commitment Merkle root signature.
+ * Set `requireHashBased: true` to enforce FIPS 205 `SLH-DSA` (zero lattice assumptions).
+ */
+export declare function vesVerifyBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer, requireHashBased?: boolean | undefined | null): boolean
+/** Derive a deterministic ML-DSA-87 public key from a 32-byte seed (test vectors). */
+export declare function vesTestVectorMlDsa87PublicKey(seed: Buffer): Buffer
+/** Derive a deterministic ML-KEM-1024 public key from a 64-byte seed (test vectors). */
+export declare function vesTestVectorMlKem1024PublicKey(seed: Buffer): Buffer
+/** Derive a deterministic SLH-DSA-SHA2-128s public key from a 48-byte seed (test vectors). */
+export declare function vesTestVectorSlhDsaSha2128SPublicKey(seed: Buffer): Buffer
 export interface CreatePrepaymentInput {
   supplierId: string
   /** Exact decimal string, e.g. "1000.00" */

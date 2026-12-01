@@ -24,9 +24,9 @@ to the canonical documents for each one.
 | Pre-commit gates           | husky: prettier + ESLint + cargo fmt + clippy| local                   | ✓      |
 | Signed releases            | sigstore `cosign` keyless on every `v*` tag  | CI on tag               | ✓      |
 | Audit log                  | Per-event signed Merkle leaves (VES v1.0)    | runtime                 | ✓      |
-| Hybrid signatures          | Ed25519 + ML-DSA-65                          | runtime (PQC feature)   | ✓ soft |
-| Hybrid encryption          | X25519 + ML-KEM-768                          | runtime (PQC feature)   | ✓ soft |
-| Post-quantum hard finality | (planned)                                    | —                       | ☐      |
+| Hybrid signatures          | Ed25519 + ML-DSA-65 / ML-DSA-87 / SLH-DSA    | runtime (PQC feature)   | ✓ soft |
+| Hybrid encryption          | X25519 + ML-KEM-768 / ML-KEM-1024            | runtime (PQC feature)   | ✓ soft |
+| Post-quantum hard finality | SLH-DSA-SHA2-128s batch-root primitives (rollout pending) | runtime (`stateset-crypto` + NAPI) | ◐ |
 | SOC 2 Type I               | (planned)                                    | —                       | ☐      |
 | Third-party security audit | (planned)                                    | —                       | ☐      |
 
@@ -61,10 +61,14 @@ event sync, and agent commerce primitives.
 - [ERC-8004 Agent Identity](erc8004-identity.md) — agent registration,
   reputation, and verification flow.
 
-Hybrid signatures (Ed25519 + ML-DSA-65) and hybrid encryption (X25519 +
-ML-KEM-768) are available behind the `pqc` feature flag and used by
-default in the agentic commerce paths. **Soft finality** today;
-post-quantum *hard* finality is the largest planned gap (see below).
+Hybrid signatures (`Ed25519 + ML-DSA-65`, NIST Category 5 `Ed25519 + ML-DSA-87`,
+and FIPS 205 hash-based `Ed25519 + SLH-DSA-SHA2-128s`) and hybrid encryption
+(`X25519 + ML-KEM-768` and `X25519 + ML-KEM-1024`) are available behind the `pqc`
+feature flag with crypto-agile wire bundles and used by default in the agentic
+commerce paths. Domain-separated batch Merkle root signing (`VES_BATCH_ROOT_V1`)
+with `SLH-DSA-SHA2-128s` hash-based enforcement is implemented in `stateset-crypto`,
+Node NAPI, and `cli/src/sync`, while protocol-level sequencer rollout of post-quantum
+*hard* finality remains an explicit gap (see below).
 
 ## Supply chain
 

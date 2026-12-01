@@ -15,9 +15,22 @@ import {
   SECURITY_PROFILE_PQC_STRICT,
   SIGNATURE_SCHEME_ML_DSA_65,
   SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+  SIGNATURE_SCHEME_ML_DSA_87,
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+  SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
+  SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
   KEY_ALGORITHM_ML_DSA_65,
   KEY_ALGORITHM_ML_KEM_768,
+  KEY_ALGORITHM_ML_DSA_87,
+  KEY_ALGORITHM_ML_KEM_1024,
+  KEY_ALGORITHM_ED25519_ML_DSA_87,
+  KEY_ALGORITHM_X25519_ML_KEM_1024,
+  KEY_ALGORITHM_SLH_DSA_SHA2_128S,
+  KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S,
   KEY_WRAP_SCHEME_ML_KEM_768,
+  KEY_WRAP_SCHEME_X25519_ML_KEM_768,
+  KEY_WRAP_SCHEME_ML_KEM_1024,
+  KEY_WRAP_SCHEME_X25519_ML_KEM_1024,
   resolveSecurityProfile,
   assertEventMatchesSecurityProfile,
   assertKeyRegistrationMatchesSecurityProfile,
@@ -348,6 +361,191 @@ describe('Cross-profile rejection', () => {
       },
     };
     assert.throws(() => assertEventMatchesSecurityProfile(event, 'pqc-strict'), /pqc-strict/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Crypto-agile Level 5 (ML-DSA-87 / ML-KEM-1024) & hash-based SLH-DSA allowlists
+// ---------------------------------------------------------------------------
+
+describe('Crypto-agile Level 5 and SLH-DSA profile allowlists', () => {
+  it('accepts Level 5 hybrid event (Ed25519 + ML-DSA-87, X25519 + ML-KEM-1024)', () => {
+    const event = {
+      agentSignatureScheme: SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+      agentSignatureBundle: {
+        ed25519Signature: Buffer.alloc(64, 1),
+        pqSignature: Buffer.alloc(4627, 2),
+      },
+      payloadKind: 1,
+      payloadEncrypted: {
+        keyWrapParams: { scheme: KEY_WRAP_SCHEME_X25519_ML_KEM_1024 },
+        recipientWraps: [
+          {
+            recipientKid: 1,
+            wrapScheme: KEY_WRAP_SCHEME_X25519_ML_KEM_1024,
+            x25519Enc: Buffer.alloc(32, 3),
+            mlKemCiphertext: Buffer.alloc(1568, 4),
+            wrappedKey: Buffer.alloc(48, 5),
+          },
+        ],
+      },
+    };
+    assert.doesNotThrow(() => assertEventMatchesSecurityProfile(event, 'hybrid'));
+    assert.throws(() => assertEventMatchesSecurityProfile(event, 'pqc-strict'), /pqc-strict/);
+  });
+
+  it('rejects mixed-level recipient wraps in the same encrypted payload', () => {
+    const event = {
+      agentSignatureScheme: SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+      agentSignatureBundle: {
+        ed25519Signature: Buffer.alloc(64, 1),
+        pqSignature: Buffer.alloc(4627, 2),
+      },
+      payloadKind: 1,
+      payloadEncrypted: {
+        keyWrapParams: { scheme: KEY_WRAP_SCHEME_X25519_ML_KEM_1024 },
+        recipientWraps: [
+          {
+            recipientKid: 1,
+            wrapScheme: KEY_WRAP_SCHEME_X25519_ML_KEM_768,
+            x25519Enc: Buffer.alloc(32, 3),
+            mlKemCiphertext: Buffer.alloc(1088, 4),
+            wrappedKey: Buffer.alloc(48, 5),
+          },
+        ],
+      },
+    };
+    assert.throws(() => assertEventMatchesSecurityProfile(event, 'hybrid'), /match the envelope/);
+  });
+
+  it('accepts Level 5 strict event (ML-DSA-87 + ML-KEM-1024)', () => {
+    const event = {
+      agentSignatureScheme: SIGNATURE_SCHEME_ML_DSA_87,
+      agentSignatureBundle: {
+        pqSignature: Buffer.alloc(4627, 2),
+      },
+      payloadKind: 1,
+      payloadEncrypted: {
+        keyWrapParams: { scheme: KEY_WRAP_SCHEME_ML_KEM_1024 },
+        recipientWraps: [
+          {
+            recipientKid: 1,
+            wrapScheme: KEY_WRAP_SCHEME_ML_KEM_1024,
+            pqKemCiphertext: Buffer.alloc(1568, 4),
+            wrappedKey: Buffer.alloc(48, 5),
+          },
+        ],
+      },
+    };
+    assert.doesNotThrow(() => assertEventMatchesSecurityProfile(event, 'pqc-strict'));
+  });
+
+  it('accepts hash-based SLH-DSA receipts and key registrations in hybrid and pqc-strict', () => {
+    assert.doesNotThrow(() =>
+      assertReceiptMatchesSecurityProfile(
+        {
+          signatureScheme: SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
+          signatureBundle: {
+            ed25519Signature: Buffer.alloc(64, 1),
+            pqSignature: Buffer.alloc(7856, 2),
+          },
+        },
+        'hybrid',
+      ),
+    );
+
+    assert.doesNotThrow(() =>
+      assertReceiptMatchesSecurityProfile(
+        {
+          signatureScheme: SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
+          signatureBundle: {
+            pqSignature: Buffer.alloc(7856, 2),
+          },
+        },
+        'pqc-strict',
+      ),
+    );
+
+    assert.doesNotThrow(() =>
+      assertKeyRegistrationMatchesSecurityProfile(
+        {
+          keyType: 1,
+          keyAlgorithm: KEY_ALGORITHM_ED25519_ML_DSA_87,
+          publicKeyBundle: {
+            ed25519PublicKey: Buffer.alloc(32, 1),
+            pqSigningPublicKey: Buffer.alloc(2592, 2),
+          },
+        },
+        'hybrid',
+      ),
+    );
+
+    assert.doesNotThrow(() =>
+      assertKeyRegistrationMatchesSecurityProfile(
+        {
+          keyType: 2,
+          keyAlgorithm: KEY_ALGORITHM_X25519_ML_KEM_1024,
+          publicKeyBundle: {
+            x25519PublicKey: Buffer.alloc(32, 1),
+            pqEncryptionPublicKey: Buffer.alloc(1568, 2),
+          },
+        },
+        'hybrid',
+      ),
+    );
+
+    assert.doesNotThrow(() =>
+      assertKeyRegistrationMatchesSecurityProfile(
+        {
+          keyType: 1,
+          keyAlgorithm: KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S,
+          publicKeyBundle: {
+            ed25519PublicKey: Buffer.alloc(32, 1),
+            pqSigningPublicKey: Buffer.alloc(32, 2),
+          },
+        },
+        'hybrid',
+      ),
+    );
+
+    assert.doesNotThrow(() =>
+      assertKeyRegistrationMatchesSecurityProfile(
+        {
+          keyType: 1,
+          keyAlgorithm: KEY_ALGORITHM_SLH_DSA_SHA2_128S,
+          publicKeyBundle: {
+            pqSigningPublicKey: Buffer.alloc(32, 2),
+          },
+        },
+        'pqc-strict',
+      ),
+    );
+
+    assert.doesNotThrow(() =>
+      assertKeyRegistrationMatchesSecurityProfile(
+        {
+          keyType: 1,
+          keyAlgorithm: KEY_ALGORITHM_ML_DSA_87,
+          publicKeyBundle: {
+            pqSigningPublicKey: Buffer.alloc(2592, 2),
+          },
+        },
+        'pqc-strict',
+      ),
+    );
+
+    assert.doesNotThrow(() =>
+      assertKeyRegistrationMatchesSecurityProfile(
+        {
+          keyType: 2,
+          keyAlgorithm: KEY_ALGORITHM_ML_KEM_1024,
+          publicKeyBundle: {
+            pqEncryptionPublicKey: Buffer.alloc(1568, 2),
+          },
+        },
+        'pqc-strict',
+      ),
+    );
   });
 });
 

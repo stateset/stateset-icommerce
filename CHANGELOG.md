@@ -6,6 +6,21 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.41.0] - 2026-11-30
+
+### Added
+
+- **Crypto-agile Post-Quantum Cryptography (`stateset-crypto`, Node NAPI, JS sync, CLI):**
+  - Added NIST Category 5 lattice parameter sets (`ML-DSA-87` / FIPS 204 and `ML-KEM-1024` / FIPS 203, hybrid and strict) alongside existing Category 3 (`ML-DSA-65`, `ML-KEM-768`), with `PqcSecurityLevel`, `SignatureAlgorithm`, `KemAlgorithm`, and `Agile*` APIs, domain-separated Level 5 HKDF and proof-of-possession (`VES_POP_V2`), and `enc_version: 4` payload envelopes.
+  - Added FIPS 205 stateless hash-based signatures (`SLH-DSA-SHA2-128s`, strict and `ed25519+slh-dsa-sha2-128s` hybrid) behind the `pqc` feature flag for lattice-independent foundation diversity, plus domain-separated batch Merkle root signing (`VES_BATCH_ROOT_V1`, `sign_batch_commitment_root`, `verify_batch_commitment_root`, and `verify_batch_commitment_root_hash_based`).
+  - Extended `ves.proto` and `sequencer_v2.proto` with backward-compatible Level 5, `SLH-DSA`, and generic `pq_*` bundle fields.
+  - Exposed 13 crypto-agile and batch-root functions in `@stateset/embedded` (`vesAgile*`, `vesSignBatchCommitmentRoot`, `vesVerifyBatchCommitmentRoot`, and deterministic Level 5 / `SLH-DSA` test-vector helpers).
+  - Wired Level 5 (`pqcSecurityLevel: 'level5'`) and `SLH-DSA` (`pqcSecurityLevel: 'slh-dsa'`) key generation, signing, verification, decryption, and `sequencerPublicKeyBundle` configuration (`--sequencer-public-key-bundle`, `config set sequencer-public-key-bundle`) across `cli/src/sync` and `stateset-sync`.
+
+### Security
+
+- **Allowlist-driven PQC scheme validation and non-downgrade profile transitions:** Replaced hardcoded Level 3 scheme checks in `cli/src/sync/pqc.js` with explicit approved scheme allowlists, allowed `pqc-strict → hybrid` transitions without forced downgrade (retaining PQ while adding classical defense-in-depth, while still blocking transitions to `legacy`), and hardened `verifyReceiptSignature` in both REST and gRPC sync clients so PQ receipt schemes never silently fall back to Ed25519-only verification when PQ keys are missing.
+
 ## [1.40.0] - 2026-10-22
 
 ### Security
