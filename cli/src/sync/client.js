@@ -15,6 +15,7 @@ import {
   canonicalizeJson,
   computeEventSigningHash,
   verifyEventSignature,
+  verifyEventSignatureAgile,
   verifyEventSignatureHybrid,
   verifyEventSignatureStrict,
   computeLeafHash,
@@ -25,7 +26,11 @@ import {
 import {
   KEY_WRAP_SCHEME_X25519_HKDF_SHA256,
   SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+  SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
   SIGNATURE_SCHEME_ML_DSA_65,
+  SIGNATURE_SCHEME_ML_DSA_87,
+  SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
   assertEventMatchesSecurityProfile,
   assertKeyRegistrationMatchesSecurityProfile,
   assertReceiptMatchesSecurityProfile,
@@ -33,6 +38,13 @@ import {
   isSecureSequencerProtocol,
   resolveSecurityProfile,
 } from './pqc.js';
+
+const AGILE_SCHEME_TO_ALGORITHM = {
+  [SIGNATURE_SCHEME_ML_DSA_87]: 'mldsa87',
+  [SIGNATURE_SCHEME_ED25519_ML_DSA_87]: 'ed25519+mldsa87',
+  [SIGNATURE_SCHEME_SLH_DSA_SHA2_128S]: 'slh-dsa-sha2-128s',
+  [SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S]: 'ed25519+slh-dsa-sha2-128s',
+};
 
 /**
  * @typedef {Object} EventEnvelope
@@ -150,10 +162,15 @@ function toSnakeCaseSignatureBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519_signature: bundle.ed25519Signature ?? bundle.ed25519_signature ?? null,
     ml_dsa_65_signature: bundle.mlDsa65Signature ?? bundle.ml_dsa_65_signature ?? null,
   };
+  const pqSignature = bundle.pqSignature ?? bundle.pq_signature ?? null;
+  if (pqSignature !== null) {
+    out.pq_signature = pqSignature;
+  }
+  return out;
 }
 
 function fromSnakeCaseSignatureBundle(bundle) {
@@ -161,10 +178,15 @@ function fromSnakeCaseSignatureBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519Signature: bundle.ed25519_signature ?? bundle.ed25519Signature ?? null,
     mlDsa65Signature: bundle.ml_dsa_65_signature ?? bundle.mlDsa65Signature ?? null,
   };
+  const pqSignature = bundle.pq_signature ?? bundle.pqSignature ?? null;
+  if (pqSignature !== null) {
+    out.pqSignature = pqSignature;
+  }
+  return out;
 }
 
 function toSnakeCasePublicKeyBundle(bundle) {
@@ -172,12 +194,22 @@ function toSnakeCasePublicKeyBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519_public_key: bundle.ed25519PublicKey ?? bundle.ed25519_public_key ?? null,
     ml_dsa_65_public_key: bundle.mlDsa65PublicKey ?? bundle.ml_dsa_65_public_key ?? null,
     x25519_public_key: bundle.x25519PublicKey ?? bundle.x25519_public_key ?? null,
     ml_kem_768_public_key: bundle.mlKem768PublicKey ?? bundle.ml_kem_768_public_key ?? null,
   };
+  const pqSigningPublicKey = bundle.pqSigningPublicKey ?? bundle.pq_signing_public_key ?? null;
+  const pqEncryptionPublicKey =
+    bundle.pqEncryptionPublicKey ?? bundle.pq_encryption_public_key ?? null;
+  if (pqSigningPublicKey !== null) {
+    out.pq_signing_public_key = pqSigningPublicKey;
+  }
+  if (pqEncryptionPublicKey !== null) {
+    out.pq_encryption_public_key = pqEncryptionPublicKey;
+  }
+  return out;
 }
 
 function normalizeVerificationPublicKeyBundle(publicKey) {
@@ -190,11 +222,21 @@ function normalizeVerificationPublicKeyBundle(publicKey) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519PublicKey:
       publicKey.ed25519PublicKey ?? publicKey.ed25519_public_key ?? publicKey.publicKey ?? null,
     mlDsa65PublicKey: publicKey.mlDsa65PublicKey ?? publicKey.ml_dsa_65_public_key ?? null,
   };
+  const pqSigningPublicKey =
+    publicKey.pqSigningPublicKey ??
+    publicKey.pq_signing_public_key ??
+    publicKey.mlDsa87PublicKey ??
+    publicKey.ml_dsa_87_public_key ??
+    null;
+  if (pqSigningPublicKey !== null) {
+    out.pqSigningPublicKey = pqSigningPublicKey;
+  }
+  return out;
 }
 
 function toSnakeCaseProofOfPossessionBundle(bundle) {
@@ -202,10 +244,15 @@ function toSnakeCaseProofOfPossessionBundle(bundle) {
     return null;
   }
 
-  return {
+  const out = {
     ed25519_pop: bundle.ed25519Pop ?? bundle.ed25519_pop ?? null,
     ml_dsa_65_pop: bundle.mlDsa65Pop ?? bundle.ml_dsa_65_pop ?? null,
   };
+  const pqPop = bundle.pqPop ?? bundle.pq_pop ?? null;
+  if (pqPop !== null) {
+    out.pq_pop = pqPop;
+  }
+  return out;
 }
 
 function toSnakeCaseKeyWrapParams(params) {
@@ -240,7 +287,7 @@ function toSnakeCaseRecipientWrap(wrap) {
   const wrappedKey =
     wrap.wrappedKey ?? wrap.wrapped_key ?? wrap.wrapped_key_b64u ?? wrap.ct_b64u ?? null;
 
-  return {
+  const out = {
     recipient_kid: Number(wrap.recipientKid ?? wrap.recipient_kid ?? 0),
     wrap_scheme: Number(wrap.wrapScheme ?? wrap.wrap_scheme ?? 0),
     x25519_enc_b64u: wrap.x25519Enc ?? wrap.x25519_enc ?? wrap.x25519_enc_b64u ?? null,
@@ -253,6 +300,16 @@ function toSnakeCaseRecipientWrap(wrap) {
     wrap_nonce_b64u: wrap.wrapNonce ?? wrap.wrap_nonce ?? wrap.wrap_nonce_b64u ?? null,
     wrapped_key_b64u: wrappedKey,
   };
+  const pqKemCiphertext =
+    wrap.pqKemCiphertext ??
+    wrap.pq_kem_ciphertext ??
+    wrap.pq_kem_ciphertext_b64u ??
+    wrap.pq_kem_ct_b64u ??
+    null;
+  if (pqKemCiphertext !== null) {
+    out.pq_kem_ciphertext_b64u = pqKemCiphertext;
+  }
+  return out;
 }
 
 function fromSnakeCaseRecipientWrap(wrap) {
@@ -263,7 +320,7 @@ function fromSnakeCaseRecipientWrap(wrap) {
   const wrappedKey =
     wrap.wrapped_key_b64u ?? wrap.wrappedKey ?? wrap.wrapped_key ?? wrap.ct_b64u ?? null;
 
-  return {
+  const out = {
     recipientKid: Number(wrap.recipient_kid ?? wrap.recipientKid ?? 0),
     wrapScheme: Number(wrap.wrap_scheme ?? wrap.wrapScheme ?? 0),
     x25519Enc: wrap.x25519_enc_b64u ?? wrap.x25519Enc ?? wrap.x25519_enc ?? null,
@@ -276,6 +333,16 @@ function fromSnakeCaseRecipientWrap(wrap) {
     wrapNonce: wrap.wrap_nonce_b64u ?? wrap.wrapNonce ?? wrap.wrap_nonce ?? null,
     wrappedKey,
   };
+  const pqKemCiphertext =
+    wrap.pq_kem_ciphertext_b64u ??
+    wrap.pqKemCiphertext ??
+    wrap.pq_kem_ciphertext ??
+    wrap.pq_kem_ct_b64u ??
+    null;
+  if (pqKemCiphertext !== null) {
+    out.pqKemCiphertext = pqKemCiphertext;
+  }
+  return out;
 }
 
 function toSnakeCaseRecipientWraps(recipientWraps) {
@@ -929,6 +996,20 @@ export class SequencerClient {
         return false;
       }
     }
+    const agileAlg = AGILE_SCHEME_TO_ALGORITHM[scheme];
+    if (agileAlg) {
+      if (!signatureBundle || !publicKeyBundle) return false;
+      try {
+        return verifyEventSignatureAgile(
+          agileAlg,
+          eventSigningHash,
+          signatureBundle,
+          publicKeyBundle,
+        );
+      } catch {
+        return false;
+      }
+    }
     // Only explicitly classical or legacy-unspecified events use Ed25519.
     // Missing PQ material, verifier errors, and unknown schemes never downgrade.
     if (scheme !== 0 && scheme !== 1) return false;
@@ -990,11 +1071,10 @@ export class SequencerClient {
     const publicKeyBundle = normalizeVerificationPublicKeyBundle(sequencerPublicKey);
 
     // PQC-strict: ML-DSA-65 only
-    if (
-      scheme === SIGNATURE_SCHEME_ML_DSA_65 &&
-      bundle?.mlDsa65Signature &&
-      publicKeyBundle?.mlDsa65PublicKey
-    ) {
+    if (scheme === SIGNATURE_SCHEME_ML_DSA_65) {
+      if (!bundle?.mlDsa65Signature || !publicKeyBundle?.mlDsa65PublicKey) {
+        return false;
+      }
       try {
         return verifyEventSignatureStrict(
           receiptHash,
@@ -1009,17 +1089,32 @@ export class SequencerClient {
     }
 
     // Hybrid: Ed25519 + ML-DSA-65
-    if (
-      scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_65 &&
-      bundle &&
-      publicKeyBundle?.ed25519PublicKey &&
-      publicKeyBundle?.mlDsa65PublicKey
-    ) {
+    if (scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_65) {
+      if (!bundle || !publicKeyBundle?.ed25519PublicKey || !publicKeyBundle?.mlDsa65PublicKey) {
+        return false;
+      }
       try {
         return verifyEventSignatureHybrid(receiptHash, bundle, publicKeyBundle);
       } catch {
         return false;
       }
+    }
+
+    // Agile Level 5 (ML-DSA-87) or hash-based (SLH-DSA-SHA2-128s) receipts
+    const agileReceiptAlg = AGILE_SCHEME_TO_ALGORITHM[scheme];
+    if (agileReceiptAlg) {
+      if (!bundle || !publicKeyBundle) return false;
+      try {
+        return verifyEventSignatureAgile(agileReceiptAlg, receiptHash, bundle, publicKeyBundle);
+      } catch {
+        return false;
+      }
+    }
+
+    // Only explicitly classical or legacy-unspecified receipts use Ed25519;
+    // missing PQ material or unknown schemes never silently downgrade.
+    if (scheme !== 0 && scheme !== 1) {
+      return false;
     }
 
     // Legacy: Ed25519
@@ -1092,7 +1187,10 @@ export class SequencerClient {
     const params = new URLSearchParams({ tenant_id: this.config.tenantId });
     const response = await this._request('GET', `/api/v1/agents/${agentId}/signing-keys?${params}`);
 
-    const sequencerPublicKey = this.config.sequencerPublicKey ?? this.config.sequencer?.publicKey;
+    const sequencerPublicKey =
+      this.config.sequencerPublicKeyBundle ??
+      this.config.sequencerPublicKey ??
+      this.config.sequencer?.publicKey;
     if (!sequencerPublicKey) {
       throw keyDirectoryError(
         'sequencerPublicKey is not configured, so the key directory signature cannot be verified. ' +
@@ -1103,8 +1201,10 @@ export class SequencerClient {
       );
     }
 
-    const { directorySignature, ...body } = response;
-    if (!directorySignature) {
+    const { directorySignature, directorySignatureScheme, directorySignatureBundle, ...body } =
+      response;
+    const dirScheme = Number(directorySignatureScheme ?? 0);
+    if (!directorySignature && !directorySignatureBundle) {
       throw keyDirectoryError(
         'Key directory signature invalid: response is unsigned',
         'directory_untrusted',
@@ -1113,14 +1213,60 @@ export class SequencerClient {
 
     const preimage = Buffer.concat([DOMAIN.KEYDIR, Buffer.from(canonicalizeJson(body))]);
     const hash = createHash('sha256').update(preimage).digest();
-    const ed25519Pk =
-      normalizeVerificationPublicKeyBundle(sequencerPublicKey)?.ed25519PublicKey ??
-      sequencerPublicKey;
-    const valid = verifyEventSignature(
-      hash,
-      hexToBuffer(directorySignature),
-      typeof ed25519Pk === 'string' ? hexToBuffer(ed25519Pk) : ed25519Pk,
-    );
+    const publicKeyBundle = normalizeVerificationPublicKeyBundle(sequencerPublicKey);
+
+    let valid = false;
+    if (dirScheme === SIGNATURE_SCHEME_ED25519_ML_DSA_65) {
+      if (
+        directorySignatureBundle &&
+        publicKeyBundle?.ed25519PublicKey &&
+        publicKeyBundle?.mlDsa65PublicKey
+      ) {
+        try {
+          valid = verifyEventSignatureHybrid(hash, directorySignatureBundle, publicKeyBundle);
+        } catch {
+          valid = false;
+        }
+      }
+    } else if (dirScheme === SIGNATURE_SCHEME_ML_DSA_65) {
+      if (directorySignatureBundle?.mlDsa65Signature && publicKeyBundle?.mlDsa65PublicKey) {
+        try {
+          valid = verifyEventSignatureStrict(
+            hash,
+            typeof directorySignatureBundle.mlDsa65Signature === 'string'
+              ? hexToBuffer(directorySignatureBundle.mlDsa65Signature)
+              : directorySignatureBundle.mlDsa65Signature,
+            publicKeyBundle,
+          );
+        } catch {
+          valid = false;
+        }
+      }
+    } else if (AGILE_SCHEME_TO_ALGORITHM[dirScheme]) {
+      if (directorySignatureBundle && publicKeyBundle) {
+        try {
+          valid = verifyEventSignatureAgile(
+            AGILE_SCHEME_TO_ALGORITHM[dirScheme],
+            hash,
+            directorySignatureBundle,
+            publicKeyBundle,
+          );
+        } catch {
+          valid = false;
+        }
+      }
+    } else if (dirScheme === 0 || dirScheme === 1) {
+      const ed25519Pk = publicKeyBundle?.ed25519PublicKey ?? sequencerPublicKey;
+      const sigValue = directorySignature ?? directorySignatureBundle?.ed25519Signature;
+      if (sigValue && ed25519Pk) {
+        valid = verifyEventSignature(
+          hash,
+          typeof sigValue === 'string' ? hexToBuffer(sigValue) : sigValue,
+          typeof ed25519Pk === 'string' ? hexToBuffer(ed25519Pk) : ed25519Pk,
+        );
+      }
+    }
+    // Unknown/unsupported PQ directory signature schemes never silently downgrade to Ed25519.
     if (!valid) {
       throw keyDirectoryError('Key directory signature invalid', 'directory_untrusted');
     }

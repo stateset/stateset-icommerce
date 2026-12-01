@@ -158,6 +158,26 @@ import crypto from 'crypto';
  *   ves_strict_generate_signing_pop?: (...args: any[]) => any,
  *   vesStrictVerifySigningPop?: (...args: any[]) => any,
  *   ves_strict_verify_signing_pop?: (...args: any[]) => any,
+ *   vesAgileGenerateSigningKeypair?: (...args: any[]) => any,
+ *   ves_agile_generate_signing_keypair?: (...args: any[]) => any,
+ *   vesAgileSignEventHash?: (...args: any[]) => any,
+ *   ves_agile_sign_event_hash?: (...args: any[]) => any,
+ *   vesAgileVerifyEventSignature?: (...args: any[]) => any,
+ *   ves_agile_verify_event_signature?: (...args: any[]) => any,
+ *   vesAgileGenerateSigningPop?: (...args: any[]) => any,
+ *   ves_agile_generate_signing_pop?: (...args: any[]) => any,
+ *   vesAgileVerifySigningPop?: (...args: any[]) => any,
+ *   ves_agile_verify_signing_pop?: (...args: any[]) => any,
+ *   vesAgileGenerateRecipientKeypair?: (...args: any[]) => any,
+ *   ves_agile_generate_recipient_keypair?: (...args: any[]) => any,
+ *   vesAgileEncryptPayload?: (...args: any[]) => any,
+ *   ves_agile_encrypt_payload?: (...args: any[]) => any,
+ *   vesAgileDecryptPayload?: (...args: any[]) => any,
+ *   ves_agile_decrypt_payload?: (...args: any[]) => any,
+ *   vesSignBatchCommitmentRoot?: (...args: any[]) => any,
+ *   ves_sign_batch_commitment_root?: (...args: any[]) => any,
+ *   vesVerifyBatchCommitmentRoot?: (...args: any[]) => any,
+ *   ves_verify_batch_commitment_root?: (...args: any[]) => any,
  * }} NativeCryptoCompat
  */
 
@@ -291,6 +311,52 @@ function getNativeStrictGenerateSigningPop() {
 
 function getNativeStrictVerifySigningPop() {
   return _native?.vesStrictVerifySigningPop || _native?.ves_strict_verify_signing_pop || null;
+}
+
+function getNativeAgileGenerateSigningKeypair() {
+  return (
+    _native?.vesAgileGenerateSigningKeypair || _native?.ves_agile_generate_signing_keypair || null
+  );
+}
+
+function getNativeAgileSignEventHash() {
+  return _native?.vesAgileSignEventHash || _native?.ves_agile_sign_event_hash || null;
+}
+
+function getNativeAgileVerifyEventSignature() {
+  return _native?.vesAgileVerifyEventSignature || _native?.ves_agile_verify_event_signature || null;
+}
+
+function getNativeAgileGenerateSigningPop() {
+  return _native?.vesAgileGenerateSigningPop || _native?.ves_agile_generate_signing_pop || null;
+}
+
+function getNativeAgileVerifySigningPop() {
+  return _native?.vesAgileVerifySigningPop || _native?.ves_agile_verify_signing_pop || null;
+}
+
+function getNativeAgileGenerateRecipientKeypair() {
+  return (
+    _native?.vesAgileGenerateRecipientKeypair ||
+    _native?.ves_agile_generate_recipient_keypair ||
+    null
+  );
+}
+
+function getNativeAgileEncryptPayload() {
+  return _native?.vesAgileEncryptPayload || _native?.ves_agile_encrypt_payload || null;
+}
+
+function getNativeAgileDecryptPayload() {
+  return _native?.vesAgileDecryptPayload || _native?.ves_agile_decrypt_payload || null;
+}
+
+function getNativeSignBatchCommitmentRoot() {
+  return _native?.vesSignBatchCommitmentRoot || _native?.ves_sign_batch_commitment_root || null;
+}
+
+function getNativeVerifyBatchCommitmentRoot() {
+  return _native?.vesVerifyBatchCommitmentRoot || _native?.ves_verify_batch_commitment_root || null;
 }
 
 /**
@@ -1291,6 +1357,429 @@ export function verifyStrictSigningPop(pop, publicKeyBundle) {
   // JS fallback
   const challenge = popChallenge(toBinaryInput(pk));
   return verifyEventSignatureStrict(challenge, pop, publicKeyBundle);
+}
+
+// =============================================================================
+// Crypto-Agile PQC (ML-DSA-65/87, ML-KEM-768/1024, SLH-DSA-SHA2-128s)
+// =============================================================================
+
+const KEM_ALGORITHM_TO_WRAP_SCHEME = {
+  mlkem768: 2,
+  'x25519+mlkem768': 3,
+  mlkem1024: 4,
+  'x25519+mlkem1024': 5,
+};
+
+/**
+ * Return true when native crypto-agile PQC bindings (ML-DSA-87, ML-KEM-1024, SLH-DSA)
+ * are available.
+ * @returns {boolean}
+ */
+export function hasNativeAgilePqcSupport() {
+  return Boolean(
+    getNativeAgileGenerateSigningKeypair() &&
+    getNativeAgileSignEventHash() &&
+    getNativeAgileVerifyEventSignature() &&
+    getNativeAgileGenerateRecipientKeypair() &&
+    getNativeAgileEncryptPayload() &&
+    getNativeAgileDecryptPayload(),
+  );
+}
+
+/**
+ * Generate a crypto-agile signing keypair for the given wire algorithm
+ * (`ed25519`, `mldsa65`, `ed25519+mldsa65`, `mldsa87`, `ed25519+mldsa87`,
+ * `slh-dsa-sha2-128s`, `ed25519+slh-dsa-sha2-128s`).
+ * @param {string} algorithm
+ */
+export function generateAgileSigningKeypair(algorithm) {
+  const nativeFn = getNativeAgileGenerateSigningKeypair();
+  if (!nativeFn) {
+    throw new Error('Crypto-agile PQC key generation requires native @stateset/embedded support');
+  }
+  const result = nativeFn(algorithm);
+  const edPub = readHybridField(result, 'ed25519PublicKey', 'ed25519_public_key');
+  const edPriv = readHybridField(result, 'ed25519PrivateKey', 'ed25519_private_key');
+  return {
+    algorithm: result.algorithm ?? algorithm,
+    ed25519PublicKey: edPub ? toBuffer(edPub) : null,
+    ed25519PrivateKey: edPriv ? toBuffer(edPriv) : null,
+    pqPublicKey: toBuffer(readHybridField(result, 'pqPublicKey', 'pq_public_key')),
+    pqSeed: toBuffer(readHybridField(result, 'pqSeed', 'pq_seed')),
+  };
+}
+
+/**
+ * Sign a 32-byte event hash using a crypto-agile signing private key bundle.
+ * @param {string} algorithm
+ * @param {Buffer} eventSigningHash
+ * @param {{ ed25519PrivateKey?: Buffer | string | null, pqSeed?: Buffer | string | null, mlDsa65Seed?: Buffer | string | null }} privateKeyBundle
+ */
+export function signEventHashAgile(algorithm, eventSigningHash, privateKeyBundle) {
+  const nativeFn = getNativeAgileSignEventHash();
+  if (!nativeFn) {
+    throw new Error('Crypto-agile PQC signing requires native @stateset/embedded support');
+  }
+  const edPriv = readHybridField(privateKeyBundle, 'ed25519PrivateKey', 'ed25519_private_key');
+  const pqSeed =
+    readHybridField(privateKeyBundle, 'pqSeed', 'pq_seed') ??
+    readHybridField(privateKeyBundle, 'mlDsa65Seed', 'ml_dsa_65_seed');
+  const result = nativeFn(
+    algorithm,
+    toBinaryInput(eventSigningHash),
+    edPriv ? toBinaryInput(edPriv) : null,
+    pqSeed ? toBinaryInput(pqSeed) : Buffer.alloc(0),
+  );
+  const edSig = readHybridField(result, 'ed25519Signature', 'ed25519_signature');
+  return {
+    algorithm: result.algorithm ?? algorithm,
+    ed25519Signature: edSig ? toBuffer(edSig) : null,
+    pqSignature: toBuffer(readHybridField(result, 'pqSignature', 'pq_signature')),
+  };
+}
+
+/**
+ * Verify a 32-byte event hash against a crypto-agile signature bundle and public key bundle.
+ * @param {string} algorithm
+ * @param {Buffer} eventSigningHash
+ * @param {Object} signatureBundle
+ * @param {Object} publicKeyBundle
+ * @returns {boolean}
+ */
+export function verifyEventSignatureAgile(
+  algorithm,
+  eventSigningHash,
+  signatureBundle,
+  publicKeyBundle,
+) {
+  const nativeFn = getNativeAgileVerifyEventSignature();
+  if (!nativeFn) {
+    throw new Error('Crypto-agile PQC verification requires native @stateset/embedded support');
+  }
+  const edSig = readHybridField(signatureBundle, 'ed25519Signature', 'ed25519_signature');
+  const pqSig =
+    readHybridField(signatureBundle, 'pqSignature', 'pq_signature') ??
+    readHybridField(signatureBundle, 'mlDsa65Signature', 'ml_dsa_65_signature') ??
+    readHybridField(signatureBundle, 'mlDsa87Signature', 'ml_dsa_87_signature') ??
+    readHybridField(signatureBundle, 'slhDsaSignature', 'slh_dsa_signature');
+  const edPub = readHybridField(publicKeyBundle, 'ed25519PublicKey', 'ed25519_public_key');
+  const pqPub =
+    readHybridField(publicKeyBundle, 'pqSigningPublicKey', 'pq_signing_public_key') ??
+    readHybridField(publicKeyBundle, 'pqPublicKey', 'pq_public_key') ??
+    readHybridField(publicKeyBundle, 'mlDsa87PublicKey', 'ml_dsa_87_public_key') ??
+    readHybridField(publicKeyBundle, 'mlDsa65PublicKey', 'ml_dsa_65_public_key') ??
+    readHybridField(publicKeyBundle, 'slhDsaPublicKey', 'slh_dsa_public_key');
+
+  return Boolean(
+    nativeFn(
+      algorithm,
+      toBinaryInput(eventSigningHash),
+      edSig ? toBinaryInput(edSig) : null,
+      pqSig ? toBinaryInput(pqSig) : Buffer.alloc(0),
+      edPub ? toBinaryInput(edPub) : null,
+      pqPub ? toBinaryInput(pqPub) : Buffer.alloc(0),
+    ),
+  );
+}
+
+/**
+ * Generate a proof-of-possession signature bundle for an agile signing keypair.
+ * @param {string} algorithm
+ * @param {Object} keyMaterial
+ */
+export function generateAgileSigningPop(algorithm, keyMaterial) {
+  const nativeFn = getNativeAgileGenerateSigningPop();
+  if (!nativeFn) {
+    throw new Error('Crypto-agile PoP generation requires native @stateset/embedded support');
+  }
+  const edPriv = readHybridField(keyMaterial, 'ed25519PrivateKey', 'ed25519_private_key');
+  const pqSeed =
+    readHybridField(keyMaterial, 'pqSeed', 'pq_seed') ??
+    readHybridField(keyMaterial, 'mlDsa65Seed', 'ml_dsa_65_seed');
+  const edPub = readHybridField(keyMaterial, 'ed25519PublicKey', 'ed25519_public_key');
+  const pqPub =
+    readHybridField(keyMaterial, 'pqSigningPublicKey', 'pq_signing_public_key') ??
+    readHybridField(keyMaterial, 'pqPublicKey', 'pq_public_key') ??
+    readHybridField(keyMaterial, 'mlDsa65PublicKey', 'ml_dsa_65_public_key');
+
+  const result = nativeFn(
+    algorithm,
+    edPriv ? toBinaryInput(edPriv) : null,
+    pqSeed ? toBinaryInput(pqSeed) : Buffer.alloc(0),
+    edPub ? toBinaryInput(edPub) : null,
+    pqPub ? toBinaryInput(pqPub) : Buffer.alloc(0),
+  );
+  const edSig = readHybridField(result, 'ed25519Signature', 'ed25519_signature');
+  return {
+    algorithm: result.algorithm ?? algorithm,
+    ed25519Signature: edSig ? toBuffer(edSig) : null,
+    pqSignature: toBuffer(readHybridField(result, 'pqSignature', 'pq_signature')),
+  };
+}
+
+/**
+ * Verify a proof-of-possession signature bundle for an agile signing public key.
+ * @param {string} algorithm
+ * @param {Object} popBundle
+ * @param {Object} publicKeyBundle
+ * @returns {boolean}
+ */
+export function verifyAgileSigningPop(algorithm, popBundle, publicKeyBundle) {
+  const nativeFn = getNativeAgileVerifySigningPop();
+  if (!nativeFn) {
+    throw new Error('Crypto-agile PoP verification requires native @stateset/embedded support');
+  }
+  const edSig =
+    readHybridField(popBundle, 'ed25519Signature', 'ed25519_signature') ??
+    readHybridField(popBundle, 'ed25519Pop', 'ed25519_pop');
+  const pqSig =
+    readHybridField(popBundle, 'pqSignature', 'pq_signature') ??
+    readHybridField(popBundle, 'pqPop', 'pq_pop') ??
+    readHybridField(popBundle, 'mlDsa65Signature', 'ml_dsa_65_signature') ??
+    readHybridField(popBundle, 'mlDsa65Pop', 'ml_dsa_65_pop');
+  const edPub = readHybridField(publicKeyBundle, 'ed25519PublicKey', 'ed25519_public_key');
+  const pqPub =
+    readHybridField(publicKeyBundle, 'pqSigningPublicKey', 'pq_signing_public_key') ??
+    readHybridField(publicKeyBundle, 'pqPublicKey', 'pq_public_key') ??
+    readHybridField(publicKeyBundle, 'mlDsa87PublicKey', 'ml_dsa_87_public_key') ??
+    readHybridField(publicKeyBundle, 'mlDsa65PublicKey', 'ml_dsa_65_public_key');
+
+  return Boolean(
+    nativeFn(
+      algorithm,
+      edSig ? toBinaryInput(edSig) : null,
+      pqSig ? toBinaryInput(pqSig) : Buffer.alloc(0),
+      edPub ? toBinaryInput(edPub) : null,
+      pqPub ? toBinaryInput(pqPub) : Buffer.alloc(0),
+    ),
+  );
+}
+
+/**
+ * Generate a crypto-agile recipient KEM keypair (`mlkem768`, `x25519+mlkem768`,
+ * `mlkem1024`, `x25519+mlkem1024`).
+ * @param {number} kid
+ * @param {string} algorithm
+ */
+export function generateAgileRecipientKeypair(kid, algorithm) {
+  const nativeFn = getNativeAgileGenerateRecipientKeypair();
+  if (!nativeFn) {
+    throw new Error(
+      'Crypto-agile recipient key generation requires native @stateset/embedded support',
+    );
+  }
+  const result = nativeFn(kid, algorithm);
+  const xPub = readHybridField(result, 'x25519PublicKey', 'x25519_public_key');
+  const xPriv = readHybridField(result, 'x25519PrivateKey', 'x25519_private_key');
+  return {
+    kid: result.kid ?? kid,
+    algorithm: result.algorithm ?? algorithm,
+    x25519PublicKey: xPub ? toBuffer(xPub) : null,
+    x25519PrivateKey: xPriv ? toBuffer(xPriv) : null,
+    pqPublicKey: toBuffer(readHybridField(result, 'pqPublicKey', 'pq_public_key')),
+    pqSeed: toBuffer(readHybridField(result, 'pqSeed', 'pq_seed')),
+  };
+}
+
+/**
+ * Encrypt a payload with crypto-agile PQ or hybrid KEM wrapping (`ML-KEM-768` or `ML-KEM-1024`).
+ * @param {Object} payload
+ * @param {PayloadAadParams} aadParams
+ * @param {Array<{kid: number, algorithm: string, x25519PublicKey?: Buffer | null, pqPublicKey: Buffer}>} recipientKeys
+ * @returns {EncryptionResult}
+ */
+export function encryptPayloadAgile(payload, aadParams, recipientKeys) {
+  const nativeFn = getNativeAgileEncryptPayload();
+  if (!nativeFn) {
+    throw new Error('Crypto-agile payload encryption requires native @stateset/embedded support');
+  }
+  if (recipientKeys.length === 0) {
+    throw new Error('At least one recipient required');
+  }
+
+  const payloadPlainHash = computePayloadPlainHash(payload);
+  const result = nativeFn(
+    JSON.stringify(payload),
+    {
+      vesVersion: aadParams.vesVersion,
+      tenantId: aadParams.tenantId,
+      storeId: aadParams.storeId,
+      eventId: aadParams.eventId,
+      sourceAgentId: aadParams.sourceAgentId,
+      agentKeyId: aadParams.agentKeyId,
+      entityType: aadParams.entityType,
+      entityId: aadParams.entityId,
+      eventType: aadParams.eventType,
+      createdAt: aadParams.createdAt,
+      payloadPlainHash,
+    },
+    recipientKeys.map((recipient) => ({
+      kid: recipient.kid,
+      algorithm: recipient.algorithm,
+      x25519PublicKey: recipient.x25519PublicKey
+        ? toBinaryInput(recipient.x25519PublicKey)
+        : undefined,
+      pqPublicKey: toBinaryInput(recipient.pqPublicKey),
+    })),
+  );
+
+  const algorithm = result.algorithm ?? recipientKeys[0].algorithm;
+  const wrapScheme = KEM_ALGORITHM_TO_WRAP_SCHEME[algorithm] ?? 0;
+  const payloadEncrypted = JSON.parse(
+    result.payloadEncryptedJson ?? result.payload_encrypted_json ?? '{}',
+  );
+  const recipientEntries = Array.isArray(payloadEncrypted.recipients)
+    ? /** @type {any[]} */ (payloadEncrypted.recipients)
+    : [];
+  payloadEncrypted.keyWrapParams = {
+    scheme: wrapScheme,
+    kdf: 'HKDF-SHA256',
+    aead: 'AES-256-GCM',
+  };
+  payloadEncrypted.recipientWraps = recipientEntries.map((recipient) => ({
+    recipientKid: recipient.recipient_kid,
+    wrapScheme,
+    x25519Enc: recipient.x25519_enc_b64u ?? null,
+    mlKemCiphertext: recipient.mlkem_ct_b64u ?? null,
+    wrapNonce: recipient.wrap_nonce_b64u ?? null,
+    wrappedKey: recipient.ct_b64u ?? null,
+  }));
+
+  return {
+    payloadEncrypted,
+    salt: toBuffer(result.salt),
+    payloadPlainHash: toBuffer(result.payloadPlainHash ?? result.payload_plain_hash),
+    payloadCipherHash: toBuffer(result.payloadCipherHash ?? result.payload_cipher_hash),
+  };
+}
+
+/**
+ * Decrypt a crypto-agile encrypted payload (`enc_version` 2, 3, or 4).
+ * @param {Object} payloadEncrypted
+ * @param {Buffer | string} payloadAad
+ * @param {number} recipientKid
+ * @param {{ algorithm: string, x25519PrivateKey?: Buffer | string | null, pqSeed: Buffer | string }} recipientPrivateKey
+ * @param {Buffer | string} expectedPlainHash
+ * @returns {Object}
+ */
+export function decryptPayloadAgile(
+  payloadEncrypted,
+  payloadAad,
+  recipientKid,
+  recipientPrivateKey,
+  expectedPlainHash,
+) {
+  const nativeFn = getNativeAgileDecryptPayload();
+  if (!nativeFn) {
+    throw new Error('Crypto-agile payload decryption requires native @stateset/embedded support');
+  }
+  const xPriv = readHybridField(recipientPrivateKey, 'x25519PrivateKey', 'x25519_private_key');
+  const pqSeed =
+    readHybridField(recipientPrivateKey, 'pqSeed', 'pq_seed') ??
+    readHybridField(recipientPrivateKey, 'mlKem768Seed', 'ml_kem_768_seed');
+
+  return JSON.parse(
+    nativeFn(
+      JSON.stringify(payloadEncrypted),
+      toBinaryInput(payloadAad),
+      recipientKid,
+      {
+        algorithm: recipientPrivateKey.algorithm,
+        x25519PrivateKey: xPriv ? toBinaryInput(xPriv) : undefined,
+        pqSeed: toBinaryInput(pqSeed),
+      },
+      toBinaryInput(expectedPlainHash),
+    ),
+  );
+}
+
+/**
+ * Sign a sequencer batch commitment Merkle root (supports hash-based `SLH-DSA-SHA2-128s`
+ * for lattice-independent PQ hard finality).
+ * @param {Object} params
+ * @param {string} algorithm
+ * @param {Object} privateKeyBundle
+ */
+export function signBatchCommitmentRoot(params, algorithm, privateKeyBundle) {
+  const nativeFn = getNativeSignBatchCommitmentRoot();
+  if (!nativeFn) {
+    throw new Error('Batch commitment root signing requires native @stateset/embedded support');
+  }
+  const edPriv = readHybridField(privateKeyBundle, 'ed25519PrivateKey', 'ed25519_private_key');
+  const pqSeed = readHybridField(privateKeyBundle, 'pqSeed', 'pq_seed');
+  const result = nativeFn(
+    {
+      tenantId: params.tenantId,
+      storeId: params.storeId,
+      batchId: params.batchId,
+      merkleRoot: toBinaryInput(params.merkleRoot),
+      previousRoot: params.previousRoot ? toBinaryInput(params.previousRoot) : undefined,
+      startSequence: Number(params.startSequence),
+      endSequence: Number(params.endSequence),
+      eventCount: Number(params.eventCount),
+    },
+    algorithm,
+    edPriv ? toBinaryInput(edPriv) : null,
+    pqSeed ? toBinaryInput(pqSeed) : Buffer.alloc(0),
+  );
+  const edSig = readHybridField(result, 'ed25519Signature', 'ed25519_signature');
+  return {
+    algorithm: result.algorithm ?? algorithm,
+    ed25519Signature: edSig ? toBuffer(edSig) : null,
+    pqSignature: toBuffer(readHybridField(result, 'pqSignature', 'pq_signature')),
+  };
+}
+
+/**
+ * Verify a sequencer batch commitment Merkle root signature.
+ * Pass `{ requireHashBased: true }` to require FIPS 205 `SLH-DSA`.
+ * @param {Object} params
+ * @param {string} algorithm
+ * @param {Object} signatureBundle
+ * @param {Object} publicKeyBundle
+ * @param {{ requireHashBased?: boolean }} [options]
+ * @returns {boolean}
+ */
+export function verifyBatchCommitmentRoot(
+  params,
+  algorithm,
+  signatureBundle,
+  publicKeyBundle,
+  options = {},
+) {
+  const nativeFn = getNativeVerifyBatchCommitmentRoot();
+  if (!nativeFn) {
+    throw new Error(
+      'Batch commitment root verification requires native @stateset/embedded support',
+    );
+  }
+  const edSig = readHybridField(signatureBundle, 'ed25519Signature', 'ed25519_signature');
+  const pqSig = readHybridField(signatureBundle, 'pqSignature', 'pq_signature');
+  const edPub = readHybridField(publicKeyBundle, 'ed25519PublicKey', 'ed25519_public_key');
+  const pqPub =
+    readHybridField(publicKeyBundle, 'pqSigningPublicKey', 'pq_signing_public_key') ??
+    readHybridField(publicKeyBundle, 'pqPublicKey', 'pq_public_key');
+
+  return Boolean(
+    nativeFn(
+      {
+        tenantId: params.tenantId,
+        storeId: params.storeId,
+        batchId: params.batchId,
+        merkleRoot: toBinaryInput(params.merkleRoot),
+        previousRoot: params.previousRoot ? toBinaryInput(params.previousRoot) : undefined,
+        startSequence: Number(params.startSequence),
+        endSequence: Number(params.endSequence),
+        eventCount: Number(params.eventCount),
+      },
+      algorithm,
+      edSig ? toBinaryInput(edSig) : null,
+      pqSig ? toBinaryInput(pqSig) : Buffer.alloc(0),
+      edPub ? toBinaryInput(edPub) : null,
+      pqPub ? toBinaryInput(pqPub) : Buffer.alloc(0),
+      options.requireHashBased === true,
+    ),
+  );
 }
 
 // =============================================================================

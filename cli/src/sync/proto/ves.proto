@@ -69,12 +69,20 @@ enum SignatureScheme {
   SIGNATURE_SCHEME_ED25519 = 1;
   SIGNATURE_SCHEME_ML_DSA_65 = 2;
   SIGNATURE_SCHEME_ED25519_ML_DSA_65 = 3;
+  // NIST Category 5 module-lattice (FIPS 204)
+  SIGNATURE_SCHEME_ML_DSA_87 = 4;
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87 = 5;
+  // Stateless hash-based (FIPS 205) for low-frequency roots, batch commitments, and archival receipts
+  SIGNATURE_SCHEME_SLH_DSA_SHA2_128S = 6;
+  SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S = 7;
 }
 
 // SignatureBundle carries legacy, PQ, or hybrid signature material.
 message SignatureBundle {
   bytes ed25519_signature = 1;
   bytes ml_dsa_65_signature = 2;
+  // Algorithm-agnostic PQ signature bytes (used for ML-DSA-87, SLH-DSA, and future schemes).
+  bytes pq_signature = 3;
 }
 
 // KeyAlgorithm identifies the concrete key algorithm or hybrid bundle.
@@ -86,6 +94,14 @@ enum KeyAlgorithm {
   KEY_ALGORITHM_ML_KEM_768 = 4;
   KEY_ALGORITHM_ED25519_ML_DSA_65 = 5;
   KEY_ALGORITHM_X25519_ML_KEM_768 = 6;
+  // NIST Category 5 lattice algorithms
+  KEY_ALGORITHM_ML_DSA_87 = 7;
+  KEY_ALGORITHM_ML_KEM_1024 = 8;
+  KEY_ALGORITHM_ED25519_ML_DSA_87 = 9;
+  KEY_ALGORITHM_X25519_ML_KEM_1024 = 10;
+  // Stateless hash-based signing keys (FIPS 205)
+  KEY_ALGORITHM_SLH_DSA_SHA2_128S = 11;
+  KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S = 12;
 }
 
 // PublicKeyBundle carries algorithm-aware public key material.
@@ -94,12 +110,17 @@ message PublicKeyBundle {
   bytes ml_dsa_65_public_key = 2;
   bytes x25519_public_key = 3;
   bytes ml_kem_768_public_key = 4;
+  // Algorithm-agnostic PQ public keys (used for ML-DSA-87, ML-KEM-1024, SLH-DSA, and future schemes).
+  bytes pq_signing_public_key = 5;
+  bytes pq_encryption_public_key = 6;
 }
 
 // ProofOfPossessionBundle carries proof-of-possession signatures for a key bundle.
 message ProofOfPossessionBundle {
   bytes ed25519_pop = 1;
   bytes ml_dsa_65_pop = 2;
+  // Algorithm-agnostic PQ PoP signature bytes (ML-DSA-87, SLH-DSA, and future schemes).
+  bytes pq_pop = 3;
 }
 
 // KeyWrapScheme identifies how a payload DEK is wrapped for a recipient.
@@ -108,6 +129,9 @@ enum KeyWrapScheme {
   KEY_WRAP_SCHEME_X25519_HKDF_SHA256 = 1;
   KEY_WRAP_SCHEME_ML_KEM_768 = 2;
   KEY_WRAP_SCHEME_X25519_ML_KEM_768 = 3;
+  // NIST Category 5 ML-KEM-1024 (FIPS 203)
+  KEY_WRAP_SCHEME_ML_KEM_1024 = 4;
+  KEY_WRAP_SCHEME_X25519_ML_KEM_1024 = 5;
 }
 
 // KeyWrapParams generalizes payload key wrapping beyond legacy HPKE-only profiles.
@@ -125,6 +149,8 @@ message RecipientKeyWrap {
   bytes ml_kem_ciphertext = 4;
   bytes wrap_nonce = 5;
   bytes wrapped_key = 6;
+  // Algorithm-agnostic PQ KEM ciphertext for non-ML-KEM or future KEM algorithms.
+  bytes pq_kem_ciphertext = 7;
 }
 
 // =============================================================================

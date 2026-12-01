@@ -17,7 +17,7 @@ workspace = true
 
 [features]
 default = ["pqc"]
-pqc = ["dep:ml-kem", "dep:ml-dsa"]
+pqc = ["dep:ml-kem", "dep:ml-dsa", "dep:slh-dsa"]
 
 [dependencies]
 serde = { workspace = true }
@@ -37,6 +37,7 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 hkdf = "0.12"
 ml-kem = { version = "0.3.2", features = ["zeroize"], optional = true }
 ml-dsa = { version = "0.1.1", features = ["zeroize"], optional = true }
+slh-dsa = { version = "0.2.0-rc.5", features = ["zeroize"], optional = true }
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 subtle = "2"

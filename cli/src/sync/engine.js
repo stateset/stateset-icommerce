@@ -18,14 +18,17 @@ import { readSyncStatus } from './status.js';
 import {
   computePayloadAad,
   decryptPayload,
+  decryptPayloadAgile,
   decryptPayloadHybrid,
   decryptPayloadStrict,
   hexToBuffer,
 } from './crypto.js';
 import {
   KEY_WRAP_SCHEME_ML_KEM_768,
+  KEY_WRAP_SCHEME_ML_KEM_1024,
   KEY_WRAP_SCHEME_X25519_HKDF_SHA256,
   KEY_WRAP_SCHEME_X25519_ML_KEM_768,
+  KEY_WRAP_SCHEME_X25519_ML_KEM_1024,
   getPayloadWrapScheme,
   assertEventMatchesSecurityProfile,
 } from './pqc.js';
@@ -486,9 +489,11 @@ export class SyncEngine extends EventEmitter {
         };
       }
 
-      // Verify receipt signatures when sequencer public key is configured
+      // Verify receipt signatures when sequencer public key (or PQ/hybrid bundle) is configured
       const sequencerPublicKey =
-        this.config?.sequencerPublicKey ?? this.config?.sync?.sequencerPublicKey;
+        this.config?.sequencerPublicKeyBundle ??
+        this.config?.sequencerPublicKey ??
+        this.config?.sync?.sequencerPublicKey;
       if (sequencerPublicKey && this.client?.verifyReceiptSignature) {
         let verified = 0;
         let skipped = 0;
@@ -1097,6 +1102,46 @@ export class SyncEngine extends EventEmitter {
         payloadAad,
         resolvedKeyId,
         encryptionKey.privateKeyBundle,
+        payloadPlainHash,
+      );
+      encryptionProfile = 'pqc-strict';
+    } else if (wrapScheme === KEY_WRAP_SCHEME_X25519_ML_KEM_1024) {
+      if (
+        !encryptionKey.privateKeyBundle?.x25519PrivateKey ||
+        !encryptionKey.privateKeyBundle?.pqSeed
+      ) {
+        throw new Error(
+          `Encryption key ${resolvedKeyId} does not include X25519+ML-KEM-1024 private key material`,
+        );
+      }
+
+      payload = decryptPayloadAgile(
+        event.payloadEncrypted,
+        payloadAad,
+        resolvedKeyId,
+        {
+          algorithm: 'x25519+mlkem1024',
+          x25519PrivateKey: encryptionKey.privateKeyBundle.x25519PrivateKey,
+          pqSeed: encryptionKey.privateKeyBundle.pqSeed,
+        },
+        payloadPlainHash,
+      );
+      encryptionProfile = 'hybrid';
+    } else if (wrapScheme === KEY_WRAP_SCHEME_ML_KEM_1024) {
+      if (!encryptionKey.privateKeyBundle?.pqSeed) {
+        throw new Error(
+          `Encryption key ${resolvedKeyId} does not include ML-KEM-1024 private key material`,
+        );
+      }
+
+      payload = decryptPayloadAgile(
+        event.payloadEncrypted,
+        payloadAad,
+        resolvedKeyId,
+        {
+          algorithm: 'mlkem1024',
+          pqSeed: encryptionKey.privateKeyBundle.pqSeed,
+        },
         payloadPlainHash,
       );
       encryptionProfile = 'pqc-strict';

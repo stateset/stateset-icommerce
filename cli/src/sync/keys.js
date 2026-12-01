@@ -13,6 +13,9 @@ import fs from 'fs/promises';
 import path from 'path';
 import {
   bufferToHex,
+  generateAgileRecipientKeypair,
+  generateAgileSigningKeypair,
+  generateAgileSigningPop,
   generateHybridRecipientKeypair,
   generateHybridSigningKeypair,
   generateHybridSigningPop,
@@ -25,10 +28,16 @@ import { auditKeyGenerated, auditEncryptionKeyGenerated, auditKeyRotated } from 
 import {
   KEY_ALGORITHM_ED25519,
   KEY_ALGORITHM_ED25519_ML_DSA_65,
+  KEY_ALGORITHM_ED25519_ML_DSA_87,
+  KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S,
   KEY_ALGORITHM_ML_DSA_65,
+  KEY_ALGORITHM_ML_DSA_87,
   KEY_ALGORITHM_ML_KEM_768,
+  KEY_ALGORITHM_ML_KEM_1024,
+  KEY_ALGORITHM_SLH_DSA_SHA2_128S,
   KEY_ALGORITHM_X25519,
   KEY_ALGORITHM_X25519_ML_KEM_768,
+  KEY_ALGORITHM_X25519_ML_KEM_1024,
   SECURITY_PROFILE_LEGACY,
   SECURITY_PROFILE_HYBRID,
   SECURITY_PROFILE_PQC_STRICT,
@@ -105,13 +114,16 @@ function getLegacyKeyAlgorithm(keyType) {
 export class AgentKeyManager {
   /**
    * @param {string} configDir - Base config directory (default: .stateset)
-   * @param {{securityProfile?: 'legacy' | 'hybrid' | 'pqc-strict'}} [options]
+   * @param {{securityProfile?: 'legacy' | 'hybrid' | 'pqc-strict', pqcSecurityLevel?: 'level3' | 'level5' | 'slh-dsa'}} [options]
    */
   constructor(configDir = '.stateset', options = {}) {
     this.keysDir = path.join(configDir, 'keys');
     this.securityProfile = resolveSecurityProfile(
       options.securityProfile ?? SECURITY_PROFILE_LEGACY,
     );
+    this.pqcSecurityLevel = String(options.pqcSecurityLevel ?? 'level3')
+      .trim()
+      .toLowerCase();
   }
 
   /**
@@ -212,16 +224,92 @@ export class AgentKeyManager {
   // ===========================================================================
 
   /**
-   * Generate a new Ed25519 signing key pair
+   * Generate a new signing key pair for the active security profile and PQC level.
    * @param {string} agentId
+   * @param {{ pqcSecurityLevel?: 'level3' | 'level5' | 'slh-dsa' }} [options]
    * @returns {Promise<SigningKeyPair>}
    */
-  async generateSigningKey(agentId) {
+  async generateSigningKey(agentId, options = {}) {
     const securityProfile = this.securityProfile;
+    const pqcLevel = String(options.pqcSecurityLevel ?? this.pqcSecurityLevel ?? 'level3')
+      .trim()
+      .toLowerCase();
     const keyId = await this._nextKeyId(agentId, 'signing');
 
     let keyPair;
-    if (securityProfile === SECURITY_PROFILE_HYBRID) {
+    if (securityProfile === SECURITY_PROFILE_HYBRID && pqcLevel === 'level5') {
+      const agile = generateAgileSigningKeypair('ed25519+mldsa87');
+      keyPair = {
+        keyId,
+        publicKey: agile.ed25519PublicKey,
+        privateKey: agile.ed25519PrivateKey,
+        keyAlgorithm: KEY_ALGORITHM_ED25519_ML_DSA_87,
+        securityProfile,
+        pqcSecurityLevel: 'level5',
+        publicKeyBundle: {
+          ed25519PublicKey: agile.ed25519PublicKey,
+          pqSigningPublicKey: agile.pqPublicKey,
+        },
+        privateKeyBundle: {
+          ed25519PrivateKey: agile.ed25519PrivateKey,
+          pqSeed: agile.pqSeed,
+        },
+        createdAt: new Date().toISOString(),
+      };
+    } else if (securityProfile === SECURITY_PROFILE_PQC_STRICT && pqcLevel === 'level5') {
+      const agile = generateAgileSigningKeypair('mldsa87');
+      keyPair = {
+        keyId,
+        publicKey: agile.pqPublicKey,
+        privateKey: agile.pqSeed,
+        keyAlgorithm: KEY_ALGORITHM_ML_DSA_87,
+        securityProfile,
+        pqcSecurityLevel: 'level5',
+        publicKeyBundle: {
+          pqSigningPublicKey: agile.pqPublicKey,
+        },
+        privateKeyBundle: {
+          pqSeed: agile.pqSeed,
+        },
+        createdAt: new Date().toISOString(),
+      };
+    } else if (securityProfile === SECURITY_PROFILE_HYBRID && pqcLevel === 'slh-dsa') {
+      const agile = generateAgileSigningKeypair('ed25519+slh-dsa-sha2-128s');
+      keyPair = {
+        keyId,
+        publicKey: agile.ed25519PublicKey,
+        privateKey: agile.ed25519PrivateKey,
+        keyAlgorithm: KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S,
+        securityProfile,
+        pqcSecurityLevel: 'slh-dsa',
+        publicKeyBundle: {
+          ed25519PublicKey: agile.ed25519PublicKey,
+          pqSigningPublicKey: agile.pqPublicKey,
+        },
+        privateKeyBundle: {
+          ed25519PrivateKey: agile.ed25519PrivateKey,
+          pqSeed: agile.pqSeed,
+        },
+        createdAt: new Date().toISOString(),
+      };
+    } else if (securityProfile === SECURITY_PROFILE_PQC_STRICT && pqcLevel === 'slh-dsa') {
+      const agile = generateAgileSigningKeypair('slh-dsa-sha2-128s');
+      keyPair = {
+        keyId,
+        publicKey: agile.pqPublicKey,
+        privateKey: agile.pqSeed,
+        keyAlgorithm: KEY_ALGORITHM_SLH_DSA_SHA2_128S,
+        securityProfile,
+        pqcSecurityLevel: 'slh-dsa',
+        publicKeyBundle: {
+          pqSigningPublicKey: agile.pqPublicKey,
+        },
+        privateKeyBundle: {
+          pqSeed: agile.pqSeed,
+        },
+        createdAt: new Date().toISOString(),
+      };
+    } else if (securityProfile === SECURITY_PROFILE_HYBRID) {
       const hybrid = generateHybridSigningKeypair();
       keyPair = {
         keyId,
@@ -361,16 +449,56 @@ export class AgentKeyManager {
   // ===========================================================================
 
   /**
-   * Generate a new X25519 encryption key pair
+   * Generate a new encryption key pair for the active security profile and PQC level.
    * @param {string} agentId
+   * @param {{ pqcSecurityLevel?: 'level3' | 'level5' }} [options]
    * @returns {Promise<EncryptionKeyPair>}
    */
-  async generateEncryptionKey(agentId) {
+  async generateEncryptionKey(agentId, options = {}) {
     const securityProfile = this.securityProfile;
+    const pqcLevel = String(options.pqcSecurityLevel ?? this.pqcSecurityLevel ?? 'level3')
+      .trim()
+      .toLowerCase();
     const keyId = await this._nextKeyId(agentId, 'encryption');
 
     let keyPair;
-    if (securityProfile === SECURITY_PROFILE_HYBRID) {
+    if (securityProfile === SECURITY_PROFILE_HYBRID && pqcLevel === 'level5') {
+      const agile = generateAgileRecipientKeypair(keyId, 'x25519+mlkem1024');
+      keyPair = {
+        keyId,
+        publicKey: agile.x25519PublicKey,
+        privateKey: agile.x25519PrivateKey,
+        keyAlgorithm: KEY_ALGORITHM_X25519_ML_KEM_1024,
+        securityProfile,
+        pqcSecurityLevel: 'level5',
+        publicKeyBundle: {
+          x25519PublicKey: agile.x25519PublicKey,
+          pqEncryptionPublicKey: agile.pqPublicKey,
+        },
+        privateKeyBundle: {
+          x25519PrivateKey: agile.x25519PrivateKey,
+          pqSeed: agile.pqSeed,
+        },
+        createdAt: new Date().toISOString(),
+      };
+    } else if (securityProfile === SECURITY_PROFILE_PQC_STRICT && pqcLevel === 'level5') {
+      const agile = generateAgileRecipientKeypair(keyId, 'mlkem1024');
+      keyPair = {
+        keyId,
+        publicKey: agile.pqPublicKey,
+        privateKey: agile.pqSeed,
+        keyAlgorithm: KEY_ALGORITHM_ML_KEM_1024,
+        securityProfile,
+        pqcSecurityLevel: 'level5',
+        publicKeyBundle: {
+          pqEncryptionPublicKey: agile.pqPublicKey,
+        },
+        privateKeyBundle: {
+          pqSeed: agile.pqSeed,
+        },
+        createdAt: new Date().toISOString(),
+      };
+    } else if (securityProfile === SECURITY_PROFILE_HYBRID) {
       const hybrid = generateHybridRecipientKeypair(keyId);
       keyPair = {
         keyId,
@@ -569,7 +697,30 @@ export class AgentKeyManager {
 
     // Generate PoP for hybrid and pqc-strict profiles (requires native support)
     try {
-      if (key.securityProfile === SECURITY_PROFILE_HYBRID && key.privateKeyBundle) {
+      const agileAlgorithmByKeyAlg = {
+        [KEY_ALGORITHM_ML_DSA_87]: 'mldsa87',
+        [KEY_ALGORITHM_ED25519_ML_DSA_87]: 'ed25519+mldsa87',
+        [KEY_ALGORITHM_SLH_DSA_SHA2_128S]: 'slh-dsa-sha2-128s',
+        [KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S]: 'ed25519+slh-dsa-sha2-128s',
+      };
+      const agileAlg = agileAlgorithmByKeyAlg[key.keyAlgorithm];
+      if (agileAlg && key.privateKeyBundle) {
+        const pop = generateAgileSigningPop(agileAlg, {
+          ed25519PrivateKey: key.privateKeyBundle.ed25519PrivateKey ?? null,
+          pqSeed: key.privateKeyBundle.pqSeed,
+          ed25519PublicKey: key.publicKeyBundle?.ed25519PublicKey ?? null,
+          pqSigningPublicKey: key.publicKeyBundle?.pqSigningPublicKey,
+        });
+        result.proofOfPossession = bufferToHex(pop.ed25519Signature ?? pop.pqSignature);
+        result.proofOfPossessionBundle = pop.ed25519Signature
+          ? {
+              ed25519Pop: bufferToHex(pop.ed25519Signature),
+              pqPop: bufferToHex(pop.pqSignature),
+            }
+          : {
+              pqPop: bufferToHex(pop.pqSignature),
+            };
+      } else if (key.securityProfile === SECURITY_PROFILE_HYBRID && key.privateKeyBundle) {
         const pop = generateHybridSigningPop({
           ed25519PrivateKey: key.privateKeyBundle.ed25519PrivateKey,
           mlDsa65Seed: key.privateKeyBundle.mlDsa65Seed,

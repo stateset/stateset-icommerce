@@ -54,6 +54,8 @@ skip = [
   { name = "cpufeatures", version = "=0.2.17" },
   { name = "crypto-common", version = "=0.1.7" },
   { name = "digest", version = "=0.10.7" },
+  { name = "hmac", version = "=0.12.1" },
+  { name = "sha2", version = "=0.10.9" },
   { name = "signature", version = "=2.2.0" },
 
   # rand/getrandom are split by upstream consumers until the ecosystem settles

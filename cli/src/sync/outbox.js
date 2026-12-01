@@ -18,9 +18,11 @@ import {
   computePayloadPlainHash,
   computeEventSigningHash,
   signEventHash,
+  signEventHashAgile,
   signEventHashHybrid,
   signEventHashStrict,
   encryptPayload,
+  encryptPayloadAgile,
   encryptPayloadHybrid,
   encryptPayloadStrict,
   bufferToHex,
@@ -29,11 +31,19 @@ import {
 } from './crypto.js';
 import { getKeyManager } from './keys.js';
 import {
+  KEY_ALGORITHM_ED25519_ML_DSA_87,
+  KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S,
+  KEY_ALGORITHM_ML_DSA_87,
+  KEY_ALGORITHM_SLH_DSA_SHA2_128S,
   SECURITY_PROFILE_HYBRID,
   SECURITY_PROFILE_LEGACY,
   SECURITY_PROFILE_PQC_STRICT,
   SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+  SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
   SIGNATURE_SCHEME_ML_DSA_65,
+  SIGNATURE_SCHEME_ML_DSA_87,
+  SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
   resolveSecurityProfile,
   profileMetricLabel,
 } from './pqc.js';
@@ -524,7 +534,13 @@ export class Outbox {
 
     const x25519PublicKey = bundle.x25519PublicKey ?? bundle.x25519_public_key ?? null;
     const mlKem768PublicKey = bundle.mlKem768PublicKey ?? bundle.ml_kem_768_public_key ?? null;
-    if (!x25519PublicKey || !mlKem768PublicKey) {
+    const pqEncryptionPublicKey =
+      bundle.pqEncryptionPublicKey ??
+      bundle.pq_encryption_public_key ??
+      bundle.mlKem1024PublicKey ??
+      bundle.ml_kem_1024_public_key ??
+      null;
+    if (!mlKem768PublicKey && !pqEncryptionPublicKey) {
       return null;
     }
 
@@ -542,8 +558,9 @@ export class Outbox {
     };
 
     return {
-      x25519PublicKey: toBinary(x25519PublicKey),
-      mlKem768PublicKey: toBinary(mlKem768PublicKey),
+      x25519PublicKey: x25519PublicKey ? toBinary(x25519PublicKey) : null,
+      mlKem768PublicKey: mlKem768PublicKey ? toBinary(mlKem768PublicKey) : null,
+      pqEncryptionPublicKey: pqEncryptionPublicKey ? toBinary(pqEncryptionPublicKey) : null,
     };
   }
 
@@ -580,19 +597,31 @@ export class Outbox {
       const recipientBundle =
         this._normalizeRecipientPublicKeyBundle(options.recipientPublicKeyBundle) ||
         this._normalizeRecipientPublicKeyBundle(options.recipientPublicKey);
-      if (!recipientBundle) {
+      if (
+        !recipientBundle?.x25519PublicKey ||
+        (!recipientBundle.mlKem768PublicKey && !recipientBundle.pqEncryptionPublicKey)
+      ) {
         throw new Error(
-          'Hybrid payload encryption requires recipientPublicKeyBundle with x25519PublicKey and mlKem768PublicKey',
+          'Hybrid payload encryption requires recipientPublicKeyBundle with x25519PublicKey and mlKem768PublicKey (or pqEncryptionPublicKey)',
         );
       }
 
-      const encrypted = encryptPayloadHybrid(payload, aadParams, [
-        {
-          kid: recipientKid,
-          x25519PublicKey: recipientBundle.x25519PublicKey,
-          mlKem768PublicKey: recipientBundle.mlKem768PublicKey,
-        },
-      ]);
+      const encrypted = recipientBundle.pqEncryptionPublicKey
+        ? encryptPayloadAgile(payload, aadParams, [
+            {
+              kid: recipientKid,
+              algorithm: 'x25519+mlkem1024',
+              x25519PublicKey: recipientBundle.x25519PublicKey,
+              pqPublicKey: recipientBundle.pqEncryptionPublicKey,
+            },
+          ])
+        : encryptPayloadHybrid(payload, aadParams, [
+            {
+              kid: recipientKid,
+              x25519PublicKey: recipientBundle.x25519PublicKey,
+              mlKem768PublicKey: recipientBundle.mlKem768PublicKey,
+            },
+          ]);
 
       payloadKind = 1;
       payloadEncrypted = encrypted.payloadEncrypted;
@@ -605,18 +634,26 @@ export class Outbox {
       const recipientBundle =
         this._normalizeRecipientPublicKeyBundle(options.recipientPublicKeyBundle) ||
         this._normalizeRecipientPublicKeyBundle(options.recipientPublicKey);
-      if (!recipientBundle?.mlKem768PublicKey) {
+      if (!recipientBundle?.mlKem768PublicKey && !recipientBundle?.pqEncryptionPublicKey) {
         throw new Error(
-          'pqc-strict payload encryption requires recipientPublicKeyBundle with mlKem768PublicKey',
+          'pqc-strict payload encryption requires recipientPublicKeyBundle with mlKem768PublicKey (or pqEncryptionPublicKey)',
         );
       }
 
-      const encrypted = encryptPayloadStrict(payload, aadParams, [
-        {
-          kid: recipientKid,
-          mlKem768PublicKey: recipientBundle.mlKem768PublicKey,
-        },
-      ]);
+      const encrypted = recipientBundle.pqEncryptionPublicKey
+        ? encryptPayloadAgile(payload, aadParams, [
+            {
+              kid: recipientKid,
+              algorithm: 'mlkem1024',
+              pqPublicKey: recipientBundle.pqEncryptionPublicKey,
+            },
+          ])
+        : encryptPayloadStrict(payload, aadParams, [
+            {
+              kid: recipientKid,
+              mlKem768PublicKey: recipientBundle.mlKem768PublicKey,
+            },
+          ]);
 
       payloadKind = 1;
       payloadEncrypted = encrypted.payloadEncrypted;
@@ -661,6 +698,38 @@ export class Outbox {
         throw new Error('Hybrid signing requires a privateKeyBundle');
       }
 
+      if (signingKey.keyAlgorithm === KEY_ALGORITHM_ED25519_ML_DSA_87) {
+        const bundle = signEventHashAgile(
+          'ed25519+mldsa87',
+          eventSigningHash,
+          signingKey.privateKeyBundle,
+        );
+        return {
+          agentSignature: bundle.ed25519Signature,
+          agentSignatureScheme: SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+          agentSignatureBundle: {
+            ed25519Signature: bufferToHex(bundle.ed25519Signature),
+            pqSignature: bufferToHex(bundle.pqSignature),
+          },
+        };
+      }
+
+      if (signingKey.keyAlgorithm === KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S) {
+        const bundle = signEventHashAgile(
+          'ed25519+slh-dsa-sha2-128s',
+          eventSigningHash,
+          signingKey.privateKeyBundle,
+        );
+        return {
+          agentSignature: bundle.ed25519Signature,
+          agentSignatureScheme: SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
+          agentSignatureBundle: {
+            ed25519Signature: bufferToHex(bundle.ed25519Signature),
+            pqSignature: bufferToHex(bundle.pqSignature),
+          },
+        };
+      }
+
       const bundle = signEventHashHybrid(eventSigningHash, signingKey.privateKeyBundle);
       return {
         agentSignature: bundle.ed25519Signature,
@@ -673,6 +742,40 @@ export class Outbox {
     }
 
     if (this.securityProfile === SECURITY_PROFILE_PQC_STRICT) {
+      if (signingKey.keyAlgorithm === KEY_ALGORITHM_ML_DSA_87) {
+        if (!signingKey.privateKeyBundle?.pqSeed) {
+          throw new Error('pqc-strict ML-DSA-87 signing requires a privateKeyBundle with pqSeed');
+        }
+        const bundle = signEventHashAgile('mldsa87', eventSigningHash, signingKey.privateKeyBundle);
+        return {
+          agentSignature: bundle.pqSignature,
+          agentSignatureScheme: SIGNATURE_SCHEME_ML_DSA_87,
+          agentSignatureBundle: {
+            pqSignature: bufferToHex(bundle.pqSignature),
+          },
+        };
+      }
+
+      if (signingKey.keyAlgorithm === KEY_ALGORITHM_SLH_DSA_SHA2_128S) {
+        if (!signingKey.privateKeyBundle?.pqSeed) {
+          throw new Error(
+            'pqc-strict SLH-DSA-SHA2-128s signing requires a privateKeyBundle with pqSeed',
+          );
+        }
+        const bundle = signEventHashAgile(
+          'slh-dsa-sha2-128s',
+          eventSigningHash,
+          signingKey.privateKeyBundle,
+        );
+        return {
+          agentSignature: bundle.pqSignature,
+          agentSignatureScheme: SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
+          agentSignatureBundle: {
+            pqSignature: bufferToHex(bundle.pqSignature),
+          },
+        };
+      }
+
       if (!signingKey.privateKeyBundle?.mlDsa65Seed) {
         throw new Error('pqc-strict signing requires a privateKeyBundle with mlDsa65Seed');
       }

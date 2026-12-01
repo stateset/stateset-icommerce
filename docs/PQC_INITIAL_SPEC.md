@@ -155,39 +155,41 @@ The correct architecture is not hash-based versus lattice-based. It is:
 
 ### 8.1 Signature Algorithms
 
-Target signature algorithm:
+Supported signature algorithms (crypto-agile allowlist):
 
-- `mldsa65`
-
-Migration algorithm:
-
-- `ed25519+mldsa65`
+- Level 3 (default): `ed25519+mldsa65` (hybrid) and `mldsa65` (strict)
+- Level 5 (high-assurance / increased module rank): `ed25519+mldsa87` (hybrid) and `mldsa87` (strict)
+- Hash-based root/archival tier (FIPS 205, runtime-supported for low-frequency batch roots, key directories, and archival receipts): `ed25519+slh-dsa-sha2-128s` and `slh-dsa-sha2-128s`
 
 Rule:
 
 - in a hybrid signature bundle, all required signature components must verify;
-- a verifier must reject a partially valid bundle.
+- a verifier must reject a partially valid bundle;
+- verifiers and profile guards MUST dispatch on an explicit allowlist of approved algorithms rather than hardcoding a single parameter set.
 
 Rationale:
 
-- `ML-DSA-65` is a practical first target;
-- this avoids Falcon-style discrete-Gaussian implementation complexity in the initial spec;
-- hybrid mode keeps classical interoperability while adding quantum resistance.
+- `ML-DSA-65` remains a practical default for high-volume event streams;
+- `ML-DSA-87` increases module dimensions from $(k,\ell) = (6,5)$ to $(8,7)$ for tenants and receipts requiring NIST Category 5 margin;
+- `SLH-DSA` (FIPS 205) provides pure hash-based foundation diversity (zero lattice assumptions) for low-frequency, long-lived roots without imposing signing overhead on per-event logs;
+- hybrid mode keeps classical defense-in-depth while adding quantum resistance.
 
 ### 8.2 KEM Algorithms
 
-Target KEM algorithm:
+Supported KEM algorithms (crypto-agile allowlist):
 
-- `mlkem768`
-
-Migration algorithm:
-
-- `x25519+mlkem768`
+- Level 3: `x25519+mlkem768` (hybrid) and `mlkem768` (strict)
+- Level 5 (recommended for high-sensitivity / long-retention encrypted payloads): `x25519+mlkem1024` (hybrid) and `mlkem1024` (strict)
 
 Rule:
 
-- in a hybrid recipient wrap, the wrapping key is derived from both shared secrets using HKDF-SHA256;
+- in a hybrid recipient wrap, the wrapping key is derived from both shared secrets using domain-separated HKDF-SHA256;
+- all recipients in a single encrypted envelope MUST share one consistent KEM algorithm (no mixed-level wraps);
 - failure of any required component invalidates the wrapped payload for that profile.
+
+Rationale:
+
+- `ML-KEM-1024` raises module rank from $k = 3$ to $k = 4$ (NIST Category 5) for only +480 bytes of ciphertext per recipient wrap, which is negligible on KB-scale encrypted commerce JSON payloads and strengthens harvest-now-decrypt-later protection.
 
 ### 8.3 Symmetric and Hash Primitives
 
@@ -464,11 +466,14 @@ Until then, the system can achieve PQ soft finality before it achieves PQ hard f
 - reject plaintext transport in hybrid mode;
 - require signed receipt artifacts for soft finality.
 
-### Phase 4: Strict PQ For New Tenants
+### Phase 4: Strict PQ (Gated) And Dual-Foundation Hardening
 
-- default new tenants to `pqc-strict`;
-- continue read-only verification of legacy historical artifacts;
-- disable Ed25519 and X25519 for new registrations.
+Do **not** unconditionally remove classical hybrid components (`Ed25519` / `X25519`) while structured-lattice cryptanalysis is actively evolving. Before defaulting new tenants to `pqc-strict`:
+
+- require sustained cryptanalytic confidence in `ML-DSA` and `ML-KEM` parameter sets (or pair `ML-DSA` with a non-lattice PQ scheme such as `SLH-DSA` in a dual-PQ hybrid);
+- keep `hybrid` as the durable recommended production posture and permit operators to switch `pqc-strict → hybrid` without downgrade lockout (only transitions to `legacy` remove PQ protection);
+- deploy `SLH-DSA` (FIPS 205) for low-frequency, long-lived trust roots (sequencer batch commitments / PQ hard finality and signed key directories);
+- continue read-only verification of legacy historical artifacts.
 
 ### Phase 5: Classical Residual Migration
 
@@ -497,7 +502,20 @@ For this stack, the right initial direction is:
 
 ## 15. Implementation Status
 
-Last updated: 2026-03-31
+Last updated: 2026-11-30
+
+### 15.1 Cryptanalytic Review Addendum (November 2026 — Structured Module Lattices)
+
+Following Anthropic's November 2026 lattice papers (*"Galactic quasi-polynomial quantum algorithms for integral and module lattices"* plus three lattice-reduction papers, formally checked in Lean) and CIRG Statement #1:
+
+- **Immediate impact:** No practical break of standardized `ML-KEM` or `ML-DSA` parameters. The asymptotic quantum speedup targets fixed module rank $k$ with growing cyclotomic ring degree $n \to \infty$, whereas FIPS 203/204 fix $n = 256$ and scale security by increasing module rank. CIRG estimates even $2^{1000}$ quantum operations falls far short of attacking NIST's smallest parameter sets.
+- **Proof/commitment plane:** Unaffected — Winterfell STARKs and SHA-256 Merkle commitments are hash-based.
+- **Concrete engineering actions landed:**
+  1. Added NIST Category 5 (`ML-DSA-87`, `ML-KEM-1024`), FIPS 205 stateless hash-based signatures (`SLH-DSA-SHA2-128s` strict & `ed25519+slh-dsa-sha2-128s` hybrid), and crypto-agile (`Agile*`, `SignatureAlgorithm`, `KemAlgorithm`, `PqcSecurityLevel`) APIs in `stateset-crypto` with Level 3/5 domain-separated HKDF, PoP (`VES_POP_V2`), and batch Merkle root signing (`VES_BATCH_ROOT_V1` + `verify_batch_commitment_root_hash_based`).
+  2. Extended `ves.proto` and `sequencer_v2.proto` with backward-compatible Level 5 (`ML_DSA_87`, `ML_KEM_1024`), hash-based (`SLH_DSA_SHA2_128S`), and generic `pq_*` bundle fields.
+  3. Exposed 13 agile PQC & batch-root NAPI functions in `bindings/node` (`vesAgile*`, `vesSignBatchCommitmentRoot`, `vesVerifyBatchCommitmentRoot`, and deterministic Level 5 / SLH-DSA test-vector helpers).
+  4. Updated `cli/src/sync/` (`pqc.js`, `config.js`, `crypto.js`, `keys.js`, `outbox.js`, `engine.js`, `client.js`, `grpc-client.js`) and `cli/bin/stateset-sync.js` for allowlist-driven scheme validation, `pqc-strict → hybrid` non-downgrade transitions (while blocking `→ legacy`), Level 5 & SLH-DSA key generation/signing/verification/decryption, and `sequencerPublicKeyBundle` configuration (`--sequencer-public-key-bundle` / `config set sequencer-public-key-bundle`).
+  5. Gated Phase 4 (`pqc-strict` default) on sustained lattice maturity / dual-PQ hybrids and designated `SLH-DSA` (FIPS 205) for low-frequency batch roots and key directories.
 
 ### Phase 0: Inventory and Compatibility
 
@@ -514,11 +532,11 @@ Last updated: 2026-03-31
 | Hybrid crypto in `stateset-crypto` | Done | `pqc` module: Ed25519+ML-DSA-65 signing, X25519+ML-KEM-768 wrapping, AES-256-GCM payload encryption |
 | PQC-strict crypto in `stateset-crypto` | Done | ML-DSA-65-only signing, ML-KEM-768-only wrapping, strict payload encryption/decryption |
 | Serde on all PQC types | Done | Hex-encoded JSON serialization for key persistence |
-| Feature flag (`pqc`) | Done | `ml-kem` and `ml-dsa` behind optional `pqc` feature (default on) |
-| Bundle-aware messages in `ves.proto` | Done | `SignatureBundle`, `PublicKeyBundle`, `ProofOfPossessionBundle`, `KeyWrapParams`, `RecipientKeyWrap`, receipt signature fields on `SequencedEvent` and `BatchReceipt` |
-| Proof-of-possession | Done | Hybrid and strict PoP: `SHA-256("VES_POP_V1" \|\| pk)` challenge, Rust + NAPI + JS |
-| Receipt signing | Done | `hybrid_sign_receipt_hash`, `strict_sign_receipt_hash` in Rust; `verifyReceiptSignature` in JS client |
-| Node NAPI bindings | Done | 16 functions: hybrid keygen/sign/verify/encrypt/decrypt, strict keygen/sign/verify/encrypt/decrypt, hybrid PoP gen/verify, strict PoP gen/verify |
+| Feature flag (`pqc`) | Done | `ml-kem`, `ml-dsa`, and `slh-dsa` behind optional `pqc` feature (default on) |
+| Bundle-aware messages in `ves.proto` | Done | `SignatureBundle`, `PublicKeyBundle`, `ProofOfPossessionBundle`, `KeyWrapParams`, `RecipientKeyWrap`, receipt signature fields, Level 5 / SLH-DSA enums, and generic `pq_*` fields |
+| Proof-of-possession | Done | Hybrid, strict, and agile PoP (`VES_POP_V1` / `VES_POP_V2`), Rust + NAPI + JS |
+| Receipt & batch root signing | Done | `hybrid_sign_receipt_hash`, `strict_sign_receipt_hash`, `agile_sign_receipt_hash`, `sign_batch_commitment_root` (`VES_BATCH_ROOT_V1`, hash-based enforcement via `verify_batch_commitment_root_hash_based`) in Rust + NAPI + JS |
+| Node NAPI bindings | Done | 29 functions: hybrid/strict L3, crypto-agile L3/L5/SLH-DSA keygen/sign/verify/PoP/encrypt/decrypt, batch commitment root sign/verify, deterministic test vector helpers |
 | Cross-language test vectors | Done | `TEST_VECTOR_SIGNING_SEED`, `test_vector_ml_dsa_public_key()`, 8 JS interop tests |
 | `pqc-strict` config validation | Done | `createSyncConfig()` checks native PQC support at init time |
 | `http://` rejection for non-legacy | Done | `assertSecureTransportForProfile()` enforced in REST + gRPC client constructors |

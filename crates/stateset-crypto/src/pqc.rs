@@ -3,17 +3,42 @@
 //! This module keeps the existing Ed25519/X25519 flows intact while adding
 //! hybrid and strict lattice-based primitives:
 //!
-//! **Hybrid mode** (`ed25519+mldsa65` / `x25519+mlkem768`):
-//! - `Ed25519 + ML-DSA-65` for event signatures
-//! - `X25519 + ML-KEM-768` for payload key wrapping
+//! **Hybrid mode** (`ed25519+mldsa65` / `x25519+mlkem768`, plus Level 5 `ed25519+mldsa87` / `x25519+mlkem1024`):
+//! - `Ed25519 + ML-DSA-65` or `Ed25519 + ML-DSA-87` for event signatures
+//! - `X25519 + ML-KEM-768` or `X25519 + ML-KEM-1024` for payload key wrapping
 //!
-//! **PQC-strict mode** (`mldsa65` / `mlkem768`):
-//! - `ML-DSA-65` only for event signatures
-//! - `ML-KEM-768` only for payload key wrapping
+//! **PQC-strict mode** (`mldsa65` / `mlkem768`, plus Level 5 `mldsa87` / `mlkem1024`):
+//! - `ML-DSA-65` or `ML-DSA-87` only for event signatures
+//! - `ML-KEM-768` or `ML-KEM-1024` only for payload key wrapping
+//!
+//! **Crypto-agile API**: algorithm-tagged key, signature, and key-wrap types
+//! (`Agile*`, [`SignatureAlgorithm`], [`KemAlgorithm`], [`PqcSecurityLevel`])
+//! allow upgrading security levels or adopting non-lattice schemes without
+//! changing struct layouts.
 //!
 //! **Proof-of-possession** for key registration.
 //!
 //! **Receipt signing** for sequencer non-repudiation.
+
+pub use crate::pqc_agile::{
+    AgileEncryptionResult, AgileRecipientKeypair, AgileRecipientPrivateKey,
+    AgileRecipientPublicKey, AgileSignatureBundle, AgileSigningKeypair, AgileSigningPrivateKey,
+    AgileSigningPublicKey, AgileWrappedDek, BatchRootSigningParams, HYBRID_L5_KEM_SCHEME,
+    HYBRID_L5_SIGNATURE_SCHEME, HYBRID_L5_WRAP_SCHEME, HYBRID_SLH_DSA_SHA2_128S_SIGNATURE_SCHEME,
+    KemAlgorithm, ML_DSA_65_PUBLIC_KEY_LEN, ML_DSA_65_SIGNATURE_LEN, ML_DSA_87_PUBLIC_KEY_LEN,
+    ML_DSA_87_SIGNATURE_LEN, ML_KEM_768_CIPHERTEXT_LEN, ML_KEM_768_PUBLIC_KEY_LEN,
+    ML_KEM_1024_CIPHERTEXT_LEN, ML_KEM_1024_PUBLIC_KEY_LEN, PqcSecurityLevel,
+    SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN, SLH_DSA_SHA2_128S_SEED_LEN, SLH_DSA_SHA2_128S_SIGNATURE_LEN,
+    SLH_DSA_SHA2_128S_SIGNING_KEY_LEN, STRICT_L5_KEM_SCHEME, STRICT_L5_SIGNATURE_SCHEME,
+    STRICT_L5_WRAP_SCHEME, STRICT_SLH_DSA_SHA2_128S_SIGNATURE_SCHEME, SignatureAlgorithm,
+    TEST_VECTOR_SLH_DSA_SEED, agile_generate_signing_pop, agile_sign_event_hash,
+    agile_sign_receipt_hash, agile_verify_event_signature, agile_verify_receipt_signature,
+    agile_verify_signing_pop, compute_batch_root_signing_hash, decrypt_payload_agile,
+    encrypt_payload_agile, generate_agile_recipient_keypair, generate_agile_signing_keypair,
+    sign_batch_commitment_root, test_vector_ml_dsa_87_public_key,
+    test_vector_ml_kem_1024_public_key, test_vector_slh_dsa_sha2_128s_public_key, unwrap_dek_agile,
+    verify_batch_commitment_root, verify_batch_commitment_root_hash_based, wrap_dek_agile,
+};
 
 use std::borrow::Cow;
 use std::collections::HashSet;

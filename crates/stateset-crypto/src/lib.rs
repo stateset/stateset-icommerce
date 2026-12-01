@@ -9,8 +9,8 @@
 //! - Ed25519 signing for agent signatures
 //! - AES-256-GCM payload encryption (VES-ENC-1)
 //! - X25519 ECDH key wrapping
-//! - Hybrid Ed25519 + ML-DSA-65 signatures
-//! - Hybrid X25519 + ML-KEM-768 key wrapping
+//! - Hybrid Ed25519 + ML-DSA-65 / ML-DSA-87 signatures
+//! - Hybrid X25519 + ML-KEM-768 / ML-KEM-1024 key wrapping
 //! - Merkle tree hashing
 
 pub mod canonicalize;
@@ -23,6 +23,8 @@ pub mod sign;
 
 mod encoding;
 mod error;
+#[cfg(feature = "pqc")]
+mod pqc_agile;
 #[cfg(feature = "pqc")]
 mod pqc_backend;
 
@@ -51,6 +53,8 @@ pub mod domain {
     pub const STREAM: &[u8] = b"VES_STREAM_V1";
     /// Receipt hash domain prefix
     pub const RECEIPT: &[u8] = b"VES_RECEIPT_V1";
+    /// Batch commitment root signature domain prefix (PQ hard finality)
+    pub const BATCH_ROOT: &[u8] = b"VES_BATCH_ROOT_V1";
 }
 
 /// 32 bytes of zeros -- used for plaintext payloads in cipher hash field

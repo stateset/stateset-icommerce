@@ -35,6 +35,7 @@ import {
   createSyncConfig,
   updateSyncConfig,
   normalizeSequencerPublicKey,
+  normalizeSequencerPublicKeyBundle,
   isSyncConfigured,
   validateSyncConfig,
   getConfigDir,
@@ -98,8 +99,12 @@ program
   .option(
     '--sequencer-public-key <hex>',
     "Sequencer's Ed25519 public key (raw 32 bytes as hex, 0x optional). " +
-      'REQUIRED to pull: without it no peer key directory can be verified and ' +
-      'every pulled event is quarantined as sequencer_key_not_configured.',
+      'REQUIRED to pull (unless --sequencer-public-key-bundle is set): without it no peer key ' +
+      'directory can be verified and every pulled event is quarantined as sequencer_key_not_configured.',
+  )
+  .option(
+    '--sequencer-public-key-bundle <json>',
+    "Sequencer's hybrid/PQ public key bundle JSON (ed25519PublicKey, mlDsa65PublicKey, mlDsa87PublicKey, pqSigningPublicKey)",
   )
   .option(
     '--peer-key-ttl-seconds <n>',
@@ -141,6 +146,9 @@ program
         securityProfile: options.securityProfile,
         allowInsecureTransport: options.allowInsecureTransport === true,
         sequencerPublicKey: options.sequencerPublicKey,
+        sequencerPublicKeyBundle: options.sequencerPublicKeyBundle
+          ? JSON.parse(options.sequencerPublicKeyBundle)
+          : undefined,
         peerKeyTtlSeconds: parseOptionalSeconds(
           options.peerKeyTtlSeconds,
           '--peer-key-ttl-seconds',
@@ -195,18 +203,21 @@ program
       console.log(`  Store ID:      ${config.identity.storeId}`);
       console.log(`  Agent ID:      ${config.identity.agentId}`);
       console.log(`  Database:      ${options.db}`);
-      console.log(
-        `  Sequencer key: ${config.sequencerPublicKey ?? chalk.yellow('not configured')}`,
-      );
+      const configuredSequencerKey =
+        config.sequencerPublicKey ??
+        (config.sequencerPublicKeyBundle ? JSON.stringify(config.sequencerPublicKeyBundle) : null);
+      console.log(`  Sequencer key: ${configuredSequencerKey ?? chalk.yellow('not configured')}`);
       console.log();
-      if (!config.sequencerPublicKey) {
+      if (!config.sequencerPublicKey && !config.sequencerPublicKeyBundle) {
         console.log(
           chalk.yellow(
             'WARNING: no sequencer public key is configured. Pull cannot verify any peer\n' +
               '         key directory, so every pulled event will be quarantined as\n' +
               '         "sequencer_key_not_configured" and nothing will be stored.\n' +
               '         Set it with:\n' +
-              '           stateset-sync config set sequencer-public-key <hex>',
+              '           stateset-sync config set sequencer-public-key <hex>\n' +
+              '         or for PQC/hybrid/agile bundles:\n' +
+              "           stateset-sync config set sequencer-public-key-bundle '<json>'",
           ),
         );
         console.log();
@@ -1994,6 +2005,20 @@ const CONFIG_SETTERS = {
     describe: "Sequencer's Ed25519 public key (raw 32 bytes as hex, 0x optional)",
     parse: (value) => normalizeSequencerPublicKey(value),
   },
+  'sequencer-public-key-bundle': {
+    field: 'sequencerPublicKeyBundle',
+    describe:
+      "Sequencer's hybrid/PQ public key bundle JSON (ed25519PublicKey, mlDsa65PublicKey, mlDsa87PublicKey, pqSigningPublicKey)",
+    parse: (value) => {
+      let parsed;
+      try {
+        parsed = JSON.parse(value);
+      } catch (error) {
+        throw new Error(`sequencer-public-key-bundle must be valid JSON: ${error.message}`);
+      }
+      return normalizeSequencerPublicKeyBundle(parsed);
+    },
+  },
   'peer-key-ttl-seconds': {
     field: 'peerKeyTtlSeconds',
     describe: 'How long a cached peer key directory may be reused before re-fetching',
@@ -2029,6 +2054,7 @@ configCommand
       agentId: config.identity?.agentId,
       securityProfile: config.sync?.securityProfile,
       sequencerPublicKey: config.sequencerPublicKey,
+      sequencerPublicKeyBundle: config.sequencerPublicKeyBundle,
       peerKeyTtlSeconds: config.peerKeyTtlSeconds,
       peerKeyMaxStaleSeconds: config.peerKeyMaxStaleSeconds,
       apiKey: config.auth?.apiKey ? '***redacted***' : null,
@@ -2043,16 +2069,25 @@ configCommand
 
     console.log();
     for (const [key, value] of Object.entries(view)) {
-      const shown = value === null || value === undefined ? chalk.dim('(unset)') : value;
-      console.log(`  ${key.padEnd(24)} ${shown}`);
+      let shown;
+      if (value === null || value === undefined) {
+        shown = chalk.dim('(unset)');
+      } else if (typeof value === 'object') {
+        shown = JSON.stringify(value);
+      } else {
+        shown = value;
+      }
+      console.log(`  ${key.padEnd(26)} ${shown}`);
     }
     console.log();
-    if (!config.sequencerPublicKey) {
+    if (!config.sequencerPublicKey && !config.sequencerPublicKeyBundle) {
       console.log(
         chalk.yellow(
           'sequencerPublicKey is unset: pull will quarantine every event as\n' +
             '"sequencer_key_not_configured". Set it with:\n' +
-            '  stateset-sync config set sequencer-public-key <hex>',
+            '  stateset-sync config set sequencer-public-key <hex>\n' +
+            'or for PQC/hybrid/agile bundles:\n' +
+            "  stateset-sync config set sequencer-public-key-bundle '<json>'",
         ),
       );
     }
@@ -2080,7 +2115,12 @@ configCommand
 
     try {
       const updated = updateSyncConfig({ [setter.field]: setter.parse(value) });
-      console.log(chalk.green(`Set ${key} = ${updated[setter.field]}`));
+      const rawUpdated = updated[setter.field];
+      const formatted =
+        rawUpdated !== null && typeof rawUpdated === 'object'
+          ? JSON.stringify(rawUpdated)
+          : rawUpdated;
+      console.log(chalk.green(`Set ${key} = ${formatted}`));
     } catch (error) {
       console.error(chalk.red(`Failed to set ${key}: ${error.message}`));
       process.exit(1);
