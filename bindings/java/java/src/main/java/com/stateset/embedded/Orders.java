@@ -18,12 +18,15 @@ public final class Orders {
      * Create a new order.
      *
      * @param customerId Customer UUID
-     * @param itemsJson JSON array of items: [{"sku":"SKU","name":"Name","quantity":1,"unit_price":9.99}]
-     * @param currency Currency code (optional, defaults to "USD")
+     * @param itemsJson JSON array of items: [{"sku":"SKU","name":"Name","quantity":1,"unit_price":9.99}].
+     *                  {@code unit_price} may also be a decimal string ({@code "9.99"}), which is read exactly.
+     * @param currency ISO currency code, case-insensitive, or {@code null} for the store's base currency.
+     *                 A malformed code (including a blank one) is refused, never replaced with a default.
      * @return The created order
+     * @throws StateSetException if the currency, customer ID or items are invalid
      */
     public Order create(String customerId, String itemsJson, String currency) {
-        return nativeCreate(nativePtr, customerId, itemsJson, currency != null ? currency : "");
+        return nativeCreate(nativePtr, customerId, itemsJson, currency);
     }
 
     /**

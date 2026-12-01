@@ -6,6 +6,21 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Java binding refuses malformed money input instead of coercing it.**
+  `orders().create` recorded an invalid currency (`"EURO"`, `""`, `"978"`) as
+  USD, `carts().create` did the same and turned a malformed customer id into
+  a guest cart, and an order line whose `unit_price` was a decimal string
+  (`"19.99"`) became a zero-price line. All three are now refused with a
+  `StateSetException`; a `null` currency takes the store's base currency, and
+  prices are validated in that currency. `unit_price` is read from its exact
+  decimal text (number or string; `"19_99"` or a price with more digits than
+  the engine holds is refused, not reinterpreted or rounded), and
+  `Order.getTotalAmountExact()` returns the engine's total as a `BigDecimal`
+  with its scale intact. The Java binding now runs the shared
+  `semantics-v1.json` corpus.
+
 ## [1.40.0] - 2026-10-22
 
 ### Security

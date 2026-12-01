@@ -1,5 +1,6 @@
 package com.stateset.embedded;
 
+import java.math.BigDecimal;
 import java.util.Objects;
 
 /**
@@ -12,6 +13,7 @@ public final class Order {
     private final String customerId;
     private final String status;
     private final double totalAmount;
+    private final BigDecimal totalAmountExact;
     private final String currency;
     private final String paymentStatus;
     private final String fulfillmentStatus;
@@ -29,11 +31,34 @@ public final class Order {
             String fulfillmentStatus,
             String createdAt,
             String updatedAt) {
+        this(id, orderNumber, customerId, status, totalAmount,
+            Double.isFinite(totalAmount) ? BigDecimal.valueOf(totalAmount).toPlainString() : null,
+            currency, paymentStatus, fulfillmentStatus, createdAt, updatedAt);
+    }
+
+    /**
+     * Creates an order carrying the engine's exact decimal total.
+     *
+     * @param totalAmountExact the total as the engine's decimal string, e.g. {@code "39.98"}, or {@code null}
+     */
+    public Order(
+            String id,
+            String orderNumber,
+            String customerId,
+            String status,
+            double totalAmount,
+            String totalAmountExact,
+            String currency,
+            String paymentStatus,
+            String fulfillmentStatus,
+            String createdAt,
+            String updatedAt) {
         this.id = id;
         this.orderNumber = orderNumber;
         this.customerId = customerId;
         this.status = status;
         this.totalAmount = totalAmount;
+        this.totalAmountExact = totalAmountExact != null ? new BigDecimal(totalAmountExact) : null;
         this.currency = currency;
         this.paymentStatus = paymentStatus;
         this.fulfillmentStatus = fulfillmentStatus;
@@ -45,7 +70,10 @@ public final class Order {
     public String getOrderNumber() { return orderNumber; }
     public String getCustomerId() { return customerId; }
     public String getStatus() { return status; }
+    /** The total as a {@code double}; prefer {@link #getTotalAmountExact()} for money arithmetic. */
     public double getTotalAmount() { return totalAmount; }
+    /** The total exactly as the engine computed it, value and scale intact ({@code null} only if unknown). */
+    public BigDecimal getTotalAmountExact() { return totalAmountExact; }
     public String getCurrency() { return currency; }
     public String getPaymentStatus() { return paymentStatus; }
     public String getFulfillmentStatus() { return fulfillmentStatus; }
