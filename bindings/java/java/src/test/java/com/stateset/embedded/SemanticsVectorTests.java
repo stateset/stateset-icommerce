@@ -267,7 +267,10 @@ class SemanticsVectorTests {
     void anUnparseablePriceIsRefusedNotZeroed() {
         String customer = customerId();
         long before = commerce.orders().count();
-        for (String bad : new String[] {"\"nineteen\"", "\"\"", "true", "{}"}) {
+        for (String bad : new String[] {"\"nineteen\"", "\"\"", "true", "{}",
+                // Not a decimal spelling BigDecimal accepts, or more digits than the engine
+                // holds exactly: refused rather than read as 1999 or silently rounded.
+                "\"19_99\"", "\"1.2.3\"", "\"1e\"", "\"1.00000000000000000000000000001\""}) {
             StateSetException caught = assertThrows(StateSetException.class,
                 () -> commerce.orders().create(customer, items(line("SKU-1", 1, bad)), null),
                 "unit_price " + bad + " must be refused, not recorded as a free line");

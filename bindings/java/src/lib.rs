@@ -155,9 +155,95 @@ fn parse_unit_price(value: Option<&serde_json::Value>) -> Result<Decimal, String
             ));
         }
     };
-    Decimal::from_str(&text)
-        .or_else(|_| Decimal::from_scientific(&text))
-        .map_err(|_| format!("Invalid unit_price '{text}': expected a decimal amount"))
+    let invalid = || format!("Invalid unit_price '{text}': expected a decimal amount");
+    let has_exponent = check_exact_decimal_spelling(&text).ok_or_else(invalid)?;
+    if has_exponent { Decimal::from_scientific(&text) } else { Decimal::from_str(&text) }
+        .map_err(|_| invalid())
+}
+
+/// Checks that `text` is a plain decimal (`[+-]digits[.digits][(e|E)[+-]digits]`,
+/// the spelling `BigDecimal` and JSON numbers use) that a [`Decimal`] holds
+/// exactly, and returns whether it carries an exponent.
+///
+/// The `rust_decimal` parsers alone are too lenient here: they read `_` as a
+/// digit separator (`"19_99"` would become `1999`) and silently round digits
+/// beyond what a `Decimal` holds, so a price could change before it is ever
+/// validated. Returns `None` for anything malformed or not exactly representable.
+fn check_exact_decimal_spelling(text: &str) -> Option<bool> {
+    const MAX_DIGITS: i64 = 28;
+
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let has_exponent = exponent.is_some();
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if (integer.is_empty() && fraction.is_empty()) || !all_digits(integer) || !all_digits(fraction)
+    {
+        return None;
+    }
+    let exponent: i64 = match exponent {
+        None => 0,
+        Some(exponent) => {
+            let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            if digits.is_empty() || digits.len() > 9 || !all_digits(digits) {
+                return None;
+            }
+            exponent.parse().ok()?
+        }
+    };
+
+    // Significant digits and the scale they need, ignoring leading and trailing zeros.
+    let digits = format!("{integer}{fraction}");
+    let significant = digits.trim_start_matches('0');
+    let trimmed = significant.trim_end_matches('0');
+    if trimmed.is_empty() {
+        return Some(has_exponent);
+    }
+    let trailing_zeros = (significant.len() - trimmed.len()) as i64;
+    let scale = fraction.len() as i64 - exponent - trailing_zeros;
+    let integer_digits = trimmed.len() as i64 - scale;
+    if trimmed.len() as i64 > MAX_DIGITS || scale > MAX_DIGITS || integer_digits > MAX_DIGITS {
+        return None;
+    }
+    Some(has_exponent)
+}
+
+/// The store's base currency, used for an order the caller gave no currency.
+///
+/// Resolving it here, rather than leaving `None` for the repository, means the
+/// order's money scale is validated in the same currency the order is saved in
+/// (`CreateOrder::validate_money_scale` reads a missing currency as USD).
+fn store_base_currency(commerce: &RustCommerce) -> Result<CurrencyCode, String> {
+    let base = commerce
+        .currency()
+        .base_currency()
+        .map_err(|e| format!("Failed to get store base currency: {e}"))?;
+    base.code().parse::<CurrencyCode>().map_err(|e| format!("Invalid store base currency: {e}"))
+}
+
+/// Creates an order, taking the store's base currency when `currency` is `None`.
+fn create_order_in_store_currency(
+    commerce: &RustCommerce,
+    customer_id: uuid::Uuid,
+    currency: Option<CurrencyCode>,
+    items: Vec<CreateOrderItem>,
+) -> Result<stateset_core::Order, String> {
+    let currency = match currency {
+        Some(currency) => currency,
+        None => store_base_currency(commerce)?,
+    };
+    commerce
+        .orders()
+        .create(CreateOrder {
+            customer_id: customer_id.into(),
+            currency: Some(currency),
+            items,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())
 }
 
 fn throw_exception(env: &mut JNIEnv<'_>, msg: &str) {
@@ -1350,12 +1436,8 @@ pub extern "system" fn Java_com_stateset_embedded_Orders_nativeCreate<'local>(
         }
     };
 
-    let result = use_handle(ptr, |commerce| {
-        commerce
-            .orders()
-            .create(CreateOrder { customer_id: uuid.into(), currency, items, ..Default::default() })
-            .map_err(|e| e.to_string())
-    });
+    let result =
+        use_handle(ptr, |commerce| create_order_in_store_currency(commerce, uuid, currency, items));
 
     match result {
         Ok(order) => create_order_object(&mut env, &order),
@@ -3543,5 +3625,101 @@ mod tests {
         assert!(get_handle(second).is_some());
 
         destroy_handle(second);
+    }
+
+    fn price(text: &str) -> Result<Decimal, String> {
+        parse_unit_price(Some(&serde_json::Value::String(text.to_string())))
+    }
+
+    #[test]
+    fn unit_price_keeps_exact_decimal_spellings() {
+        use std::str::FromStr;
+        for (text, want) in [
+            ("19.99", "19.99"),
+            ("10.00", "10.00"),
+            ("+5", "5"),
+            ("-0.5", "-0.5"),
+            (".5", "0.5"),
+            ("5.", "5"),
+            ("1E+3", "1000"),
+            ("1.5e-2", "0.015"),
+            ("0", "0"),
+            ("0e5", "0"),
+            ("1.0000000000000000000000000000000", "1"),
+            ("9999999999999999999999999999", "9999999999999999999999999999"),
+            ("0.0000000000000000000000000001", "0.0000000000000000000000000001"),
+        ] {
+            assert_eq!(price(text), Ok(Decimal::from_str(want).unwrap()), "{text}");
+        }
+        let number: serde_json::Value = serde_json::from_str("1e-7").unwrap();
+        assert_eq!(parse_unit_price(Some(&number)), Ok(Decimal::new(1, 7)));
+    }
+
+    #[test]
+    fn unit_price_refuses_malformed_or_inexact_spellings() {
+        for text in [
+            "19_99",
+            "1_000.00",
+            "1.2.3",
+            "1e",
+            "e5",
+            "1e+",
+            "--1",
+            "+-1",
+            ".",
+            "",
+            "0x10",
+            "1,000",
+            "NaN",
+            "inf",
+            "1.00000000000000000000000000001",
+            "12345678901234567890123456789",
+            "0.00000000000000000000000000001",
+            "1e29",
+            "1e-29",
+            "1e9999999999",
+        ] {
+            assert!(price(text).is_err(), "{text:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn an_omitted_currency_is_validated_and_saved_in_the_store_currency() {
+        use stateset_core::Currency;
+
+        let commerce = RustCommerce::new(":memory:").expect("in-memory commerce");
+        let customer = commerce
+            .customers()
+            .create(stateset_core::CreateCustomer {
+                email: "base-currency@example.com".into(),
+                first_name: "Base".into(),
+                last_name: "Currency".into(),
+                ..Default::default()
+            })
+            .expect("customer");
+        let customer_id = *customer.id.as_uuid();
+        let line = |unit_price: &str| {
+            parse_order_items(&format!(
+                r#"[{{"sku":"SKU-1","quantity":1,"unit_price":"{unit_price}"}}]"#
+            ))
+            .expect("items")
+        };
+
+        commerce.currency().set_base_currency(Currency::JPY).expect("JPY base");
+        let refused = create_order_in_store_currency(&commerce, customer_id, None, line("0.50"));
+        assert!(refused.is_err(), "fractional yen must be refused, got {refused:?}");
+        let order = create_order_in_store_currency(&commerce, customer_id, None, line("500"))
+            .expect("whole yen");
+        assert_eq!(order.currency.to_string(), "JPY");
+
+        // An explicit currency still wins over the store's.
+        let order = create_order_in_store_currency(
+            &commerce,
+            customer_id,
+            Some(CurrencyCode::USD),
+            line("0.50"),
+        )
+        .expect("explicit USD");
+        assert_eq!(order.currency.to_string(), "USD");
     }
 }
