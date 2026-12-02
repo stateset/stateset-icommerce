@@ -392,6 +392,465 @@ impl AccountsReceivable {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to get credits", e))?;
         convert_outputs(memos)
     }
+
+    #[napi]
+    pub async fn get_customer_aging(
+        &self,
+        customer_id: String,
+    ) -> Result<Option<CustomerArAgingOutput>> {
+        let commerce = self.commerce.get()?;
+        let aging = commerce
+            .accounts_receivable()
+            .get_customer_aging(ar_workflow_id(&customer_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get customer AR aging", e))?;
+        Ok(aging.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn get_aging_report(
+        &self,
+        filter: Option<ArAgingFilterInput>,
+    ) -> Result<Vec<CustomerArAgingOutput>> {
+        let commerce = self.commerce.get()?;
+        let f = filter.unwrap_or_default();
+        let aging_bucket = f.aging_bucket.as_deref().map(parse_ar_aging_bucket).transpose()?;
+        let rows = commerce
+            .accounts_receivable()
+            .get_aging_report(stateset_core::ArAgingFilter {
+                customer_id: parse_optional_id(f.customer_id, "customer")?,
+                min_balance: optional_decimal_string(f.min_balance, "min balance")?,
+                overdue_only: f.overdue_only,
+                aging_bucket,
+                limit: f.limit,
+                offset: f.offset,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get AR aging report", e))?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn log_collection_activity(
+        &self,
+        input: CreateCollectionActivityInput,
+    ) -> Result<CollectionActivityOutput> {
+        let commerce = self.commerce.get()?;
+        let activity = commerce
+            .accounts_receivable()
+            .log_collection_activity(stateset_core::CreateCollectionActivity {
+                invoice_id: ar_workflow_id(&input.invoice_id)?,
+                activity_type: parse_ar_enum(&input.activity_type, "collection activity type")?,
+                dunning_letter_type: input
+                    .dunning_letter_type
+                    .as_deref()
+                    .map(|s| parse_ar_enum(s, "dunning letter type"))
+                    .transpose()?,
+                notes: input.notes,
+                contact_method: input.contact_method,
+                contact_result: input.contact_result,
+                promise_to_pay_date: parse_optional_datetime(
+                    input.promise_to_pay_date,
+                    "promise to pay date",
+                )?,
+                promise_to_pay_amount: optional_decimal_string(
+                    input.promise_to_pay_amount,
+                    "promise to pay amount",
+                )?,
+                performed_by: input.performed_by,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to log collection activity", e))?;
+        Ok(activity.into())
+    }
+
+    #[napi]
+    pub async fn list_collection_activities(
+        &self,
+        filter: Option<CollectionActivityFilterInput>,
+    ) -> Result<Vec<CollectionActivityOutput>> {
+        let commerce = self.commerce.get()?;
+        let f = filter.unwrap_or_default();
+        let rows = commerce
+            .accounts_receivable()
+            .list_collection_activities(stateset_core::CollectionActivityFilter {
+                invoice_id: parse_optional_id(f.invoice_id, "invoice")?,
+                customer_id: parse_optional_id(f.customer_id, "customer")?,
+                activity_type: f
+                    .activity_type
+                    .as_deref()
+                    .map(|s| parse_ar_enum(s, "collection activity type"))
+                    .transpose()?,
+                from_date: parse_optional_datetime(f.from_date, "from date")?,
+                to_date: parse_optional_datetime(f.to_date, "to date")?,
+                limit: f.limit,
+                offset: f.offset,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list collection activities", e))?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn update_collection_status(&self, invoice_id: String, status: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let parsed = parse_ar_enum(&status, "collection status")?;
+        commerce
+            .accounts_receivable()
+            .update_collection_status(ar_workflow_id(&invoice_id)?, parsed)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update collection status", e))
+    }
+
+    #[napi]
+    pub async fn get_invoices_due_for_dunning(&self) -> Result<Vec<InvoiceOutput>> {
+        let commerce = self.commerce.get()?;
+        let invoices = commerce
+            .accounts_receivable()
+            .get_invoices_due_for_dunning()
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get invoices due for dunning", e))?;
+        convert_outputs(invoices)
+    }
+
+    #[napi]
+    pub async fn send_dunning_letter(
+        &self,
+        invoice_id: String,
+        letter_type: String,
+        sent_by: Option<String>,
+    ) -> Result<CollectionActivityOutput> {
+        let commerce = self.commerce.get()?;
+        let parsed = parse_ar_enum(&letter_type, "dunning letter type")?;
+        let activity = commerce
+            .accounts_receivable()
+            .send_dunning_letter(ar_workflow_id(&invoice_id)?, parsed, sent_by.as_deref())
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to send dunning letter", e))?;
+        Ok(activity.into())
+    }
+
+    #[napi]
+    pub async fn get_write_off(&self, id: String) -> Result<Option<ArWriteOffOutput>> {
+        let commerce = self.commerce.get()?;
+        let wo = commerce
+            .accounts_receivable()
+            .get_write_off(ar_workflow_id(&id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get write-off", e))?;
+        Ok(wo.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn get_credit_memo_by_number(
+        &self,
+        number: String,
+    ) -> Result<Option<CreditMemoOutput>> {
+        let commerce = self.commerce.get()?;
+        let memo = commerce
+            .accounts_receivable()
+            .get_credit_memo_by_number(&number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get credit memo by number", e))?;
+        convert_optional_output(memo)
+    }
+
+    #[napi]
+    pub async fn get_customer_summary(
+        &self,
+        customer_id: String,
+    ) -> Result<Option<CustomerArSummaryOutput>> {
+        let commerce = self.commerce.get()?;
+        let summary = commerce
+            .accounts_receivable()
+            .get_customer_summary(ar_workflow_id(&customer_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get customer AR summary", e))?;
+        Ok(summary.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn generate_statement(
+        &self,
+        input: GenerateStatementInput,
+    ) -> Result<CustomerStatementOutput> {
+        let commerce = self.commerce.get()?;
+        let statement = commerce
+            .accounts_receivable()
+            .generate_statement(stateset_core::GenerateStatementRequest {
+                customer_id: ar_workflow_id(&input.customer_id)?,
+                currency: parse_optional_currency(input.currency)?,
+                period_start: parse_optional_datetime(input.period_start, "period start")?,
+                period_end: parse_optional_datetime(input.period_end, "period end")?,
+                include_paid_invoices: input.include_paid_invoices,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to generate customer statement", e))?;
+        Ok(statement.into())
+    }
+
+    #[napi]
+    pub async fn get_average_days_to_pay(&self, customer_id: String) -> Result<Option<i32>> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .accounts_receivable()
+            .get_average_days_to_pay(ar_workflow_id(&customer_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get average days to pay", e))
+    }
+
+    #[napi]
+    pub async fn get_customers_batch(
+        &self,
+        ids: Vec<String>,
+    ) -> Result<Vec<CustomerArSummaryOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuids: Vec<uuid::Uuid> =
+            ids.iter().map(|s| ar_workflow_id(s)).collect::<Result<Vec<_>>>()?;
+        let summaries = commerce
+            .accounts_receivable()
+            .get_customers_batch(uuids)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get customer AR summaries batch", e))?;
+        Ok(summaries.into_iter().map(Into::into).collect())
+    }
+}
+
+fn parse_ar_enum<T: std::str::FromStr>(value: &str, what: &str) -> Result<T> {
+    let trimmed = value.trim();
+    trimmed
+        .parse::<T>()
+        .or_else(|_| snake_case_token(trimmed).parse::<T>())
+        .map_err(|_| coded(ErrCode::Validation, format!("Invalid {what}: '{value}'")))
+}
+
+fn parse_ar_aging_bucket(value: &str) -> Result<stateset_core::AgingBucket> {
+    let normalized = value.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "days_1_30" => Ok(stateset_core::AgingBucket::Days1To30),
+        "days_31_60" => Ok(stateset_core::AgingBucket::Days31To60),
+        "days_61_90" => Ok(stateset_core::AgingBucket::Days61To90),
+        _ => parse_ar_enum(&normalized, "aging bucket"),
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct ArAgingFilterInput {
+    pub customer_id: Option<String>,
+    /// Exact decimal string
+    pub min_balance: Option<String>,
+    pub overdue_only: Option<bool>,
+    pub aging_bucket: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CreateCollectionActivityInput {
+    pub invoice_id: String,
+    pub activity_type: String,
+    pub dunning_letter_type: Option<String>,
+    pub notes: Option<String>,
+    pub contact_method: Option<String>,
+    pub contact_result: Option<String>,
+    /// RFC 3339 timestamp
+    pub promise_to_pay_date: Option<String>,
+    /// Exact decimal string
+    pub promise_to_pay_amount: Option<String>,
+    pub performed_by: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct CollectionActivityFilterInput {
+    pub invoice_id: Option<String>,
+    pub customer_id: Option<String>,
+    pub activity_type: Option<String>,
+    /// RFC 3339 timestamp
+    pub from_date: Option<String>,
+    /// RFC 3339 timestamp
+    pub to_date: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct GenerateStatementInput {
+    pub customer_id: String,
+    pub currency: Option<String>,
+    /// RFC 3339 timestamp
+    pub period_start: Option<String>,
+    /// RFC 3339 timestamp
+    pub period_end: Option<String>,
+    pub include_paid_invoices: Option<bool>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CustomerArAgingOutput {
+    pub customer_id: String,
+    pub customer_name: Option<String>,
+    pub customer_email: Option<String>,
+    pub current: String,
+    pub days_1_30: String,
+    pub days_31_60: String,
+    pub days_61_90: String,
+    pub days_over_90: String,
+    pub total_outstanding: String,
+    pub invoice_count: i32,
+    pub oldest_invoice_date: Option<String>,
+    pub last_payment_date: Option<String>,
+}
+
+impl From<stateset_core::CustomerArAging> for CustomerArAgingOutput {
+    fn from(v: stateset_core::CustomerArAging) -> Self {
+        Self {
+            customer_id: v.customer_id.to_string(),
+            customer_name: v.customer_name,
+            customer_email: v.customer_email,
+            current: v.current.to_string(),
+            days_1_30: v.days_1_30.to_string(),
+            days_31_60: v.days_31_60.to_string(),
+            days_61_90: v.days_61_90.to_string(),
+            days_over_90: v.days_over_90.to_string(),
+            total_outstanding: v.total_outstanding.to_string(),
+            invoice_count: v.invoice_count,
+            oldest_invoice_date: v.oldest_invoice_date.map(|d| d.to_rfc3339()),
+            last_payment_date: v.last_payment_date.map(|d| d.to_rfc3339()),
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CollectionActivityOutput {
+    pub id: String,
+    pub invoice_id: String,
+    pub customer_id: String,
+    pub activity_type: String,
+    pub activity_date: String,
+    pub dunning_letter_type: Option<String>,
+    pub notes: Option<String>,
+    pub contact_method: Option<String>,
+    pub contact_result: Option<String>,
+    pub promise_to_pay_date: Option<String>,
+    pub promise_to_pay_amount: Option<String>,
+    pub performed_by: Option<String>,
+    pub created_at: String,
+}
+
+impl From<stateset_core::CollectionActivity> for CollectionActivityOutput {
+    fn from(v: stateset_core::CollectionActivity) -> Self {
+        Self {
+            id: v.id.to_string(),
+            invoice_id: v.invoice_id.to_string(),
+            customer_id: v.customer_id.to_string(),
+            activity_type: v.activity_type.to_string(),
+            activity_date: v.activity_date.to_rfc3339(),
+            dunning_letter_type: v.dunning_letter_type.map(|d| d.to_string()),
+            notes: v.notes,
+            contact_method: v.contact_method,
+            contact_result: v.contact_result,
+            promise_to_pay_date: v.promise_to_pay_date.map(|d| d.to_rfc3339()),
+            promise_to_pay_amount: v.promise_to_pay_amount.map(|d| d.to_string()),
+            performed_by: v.performed_by,
+            created_at: v.created_at.to_rfc3339(),
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CustomerArSummaryOutput {
+    pub customer_id: String,
+    pub customer_name: Option<String>,
+    pub total_outstanding: String,
+    pub total_overdue: String,
+    pub credit_limit: Option<String>,
+    pub available_credit: Option<String>,
+    pub unapplied_credits: String,
+    pub unapplied_payments: String,
+    pub average_days_to_pay: Option<i32>,
+    pub oldest_open_invoice: Option<String>,
+    pub last_activity_date: Option<String>,
+    pub collection_status: String,
+}
+
+impl From<stateset_core::CustomerArSummary> for CustomerArSummaryOutput {
+    fn from(v: stateset_core::CustomerArSummary) -> Self {
+        Self {
+            customer_id: v.customer_id.to_string(),
+            customer_name: v.customer_name,
+            total_outstanding: v.total_outstanding.to_string(),
+            total_overdue: v.total_overdue.to_string(),
+            credit_limit: v.credit_limit.map(|d| d.to_string()),
+            available_credit: v.available_credit.map(|d| d.to_string()),
+            unapplied_credits: v.unapplied_credits.to_string(),
+            unapplied_payments: v.unapplied_payments.to_string(),
+            average_days_to_pay: v.average_days_to_pay,
+            oldest_open_invoice: v.oldest_open_invoice.map(|d| d.to_rfc3339()),
+            last_activity_date: v.last_activity_date.map(|d| d.to_rfc3339()),
+            collection_status: v.collection_status.to_string(),
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct StatementLineItemOutput {
+    pub date: String,
+    pub transaction_type: String,
+    pub reference_number: String,
+    pub description: String,
+    pub debit: Option<String>,
+    pub credit: Option<String>,
+    pub balance: String,
+}
+
+impl From<stateset_core::StatementLineItem> for StatementLineItemOutput {
+    fn from(v: stateset_core::StatementLineItem) -> Self {
+        Self {
+            date: v.date.to_rfc3339(),
+            transaction_type: v.transaction_type.to_string(),
+            reference_number: v.reference_number,
+            description: v.description,
+            debit: v.debit.map(|d| d.to_string()),
+            credit: v.credit.map(|d| d.to_string()),
+            balance: v.balance.to_string(),
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CustomerStatementOutput {
+    pub currency: String,
+    pub customer_id: String,
+    pub customer_name: String,
+    pub customer_email: Option<String>,
+    pub billing_address: Option<String>,
+    pub statement_date: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub opening_balance: String,
+    pub total_invoices: String,
+    pub total_payments: String,
+    pub total_credits: String,
+    pub closing_balance: String,
+    pub aging: CustomerArAgingOutput,
+    pub line_items: Vec<StatementLineItemOutput>,
+}
+
+impl From<stateset_core::CustomerStatement> for CustomerStatementOutput {
+    fn from(v: stateset_core::CustomerStatement) -> Self {
+        Self {
+            currency: v.currency.to_string(),
+            customer_id: v.customer_id.to_string(),
+            customer_name: v.customer_name,
+            customer_email: v.customer_email,
+            billing_address: v.billing_address,
+            statement_date: v.statement_date.to_rfc3339(),
+            period_start: v.period_start.to_rfc3339(),
+            period_end: v.period_end.to_rfc3339(),
+            opening_balance: v.opening_balance.to_string(),
+            total_invoices: v.total_invoices.to_string(),
+            total_payments: v.total_payments.to_string(),
+            total_credits: v.total_credits.to_string(),
+            closing_balance: v.closing_balance.to_string(),
+            aging: v.aging.into(),
+            line_items: v.line_items.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 fn ar_workflow_input<T: serde::de::DeserializeOwned>(value: impl Serialize) -> Result<T> {

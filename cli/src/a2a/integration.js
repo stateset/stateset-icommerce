@@ -111,7 +111,7 @@ export function initializeServices(options = {}) {
  * @returns {Object} Enhanced A2A service with all original methods + intelligence
  */
 export function createIntegratedA2AService(coreA2A, services = {}) {
-  const { memory, rules, idempotency, tracing, costAnalytics, introspection } = services;
+  const { memory, rules, tracing, costAnalytics, introspection } = services;
 
   // The agent address we use for recording. Pulled from coreA2A config.
   const agentAddress = coreA2A.walletAddress || 'unknown';
@@ -135,20 +135,23 @@ export function createIntegratedA2AService(coreA2A, services = {}) {
       typeof to === 'string' ? to : to?.walletAddress || to?.wallet_address || 'unknown';
 
     // -- Rule evaluation --
-    const ruleResult = safeCall(rules, 'evaluate', {
-      amount,
-      counterparty: recipientAddress,
-      operationType: 'payment',
-      asset,
-    });
+    const ruleResult = rules
+      ? await rules.evaluate({
+          amount,
+          counterparty: recipientAddress,
+          operationType: 'payment',
+          asset,
+        })
+      : null;
 
-    if (ruleResult && !ruleResult.allowed) {
+    if (rules && ruleResult?.allowed !== true) {
+      const explanation = ruleResult?.explanation || 'Rules did not authorize the payment';
       // Record the blocked decision to introspection
       safeCall(introspection, 'recordDecision', {
         agentAddress,
         type: 'payment',
         action: 'reject',
-        reason: ruleResult.explanation,
+        reason: explanation,
         context: { amount, to: recipientAddress, asset },
       });
 
@@ -161,7 +164,7 @@ export function createIntegratedA2AService(coreA2A, services = {}) {
         amount,
       });
 
-      throw new Error(`Payment blocked by rules: ${ruleResult.explanation}`);
+      throw new Error(`Payment blocked by rules: ${explanation}`);
     }
 
     // -- Execution with idempotency + tracing --
@@ -174,7 +177,8 @@ export function createIntegratedA2AService(coreA2A, services = {}) {
           if (memo) span.setAttribute('memo', memo);
         }
 
-        const result = await coreA2A.pay(params);
+        const result = await coreA2A.pay({ ...params, idempotencyKey: key });
+        if (result?.replayed) return result;
         const paymentAsset = asset || result?.payment?.asset || null;
         const paymentNetwork = params.network || result?.payment?.network || null;
 
@@ -226,33 +230,8 @@ export function createIntegratedA2AService(coreA2A, services = {}) {
       return executePayment(null);
     };
 
-    // Wrap in idempotency guard if available
-    if (idempotency) {
-      try {
-        return await idempotency.execute(key, executeFn);
-      } catch (err) {
-        // Record failure to memory
-        safeCall(memory, 'recordInteraction', {
-          agentAddress,
-          counterpartyAddress: recipientAddress,
-          interactionType: 'payment_sent',
-          outcome: 'failure',
-          amount,
-          metadata: { error: err.message },
-        });
-
-        safeCall(introspection, 'recordDecision', {
-          agentAddress,
-          type: 'payment',
-          action: 'reject',
-          reason: `Payment failed: ${err.message}`,
-          context: { amount, to: recipientAddress },
-        });
-
-        throw err;
-      }
-    }
-
+    // Payment retries must reach the durable store so it can validate the
+    // request fingerprint. A process-local response cache cannot authorize them.
     try {
       return await executeFn();
     } catch (err) {

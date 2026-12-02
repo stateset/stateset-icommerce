@@ -1,0 +1,46 @@
+# Drop this workflow into `.github/workflows/poppy-check.yml` in any merchant storefront repo
+# to enforce Personal Agent Readiness (Meta Muse & Instinct / Poppy v1.0) on every deploy
+# and generate an embeddable README SVG badge.
+#
+# Powered by StateSet iCommerce: https://github.com/stateset/stateset-icommerce
+name: Personal Agent Readiness (Poppy v1.0)
+
+on:
+  workflow_dispatch:
+    inputs:
+      store_url:
+        description: Public HTTPS store URL to audit
+        required: true
+        default: https://commerce.example.com
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  poppy-audit:
+    name: Audit Meta Muse & Instinct Readiness (Poppy v1.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.20.0'
+
+      - name: Run stateset-poppy-check (gate >= 80/100) & generate SVG badge
+        env:
+          STORE_URL: ${{ inputs.store_url || vars.STATESET_STORE_URL || 'https://commerce.example.com' }}
+        run: |
+          npx -y -p @stateset/cli stateset-poppy-check "$STORE_URL" \
+            --min-score 80 \
+            --badge ./poppy-badge.svg \
+            --share
+
+      - name: Upload Poppy Readiness SVG Badge
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: poppy-readiness-badge
+          path: ./poppy-badge.svg

@@ -152,10 +152,12 @@ impl PgLoyaltyProgramRepository {
     /// Create a loyalty program (async)
     pub async fn create_async(&self, input: CreateLoyaltyProgram) -> Result<LoyaltyProgram> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
         let tiers_json = serde_json::to_string(&input.tiers).unwrap_or_else(|_| "[]".to_string());
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO loyalty_programs (id, name, description, points_per_dollar, status,
              tiers, created_at, updated_at)
@@ -169,10 +171,27 @@ impl PgLoyaltyProgramRepository {
         .bind(&tiers_json)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "loyalty.program_created",
+                aggregate_type: "loyalty_program",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "program_id": &id_str,
+                    "points_per_dollar": input.points_per_dollar,
+                    "tier_count": input.tiers.len(),
+                    "status": LoyaltyProgramStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(LoyaltyProgramId::from(id)).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -206,8 +225,10 @@ impl PgLoyaltyProgramRepository {
     /// Enroll a customer in a program (async)
     pub async fn enroll_async(&self, input: EnrollCustomer) -> Result<LoyaltyAccount> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO loyalty_accounts (id, program_id, customer_id, points_balance,
              lifetime_points, tier, created_at, updated_at)
@@ -218,10 +239,27 @@ impl PgLoyaltyProgramRepository {
         .bind(input.customer_id.into_uuid())
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "loyalty.account_enrolled",
+                aggregate_type: "loyalty_account",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "account_id": &id_str,
+                    "program_id": input.program_id.to_string(),
+                    "customer_id": input.customer_id.to_string(),
+                    "tier": "bronze",
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_account_async(LoyaltyAccountId::from(id)).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -375,6 +413,27 @@ impl PgLoyaltyProgramRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let account_id_str = account_id.to_string();
+        let tx_id_str = tx_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "loyalty.points_adjusted",
+                aggregate_type: "loyalty_account",
+                aggregate_id: &account_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": &tx_id_str,
+                    "account_id": &account_id_str,
+                    "points": input.points,
+                    "transaction_type": input.transaction_type.to_string(),
+                    "new_balance": new_balance,
+                    "new_lifetime": new_lifetime,
+                    "reference_id": &input.reference_id,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 

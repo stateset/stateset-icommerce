@@ -7,10 +7,11 @@
 //! is the backstop for concurrent creates with the same idempotency key.
 
 use super::bins::find_disposition_bin_pg;
-use super::kernel_outbox::append_kernel_event_tx;
+use super::kernel_outbox::{append_kernel_event_tx, record_outbox_fact};
 use super::payments::{create_refund_pg_tx, open_captures_for_order_pg, refundable_remaining_pg};
 use super::{block_on, map_db_error};
 use crate::KernelOutboxEvent;
+use crate::kernel_outbox::RecordedFact;
 use crate::rules::returns::same_return_request;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -238,16 +239,40 @@ async fn delete_return_pg(conn: &mut PgConnection, id: Uuid) -> Result<()> {
         return Ok(());
     };
     existing.check_deletable()?;
-    sqlx::query("DELETE FROM return_items WHERE return_id = $1")
+    let removed_items = sqlx::query("DELETE FROM return_items WHERE return_id = $1")
         .bind(id)
         .execute(&mut *conn)
         .await
-        .map_err(map_db_error)?;
-    sqlx::query("DELETE FROM returns WHERE id = $1")
+        .map_err(map_db_error)?
+        .rows_affected();
+    let deleted = sqlx::query("DELETE FROM returns WHERE id = $1")
         .bind(id)
         .execute(&mut *conn)
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+    if deleted != 1 {
+        return Err(CommerceError::DatabaseError(format!(
+            "return {id} delete affected {deleted} rows, expected 1"
+        )));
+    }
+    let id_str = id.to_string();
+    record_outbox_fact(
+        conn,
+        RecordedFact {
+            event_type: "return.deleted",
+            aggregate_type: "return",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "return_id": id_str,
+                "order_id": existing.order_id.to_string(),
+                "customer_id": existing.customer_id.to_string(),
+                "previous_status": existing.status.to_string(),
+                "removed_item_count": removed_items,
+            }),
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -1081,13 +1106,33 @@ impl PgReturnRepository {
         )
         .bind(input.disposition.to_string())
         .bind(now)
-        .bind(input.disposition_by)
+        .bind(&input.disposition_by)
         .bind(input.lot_id)
         .bind(serial_ids_json)
         .bind(item_id)
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        let return_id_str = return_id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "return_item.dispositioned",
+                aggregate_type: "return",
+                aggregate_id: &return_id_str,
+                payload: serde_json::json!({
+                    "return_id": return_id_str,
+                    "return_item_id": item_id.to_string(),
+                    "sku": item.sku,
+                    "quantity": item.quantity,
+                    "disposition": input.disposition.to_string(),
+                    "warehouse_id": warehouse_id,
+                    "lot_id": input.lot_id.map(|id| id.to_string()),
+                    "serial_count": input.serial_ids.len(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Self::row_to_item(updated)
     }

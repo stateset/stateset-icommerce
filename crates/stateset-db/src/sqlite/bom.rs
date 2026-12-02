@@ -410,6 +410,25 @@ impl BomRepository for SqliteBomRepository {
 
         super::bom_integrity::validate_graph(&tx, bom_id, &Utc::now().to_rfc3339())
             .map_err(super::map_db_error)?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.added",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .map_err(super::map_db_error)?;
         tx.commit().map_err(super::map_db_error)?;
         Ok(BomComponent {
             id,
@@ -476,6 +495,25 @@ impl BomRepository for SqliteBomRepository {
 
         super::bom_integrity::validate_graph(&tx, bom_id, &Utc::now().to_rfc3339())
             .map_err(super::map_db_error)?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.updated",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": component_id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .map_err(super::map_db_error)?;
         tx.commit().map_err(super::map_db_error)?;
         Ok(BomComponent {
             id: component_id,
@@ -507,11 +545,29 @@ impl BomRepository for SqliteBomRepository {
         let bom_id = parse_uuid(&bom_id, "bom_component", "bom_id")?;
         super::bom_integrity::editable(&tx, bom_id, &Utc::now().to_rfc3339())
             .map_err(super::map_db_error)?;
-        conn.execute(
-            "DELETE FROM manufacturing_bom_components WHERE id = ?",
-            [component_id.to_string()],
-        )
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let rows = conn
+            .execute(
+                "DELETE FROM manufacturing_bom_components WHERE id = ?",
+                [component_id.to_string()],
+            )
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        if rows > 0 {
+            let bom_id_str = bom_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom_component.removed",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "component_id": component_id.to_string(),
+                    }),
+                },
+            )
+            .map_err(super::map_db_error)?;
+        }
 
         tx.commit().map_err(super::map_db_error)?;
         Ok(())
@@ -674,6 +730,24 @@ impl BomRepository for SqliteBomRepository {
         for bom in &results {
             super::bom_integrity::validate_graph(&tx, bom.id, &Utc::now().to_rfc3339())
                 .map_err(super::map_db_error)?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.created",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                        "component_count": bom.components.len(),
+                    }),
+                },
+            )
+            .map_err(super::map_db_error)?;
         }
         tx.commit().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         Ok(results)
@@ -808,6 +882,23 @@ impl BomRepository for SqliteBomRepository {
                 .map_err(super::map_db_error)?;
             bom.status = Self::parse_bom_status(&status)?;
             bom.updated_at = parse_datetime(&updated_at, "bom", "updated_at")?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.updated",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                    }),
+                },
+            )
+            .map_err(super::map_db_error)?;
         }
 
         tx.commit().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;

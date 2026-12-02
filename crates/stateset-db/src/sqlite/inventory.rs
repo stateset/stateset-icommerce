@@ -1,6 +1,6 @@
 //! SQLite inventory repository implementation
 
-use super::kernel_outbox::append_kernel_event_tx;
+use super::kernel_outbox::{append_kernel_event_tx, record_outbox_fact};
 use super::{
     INITIAL_BACKOFF_MS, MAX_BACKOFF_MS, MAX_RETRIES, build_in_clause, i64_params, map_db_error,
     params_refs, parse_datetime_opt_row, parse_datetime_row, parse_decimal_opt_row,
@@ -8,6 +8,7 @@ use super::{
     string_params, with_immediate_transaction, with_retry,
 };
 use crate::KernelOutboxEvent;
+use crate::kernel_outbox::RecordedFact;
 use chrono::{DateTime, Utc};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -390,18 +391,47 @@ impl SqliteInventoryRepository {
                 expected_version: current_version,
             });
         }
-        tx.execute(
-            "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_at)
+        let inserted = tx
+            .execute(
+                "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_at)
              VALUES (?, ?, 'shipment', ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                item_id,
-                location_id,
-                (-quantity).to_string(),
-                reference_type,
-                reference_id,
-                reason,
-                now.to_rfc3339(),
-            ],
+                rusqlite::params![
+                    item_id,
+                    location_id,
+                    (-quantity).to_string(),
+                    reference_type,
+                    reference_id,
+                    reason,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "inventory consume transaction insert affected {inserted} rows, expected 1"
+            )));
+        }
+        let tx_id = tx.last_insert_rowid();
+        let item_id_str = item_id.to_string();
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "inventory.consumed",
+                aggregate_type: "inventory_item",
+                aggregate_id: &item_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": tx_id,
+                    "item_id": item_id,
+                    "sku": sku,
+                    "location_id": location_id,
+                    "quantity": (-quantity).to_string(),
+                    "quantity_on_hand": new_on_hand.to_string(),
+                    "quantity_available": (new_on_hand - allocated).to_string(),
+                    "balance_version": current_version + 1,
+                    "reference_type": reference_type,
+                    "reference_id": reference_id,
+                }),
+            },
         )
         .map_err(map_db_error)?;
         Ok(())
@@ -1345,7 +1375,7 @@ impl InventoryRepository for SqliteInventoryRepository {
                 )));
             }
 
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT INTO inventory_items (sku, name, description, unit_of_measure, is_active, created_at, updated_at)
                  VALUES (?, ?, ?, ?, 1, ?, ?)",
                 rusqlite::params![
@@ -1357,6 +1387,11 @@ impl InventoryRepository for SqliteInventoryRepository {
                     now.to_rfc3339(),
                 ],
             )?;
+            if inserted != 1 {
+                return Err(super::bins::smuggle(CommerceError::DatabaseError(format!(
+                    "inventory item {sku} insert affected {inserted} rows, expected 1"
+                ))));
+            }
 
             let item_id = tx.last_insert_rowid();
 
@@ -1400,6 +1435,23 @@ impl InventoryRepository for SqliteInventoryRepository {
                     rusqlite::params![item_id, location_id, initial_qty.to_string(), now.to_rfc3339()],
                 )?;
             }
+
+            let item_id_str = item_id.to_string();
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "inventory_item.created",
+                    aggregate_type: "inventory_item",
+                    aggregate_id: &item_id_str,
+                    payload: serde_json::json!({
+                        "item_id": item_id,
+                        "sku": sku,
+                        "unit_of_measure": unit_of_measure,
+                        "location_id": location_id,
+                        "initial_quantity": initial_qty.to_string(),
+                    }),
+                },
+            )?;
 
             // Clone values for the return since Fn closure may be called multiple times
             Ok(InventoryItem {
@@ -1760,7 +1812,7 @@ impl InventoryRepository for SqliteInventoryRepository {
 
             // Record transaction
             let tx_type = if quantity >= Decimal::ZERO { "receipt" } else { "adjustment" };
-            tx.execute(
+            let tx_inserted = tx.execute(
                 "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
@@ -1774,8 +1826,35 @@ impl InventoryRepository for SqliteInventoryRepository {
                     now.to_rfc3339(),
                 ],
             )?;
+            if tx_inserted != 1 {
+                return Err(super::bins::smuggle(CommerceError::DatabaseError(format!(
+                    "inventory adjust transaction insert affected {tx_inserted} rows, expected 1"
+                ))));
+            }
 
             let tx_id = tx.last_insert_rowid();
+            let item_id_str = item.id.to_string();
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "inventory.adjusted",
+                    aggregate_type: "inventory_item",
+                    aggregate_id: &item_id_str,
+                    payload: serde_json::json!({
+                        "transaction_id": tx_id,
+                        "item_id": item.id,
+                        "sku": sku,
+                        "location_id": location_id,
+                        "transaction_type": tx_type,
+                        "quantity": quantity.to_string(),
+                        "quantity_on_hand": new_on_hand.to_string(),
+                        "quantity_available": new_available.to_string(),
+                        "balance_version": current_version + 1,
+                        "reference_type": reference_type,
+                        "reference_id": reference_id,
+                    }),
+                },
+            )?;
             // Clone values for the return since Fn closure may be called multiple times
             Ok(InventoryTransaction {
                 id: tx_id,
@@ -2112,26 +2191,52 @@ impl InventoryRepository for SqliteInventoryRepository {
         &self,
         transaction: InventoryTransaction,
     ) -> Result<InventoryTransaction> {
-        let conn = self.conn()?;
-
-        conn.execute(
-            "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_by, created_at)
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_by, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                transaction.item_id,
-                transaction.location_id,
-                transaction.transaction_type.to_string(),
-                transaction.quantity.to_string(),
-                transaction.reference_type,
-                transaction.reference_id,
-                transaction.reason,
-                transaction.created_by,
-                transaction.created_at.to_rfc3339(),
-            ],
+                rusqlite::params![
+                    transaction.item_id,
+                    transaction.location_id,
+                    transaction.transaction_type.to_string(),
+                    transaction.quantity.to_string(),
+                    transaction.reference_type,
+                    transaction.reference_id,
+                    transaction.reason,
+                    transaction.created_by,
+                    transaction.created_at.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "inventory transaction insert affected {inserted} rows, expected 1"
+            )));
+        }
+
+        let id = tx.last_insert_rowid();
+        let item_id_str = transaction.item_id.to_string();
+        record_outbox_fact(
+            &tx,
+            RecordedFact {
+                event_type: "inventory_transaction.recorded",
+                aggregate_type: "inventory_item",
+                aggregate_id: &item_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": id,
+                    "item_id": transaction.item_id,
+                    "location_id": transaction.location_id,
+                    "transaction_type": transaction.transaction_type.to_string(),
+                    "quantity": transaction.quantity.to_string(),
+                    "reference_type": transaction.reference_type,
+                    "reference_id": transaction.reference_id,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        let id = conn.last_insert_rowid();
+        tx.commit().map_err(map_db_error)?;
 
         Ok(InventoryTransaction { id, ..transaction })
     }
@@ -2229,19 +2334,25 @@ impl InventoryRepository for SqliteInventoryRepository {
                 return Err(CommerceError::DuplicateSku(sku));
             }
 
-            tx.execute(
-                "INSERT INTO inventory_items (sku, name, description, unit_of_measure, is_active, created_at, updated_at)
+            let inserted = tx
+                .execute(
+                    "INSERT INTO inventory_items (sku, name, description, unit_of_measure, is_active, created_at, updated_at)
                  VALUES (?, ?, ?, ?, 1, ?, ?)",
-                rusqlite::params![
-                    &sku,
-                    &name,
-                    &description,
-                    &unit_of_measure,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
+                    rusqlite::params![
+                        &sku,
+                        &name,
+                        &description,
+                        &unit_of_measure,
+                        now.to_rfc3339(),
+                        now.to_rfc3339(),
+                    ],
+                )
+                .map_err(map_db_error)?;
+            if inserted != 1 {
+                return Err(CommerceError::DatabaseError(format!(
+                    "inventory item {sku} insert affected {inserted} rows, expected 1"
+                )));
+            }
 
             let item_id = tx.last_insert_rowid();
 
@@ -2293,6 +2404,23 @@ impl InventoryRepository for SqliteInventoryRepository {
                 )
                 .map_err(map_db_error)?;
             }
+            let item_id_str = item_id.to_string();
+            record_outbox_fact(
+                &tx,
+                RecordedFact {
+                    event_type: "inventory_item.created",
+                    aggregate_type: "inventory_item",
+                    aggregate_id: &item_id_str,
+                    payload: serde_json::json!({
+                        "item_id": item_id,
+                        "sku": sku,
+                        "unit_of_measure": unit_of_measure,
+                        "location_id": location_id,
+                        "initial_quantity": initial_qty.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
 
             results.push(InventoryItem {
                 id: item_id,
@@ -2555,23 +2683,52 @@ impl InventoryRepository for SqliteInventoryRepository {
 
             // Record transaction
             let tx_type = if input.quantity >= Decimal::ZERO { "receipt" } else { "adjustment" };
-            tx.execute(
-                "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_at)
+            let tx_inserted = tx
+                .execute(
+                    "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    item.id,
-                    location_id,
-                    tx_type,
-                    input.quantity.to_string(),
-                    input.reference_type,
-                    input.reference_id,
-                    input.reason,
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
+                    rusqlite::params![
+                        item.id,
+                        location_id,
+                        tx_type,
+                        input.quantity.to_string(),
+                        input.reference_type,
+                        input.reference_id,
+                        input.reason,
+                        now.to_rfc3339(),
+                    ],
+                )
+                .map_err(map_db_error)?;
+            if tx_inserted != 1 {
+                return Err(CommerceError::DatabaseError(format!(
+                    "inventory adjust batch transaction insert affected {tx_inserted} rows, expected 1"
+                )));
+            }
 
             let tx_id = tx.last_insert_rowid();
+            let item_id_str = item.id.to_string();
+            record_outbox_fact(
+                &tx,
+                RecordedFact {
+                    event_type: "inventory.adjusted",
+                    aggregate_type: "inventory_item",
+                    aggregate_id: &item_id_str,
+                    payload: serde_json::json!({
+                        "transaction_id": tx_id,
+                        "item_id": item.id,
+                        "sku": input.sku,
+                        "location_id": location_id,
+                        "transaction_type": tx_type,
+                        "quantity": input.quantity.to_string(),
+                        "quantity_on_hand": new_on_hand.to_string(),
+                        "quantity_available": new_available.to_string(),
+                        "balance_version": current_version + 1,
+                        "reference_type": input.reference_type,
+                        "reference_id": input.reference_id,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
             results.push(InventoryTransaction {
                 id: tx_id,
                 item_id: item.id,

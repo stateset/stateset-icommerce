@@ -130,6 +130,85 @@ pub struct ReceivePurchaseOrderItemInput {
     pub quantity_received_exact: String,
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdateSupplierInput {
+    pub name: Option<String>,
+    pub contact_name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub website: Option<String>,
+    pub address: Option<String>,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub postal_code: Option<String>,
+    pub country: Option<String>,
+    pub tax_id: Option<String>,
+    pub payment_terms: Option<String>,
+    pub currency: Option<String>,
+    pub lead_time_days: Option<i32>,
+    /// Exact decimal string
+    pub minimum_order: Option<String>,
+    pub is_active: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdatePurchaseOrderInput {
+    /// RFC 3339 timestamp
+    pub expected_date: Option<String>,
+    pub ship_to_address: Option<String>,
+    pub ship_to_city: Option<String>,
+    pub ship_to_state: Option<String>,
+    pub ship_to_postal_code: Option<String>,
+    pub ship_to_country: Option<String>,
+    pub payment_terms: Option<String>,
+    /// Exact decimal string
+    pub tax_amount: Option<String>,
+    /// Exact decimal string
+    pub shipping_cost: Option<String>,
+    /// Exact decimal string
+    pub discount_amount: Option<String>,
+    pub notes: Option<String>,
+    pub supplier_notes: Option<String>,
+    pub supplier_reference: Option<String>,
+}
+
+impl From<stateset_core::PurchaseOrderItem> for PurchaseOrderItemOutput {
+    fn from(item: stateset_core::PurchaseOrderItem) -> Self {
+        Self {
+            id: item.id.to_string(),
+            sku: item.sku,
+            quantity_ordered_exact: item.quantity_ordered.to_string(),
+            quantity_received_exact: item.quantity_received.to_string(),
+            unit_cost_exact: item.unit_cost.to_string(),
+            line_total_exact: item.line_total.to_string(),
+        }
+    }
+}
+
+fn po_item_from_input(
+    i: CreatePurchaseOrderItemInput,
+) -> Result<stateset_core::CreatePurchaseOrderItem> {
+    let quantity = decimal_from_f64(i.quantity, "purchase order item quantity")?;
+    let unit_cost =
+        money_input(i.unit_cost_exact.as_deref(), i.unit_cost, "purchase order item unit cost")?;
+    if quantity <= Decimal::ZERO || unit_cost < Decimal::ZERO {
+        return Err(coded(
+            ErrCode::Validation,
+            "Purchase quantity must be positive and unit cost must be non-negative",
+        ));
+    }
+    Ok(stateset_core::CreatePurchaseOrderItem {
+        sku: i.sku,
+        name: i.name,
+        quantity,
+        unit_cost,
+        ..Default::default()
+    })
+}
+
 #[napi]
 pub struct PurchaseOrders {
     pub(crate) commerce: Handle,
@@ -406,5 +485,221 @@ impl PurchaseOrders {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count POs", e))?;
 
         Ok(count as u32)
+    }
+
+    #[napi]
+    pub async fn get_supplier_by_code(&self, code: String) -> Result<Option<SupplierOutput>> {
+        let commerce = self.commerce.get()?;
+        let supplier = commerce
+            .purchase_orders()
+            .get_supplier_by_code(&code)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get supplier by code", e))?;
+        Ok(supplier.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn update_supplier(
+        &self,
+        id: String,
+        input: UpdateSupplierInput,
+    ) -> Result<SupplierOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid supplier UUID"))?;
+        let supplier = commerce
+            .purchase_orders()
+            .update_supplier(
+                uuid,
+                stateset_core::UpdateSupplier {
+                    name: input.name,
+                    contact_name: input.contact_name,
+                    email: input.email,
+                    phone: input.phone,
+                    website: input.website,
+                    address: input.address,
+                    city: input.city,
+                    state: input.state,
+                    postal_code: input.postal_code,
+                    country: input.country,
+                    tax_id: input.tax_id,
+                    payment_terms: parse_optional_enum(input.payment_terms, "payment terms")?,
+                    currency: parse_optional_currency(input.currency)?,
+                    lead_time_days: input.lead_time_days,
+                    minimum_order: parse_optional_decimal_str(
+                        input.minimum_order,
+                        "minimum order",
+                    )?,
+                    is_active: input.is_active,
+                    notes: input.notes,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update supplier", e))?;
+        Ok(supplier.into())
+    }
+
+    #[napi]
+    pub async fn delete_supplier(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid supplier UUID"))?;
+        commerce
+            .purchase_orders()
+            .delete_supplier(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete supplier", e))
+    }
+
+    #[napi]
+    pub async fn count_suppliers(&self, filter: Option<SupplierFilterInput>) -> Result<u32> {
+        let commerce = self.commerce.get()?;
+        let filter = supplier_filter_from_input(filter)?;
+        let count = commerce
+            .purchase_orders()
+            .count_suppliers(filter)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to count suppliers", e))?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    #[napi]
+    pub async fn get_by_number(&self, po_number: String) -> Result<Option<PurchaseOrderOutput>> {
+        let commerce = self.commerce.get()?;
+        let po = commerce
+            .purchase_orders()
+            .get_by_number(&po_number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get PO by number", e))?;
+        convert_optional_output(po)
+    }
+
+    #[napi]
+    pub async fn update(
+        &self,
+        id: String,
+        input: UpdatePurchaseOrderInput,
+    ) -> Result<PurchaseOrderOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid PO UUID"))?;
+        let po = commerce
+            .purchase_orders()
+            .update(
+                uuid,
+                stateset_core::UpdatePurchaseOrder {
+                    expected_date: parse_optional_datetime(input.expected_date, "expected date")?,
+                    ship_to_address: input.ship_to_address,
+                    ship_to_city: input.ship_to_city,
+                    ship_to_state: input.ship_to_state,
+                    ship_to_postal_code: input.ship_to_postal_code,
+                    ship_to_country: input.ship_to_country,
+                    payment_terms: parse_optional_enum(input.payment_terms, "payment terms")?,
+                    tax_amount: parse_optional_decimal_str(input.tax_amount, "tax amount")?,
+                    shipping_cost: parse_optional_decimal_str(
+                        input.shipping_cost,
+                        "shipping cost",
+                    )?,
+                    discount_amount: parse_optional_decimal_str(
+                        input.discount_amount,
+                        "discount amount",
+                    )?,
+                    notes: input.notes,
+                    supplier_notes: input.supplier_notes,
+                    supplier_reference: input.supplier_reference,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update PO", e))?;
+        convert_output(po)
+    }
+
+    #[napi]
+    pub async fn for_supplier(&self, supplier_id: String) -> Result<Vec<PurchaseOrderOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            supplier_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid supplier UUID"))?;
+        let pos = commerce
+            .purchase_orders()
+            .for_supplier(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list POs for supplier", e))?;
+        convert_outputs(pos)
+    }
+
+    #[napi]
+    pub async fn acknowledge(
+        &self,
+        id: String,
+        supplier_reference: Option<String>,
+    ) -> Result<PurchaseOrderOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid PO UUID"))?;
+        let po = commerce
+            .purchase_orders()
+            .acknowledge(uuid, supplier_reference.as_deref())
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to acknowledge PO", e))?;
+        convert_output(po)
+    }
+
+    #[napi]
+    pub async fn hold(&self, id: String) -> Result<PurchaseOrderOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid PO UUID"))?;
+        let po = commerce
+            .purchase_orders()
+            .hold(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to hold PO", e))?;
+        convert_output(po)
+    }
+
+    #[napi]
+    pub async fn complete(&self, id: String) -> Result<PurchaseOrderOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid PO UUID"))?;
+        let po = commerce
+            .purchase_orders()
+            .complete(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to complete PO", e))?;
+        convert_output(po)
+    }
+
+    #[napi]
+    pub async fn add_item(
+        &self,
+        po_id: String,
+        item: CreatePurchaseOrderItemInput,
+    ) -> Result<PurchaseOrderItemOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            po_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid PO UUID"))?;
+        let created = commerce
+            .purchase_orders()
+            .add_item(uuid, po_item_from_input(item)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to add PO item", e))?;
+        Ok(created.into())
+    }
+
+    #[napi]
+    pub async fn update_item(
+        &self,
+        item_id: String,
+        input: CreatePurchaseOrderItemInput,
+    ) -> Result<PurchaseOrderItemOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            item_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid PO item UUID"))?;
+        let updated = commerce
+            .purchase_orders()
+            .update_item(uuid, po_item_from_input(input)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update PO item", e))?;
+        Ok(updated.into())
+    }
+
+    #[napi]
+    pub async fn remove_item(&self, item_id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            item_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid PO item UUID"))?;
+        commerce
+            .purchase_orders()
+            .remove_item(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to remove PO item", e))
     }
 }

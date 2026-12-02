@@ -15,6 +15,7 @@ import {
   isBitcoinChain,
 } from './config.js';
 import { isValidEthAddress } from './crypto-utils.js';
+import { compareDecimals, parseDecimal } from '../utils/exact-decimal.js';
 
 // =============================================================================
 // VALIDATION ERRORS
@@ -128,33 +129,107 @@ export function validateToken(chainId, tokenSymbol) {
 // =============================================================================
 
 // Configuration
-const MIN_PAYMENT_AMOUNT = 0.000001; // Minimum $0.000001
-const MAX_PAYMENT_AMOUNT = 1_000_000_000; // Maximum $1 billion
+const MIN_PAYMENT_AMOUNT = '0.000001'; // Minimum $0.000001
+const MAX_PAYMENT_AMOUNT = '1000000000'; // Maximum $1 billion
+
+function expandDecimalString(raw) {
+  const match = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(raw);
+  if (!match) {
+    return null;
+  }
+  const [, sign = '', wholeA, fracA = '', fracB, expRaw] = match;
+  const whole = wholeA ?? '0';
+  const frac = wholeA !== undefined ? fracA : fracB;
+  const digitsRaw = `${whole}${frac}`;
+  const firstNonZero = digitsRaw.search(/[1-9]/);
+  if (firstNonZero === -1) {
+    return '0';
+  }
+  const exponent = expRaw ? Number.parseInt(expRaw, 10) : 0;
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 1000) {
+    return null;
+  }
+  const normalizedSign = sign === '-' ? '-' : '';
+  const decimalPos = whole.length + exponent;
+  if (decimalPos <= 0) {
+    const fracDigits = `${'0'.repeat(-decimalPos)}${digitsRaw}`.replace(/0+$/, '');
+    return fracDigits ? `${normalizedSign}0.${fracDigits}` : '0';
+  }
+  if (decimalPos >= digitsRaw.length) {
+    const intDigits = `${digitsRaw}${'0'.repeat(decimalPos - digitsRaw.length)}`.replace(
+      /^0+(?=\d)/,
+      '',
+    );
+    return `${normalizedSign}${intDigits}`;
+  }
+  const intDigits = digitsRaw.slice(0, decimalPos).replace(/^0+(?=\d)/, '') || '0';
+  const fracDigits = digitsRaw.slice(decimalPos).replace(/0+$/, '');
+  return fracDigits
+    ? `${normalizedSign}${intDigits}.${fracDigits}`
+    : `${normalizedSign}${intDigits}`;
+}
 
 /**
- * Validate payment amount
- * @param {string|number} amount
+ * Validate payment amount using exact decimal arithmetic (zero IEEE-754 float drift).
+ *
+ * @param {string|number|bigint} amount
  * @param {Object} [options]
- * @param {number} [options.minAmount] - Minimum allowed amount
- * @param {number} [options.maxAmount] - Maximum allowed amount
- * @returns {number} Parsed amount
+ * @param {string|number|null} [options.minAmount] - Minimum allowed amount (null disables lower bound > 0)
+ * @param {string|number|null} [options.maxAmount] - Maximum allowed amount (null disables upper bound)
+ * @param {number} [options.maxDecimals=18] - Maximum allowed significant fractional digits
+ * @returns {string} Canonical exact decimal string
  * @throws {ValidationError}
  */
-export function validateAmount(amount, options = {}) {
-  const { minAmount = MIN_PAYMENT_AMOUNT, maxAmount = MAX_PAYMENT_AMOUNT } = options;
+export function validateExactAmount(amount, options = {}) {
+  const {
+    minAmount = MIN_PAYMENT_AMOUNT,
+    maxAmount = MAX_PAYMENT_AMOUNT,
+    maxDecimals = 18,
+  } = options;
 
-  // Check presence
   if (amount === null || amount === undefined || amount === '') {
     throw new ValidationError(ValidationErrorCodes.MISSING_REQUIRED, 'Amount is required', {
       field: 'amount',
     });
   }
 
-  // Parse to number
-  const numAmount = typeof amount === 'string' ? parseFloat(amount) : amount;
-
-  // Check it's a valid number
-  if (!Number.isFinite(numAmount)) {
+  let canonical;
+  if (typeof amount === 'bigint') {
+    canonical = amount.toString();
+  } else if (typeof amount === 'number') {
+    if (!Number.isFinite(amount)) {
+      throw new ValidationError(
+        ValidationErrorCodes.INVALID_AMOUNT,
+        `Invalid amount: ${amount}. Must be a valid number.`,
+        { amount },
+      );
+    }
+    const parsed = parseDecimal(amount);
+    const neg = parsed.units < 0n;
+    const abs = (neg ? -parsed.units : parsed.units).toString().padStart(parsed.scale + 1, '0');
+    if (parsed.scale === 0) {
+      canonical = `${neg ? '-' : ''}${abs}`;
+    } else {
+      const frac = abs.slice(abs.length - parsed.scale).replace(/0+$/, '');
+      const whole = abs.slice(0, abs.length - parsed.scale);
+      canonical = frac ? `${neg ? '-' : ''}${whole}.${frac}` : `${neg ? '-' : ''}${whole}`;
+    }
+  } else if (typeof amount === 'string') {
+    const trimmed = amount.trim();
+    if (!trimmed) {
+      throw new ValidationError(ValidationErrorCodes.MISSING_REQUIRED, 'Amount is required', {
+        field: 'amount',
+      });
+    }
+    canonical = expandDecimalString(trimmed);
+    if (canonical === null) {
+      throw new ValidationError(
+        ValidationErrorCodes.INVALID_AMOUNT,
+        `Invalid amount: ${amount}. Must be a valid decimal number.`,
+        { amount },
+      );
+    }
+  } else {
     throw new ValidationError(
       ValidationErrorCodes.INVALID_AMOUNT,
       `Invalid amount: ${amount}. Must be a valid number.`,
@@ -162,45 +237,59 @@ export function validateAmount(amount, options = {}) {
     );
   }
 
-  // Check positive
-  if (numAmount <= 0) {
+  if (compareDecimals(canonical, '0') <= 0) {
     throw new ValidationError(
       ValidationErrorCodes.INVALID_AMOUNT,
-      `Amount must be positive, got: ${numAmount}`,
-      { amount: numAmount },
+      `Amount must be positive, got: ${canonical}`,
+      { amount: canonical },
     );
   }
 
-  // Check minimum
-  if (numAmount < minAmount) {
+  if (minAmount !== null && minAmount !== undefined && compareDecimals(canonical, minAmount) < 0) {
     throw new ValidationError(
       ValidationErrorCodes.AMOUNT_TOO_SMALL,
-      `Amount ${numAmount} is below minimum of ${minAmount}`,
-      { amount: numAmount, minAmount },
+      `Amount ${canonical} is below minimum of ${minAmount}`,
+      { amount: canonical, minAmount },
     );
   }
 
-  // Check maximum
-  if (numAmount > maxAmount) {
+  if (maxAmount !== null && maxAmount !== undefined && compareDecimals(canonical, maxAmount) > 0) {
     throw new ValidationError(
       ValidationErrorCodes.AMOUNT_TOO_LARGE,
-      `Amount ${numAmount} exceeds maximum of ${maxAmount}`,
-      { amount: numAmount, maxAmount },
+      `Amount ${canonical} exceeds maximum of ${maxAmount}`,
+      { amount: canonical, maxAmount },
     );
   }
 
-  // Check reasonable decimal precision (max 18 decimals)
-  const decimalStr = numAmount.toString();
-  const decimalPart = decimalStr.includes('.') ? decimalStr.split('.')[1] : '';
-  if (decimalPart.length > 18) {
+  const decimalPart = canonical.includes('.') ? canonical.split('.')[1] : '';
+  if (decimalPart.length > maxDecimals) {
     throw new ValidationError(
       ValidationErrorCodes.INVALID_AMOUNT,
-      `Amount has too many decimal places (max 18): ${numAmount}`,
-      { amount: numAmount, decimals: decimalPart.length },
+      `Amount has too many decimal places (max ${maxDecimals}): ${canonical}`,
+      { amount: canonical, decimals: decimalPart.length, maxDecimals },
     );
   }
 
-  return numAmount;
+  return canonical;
+}
+
+/**
+ * Validate payment amount.
+ * Uses exact decimal parsing and comparison; returns a number by default for
+ * backwards compatibility, or an exact decimal string when `options.exact` is true.
+ *
+ * @param {string|number|bigint} amount
+ * @param {Object} [options]
+ * @param {number|string|null} [options.minAmount] - Minimum allowed amount
+ * @param {number|string|null} [options.maxAmount] - Maximum allowed amount
+ * @param {number} [options.maxDecimals] - Maximum decimal places (default 18)
+ * @param {boolean} [options.exact] - Return canonical decimal string instead of JS number
+ * @returns {number|string} Parsed amount
+ * @throws {ValidationError}
+ */
+export function validateAmount(amount, options = {}) {
+  const canonical = validateExactAmount(amount, options);
+  return options.exact ? canonical : Number(canonical);
 }
 
 // =============================================================================
@@ -501,6 +590,7 @@ export default {
   validateChainId,
   validateToken,
   validateAmount,
+  validateExactAmount,
   validateAddress,
   validateEvmAddress,
   validateSolanaAddress,

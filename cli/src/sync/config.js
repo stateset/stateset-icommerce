@@ -89,11 +89,16 @@ const DEFAULT_CONFIG = {
   // The sequencer's Ed25519 public key, used to verify signed responses such
   // as the agent key directory (GET /api/v1/agents/:agent_id/signing-keys).
   //
-  // REQUIRED for the receive path. Left null, every pulled event quarantines
-  // as `sequencer_key_not_configured` and nothing is stored. Encoding: the raw
-  // 32-byte Ed25519 public key as hex, `0x` prefix optional (a Buffer or a
-  // {ed25519PublicKey, mlDsa65PublicKey} bundle are also accepted in-process).
+  // REQUIRED for the receive path (unless `sequencerPublicKeyBundle` is set).
+  // Left null, every pulled event quarantines as `sequencer_key_not_configured`
+  // and nothing is stored. Encoding: the raw 32-byte Ed25519 public key as hex,
+  // `0x` prefix optional.
   sequencerPublicKey: null,
+  // Optional PQ / hybrid sequencer public key bundle persisted on disk so key
+  // directory and receipt verification can verify ML-DSA-65 / ML-DSA-87 /
+  // SLH-DSA signatures in hybrid or pqc-strict profiles instead of relying only
+  // on a classical Ed25519 sequencer key.
+  sequencerPublicKeyBundle: null,
   // How old a signed key directory may be before it is refused as stale.
   // Signatures don't expire on their own, so this bounds how long a captured
   // response can be replayed to hide a key revocation.
@@ -167,6 +172,113 @@ export function normalizeSequencerPublicKey(value) {
     );
   }
   return `0x${hex}`;
+}
+
+function normalizeFixedHexKey(value, expectedBytes, fieldName) {
+  if (value === null || value === undefined || value === '') return null;
+  let hex;
+  if (typeof value === 'string') {
+    hex = value.trim().toLowerCase().replace(/^0x/, '');
+  } else if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    hex = Buffer.from(value).toString('hex');
+  } else {
+    throw new Error(`${fieldName} must be a hex string or Buffer`);
+  }
+  const expectedHexLen = expectedBytes * 2;
+  if (!/^[0-9a-f]+$/.test(hex) || hex.length !== expectedHexLen) {
+    throw new Error(
+      `${fieldName} must be ${expectedBytes} raw bytes (${expectedHexLen} hex characters); ` +
+        `got ${hex.length} hex characters`,
+    );
+  }
+  return `0x${hex}`;
+}
+
+function normalizeVariableHexKey(value, minBytes, fieldName) {
+  if (value === null || value === undefined || value === '') return null;
+  let hex;
+  if (typeof value === 'string') {
+    hex = value.trim().toLowerCase().replace(/^0x/, '');
+  } else if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    hex = Buffer.from(value).toString('hex');
+  } else {
+    throw new Error(`${fieldName} must be a hex string or Buffer`);
+  }
+  if (!/^[0-9a-f]+$/.test(hex) || hex.length % 2 !== 0 || hex.length < minBytes * 2) {
+    throw new Error(`${fieldName} must be an even-length hex string of at least ${minBytes} bytes`);
+  }
+  return `0x${hex}`;
+}
+
+/**
+ * Normalize a sequencer PQ/hybrid public key bundle for config persistence.
+ *
+ * Accepts an object containing any combination of:
+ * - `ed25519PublicKey` (32 bytes)
+ * - `mlDsa65PublicKey` (1952 bytes)
+ * - `mlDsa87PublicKey` (2592 bytes)
+ * - `pqSigningPublicKey` (variable-length >= 32 bytes, e.g., SLH-DSA / future PQ keys)
+ * - `keyAlgorithm` (optional positive integer enum from `ves.proto`)
+ *
+ * @param {Object|null|undefined} value
+ * @returns {Object|null}
+ */
+export function normalizeSequencerPublicKeyBundle(value) {
+  if (value === null || value === undefined) return null;
+  if (
+    typeof value !== 'object' ||
+    Buffer.isBuffer(value) ||
+    value instanceof Uint8Array ||
+    Array.isArray(value)
+  ) {
+    throw new Error(
+      'sequencerPublicKeyBundle must be a plain object with hex or Buffer key fields',
+    );
+  }
+
+  const ed25519PublicKey = normalizeFixedHexKey(
+    value.ed25519PublicKey ?? value.ed25519_public_key,
+    32,
+    'sequencerPublicKeyBundle.ed25519PublicKey',
+  );
+  const mlDsa65PublicKey = normalizeFixedHexKey(
+    value.mlDsa65PublicKey ?? value.ml_dsa_65_public_key,
+    1952,
+    'sequencerPublicKeyBundle.mlDsa65PublicKey',
+  );
+  const mlDsa87PublicKey = normalizeFixedHexKey(
+    value.mlDsa87PublicKey ?? value.ml_dsa_87_public_key,
+    2592,
+    'sequencerPublicKeyBundle.mlDsa87PublicKey',
+  );
+  const pqSigningPublicKey = normalizeVariableHexKey(
+    value.pqSigningPublicKey ?? value.pq_signing_public_key,
+    32,
+    'sequencerPublicKeyBundle.pqSigningPublicKey',
+  );
+
+  if (!ed25519PublicKey && !mlDsa65PublicKey && !mlDsa87PublicKey && !pqSigningPublicKey) {
+    throw new Error(
+      'sequencerPublicKeyBundle must include at least one public key (ed25519PublicKey, mlDsa65PublicKey, mlDsa87PublicKey, or pqSigningPublicKey)',
+    );
+  }
+
+  const normalized = {};
+  if (ed25519PublicKey) normalized.ed25519PublicKey = ed25519PublicKey;
+  if (mlDsa65PublicKey) normalized.mlDsa65PublicKey = mlDsa65PublicKey;
+  if (mlDsa87PublicKey) normalized.mlDsa87PublicKey = mlDsa87PublicKey;
+  if (pqSigningPublicKey) normalized.pqSigningPublicKey = pqSigningPublicKey;
+
+  const rawAlg = value.keyAlgorithm ?? value.key_algorithm;
+  if (rawAlg !== null && rawAlg !== undefined) {
+    const alg = Number(rawAlg);
+    if (!Number.isInteger(alg) || alg <= 0) {
+      throw new Error('sequencerPublicKeyBundle.keyAlgorithm must be a positive integer');
+    }
+    normalized.keyAlgorithm = alg;
+  }
+
+  return normalized;
 }
 
 const ALLOWED_SEQUENCER_PROTOCOLS = new Set(['grpc:', 'grpcs:', 'http:', 'https:']);
@@ -243,6 +355,8 @@ export function loadSyncConfig(cwd = process.cwd()) {
     return {
       sequencer: { ...DEFAULT_CONFIG.sequencer, ...config.sequencer },
       sequencerPublicKey: config.sequencerPublicKey ?? DEFAULT_CONFIG.sequencerPublicKey,
+      sequencerPublicKeyBundle:
+        config.sequencerPublicKeyBundle ?? DEFAULT_CONFIG.sequencerPublicKeyBundle,
       peerKeyMaxStaleSeconds:
         config.peerKeyMaxStaleSeconds ?? DEFAULT_CONFIG.peerKeyMaxStaleSeconds,
       peerKeyTtlSeconds: config.peerKeyTtlSeconds ?? DEFAULT_CONFIG.peerKeyTtlSeconds,
@@ -338,6 +452,7 @@ export function createSyncConfig(options, cwd = process.cwd()) {
       insecure: !isSecure,
     },
     sequencerPublicKey: normalizeSequencerPublicKey(options.sequencerPublicKey),
+    sequencerPublicKeyBundle: normalizeSequencerPublicKeyBundle(options.sequencerPublicKeyBundle),
     peerKeyMaxStaleSeconds: options.peerKeyMaxStaleSeconds ?? DEFAULT_CONFIG.peerKeyMaxStaleSeconds,
     peerKeyTtlSeconds: options.peerKeyTtlSeconds ?? DEFAULT_CONFIG.peerKeyTtlSeconds,
     identity: {
@@ -394,6 +509,11 @@ export function updateSyncConfig(updates, cwd = process.cwd()) {
     sequencerPublicKey: normalizeSequencerPublicKey(
       updates.sequencerPublicKey ?? current.sequencerPublicKey ?? null,
     ),
+    sequencerPublicKeyBundle: normalizeSequencerPublicKeyBundle(
+      updates.sequencerPublicKeyBundle !== undefined
+        ? updates.sequencerPublicKeyBundle
+        : (current.sequencerPublicKeyBundle ?? null),
+    ),
     peerKeyMaxStaleSeconds:
       updates.peerKeyMaxStaleSeconds ??
       current.peerKeyMaxStaleSeconds ??
@@ -418,13 +538,19 @@ export function updateSyncConfig(updates, cwd = process.cwd()) {
     updated.sync?.securityProfile ?? DEFAULT_CONFIG.sync.securityProfile,
   );
 
-  // Prevent profile downgrades (pqc-strict→hybrid→legacy) unless force flag is set
+  // Prevent profile downgrades that remove post-quantum protection
+  // (hybrid→legacy or pqc-strict→legacy) unless force flag is set.
+  //
+  // Both `hybrid` and `pqc-strict` carry full post-quantum protection; moving
+  // from `pqc-strict` (lattice-only) to `hybrid` (classical + lattice) retains
+  // post-quantum security while adding a classical hedge against lattice
+  // cryptanalysis breakthroughs, so it is permitted without forcing.
   const currentProfile = resolveSecurityProfile(
     current.sync?.securityProfile ?? DEFAULT_CONFIG.sync.securityProfile,
   );
-  const PROFILE_STRENGTH = { legacy: 0, hybrid: 1, 'pqc-strict': 2 };
+  const PROFILE_PQC_STRENGTH = { legacy: 0, hybrid: 1, 'pqc-strict': 1 };
   if (
-    (PROFILE_STRENGTH[securityProfile] ?? 0) < (PROFILE_STRENGTH[currentProfile] ?? 0) &&
+    (PROFILE_PQC_STRENGTH[securityProfile] ?? 0) < (PROFILE_PQC_STRENGTH[currentProfile] ?? 0) &&
     !updates._forceProfileDowngrade
   ) {
     auditProfileDowngradeBlocked(currentProfile, securityProfile);
@@ -547,6 +673,14 @@ export function validateSyncConfig(config) {
     }
   }
 
+  if (config.sequencerPublicKeyBundle) {
+    try {
+      normalizeSequencerPublicKeyBundle(config.sequencerPublicKeyBundle);
+    } catch (error) {
+      errors.push(error.message);
+    }
+  }
+
   return {
     valid: errors.length === 0,
     errors,
@@ -560,6 +694,8 @@ export class SyncConfig {
   constructor(config) {
     this.sequencer = config.sequencer;
     this.sequencerPublicKey = config.sequencerPublicKey ?? DEFAULT_CONFIG.sequencerPublicKey;
+    this.sequencerPublicKeyBundle =
+      config.sequencerPublicKeyBundle ?? DEFAULT_CONFIG.sequencerPublicKeyBundle;
     this.peerKeyMaxStaleSeconds =
       config.peerKeyMaxStaleSeconds ?? DEFAULT_CONFIG.peerKeyMaxStaleSeconds;
     this.peerKeyTtlSeconds = config.peerKeyTtlSeconds ?? DEFAULT_CONFIG.peerKeyTtlSeconds;

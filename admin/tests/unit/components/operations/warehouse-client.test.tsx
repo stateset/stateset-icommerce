@@ -1,7 +1,7 @@
 // Component test for the Operations > Warehouse page client: warehouses,
 // locations, cycle counts, and the two filters.
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const useEmbeddedDataMock = vi.fn();
@@ -10,9 +10,19 @@ vi.mock('@/hooks/use-embedded-data', () => ({
     useEmbeddedDataMock(fetcher, options),
 }));
 
+const previewOrCreateWarehouseMock = vi.fn();
+const previewOrCreateWarehouseLocationMock = vi.fn();
+const previewOrCreateCycleCountMock = vi.fn();
+const transitionCycleCountMock = vi.fn();
+
 // Enumerate named exports explicitly (Proxy mocks hang vitest imports).
 vi.mock('@/app/actions/operations', () => ({
   getWarehousePageData: vi.fn(),
+  previewOrCreateWarehouse: (...args: unknown[]) => previewOrCreateWarehouseMock(...args),
+  previewOrCreateWarehouseLocation: (...args: unknown[]) =>
+    previewOrCreateWarehouseLocationMock(...args),
+  previewOrCreateCycleCount: (...args: unknown[]) => previewOrCreateCycleCountMock(...args),
+  transitionCycleCount: (...args: unknown[]) => transitionCycleCountMock(...args),
 }));
 
 import WarehouseClient from '@/components/operations/warehouse-client';
@@ -140,5 +150,44 @@ describe('WarehouseClient', () => {
     render(<WarehouseClient />);
 
     expect(screen.getByText('Failed to load warehouse data')).toBeInTheDocument();
+  });
+
+  it('previews and commits starting a draft cycle count and refreshes', async () => {
+    const refetch = vi.fn().mockResolvedValue(undefined);
+    useEmbeddedDataMock.mockReturnValue({ data, isLoading: false, error: null, refetch });
+    transitionCycleCountMock
+      .mockResolvedValueOnce({
+        preview: true,
+        action: 'start',
+        cycleCountId: 'cc_8001',
+        currentStatus: 'draft',
+        targetStatus: 'in_progress',
+        lineCount: 0,
+      })
+      .mockResolvedValueOnce({
+        preview: false,
+        action: 'start',
+        cycleCountId: 'cc_8001',
+        currentStatus: 'draft',
+        targetStatus: 'in_progress',
+        lineCount: 0,
+        actor: 'admin_ops_1',
+      });
+
+    render(<WarehouseClient />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    });
+    expect(screen.getByText(/Preview: start cc_8001/)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm start' }));
+    });
+    expect(transitionCycleCountMock).toHaveBeenLastCalledWith({
+      cycleCountId: 'cc_8001',
+      action: 'start',
+      apply: true,
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

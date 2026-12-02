@@ -411,7 +411,7 @@ describe('A2A tools reuse active runtimes for native settlement', () => {
     assert.equal(result.request.status, 'paid');
     assert.equal(result.payment.status, 'completed');
     assert.equal(result.payment.to, requesterPayout);
-    assert.equal(settlement.calls.hasSufficientFunds[0], 0.5);
+    assert.equal(settlement.calls.hasSufficientFunds[0], '0.5');
     assert.equal(settlement.calls.settle[0].toAddress, requesterPayout);
 
     const storedRequest = store.getPaymentRequest(request.request.id);
@@ -487,7 +487,7 @@ describe('A2A tools reuse active runtimes for native settlement', () => {
     assert.equal(result.quote.network, 'bitcoin');
     assert.equal(result.payment.status, 'completed');
     assert.equal(result.payment.to, 'bc1qquotesellerpayout');
-    assert.equal(settlement.calls.hasSufficientFunds[0], 0.015);
+    assert.equal(settlement.calls.hasSufficientFunds[0], '0.015');
     assert.equal(settlement.calls.settle[0].toAddress, 'bc1qquotesellerpayout');
 
     const storedQuote = store.getQuote(requested.quote.id);
@@ -564,7 +564,7 @@ describe('A2A tools reuse active runtimes for native settlement', () => {
     assert.equal(result.viaRuntime, true);
     assert.deepEqual(result.settlementChains, ['bitcoin']);
     assert.equal(result.billing.billingCount, 1);
-    assert.equal(settlement.calls.hasSufficientFunds[0], 0.0015);
+    assert.equal(settlement.calls.hasSufficientFunds[0], '0.0015');
     assert.equal(settlement.calls.settle[0].toAddress, 'bc1qtoolproviderpayout');
 
     const sub = store.getSubscription('sub-tool-owned');
@@ -996,7 +996,7 @@ describe('A2A tools reuse active runtimes for native settlement', () => {
     assert.deepEqual(result.settlementChains, ['bitcoin']);
     assert.ok(Math.abs(result.balance.totalSent - 0.003) < 1e-12);
     assert.ok(Math.abs(result.balance.totalReceived - 0.001) < 1e-12);
-    assert.ok(Math.abs(result.balance.netFlow + 0.002) < 1e-12);
+    assert.equal(result.balance.netFlow, '-0.002');
     assert.equal(result.balance.aggregateTotalsMeaningful, true);
     assert.equal(result.balance.aggregateAsset, 'BTC');
     assert.deepEqual(result.balance.assets, ['BTC']);
@@ -1006,9 +1006,7 @@ describe('A2A tools reuse active runtimes for native settlement', () => {
     assert.equal(result.balance.summarySource, 'store_aggregate');
     assert.ok(Math.abs(result.balance.breakdownByAsset.BTC.totalSent - 0.003) < 1e-12);
     assert.ok(Math.abs(result.balance.breakdownByAsset.BTC.totalReceived - 0.001) < 1e-12);
-    assert.ok(
-      Math.abs(result.balance.breakdownByAsset.BTC.networks.bitcoin.netFlow + 0.002) < 1e-12,
-    );
+    assert.equal(result.balance.breakdownByAsset.BTC.networks.bitcoin.netFlow, '-0.002');
   });
 
   it('a2a_settlement_finality_metrics computes persisted metrics for filtered bitcoin payments', async () => {

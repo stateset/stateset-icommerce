@@ -62,7 +62,7 @@ domains:
       - set_shipping: (cart_id, SetCartShipping) -> ()
       - set_payment: (cart_id, SetCartPayment) -> ()
       - apply_discount: (cart_id, ApplyCartDiscount) -> Result
-      - complete_checkout: cart_id -> CheckoutResult
+      - complete: cart_id -> CheckoutResult
       - get_shipping_rates: (cart_id, CartAddress) -> Vec<ShippingRate>
 
   # Financial Operations
@@ -93,7 +93,7 @@ domains:
       - pause: (id, PauseSubscription) -> Subscription
       - resume: id -> Subscription
       - cancel: (id, CancelSubscription) -> Subscription
-      - skip_billing: (id, SkipBillingCycle) -> Subscription
+      - skip_next_cycle: (id, SkipBillingCycle) -> Subscription
 
   # Supply Chain
   - name: shipments
@@ -102,15 +102,15 @@ domains:
       - create: CreateShipment -> Shipment
       - list: ShipmentFilter -> Vec<Shipment>
       - get: id -> Option<Shipment>
-      - deliver: shipment_id -> Shipment
+      - mark_delivered: shipment_id -> Shipment
 
   - name: purchase_orders
     model: PurchaseOrder
     methods:
       - create_supplier: CreateSupplier -> Supplier
-      - create_po: CreatePurchaseOrder -> PurchaseOrder
+      - create: CreatePurchaseOrder -> PurchaseOrder
       - list_suppliers: SupplierFilter -> Vec<Supplier>
-      - list_pos: PurchaseOrderFilter -> Vec<PurchaseOrder>
+      - list: PurchaseOrderFilter -> Vec<PurchaseOrder>
       - approve: po_id -> PurchaseOrder
       - send: po_id -> PurchaseOrder
 
@@ -120,7 +120,7 @@ domains:
       - create: CreateInvoice -> Invoice
       - send: invoice_id -> Invoice
       - record_payment: RecordInvoicePayment -> Invoice
-      - list_overdue: () -> Vec<Invoice>
+      - get_overdue: () -> Vec<Invoice>
       - list: InvoiceFilter -> Vec<Invoice>
 
   - name: warranties
@@ -131,17 +131,21 @@ domains:
       - create_claim: CreateWarrantyClaim -> WarrantyClaim
       - approve_claim: claim_id -> WarrantyClaim
 
-  - name: manufacturing
+  - name: bom
     methods:
-      - create_bom: CreateBom -> BillOfMaterials
-      - list_boms: BomFilter -> Vec<BillOfMaterials>
+      - create: CreateBom -> BillOfMaterials
+      - list: BomFilter -> Vec<BillOfMaterials>
       - add_component: (bom_id, CreateBomComponent) -> BomComponent
-      - activate_bom: bom_id -> BillOfMaterials
-      - create_work_order: CreateWorkOrder -> WorkOrder
-      - list_work_orders: WorkOrderFilter -> Vec<WorkOrder>
-      - start_work_order: work_order_id -> WorkOrder
-      - complete_work_order: (work_order_id, units_produced) -> WorkOrder
-      - cancel_work_order: work_order_id -> WorkOrder
+      - activate: bom_id -> BillOfMaterials
+
+  - name: work_orders
+    model: WorkOrder
+    methods:
+      - create: CreateWorkOrder -> WorkOrder
+      - list: WorkOrderFilter -> Vec<WorkOrder>
+      - start: work_order_id -> WorkOrder
+      - complete: (work_order_id, units_produced) -> WorkOrder
+      - cancel: work_order_id -> WorkOrder
 
   # Operations & Analytics
   - name: analytics
@@ -166,19 +170,19 @@ domains:
       - get_settings: () -> StoreCurrencySettings
       - set_base_currency: currency_code -> StoreCurrencySettings
       - enable_currencies: Vec<currency_code> -> StoreCurrencySettings
-      - format_currency: (amount, currency_code) -> String
+      - format: (amount, currency_code) -> String
 
   - name: tax
     methods:
       - calculate: TaxCalculationRequest -> TaxCalculationResult
-      - calculate_cart_tax: (cart_id, shipping_address) -> TaxCalculationResult
+      - calculate_for_item: (unit_price, quantity, category, shipping_address) -> Decimal
       - get_rate: jurisdiction_id -> TaxRate
       - list_rates: TaxRateFilter -> Vec<TaxRate>
       - list_jurisdictions: TaxJurisdictionFilter -> Vec<TaxJurisdiction>
       - get_settings: () -> TaxSettings
-      - get_us_state_tax: (state_code) -> UsStateTaxInfo
-      - get_eu_vat: (country_code) -> EuVatInfo
-      - get_canadian_tax: (province_code) -> CanadianTaxInfo
+      - get_us_state_info: (state_code) -> UsStateTaxInfo
+      - get_eu_vat_info: (country_code) -> EuVatInfo
+      - get_canadian_tax_info: (province_code) -> CanadianTaxInfo
       - create_exemption: CreateTaxExemption -> TaxExemption
 
   - name: promotions
@@ -202,7 +206,7 @@ targets:
   # Rust (native)
   - name: rust
     type: native
-    output: crated/stateset-embedded/src/
+    output: crates/stateset-embedded/src/
     features: ["static_dispatch", "metrics", "tracing"]
 
   # Node.js (NAPI)

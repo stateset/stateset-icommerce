@@ -77,8 +77,10 @@ impl PgRewardRepository {
     /// Create a reward (async)
     pub async fn create_async(&self, input: CreateReward) -> Result<Reward> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO rewards (id, program_id, name, description, points_cost, reward_type, value, is_active, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9)",
@@ -92,10 +94,29 @@ impl PgRewardRepository {
         .bind(input.value)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "reward.created",
+                aggregate_type: "reward",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "reward_id": &id_str,
+                    "program_id": input.program_id.to_string(),
+                    "points_cost": input.points_cost,
+                    "reward_type": input.reward_type.to_string(),
+                    "value": input.value.map(|v| v.to_string()),
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(RewardId::from(id)).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -168,11 +189,28 @@ impl PgRewardRepository {
 
     /// Delete a reward (async)
     pub async fn delete_async(&self, id: RewardId) -> Result<()> {
-        sqlx::query("DELETE FROM rewards WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM rewards WHERE id = $1")
             .bind(id.into_uuid())
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "reward.deleted",
+                    aggregate_type: "reward",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "reward_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 }

@@ -79,6 +79,7 @@ describe('Sidebar', () => {
     'Customers',
     'Subscriptions',
     'Finance',
+    'Governance',
     'Operations',
     'Analytics',
     'Gateway',
@@ -152,6 +153,7 @@ describe('Sidebar', () => {
       Customers: '/customers',
       Subscriptions: '/subscriptions',
       Finance: '/finance',
+      Governance: '/governance',
       Operations: '/operations',
       Analytics: '/analytics',
       Gateway: '/gateway',
@@ -166,7 +168,7 @@ describe('Sidebar', () => {
   it('renders an icon for each navigation item plus logo', () => {
     render(React.createElement(Sidebar));
     const svgs = screen.getAllByTestId(/^icon-/);
-    // 14 nav items + 1 logo sparkles icon = 15
-    expect(svgs.length).toBe(15);
+    // 15 nav items + 1 logo sparkles icon = 16
+    expect(svgs.length).toBe(16);
   });
 });

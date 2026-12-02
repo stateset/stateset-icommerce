@@ -227,11 +227,53 @@ pub(super) async fn process(
     sqlx::query("UPDATE vendor_returns SET status = 'processed', processed_at = $1, updated_at = $1 WHERE id = $2").bind(now).bind(id).execute(tx.as_mut()).await.map_err(map_db_error)?;
     validate_credit_link(tx, supplier, id, total, currency, now).await?;
     let credit = Uuid::new_v4();
-    sqlx::query("INSERT INTO vendor_credits (id, number, supplier_id, vendor_return_id, amount, remaining, currency, status, memo, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5, $6, 'open', 'Credit for returned stock', $7, $7)").bind(credit).bind(format!("VC-{}", credit.simple())).bind(supplier).bind(id).bind(total).bind(currency.to_string()).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
-    sqlx::query("UPDATE vendor_returns SET credit_generated = TRUE WHERE id = $1")
+    let credit_number = format!("VC-{}", credit.simple());
+    sqlx::query("INSERT INTO vendor_credits (id, number, supplier_id, vendor_return_id, amount, remaining, currency, status, memo, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5, $6, 'open', 'Credit for returned stock', $7, $7)").bind(credit).bind(&credit_number).bind(supplier).bind(id).bind(total).bind(currency.to_string()).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
+    let updated = sqlx::query("UPDATE vendor_returns SET credit_generated = TRUE WHERE id = $1")
         .bind(id)
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+    if updated.rows_affected() != 1 {
+        return Err(CommerceError::NotFound);
+    }
+    let id_str = id.to_string();
+    let credit_str = credit.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx.as_mut(),
+        crate::kernel_outbox::RecordedFact {
+            event_type: "vendor_credit.created",
+            aggregate_type: "vendor_credit",
+            aggregate_id: &credit_str,
+            payload: serde_json::json!({
+                "id": credit_str,
+                "number": credit_number,
+                "supplier_id": supplier,
+                "vendor_return_id": id,
+                "amount": total.to_string(),
+                "currency": currency.to_string(),
+                "status": "open",
+            }),
+        },
+    )
+    .await?;
+    super::kernel_outbox::record_outbox_fact(
+        tx.as_mut(),
+        crate::kernel_outbox::RecordedFact {
+            event_type: "vendor_return.processed",
+            aggregate_type: "vendor_return",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "id": id_str,
+                "supplier_id": supplier,
+                "vendor_credit_id": credit,
+                "total": total.to_string(),
+                "currency": currency.to_string(),
+                "credit_generated": true,
+                "status": "processed",
+            }),
+        },
+    )
+    .await?;
     Ok(())
 }

@@ -97,9 +97,27 @@ pub(super) fn close(
         super::general_ledger::SqliteGeneralLedgerRepository::create_posted_entry_with_conn(
             tx, &input, closed_by,
         )?;
-    tx.execute(
+    let rows = tx.execute(
         "UPDATE gl_periods SET status = 'closed', closed_at = ?1, closed_by = ?2 WHERE id = ?3",
         rusqlite::params![chrono::Utc::now().to_rfc3339(), closed_by, (period_id).to_string()],
+    )?;
+    if rows != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let period_id_str = period_id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "ledger.period_closed.v1",
+            aggregate_type: "gl_period",
+            aggregate_id: &period_id_str,
+            payload: serde_json::json!({
+                "period_id": period_id_str,
+                "closing_journal_entry_id": entry.id,
+                "net_income": income.to_string(),
+                "status": "closed",
+            }),
+        },
     )?;
     Ok(entry)
 }

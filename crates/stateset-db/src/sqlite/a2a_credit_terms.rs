@@ -245,6 +245,24 @@ impl SqliteA2ACreditTermsRepository {
 
         let updated = Self::get_in_conn(&tx, &input.tenant_id, input.terms_id)?
             .ok_or(CommerceError::NotFound)?;
+        let terms_id_str = entry.terms_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_credit_terms.movement_recorded",
+                aggregate_type: "a2a_credit_terms",
+                aggregate_id: &terms_id_str,
+                payload: serde_json::json!({
+                    "terms_id": terms_id_str,
+                    "entry_id": entry.id.to_string(),
+                    "tenant_id": entry.tenant_id,
+                    "entry_type": entry.entry_type.to_string(),
+                    "amount": entry.amount.to_string(),
+                    "balance_after": entry.balance_after.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok((updated, entry))
     }
@@ -285,7 +303,10 @@ impl A2ACreditTermsRepository for SqliteA2ACreditTermsRepository {
             created_at: now,
             updated_at: now,
         };
-        self.conn()?
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let terms_id_str = terms.id.to_string();
+        let rows = tx
             .execute(
                 "INSERT INTO a2a_credit_terms (
                     id, tenant_id, creditor_agent_id, debtor_agent_id, credit_limit,
@@ -293,21 +314,46 @@ impl A2ACreditTermsRepository for SqliteA2ACreditTermsRepository {
                     created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
-                    terms.id.to_string(),
-                    terms.tenant_id,
-                    terms.creditor_agent_id,
-                    terms.debtor_agent_id,
+                    &terms_id_str,
+                    &terms.tenant_id,
+                    &terms.creditor_agent_id,
+                    &terms.debtor_agent_id,
                     terms.credit_limit.to_string(),
                     terms.outstanding_balance.to_string(),
-                    terms.currency,
+                    &terms.currency,
                     terms.payment_terms.to_string(),
                     terms.status.to_string(),
-                    terms.min_trust_tier,
+                    &terms.min_trust_tier,
                     now.to_rfc3339(),
                     now.to_rfc3339(),
                 ],
             )
             .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_credit_terms insert affected unexpected row count".to_string(),
+            ));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_credit_terms.created",
+                aggregate_type: "a2a_credit_terms",
+                aggregate_id: &terms_id_str,
+                payload: serde_json::json!({
+                    "id": terms_id_str,
+                    "tenant_id": terms.tenant_id,
+                    "creditor_agent_id": terms.creditor_agent_id,
+                    "debtor_agent_id": terms.debtor_agent_id,
+                    "credit_limit": terms.credit_limit.to_string(),
+                    "currency": terms.currency,
+                    "payment_terms": terms.payment_terms.to_string(),
+                    "status": terms.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
         Ok(terms)
     }
 

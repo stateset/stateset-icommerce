@@ -562,6 +562,25 @@ impl PgQualityRepository {
             });
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.created",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": inspection_number,
+                    "inspection_type": input.inspection_type.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "status": InspectionStatus::Pending.to_string(),
+                    "item_count": items.len(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(Inspection {
@@ -626,8 +645,9 @@ impl PgQualityRepository {
         input: UpdateInspection,
     ) -> Result<Inspection> {
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query(
+        let res = sqlx::query(
             "UPDATE inspections SET status = COALESCE($1, status), inspector_id = COALESCE($2, inspector_id),
                 scheduled_at = COALESCE($3, scheduled_at), notes = COALESCE($4, notes), updated_at = $5
              WHERE id = $6",
@@ -638,11 +658,32 @@ impl PgQualityRepository {
         .bind(input.notes)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_inspection_async(id).await?.ok_or(CommerceError::NotFound)
+        let updated =
+            Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.updated",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": updated.inspection_number,
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn list_inspections_async(
@@ -740,11 +781,26 @@ impl PgQualityRepository {
     }
 
     pub async fn delete_inspection_async(&self, id: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM inspections WHERE id = $1")
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM inspections WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "inspection.deleted",
+                    aggregate_type: "inspection",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "inspection_id": id_str }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -784,6 +840,22 @@ impl PgQualityRepository {
 
         let started =
             Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.started",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": started.inspection_number,
+                    "previous_status": inspection.status.to_string(),
+                    "status": started.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(started)
     }
@@ -838,6 +910,21 @@ impl PgQualityRepository {
 
         let completed =
             Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.completed",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": completed.inspection_number,
+                    "status": completed.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(completed)
     }
@@ -914,9 +1001,30 @@ impl PgQualityRepository {
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        let item = Self::row_to_inspection_item(row)?;
+        let inspection_id_str = item.inspection_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.result_recorded",
+                aggregate_type: "inspection",
+                aggregate_id: &inspection_id_str,
+                payload: serde_json::json!({
+                    "inspection_id": inspection_id_str,
+                    "item_id": item.id.to_string(),
+                    "sku": item.sku,
+                    "quantity_inspected": item.quantity_inspected.to_string(),
+                    "quantity_passed": item.quantity_passed.to_string(),
+                    "quantity_failed": item.quantity_failed.to_string(),
+                    "result": item.result.to_string(),
+                    "defect_codes": item.defect_codes,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
-        Self::row_to_inspection_item(row)
+        Ok(item)
     }
 
     pub async fn count_inspections_async(&self, filter: InspectionFilter) -> Result<u64> {
@@ -948,6 +1056,7 @@ impl PgQualityRepository {
     // ========================================================================
 
     pub async fn create_ncr_async(&self, input: CreateNonConformance) -> Result<NonConformance> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let id = Uuid::new_v4();
         let ncr_number = Self::generate_ncr_number();
         let now = Utc::now();
@@ -971,11 +1080,34 @@ impl PgQualityRepository {
         .bind(&input.assigned_to)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.get_ncr_async(id).await?.ok_or(CommerceError::NotFound)
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.created",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": ncr_number,
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                    "source": input.source.to_string(),
+                    "severity": input.severity.to_string(),
+                    "status": NcrStatus::Open.to_string(),
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "quantity_affected": input.quantity_affected.to_string(),
+                }),
+            },
+        )
+        .await?;
+        let created = Self::load_ncr_on(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(created)
     }
 
     pub async fn get_ncr_async(&self, id: Uuid) -> Result<Option<NonConformance>> {
@@ -1102,6 +1234,26 @@ impl PgQualityRepository {
         }
 
         let result = Self::load_ncr_on(&mut tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.updated",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": result.ncr_number,
+                    "sku": result.sku,
+                    "previous_status": existing.status.to_string(),
+                    "status": result.status.to_string(),
+                    "severity": result.severity.to_string(),
+                    "disposition": result.disposition.map(|d| d.to_string()),
+                    "disposition_quantity": result.disposition_quantity.map(|q| q.to_string()),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
@@ -1148,6 +1300,24 @@ impl PgQualityRepository {
         }
 
         let result = Self::load_ncr_on(&mut tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: if to == NcrStatus::Closed { "ncr.closed" } else { "ncr.cancelled" },
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": result.ncr_number,
+                    "sku": result.sku,
+                    "previous_status": ncr.status.to_string(),
+                    "status": result.status.to_string(),
+                    "disposition": result.disposition.map(|d| d.to_string()),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
@@ -1315,6 +1485,26 @@ impl PgQualityRepository {
         .await
         .map_err(map_db_error)?;
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.created",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "location_id": input.location_id,
+                    "quantity_held": input.quantity.to_string(),
+                    "hold_type": input.hold_type.to_string(),
+                    "ncr_id": input.ncr_id.map(|i| i.to_string()),
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.get_hold_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -1383,6 +1573,7 @@ impl PgQualityRepository {
         input: ReleaseQualityHold,
     ) -> Result<QualityHold> {
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // Only an unreleased hold can be released: the first release's
         // audit trail (who / when / notes) must never be overwritten.
         let updated = sqlx::query(
@@ -1393,18 +1584,47 @@ impl PgQualityRepository {
         .bind(&input.release_notes)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .rows_affected();
 
-        let hold = self.get_hold_async(id).await?.ok_or(CommerceError::NotFound)?;
+        let row = sqlx::query_as::<_, HoldRow>(
+            "SELECT id, sku, lot_number, serial_number, location_id, quantity_held, reason, hold_type,
+                    ncr_id, inspection_id, placed_by, released_by, release_notes, placed_at, released_at, expires_at
+             FROM quality_holds WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let hold = Self::row_to_hold(row)?;
         if updated != 1 {
             return Err(CommerceError::ValidationError(format!(
                 "Quality hold {id} was already released at {}",
                 hold.released_at.map(|d| d.to_rfc3339()).unwrap_or_default()
             )));
         }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.released",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": hold.sku,
+                    "lot_number": hold.lot_number,
+                    "location_id": hold.location_id,
+                    "quantity_held": hold.quantity_held.to_string(),
+                    "hold_type": hold.hold_type.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(hold)
     }
 
@@ -1454,6 +1674,7 @@ impl PgQualityRepository {
     // ========================================================================
 
     pub async fn create_defect_code_async(&self, input: CreateDefectCode) -> Result<DefectCode> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let id = Uuid::new_v4();
         let now = Utc::now();
 
@@ -1468,9 +1689,27 @@ impl PgQualityRepository {
         .bind(&input.category)
         .bind(input.severity.to_string())
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "defect_code.created",
+                aggregate_type: "defect_code",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "defect_code_id": id_str,
+                    "code": input.code,
+                    "category": input.category,
+                    "severity": input.severity.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_defect_code_async(&input.code).await?.ok_or(CommerceError::NotFound)
     }
@@ -1511,11 +1750,28 @@ impl PgQualityRepository {
     }
 
     pub async fn deactivate_defect_code_async(&self, id: Uuid) -> Result<()> {
-        sqlx::query("UPDATE defect_codes SET is_active = false WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query(
+            "UPDATE defect_codes SET is_active = false WHERE id = $1 AND is_active = true",
+        )
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "defect_code.deactivated",
+                    aggregate_type: "defect_code",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "defect_code_id": id_str }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 }

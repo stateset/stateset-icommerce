@@ -160,6 +160,19 @@ impl SqlitePurchaseOrderRepository {
             "UPDATE purchase_orders SET status = ?, delivered_date = CASE WHEN ? = 'received' THEN ? ELSE delivered_date END, updated_at = ? WHERE id = ?",
             params![new_status.to_string(), new_status.to_string(), now.to_rfc3339(), now.to_rfc3339(), id.to_string()],
         )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.received",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": new_status.to_string(),
+                    "item_count": items.len(),
+                }),
+            },
+        )?;
 
         Self::get_po_with_conn(tx, id)
             .map_err(smuggle)?
@@ -498,6 +511,19 @@ impl SqlitePurchaseOrderRepository {
                     "Purchase order {id} changed concurrently; expected status '{current}'"
                 ))));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.status_changed",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "from_status": current.to_string(),
+                        "to_status": target.to_string(),
+                    }),
+                },
+            )?;
 
             Self::get_po_with_conn(tx, id)
                 .map_err(to_rusqlite)?
@@ -574,20 +600,21 @@ impl SqlitePurchaseOrderRepository {
 
 impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     fn create_supplier(&self, input: CreateSupplier) -> Result<Supplier> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let id = Uuid::new_v4();
         let now = chrono::Utc::now();
         let supplier_code = input.supplier_code.unwrap_or_else(generate_supplier_code);
-        let currency = resolve_currency_with_conn(input.currency, &conn)?;
+        let currency = resolve_currency_with_conn(input.currency, &tx)?;
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO suppliers (id, supplier_code, name, contact_name, email, phone, website,
              address, city, state, postal_code, country, tax_id, payment_terms, currency,
              lead_time_days, minimum_order, is_active, notes, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 id.to_string(),
-                supplier_code,
+                &supplier_code,
                 input.name,
                 input.contact_name,
                 input.email,
@@ -600,7 +627,7 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
                 input.country,
                 input.tax_id,
                 input.payment_terms.unwrap_or_default().to_string(),
-                currency,
+                &currency,
                 input.lead_time_days,
                 input.minimum_order.map(|d| d.to_string()),
                 1,
@@ -610,6 +637,22 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
             ],
         )
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier.created",
+                aggregate_type: "supplier",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "supplier_code": &supplier_code,
+                    "currency": &currency,
+                    "is_active": true,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
 
         Self::get_supplier_with_conn(&conn, id)?.ok_or(CommerceError::NotFound)
     }
@@ -645,6 +688,8 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
             )
             .map_err(map_db_error)?;
 
+        let new_currency = input.currency.unwrap_or(supplier.currency);
+        let new_active = input.is_active.unwrap_or(supplier.is_active);
         tx.execute(
             "UPDATE suppliers SET name = ?, contact_name = ?, email = ?, phone = ?, website = ?,
              address = ?, city = ?, state = ?, postal_code = ?, country = ?, tax_id = ?,
@@ -663,17 +708,32 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
                 input.country.or(supplier.country),
                 input.tax_id.or(supplier.tax_id),
                 input.payment_terms.unwrap_or(supplier.payment_terms).to_string(),
-                input.currency.unwrap_or(supplier.currency),
+                &new_currency,
                 input.lead_time_days.or(supplier.lead_time_days),
                 input
                     .minimum_order
                     .map(|d| d.to_string())
                     .or(supplier.minimum_order.map(|d| d.to_string())),
-                i32::from(input.is_active.unwrap_or(supplier.is_active)),
+                i32::from(new_active),
                 input.notes.or(supplier.notes),
                 now.to_rfc3339(),
                 id.to_string(),
             ],
+        )
+        .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier.updated",
+                aggregate_type: "supplier",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "supplier_code": supplier.supplier_code,
+                    "currency": &new_currency,
+                    "is_active": new_active,
+                }),
+            },
         )
         .map_err(map_db_error)?;
 
@@ -722,13 +782,31 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     }
 
     fn delete_supplier(&self, id: Uuid) -> Result<()> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = chrono::Utc::now();
-        conn.execute(
-            "UPDATE suppliers SET is_active = 0, updated_at = ? WHERE id = ?",
-            params![now.to_rfc3339(), id.to_string()],
-        )
-        .map_err(map_db_error)?;
+        let updated = tx
+            .execute(
+                "UPDATE suppliers SET is_active = 0, updated_at = ? WHERE id = ? AND is_active = 1",
+                params![now.to_rfc3339(), id.to_string()],
+            )
+            .map_err(map_db_error)?;
+        if updated > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "supplier.deactivated",
+                    aggregate_type: "supplier",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "is_active": false,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+        tx.commit().map_err(map_db_error)?;
         Ok(())
     }
 
@@ -780,6 +858,7 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
         .map_err(map_db_error)?;
 
         // Add items
+        let item_count = input.items.len();
         for item in input.items {
             let item_id = Uuid::new_v4();
             let line_total = item.quantity * item.unit_cost
@@ -816,10 +895,29 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
 
         // Recalculate totals
         Self::recalculate_totals_with_conn(&tx, id)?;
+        let created = Self::get_po_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.created",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "po_number": &created.po_number,
+                    "supplier_id": created.supplier_id.to_string(),
+                    "status": created.status.to_string(),
+                    "currency": &created.currency,
+                    "total": created.total.to_string(),
+                    "item_count": item_count,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
-        Self::get_po_with_conn(&conn, id)?.ok_or(CommerceError::NotFound)
+        Ok(created)
     }
 
     fn get(&self, id: PurchaseOrderId) -> Result<Option<PurchaseOrder>> {
@@ -885,9 +983,25 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
         .map_err(map_db_error)?;
 
         Self::recalculate_totals_with_conn(&tx, id)?;
+        let updated = Self::get_po_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.updated",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "po_number": &updated.po_number,
+                    "status": updated.status.to_string(),
+                    "total": updated.total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
 
-        Self::get_po_with_conn(&conn, id)?.ok_or(CommerceError::NotFound)
+        Ok(updated)
     }
 
     fn list(&self, filter: PurchaseOrderFilter) -> Result<Vec<PurchaseOrder>> {
@@ -983,8 +1097,23 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
             [id.to_string()],
         )
         .map_err(map_db_error)?;
-        tx.execute("DELETE FROM purchase_orders WHERE id = ?", [id.to_string()])
+        let deleted = tx
+            .execute("DELETE FROM purchase_orders WHERE id = ?", [id.to_string()])
             .map_err(map_db_error)?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.deleted",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -1101,6 +1230,23 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
                 Self::row_to_po_item,
             )
             .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.item_added",
+                aggregate_type: "purchase_order",
+                aggregate_id: &po_id.to_string(),
+                payload: serde_json::json!({
+                    "id": po_id.to_string(),
+                    "item_id": item.id.to_string(),
+                    "sku": &item.sku,
+                    "quantity_ordered": item.quantity_ordered.to_string(),
+                    "unit_cost": item.unit_cost.to_string(),
+                    "line_total": item.line_total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -1164,6 +1310,23 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
                 Self::row_to_po_item,
             )
             .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.item_updated",
+                aggregate_type: "purchase_order",
+                aggregate_id: &po_id,
+                payload: serde_json::json!({
+                    "id": &po_id,
+                    "item_id": item.id.to_string(),
+                    "sku": &item.sku,
+                    "quantity_ordered": item.quantity_ordered.to_string(),
+                    "unit_cost": item.unit_cost.to_string(),
+                    "line_total": item.line_total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -1186,13 +1349,29 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
             parse_uuid(&po_id, "purchase_order_item", "purchase_order_id")?.into(),
         )?;
 
-        tx.execute("DELETE FROM purchase_order_items WHERE id = ?", [item_id.to_string()])
+        let deleted = tx
+            .execute("DELETE FROM purchase_order_items WHERE id = ?", [item_id.to_string()])
             .map_err(map_db_error)?;
 
         Self::recalculate_totals_with_conn(
             &tx,
             parse_uuid(&po_id, "purchase_order_item", "purchase_order_id")?.into(),
         )?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.item_removed",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &po_id,
+                    payload: serde_json::json!({
+                        "id": &po_id,
+                        "item_id": item_id.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -1362,6 +1541,24 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
 
             // Get the created PO
             let po = Self::get_po_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.created",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &po.id.to_string(),
+                    payload: serde_json::json!({
+                        "id": po.id.to_string(),
+                        "po_number": &po.po_number,
+                        "supplier_id": po.supplier_id.to_string(),
+                        "status": po.status.to_string(),
+                        "currency": &po.currency,
+                        "total": po.total.to_string(),
+                        "item_count": po.items.len(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
             results.push(po);
         }
 
@@ -1440,6 +1637,21 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
             Self::recalculate_totals_with_conn(&tx, id)?;
 
             let updated_po = Self::get_po_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.updated",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &updated_po.id.to_string(),
+                    payload: serde_json::json!({
+                        "id": updated_po.id.to_string(),
+                        "po_number": &updated_po.po_number,
+                        "status": updated_po.status.to_string(),
+                        "total": updated_po.total.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
             results.push(updated_po);
         }
 
@@ -1505,6 +1717,20 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
         // Delete purchase orders
         let sql = format!("DELETE FROM purchase_orders WHERE id IN ({placeholders})");
         tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        for id in &ids {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.deleted",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
 
         tx.commit().map_err(map_db_error)?;
         Ok(())

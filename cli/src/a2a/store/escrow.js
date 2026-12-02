@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { normalizeEscrowMoney } from '../escrow-money.js';
 
 /**
  * A2A Store — escrows (create/release/refund).
@@ -28,43 +29,46 @@ export class A2AEscrowMethods {
    */
   createEscrow(escrow) {
     this.init();
+    const normalized = normalizeEscrowMoney(escrow);
     const stmt = this.db.prepare(`
       INSERT INTO a2a_escrows (
         id, status, quote_id, payment_id, buyer_address, seller_address,
-        amount, amount_decimal, asset, network, release_conditions,
-        funded_at, released_at, disputed_at, dispute_id, expires_at,
-        auto_release_after, metadata, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        amount, amount_decimal, asset, network, asset_decimals, money_status,
+        release_conditions, funded_at, released_at, disputed_at, dispute_id,
+        expires_at, auto_release_after, metadata, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const releaseConditions = Array.isArray(escrow.release_conditions)
-      ? JSON.stringify(escrow.release_conditions)
-      : escrow.release_conditions || '[]';
+    const releaseConditions = Array.isArray(normalized.release_conditions)
+      ? JSON.stringify(normalized.release_conditions)
+      : normalized.release_conditions || '[]';
 
-    const id = escrow.id || randomUUID();
+    const id = normalized.id || randomUUID();
     const now = new Date().toISOString();
 
     stmt.run(
       id,
-      escrow.status || 'created',
-      escrow.quote_id || null,
-      escrow.payment_id || null,
-      escrow.buyer_address,
-      escrow.seller_address,
-      escrow.amount,
-      escrow.amount_decimal,
-      escrow.asset || 'USDC',
-      escrow.network || 'set_chain',
+      normalized.status || 'created',
+      normalized.quote_id || null,
+      normalized.payment_id || null,
+      normalized.buyer_address,
+      normalized.seller_address,
+      normalized.amount,
+      normalized.amount_decimal,
+      normalized.asset,
+      normalized.network,
+      normalized.asset_decimals,
+      normalized.money_status,
       releaseConditions,
-      escrow.funded_at || null,
-      escrow.released_at || null,
-      escrow.disputed_at || null,
-      escrow.dispute_id || null,
-      escrow.expires_at,
-      escrow.auto_release_after || null,
-      escrow.metadata || null,
-      escrow.created_at || now,
-      escrow.updated_at || now,
+      normalized.funded_at || null,
+      normalized.released_at || null,
+      normalized.disputed_at || null,
+      normalized.dispute_id || null,
+      normalized.expires_at,
+      normalized.auto_release_after || null,
+      normalized.metadata || null,
+      normalized.created_at || now,
+      normalized.updated_at || now,
     );
 
     return this.getEscrow(id);
@@ -131,13 +135,16 @@ export class A2AEscrowMethods {
         .prepare(
           `UPDATE a2a_escrows
            SET status = 'released', released_at = ?, updated_at = ?
-           WHERE id = ? AND status IN ('funded', 'active')`,
+           WHERE id = ? AND status IN ('funded', 'active') AND COALESCE(money_status, 'exact') = 'exact'`,
         )
         .run(now, now, id);
 
       if (result.changes === 0) {
         const current = this.getEscrow(id);
         if (!current) throw new Error(`Escrow not found: ${id}`);
+        if (current.money_status && current.money_status !== 'exact') {
+          throw new Error('Escrow money requires reconciliation');
+        }
         throw new Error(`Cannot release escrow in status: ${current.status}`);
       }
       return this.getEscrow(id);
@@ -160,13 +167,16 @@ export class A2AEscrowMethods {
         .prepare(
           `UPDATE a2a_escrows
            SET status = 'refunded', updated_at = ?
-           WHERE id = ? AND status IN ('funded', 'active', 'disputed')`,
+           WHERE id = ? AND status IN ('funded', 'active', 'disputed') AND COALESCE(money_status, 'exact') = 'exact'`,
         )
         .run(now, id);
 
       if (result.changes === 0) {
         const current = this.getEscrow(id);
         if (!current) throw new Error(`Escrow not found: ${id}`);
+        if (current.money_status && current.money_status !== 'exact') {
+          throw new Error('Escrow money requires reconciliation');
+        }
         throw new Error(`Cannot refund escrow in status: ${current.status}`);
       }
       return this.getEscrow(id);

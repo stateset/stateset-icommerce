@@ -68,6 +68,21 @@ impl IntegrationMappingRepository for SqliteIntegrationMappingRepository {
                     &now_str,
                 ],
             )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_mapping.created",
+                    aggregate_type: "integration_mapping",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "mapping_id": &id_str,
+                        "integration": &input.integration,
+                        "mapping_group": &input.mapping_group,
+                        "field_name": &input.field_name,
+                        "is_active": true,
+                    }),
+                },
+            )?;
             tx.query_row(
                 "SELECT * FROM integration_mappings WHERE id = ?",
                 [&id_str],
@@ -111,12 +126,31 @@ impl IntegrationMappingRepository for SqliteIntegrationMappingRepository {
             params.push(Box::new(id_str.clone()));
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
-            tx.query_row(
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let row = tx.query_row(
                 "SELECT * FROM integration_mappings WHERE id = ?",
                 [&id_str],
                 Self::row_to_mapping,
-            )
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_mapping.updated",
+                    aggregate_type: "integration_mapping",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "mapping_id": &id_str,
+                        "integration": &row.integration,
+                        "mapping_group": &row.mapping_group,
+                        "field_name": &row.field_name,
+                        "is_active": row.is_active,
+                    }),
+                },
+            )?;
+            Ok(row)
         })
     }
 
@@ -154,10 +188,24 @@ impl IntegrationMappingRepository for SqliteIntegrationMappingRepository {
     }
 
     fn delete(&self, id: IntegrationMappingId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM integration_mappings WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted = tx.execute("DELETE FROM integration_mappings WHERE id = ?", [&id_str])?;
+            if deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "integration_mapping.deleted",
+                        aggregate_type: "integration_mapping",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "mapping_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn bulk_upsert(&self, items: Vec<CreateIntegrationMapping>) -> Result<u64> {
@@ -184,6 +232,21 @@ impl IntegrationMappingRepository for SqliteIntegrationMappingRepository {
                         &now_str,
                     ],
                 )? as u64;
+            }
+            if affected > 0 {
+                let agg_id = items.first().map(|i| i.integration.as_str()).unwrap_or("bulk");
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "integration_mapping.bulk_upserted",
+                        aggregate_type: "integration_mapping",
+                        aggregate_id: agg_id,
+                        payload: serde_json::json!({
+                            "item_count": items.len(),
+                            "affected_count": affected,
+                        }),
+                    },
+                )?;
             }
             Ok(affected)
         })

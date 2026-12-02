@@ -2,8 +2,12 @@
 
 [![PyPI](https://img.shields.io/pypi/v/stateset-embedded.svg)](https://pypi.org/project/stateset-embedded/)
 [![Python](https://img.shields.io/pypi/pyversions/stateset-embedded.svg)](https://pypi.org/project/stateset-embedded/)
+[![Interactive Playground](https://img.shields.io/badge/Playground-Red--Team%20the%20Agent-10b981)](https://stateset.github.io/stateset-icommerce/)
 
-Local-first embedded commerce library for Python, powered by Rust.
+**The SQLite of commerce for Python** — a complete in-process commerce, ERP, and AI Trust Kernel engine powered by Rust (`19 µs` stock lookup · `463 µs` order create · zero API keys · exact 128-bit decimal money · offline SHA-256 receipts). Ships native adapters for **OpenAI**, **LangChain**, **CrewAI**, and **AutoGen**.
+
+- **Interactive Red-Team Playground:** [stateset.github.io/stateset-icommerce](https://stateset.github.io/stateset-icommerce/)
+- **Source & Benchmarks:** [github.com/stateset/stateset-icommerce](https://github.com/stateset/stateset-icommerce)
 
 ## Installation
 

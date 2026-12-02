@@ -97,27 +97,54 @@ impl PgChannelRepository {
     /// Create a channel (async)
     pub async fn create_async(&self, input: CreateChannel) -> Result<Channel> {
         let id = ChannelId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let channel_type_str = input.channel_type.to_string();
+        let default_wh_str = input.default_warehouse_id.map(|w| w.to_string());
         let tags = serde_json::to_value(&input.tags)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO channels (id, name, channel_type, integration, status, api_locked, default_warehouse_id, tags, metadata, created_at, updated_at)
              VALUES ($1, $2, $3, $4, 'active', FALSE, $5, $6, $7, $8, $8)",
         )
         .bind(Uuid::from(id))
         .bind(&input.name)
-        .bind(input.channel_type.to_string())
+        .bind(&channel_type_str)
         .bind(&input.integration)
         .bind(input.default_warehouse_id.map(Uuid::from))
         .bind(tags)
         .bind(&input.metadata)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "channel.created",
+                aggregate_type: "channel",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "channel_id": &id_str,
+                    "channel_type": &channel_type_str,
+                    "status": "active",
+                    "default_warehouse_id": &default_wh_str,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_channel(row)
     }
 
     /// Get a channel by ID (async)
@@ -207,9 +234,31 @@ impl PgChannelRepository {
             return Err(CommerceError::Conflict("channel is API-locked".into()));
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "channel.updated",
+                aggregate_type: "channel",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "channel_id": &id_str,
+                    "channel_type": existing.channel_type.to_string(),
+                    "status": status.to_string(),
+                    "default_warehouse_id": default_warehouse_id.map(|w| w.to_string()),
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
         tx.commit().await.map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Self::row_to_channel(row)
     }
 
     /// List channels (async). Soft-deleted channels are always excluded.
@@ -266,34 +315,72 @@ impl PgChannelRepository {
     /// probe runs only when the guard matched nothing, and only to tell
     /// "gone" from "locked".
     pub async fn delete_async(&self, id: ChannelId) -> Result<()> {
-        let updated = sqlx::query(
-            "UPDATE channels SET status = 'deleted' WHERE id = $1 AND api_locked = false",
-        )
-        .bind(Uuid::from(id))
-        .execute(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() == 0 {
-            return Err(if self.fetch_async(id.into()).await?.is_some() {
-                CommerceError::Conflict("channel is API-locked".into())
-            } else {
-                CommerceError::NotFound
-            });
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existing = Self::lock_channel_in_tx(&mut tx, id.into()).await?;
+        if existing.api_locked {
+            return Err(CommerceError::Conflict("channel is API-locked".into()));
         }
+        sqlx::query("UPDATE channels SET status = 'deleted' WHERE id = $1 AND api_locked = false")
+            .bind(Uuid::from(id))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if existing.status != ChannelStatus::Deleted {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "channel.deleted",
+                    aggregate_type: "channel",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "channel_id": &id_str,
+                        "status": "deleted",
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
     /// Set the channel's lock state (async). Lock changes bypass the lock check.
     pub async fn set_lock_async(&self, id: ChannelId, locked: bool) -> Result<Channel> {
+        let id_str = id.to_string();
         let now = Utc::now();
-        sqlx::query("UPDATE channels SET api_locked = $1, updated_at = $2 WHERE id = $3")
-            .bind(locked)
-            .bind(now)
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated =
+            sqlx::query("UPDATE channels SET api_locked = $1, updated_at = $2 WHERE id = $3")
+                .bind(locked)
+                .bind(now)
+                .bind(Uuid::from(id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if updated.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "channel.lock_changed",
+                aggregate_type: "channel",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "channel_id": &id_str,
+                    "api_locked": locked,
+                }),
+            },
+        )
+        .await?;
+        let row = sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1")
             .bind(Uuid::from(id))
-            .execute(&self.pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        tx.commit().await.map_err(map_db_error)?;
+        Self::row_to_channel(row)
     }
 
     /// Bulk upsert/delete channel SKU mappings (async). Returns affected count.
@@ -349,6 +436,23 @@ impl PgChannelRepository {
                 .map_err(map_db_error)?;
                 affected += result.rows_affected();
             }
+        }
+        if affected > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "channel.products_synced",
+                    aggregate_type: "channel",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "channel_id": &id_str,
+                        "item_count": items.len(),
+                        "affected_count": affected,
+                    }),
+                },
+            )
+            .await?;
         }
         tx.commit().await.map_err(map_db_error)?;
         Ok(affected)

@@ -165,27 +165,58 @@ impl X402CreditRepository for SqliteX402CreditRepository {
         asset: X402Asset,
         network: X402Network,
     ) -> Result<X402CreditAccount> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = Utc::now().to_rfc3339();
         let account_id = Uuid::new_v4();
+        let account_id_str = account_id.to_string();
+        let asset_str = asset.to_string().to_lowercase();
+        let network_str = network.to_string();
 
-        conn.execute(
-            "INSERT OR IGNORE INTO x402_credit_accounts (
-                id, payer_address, asset, network, balance, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                account_id.to_string(),
-                payer_address,
-                asset.to_string().to_lowercase(),
-                network.to_string(),
-                0i64,
-                now,
-                now,
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        self.get_account(payer_address, asset, network)?.ok_or(CommerceError::NotFound)
+        let rows = tx
+            .execute(
+                "INSERT OR IGNORE INTO x402_credit_accounts (
+                    id, payer_address, asset, network, balance, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &account_id_str,
+                    payer_address,
+                    &asset_str,
+                    &network_str,
+                    0i64,
+                    &now,
+                    &now,
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows == 1 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "x402_credit.account_created",
+                    aggregate_type: "x402_credit_account",
+                    aggregate_id: &account_id_str,
+                    payload: serde_json::json!({
+                        "account_id": account_id_str,
+                        "payer_address": payer_address,
+                        "asset": asset_str,
+                        "network": network_str,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+        let account = tx
+            .query_row(
+                "SELECT * FROM x402_credit_accounts WHERE payer_address = ? AND asset = ? AND network = ?",
+                rusqlite::params![payer_address, &asset_str, &network_str],
+                Self::row_to_account,
+            )
+            .optional()
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(account)
     }
 
     fn get_balance(
@@ -280,22 +311,24 @@ impl X402CreditRepository for SqliteX402CreditRepository {
             }
 
             let tx_id = Uuid::new_v4();
+            let tx_id_str = tx_id.to_string();
+            let account_id_str = account_id.to_string();
             let asset_str = asset.to_string().to_lowercase();
             let network_str = network.to_string();
             let direction_str = direction.to_string();
 
-            tx.execute(
+            let tx_rows = tx.execute(
                 "INSERT INTO x402_credit_transactions (
                     id, account_id, payer_address, asset, network, direction,
                     amount, balance_after, reason, reference_id, metadata, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
-                    tx_id.to_string(),
-                    account_id.to_string(),
+                    &tx_id_str,
+                    &account_id_str,
                     payer_address.as_str(),
-                    asset_str,
-                    network_str,
-                    direction_str,
+                    &asset_str,
+                    &network_str,
+                    &direction_str,
                     amount_i64,
                     new_balance,
                     reason.as_deref(),
@@ -303,6 +336,33 @@ impl X402CreditRepository for SqliteX402CreditRepository {
                     metadata.as_deref(),
                     now_str,
                 ],
+            )?;
+            if tx_rows != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(
+                        "x402_credit_transactions insert affected unexpected row count".to_string(),
+                    ),
+                )));
+            }
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "x402_credit.adjusted",
+                    aggregate_type: "x402_credit_account",
+                    aggregate_id: &account_id_str,
+                    payload: serde_json::json!({
+                        "transaction_id": tx_id_str,
+                        "account_id": account_id_str,
+                        "payer_address": payer_address,
+                        "asset": asset_str,
+                        "network": network_str,
+                        "direction": direction_str,
+                        "amount": amount,
+                        "balance_after": new_balance as u64,
+                        "reference_id": reference_id,
+                    }),
+                },
             )?;
 
             Ok(X402CreditTransaction {

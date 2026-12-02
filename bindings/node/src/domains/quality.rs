@@ -456,6 +456,67 @@ impl TryFrom<QualityHoldFilterInput> for stateset_core::QualityHoldFilter {
     }
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdateInspectionInput {
+    pub status: Option<String>,
+    pub inspector_id: Option<String>,
+    /// RFC 3339 timestamp.
+    pub scheduled_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct RecordInspectionResultInput {
+    pub item_id: String,
+    pub quantity_passed: String,
+    pub quantity_failed: String,
+    pub result: String,
+    pub defect_codes: Option<Vec<String>>,
+    /// Optional JSON-encoded measurements object.
+    pub measurements: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CreateDefectCodeInput {
+    pub code: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub category: String,
+    pub severity: String,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct DefectCodeOutput {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub category: String,
+    pub severity: String,
+    pub is_active: bool,
+    pub created_at: String,
+}
+
+impl From<stateset_core::DefectCode> for DefectCodeOutput {
+    fn from(d: stateset_core::DefectCode) -> Self {
+        Self {
+            id: d.id.to_string(),
+            code: d.code,
+            name: d.name,
+            description: d.description,
+            category: d.category,
+            severity: d.severity.to_string(),
+            is_active: d.is_active,
+            created_at: d.created_at.to_rfc3339(),
+        }
+    }
+}
+
 #[napi]
 pub struct Quality {
     pub(crate) commerce: Handle,
@@ -526,6 +587,90 @@ impl Quality {
         Ok(inspection.map(|i| i.into()))
     }
 
+    /// Get an inspection by inspection number
+    #[napi]
+    pub async fn get_inspection_by_number(
+        &self,
+        number: String,
+    ) -> Result<Option<InspectionOutput>> {
+        let commerce = self.commerce.get()?;
+        let inspection = commerce
+            .quality()
+            .get_inspection_by_number(&number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get inspection by number", e))?;
+        Ok(inspection.map(Into::into))
+    }
+
+    /// Update an inspection
+    #[napi]
+    pub async fn update_inspection(
+        &self,
+        id: String,
+        input: UpdateInspectionInput,
+    ) -> Result<InspectionOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid = parse_uuid_str(&id, "inspection_id")?;
+        let inspection = commerce
+            .quality()
+            .update_inspection(
+                uuid,
+                stateset_core::UpdateInspection {
+                    status: parse_optional_enum(input.status, "inspection status")?,
+                    inspector_id: input.inspector_id,
+                    scheduled_at: parse_optional_datetime(input.scheduled_at, "scheduled_at")?,
+                    notes: input.notes,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update inspection", e))?;
+        Ok(inspection.into())
+    }
+
+    /// Record the result of an inspection item
+    #[napi]
+    pub async fn record_inspection_result(
+        &self,
+        input: RecordInspectionResultInput,
+    ) -> Result<InspectionItemOutput> {
+        let commerce = self.commerce.get()?;
+        let result = parse_optional_enum::<stateset_core::InspectionResult>(
+            Some(input.result),
+            "inspection result",
+        )?
+        .ok_or_else(|| coded(ErrCode::Validation, "Inspection result is required"))?;
+        let measurements = input
+            .measurements
+            .map(|raw| {
+                serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| {
+                    coded(ErrCode::Validation, format!("Invalid measurements JSON: {e}"))
+                })
+            })
+            .transpose()?;
+        let item = commerce
+            .quality()
+            .record_inspection_result(stateset_core::RecordInspectionResult {
+                item_id: parse_uuid_str(&input.item_id, "item_id")?,
+                quantity_passed: parse_decimal_str(&input.quantity_passed, "quantity_passed")?,
+                quantity_failed: parse_decimal_str(&input.quantity_failed, "quantity_failed")?,
+                result,
+                defect_codes: input.defect_codes.unwrap_or_default(),
+                measurements,
+                notes: input.notes,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to record inspection result", e))?;
+        Ok(item.into())
+    }
+
+    /// Delete an inspection
+    #[napi]
+    pub async fn delete_inspection(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid = parse_uuid_str(&id, "inspection_id")?;
+        commerce
+            .quality()
+            .delete_inspection(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete inspection", e))
+    }
+
     /// List inspections, optionally filtered/paginated.
     ///
     /// Calling with no argument keeps the previous behaviour (server default page size).
@@ -541,6 +686,29 @@ impl Quality {
             .list_inspections(filter)
             .map_err(|e| wrap(ErrCode::Internal, "Failed to list inspections", e))?;
         Ok(inspections.into_iter().map(|i| i.into()).collect())
+    }
+
+    /// Count inspections matching an optional filter
+    #[napi]
+    pub async fn count_inspections(&self, filter: Option<InspectionFilterInput>) -> Result<u32> {
+        let commerce = self.commerce.get()?;
+        let filter = inspection_filter_from_input(filter)?;
+        let count = commerce
+            .quality()
+            .count_inspections(filter)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to count inspections", e))?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    /// Get pending inspections
+    #[napi]
+    pub async fn get_pending_inspections(&self) -> Result<Vec<InspectionOutput>> {
+        let commerce = self.commerce.get()?;
+        let inspections = commerce
+            .quality()
+            .get_pending_inspections()
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get pending inspections", e))?;
+        Ok(inspections.into_iter().map(Into::into).collect())
     }
 
     /// Start an inspection
@@ -606,6 +774,17 @@ impl Quality {
         convert_optional_output(ncr)
     }
 
+    /// Get an NCR by NCR number
+    #[napi]
+    pub async fn get_ncr_by_number(&self, number: String) -> Result<Option<NcrOutput>> {
+        let commerce = self.commerce.get()?;
+        let ncr = commerce
+            .quality()
+            .get_ncr_by_number(&number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get NCR by number", e))?;
+        convert_optional_output(ncr)
+    }
+
     /// List NCRs, optionally filtered/paginated.
     ///
     /// Calling with no argument keeps the previous behaviour (server default page size).
@@ -617,6 +796,29 @@ impl Quality {
             .quality()
             .list_ncrs(filter)
             .map_err(|e| wrap(ErrCode::Internal, "Failed to list NCRs", e))?;
+        convert_outputs(ncrs)
+    }
+
+    /// Count NCRs matching an optional filter
+    #[napi]
+    pub async fn count_ncrs(&self, filter: Option<NcrFilterInput>) -> Result<u32> {
+        let commerce = self.commerce.get()?;
+        let filter = ncr_filter_from_input(filter)?;
+        let count = commerce
+            .quality()
+            .count_ncrs(filter)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to count NCRs", e))?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    /// Get open NCRs
+    #[napi]
+    pub async fn get_open_ncrs(&self) -> Result<Vec<NcrOutput>> {
+        let commerce = self.commerce.get()?;
+        let ncrs = commerce
+            .quality()
+            .get_open_ncrs()
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get open NCRs", e))?;
         convert_outputs(ncrs)
     }
 
@@ -661,6 +863,18 @@ impl Quality {
             .quality()
             .close_ncr(uuid)
             .map_err(|e| wrap(ErrCode::Internal, "Failed to close NCR", e))?;
+        convert_output(ncr)
+    }
+
+    /// Cancel an NCR
+    #[napi]
+    pub async fn cancel_ncr(&self, id: String) -> Result<NcrOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid = parse_uuid_str(&id, "ncr_id")?;
+        let ncr = commerce
+            .quality()
+            .cancel_ncr(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to cancel NCR", e))?;
         convert_output(ncr)
     }
 
@@ -747,6 +961,31 @@ impl Quality {
         convert_outputs(holds)
     }
 
+    /// Get active quality holds for a SKU
+    #[napi]
+    pub async fn get_active_holds_for_sku(&self, sku: String) -> Result<Vec<QualityHoldOutput>> {
+        let commerce = self.commerce.get()?;
+        let holds = commerce
+            .quality()
+            .get_active_holds_for_sku(&sku)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get active holds for SKU", e))?;
+        convert_outputs(holds)
+    }
+
+    /// Get active quality holds for a lot number
+    #[napi]
+    pub async fn get_active_holds_for_lot(
+        &self,
+        lot_number: String,
+    ) -> Result<Vec<QualityHoldOutput>> {
+        let commerce = self.commerce.get()?;
+        let holds = commerce
+            .quality()
+            .get_active_holds_for_lot(&lot_number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get active holds for lot", e))?;
+        convert_outputs(holds)
+    }
+
     /// Count active holds
     #[napi]
     pub async fn count_active_holds(&self) -> Result<u32> {
@@ -756,5 +995,61 @@ impl Quality {
             .count_active_holds()
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count holds", e))?;
         Ok(count as u32)
+    }
+
+    /// Create a defect code
+    #[napi]
+    pub async fn create_defect_code(
+        &self,
+        input: CreateDefectCodeInput,
+    ) -> Result<DefectCodeOutput> {
+        let commerce = self.commerce.get()?;
+        let code = commerce
+            .quality()
+            .create_defect_code(stateset_core::CreateDefectCode {
+                code: input.code,
+                name: input.name,
+                description: input.description,
+                category: input.category,
+                severity: parse_severity(&input.severity)?,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to create defect code", e))?;
+        Ok(code.into())
+    }
+
+    /// Get a defect code by code string
+    #[napi]
+    pub async fn get_defect_code(&self, code: String) -> Result<Option<DefectCodeOutput>> {
+        let commerce = self.commerce.get()?;
+        let defect = commerce
+            .quality()
+            .get_defect_code(&code)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get defect code", e))?;
+        Ok(defect.map(Into::into))
+    }
+
+    /// List defect codes, optionally filtered by category
+    #[napi]
+    pub async fn list_defect_codes(
+        &self,
+        category: Option<String>,
+    ) -> Result<Vec<DefectCodeOutput>> {
+        let commerce = self.commerce.get()?;
+        let defects = commerce
+            .quality()
+            .list_defect_codes(category.as_deref())
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list defect codes", e))?;
+        Ok(defects.into_iter().map(Into::into).collect())
+    }
+
+    /// Deactivate a defect code by ID
+    #[napi]
+    pub async fn deactivate_defect_code(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid = parse_uuid_str(&id, "defect_code_id")?;
+        commerce
+            .quality()
+            .deactivate_defect_code(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to deactivate defect code", e))
     }
 }

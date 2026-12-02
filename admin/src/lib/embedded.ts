@@ -10,6 +10,15 @@
  */
 
 import 'server-only';
+import type {
+  AuditCheckpointResult,
+  AuditVerificationResult,
+  EngineTelemetrySnapshot,
+  GovernanceBudgetCommitment,
+  GovernanceBudgetSummary,
+  GovernanceOverview,
+  OfflineBundleVerificationResult,
+} from '@/lib/governance-types';
 
 // Commerce engine interface matching the API surface
 export interface CommerceEngine {
@@ -74,6 +83,13 @@ export interface CommerceEngine {
     listAccounts: () => Promise<GlAccount[]>;
     getTrialBalance: (asOfDate: string) => Promise<TrialBalance>;
     listJournalEntries: () => Promise<JournalEntry[]>;
+    createJournalEntry?: (
+      input: CreateJournalEntryInput,
+      actor?: string,
+    ) => Promise<JournalEntry>;
+    postJournalEntry?: (id: string, postedBy: string) => Promise<JournalEntry>;
+    reverseJournalEntry?: (id: string, reversalDate: string) => Promise<JournalEntry>;
+    voidJournalEntry?: (id: string) => Promise<JournalEntry>;
     /** Optional: not every engine build exposes period listing yet. */
     listPeriods?: () => Promise<GlPeriod[]>;
     closeMonth: (periodId: string, options?: CloseMonthOptions) => Promise<CloseMonthReport>;
@@ -92,59 +108,127 @@ export interface CommerceEngine {
   };
   fixedAssets: {
     list: (filter?: FixedAssetFilter) => Promise<FixedAsset[]>;
+    get?: (id: string) => Promise<FixedAsset | null>;
+    create?: (input: CreateFixedAssetInput) => Promise<FixedAsset>;
+    placeInService?: (id: string, date: string) => Promise<FixedAsset>;
+    dispose?: (
+      id: string,
+      proceeds: string,
+      date?: string | null,
+      notes?: string | null,
+    ) => Promise<FixedAsset>;
+    writeOff?: (id: string, date?: string | null, notes?: string | null) => Promise<FixedAsset>;
+    generateSchedule?: (id: string) => Promise<DepreciationSchedule>;
     getSchedule: (id: string) => Promise<DepreciationSchedule | null>;
+    postDepreciation?: (id: string, periods: number) => Promise<FixedAsset>;
   };
   revenueRecognition: {
     listContracts: (filter?: RevenueContractFilter) => Promise<RevenueContract[]>;
+    getSchedule?: (obligationId: string) => Promise<RevenueSchedule | null>;
+    generateSchedule?: (obligationId: string) => Promise<RevenueSchedule>;
+    recognize?: (obligationId: string, through: string) => Promise<RevenueSchedule>;
   };
   /** Optional: not every engine build exposes EDI documents yet. */
   ediDocuments?: {
     list: (filter?: EdiDocumentFilter) => Promise<EdiDocument[]>;
     get: (id: string) => Promise<EdiDocument | null>;
+    create?: (input: CreateEdiDocumentInput) => Promise<EdiDocument>;
+    setStatus?: (
+      id: string,
+      status: EdiStatus,
+      errorMessage?: string | null,
+    ) => Promise<EdiDocument>;
     /** Optional even on EDI-capable builds; the API layer computes a fallback. */
     summary?: () => Promise<EdiSummary>;
   };
-  /** Optional: purchasing (purchase orders + suppliers). Read-only slice. */
+  /** Optional: purchasing (purchase orders + suppliers). */
   purchaseOrders?: {
     list: () => Promise<PurchaseOrder[]>;
     get: (id: string) => Promise<PurchaseOrder | null>;
     listSuppliers: () => Promise<Supplier[]>;
+    createSupplier?: (input: CreateSupplierInput) => Promise<Supplier>;
+    create?: (input: CreatePurchaseOrderInput) => Promise<PurchaseOrder>;
+    submit?: (id: string) => Promise<PurchaseOrder>;
+    approve?: (id: string, approvedBy: string) => Promise<PurchaseOrder>;
+    send?: (id: string) => Promise<PurchaseOrder>;
+    cancel?: (id: string) => Promise<PurchaseOrder>;
   };
-  /** Optional: warehouses + storage locations. Read-only slice. */
+  /** Optional: warehouses + storage locations. */
   warehouse?: {
     listWarehouses: () => Promise<WarehouseRecord[]>;
     listLocations: (warehouseId?: number) => Promise<WarehouseLocation[]>;
+    createWarehouse?: (input: CreateWarehouseInput) => Promise<WarehouseRecord>;
+    createLocation?: (input: CreateLocationInput) => Promise<WarehouseLocation>;
   };
-  /** Optional: cycle counts. Read-only slice. */
+  /** Optional: cycle counts. */
   cycleCounts?: {
     list: (filter?: CycleCountFilter) => Promise<CycleCount[]>;
+    get?: (id: string) => Promise<CycleCount | null>;
+    create?: (input: CreateCycleCountInput) => Promise<CycleCount>;
+    start?: (id: string) => Promise<CycleCount>;
+    recordCounts?: (id: string, counts: RecordCycleCountLineInput[]) => Promise<CycleCount>;
+    complete?: (id: string) => Promise<CycleCount>;
+    cancel?: (id: string) => Promise<CycleCount>;
   };
-  /** Optional: manufacturing work orders. Read-only slice. */
+  /** Optional: manufacturing work orders. */
   workOrders?: {
     list: () => Promise<WorkOrder[]>;
     get: (id: string) => Promise<WorkOrder | null>;
+    create?: (input: CreateWorkOrderInput) => Promise<WorkOrder>;
+    start?: (id: string) => Promise<WorkOrder>;
+    completeExact?: (id: string, quantityCompleted: string) => Promise<WorkOrder>;
+    cancel?: (id: string) => Promise<WorkOrder>;
   };
-  /** Optional: quality inspections + non-conformance reports. Read-only slice. */
+  /** Optional: quality inspections + non-conformance reports. */
   quality?: {
     listInspections: () => Promise<QualityInspection[]>;
+    getInspection?: (id: string) => Promise<QualityInspection | null>;
+    createInspection?: (input: CreateInspectionInput) => Promise<QualityInspection>;
+    startInspection?: (id: string) => Promise<QualityInspection>;
+    completeInspection?: (id: string) => Promise<QualityInspection>;
     listNcrs: () => Promise<NonConformanceReport[]>;
+    getNcr?: (id: string) => Promise<NonConformanceReport | null>;
+    createNcr?: (input: CreateNcrInput) => Promise<NonConformanceReport>;
+    updateNcr?: (id: string, input: UpdateNcrInput) => Promise<NonConformanceReport>;
+    closeNcr?: (id: string) => Promise<NonConformanceReport>;
   };
-  /** Optional: fulfillment waves + pick tasks. Read-only slice. */
+  /** Optional: fulfillment waves + pick tasks. */
   fulfillment?: {
     listWaves: () => Promise<Wave[]>;
     listPicks: () => Promise<PickTask[]>;
+    createWave?: (input: CreateWaveInput) => Promise<Wave>;
+    getWave?: (id: string) => Promise<Wave | null>;
+    releaseWave?: (id: string) => Promise<Wave>;
+    completeWave?: (id: string) => Promise<Wave>;
+    cancelWave?: (id: string) => Promise<Wave>;
+    getPick?: (id: string) => Promise<PickTask | null>;
+    assignPick?: (id: string, assignedTo: string) => Promise<PickTask>;
+    startPick?: (id: string) => Promise<PickTask>;
+    cancelPick?: (id: string) => Promise<PickTask>;
   };
-  /** Optional: lot genealogy. Read-only slice. */
+  /** Optional: lot genealogy. */
   lots?: {
     list: () => Promise<Lot[]>;
+    get?: (id: string) => Promise<Lot | null>;
+    create?: (input: CreateLotInput) => Promise<Lot>;
+    quarantine?: (id: string, reason: string) => Promise<Lot>;
+    releaseQuarantine?: (id: string) => Promise<Lot>;
   };
-  /** Optional: serial numbers. Read-only slice. */
+  /** Optional: serial numbers. */
   serials?: {
     list: () => Promise<SerialNumber[]>;
+    get?: (id: string) => Promise<SerialNumber | null>;
+    create?: (input: CreateSerialInput) => Promise<SerialNumber>;
+    quarantine?: (id: string, reason: string) => Promise<SerialNumber>;
   };
-  /** Optional: inbound receipts. Read-only slice. */
+  /** Optional: inbound receipts. */
   receiving?: {
     listReceipts: () => Promise<Receipt[]>;
+    getReceipt?: (id: string) => Promise<Receipt | null>;
+    createReceipt?: (input: CreateReceiptInput) => Promise<Receipt>;
+    startReceiving?: (id: string) => Promise<Receipt>;
+    completeReceiving?: (id: string) => Promise<Receipt>;
+    cancelReceipt?: (id: string) => Promise<Receipt>;
   };
   analytics: {
     getDashboardMetrics: () => Promise<DashboardMetrics>;
@@ -1211,6 +1295,44 @@ function createMockCommerceEngine(): CommerceEngine {
         asOfDate,
       }),
       listJournalEntries: async () => getMockFinanceData().journalEntries,
+      createJournalEntry: async (input: CreateJournalEntryInput) => {
+        const entry: JournalEntry = {
+          id: `je_manual_${Date.now()}`,
+          entryNumber: `JE-${2100 + getMockFinanceData().journalEntries.length}`,
+          entryDate: input.entryDate,
+          description: input.description,
+          status: input.autoPost ? 'posted' : 'draft',
+          createdAt: new Date().toISOString(),
+        };
+        getMockFinanceData().journalEntries.unshift(entry);
+        return entry;
+      },
+      postJournalEntry: async (id: string) => {
+        const entry = getMockFinanceData().journalEntries.find((item) => item.id === id);
+        if (!entry) throw new Error(`Journal entry ${id} not found`);
+        entry.status = 'posted';
+        return entry;
+      },
+      reverseJournalEntry: async (id: string, reversalDate: string) => {
+        const original = getMockFinanceData().journalEntries.find((item) => item.id === id);
+        if (!original) throw new Error(`Journal entry ${id} not found`);
+        const reversal: JournalEntry = {
+          id: `je_rev_${Date.now()}`,
+          entryNumber: `JE-REV-${2100 + getMockFinanceData().journalEntries.length}`,
+          entryDate: reversalDate,
+          description: `Reversal of ${original.entryNumber}: ${original.description}`,
+          status: 'posted',
+          createdAt: new Date().toISOString(),
+        };
+        getMockFinanceData().journalEntries.unshift(reversal);
+        return reversal;
+      },
+      voidJournalEntry: async (id: string) => {
+        const entry = getMockFinanceData().journalEntries.find((item) => item.id === id);
+        if (!entry) throw new Error(`Journal entry ${id} not found`);
+        entry.status = 'voided';
+        return entry;
+      },
       listPeriods: async () => getMockFinanceData().glPeriods,
       closeMonth: async (periodId: string, options?: CloseMonthOptions) =>
         buildMockCloseMonthReport(periodId, options),
@@ -1237,7 +1359,153 @@ function createMockCommerceEngine(): CommerceEngine {
         }
         return assets;
       },
+      get: async (id: string) =>
+        getMockFinanceData().fixedAssets.find((asset) => asset.id === id) || null,
+      create: async (input: CreateFixedAssetInput) => {
+        const finance = getMockFinanceData();
+        const now = new Date().toISOString();
+        const nextIndex = 5000 + finance.fixedAssets.length;
+        const status = input.inServiceDate ? 'in_service' : 'draft';
+        const created: FixedAsset = {
+          id: `fa_${nextIndex}`,
+          assetNumber: input.assetNumber?.trim() || `FA-${nextIndex}`,
+          name: input.name,
+          description: input.description,
+          category: input.category,
+          acquisitionDate: input.acquisitionDate,
+          acquisitionCost: input.acquisitionCost,
+          salvageValue: input.salvageValue,
+          usefulLifeMonths: input.usefulLifeMonths,
+          depreciationMethod: input.depreciationMethod,
+          decliningBalanceRate: input.decliningBalanceRate,
+          status,
+          inServiceDate: input.inServiceDate,
+          accumulatedDepreciation: '0.00',
+          bookValue: input.acquisitionCost,
+          currency: input.currency || 'USD',
+          createdAt: now,
+          updatedAt: now,
+        };
+        finance.fixedAssets.unshift(created);
+        return created;
+      },
+      placeInService: async (id: string, date: string) => {
+        const finance = getMockFinanceData();
+        const asset = finance.fixedAssets.find((item) => item.id === id);
+        if (!asset) {
+          throw new Error(`Fixed asset not found: ${id}`);
+        }
+        if (asset.status !== 'draft') {
+          throw new Error(`Fixed asset ${asset.assetNumber} is already ${asset.status}`);
+        }
+        asset.status = 'in_service';
+        asset.inServiceDate = date;
+        asset.updatedAt = new Date().toISOString();
+        return asset;
+      },
+      generateSchedule: async (id: string) => {
+        const finance = getMockFinanceData();
+        const asset = finance.fixedAssets.find((item) => item.id === id);
+        if (!asset) {
+          throw new Error(`Fixed asset not found: ${id}`);
+        }
+        const costCents = Math.round(Number(asset.acquisitionCost) * 100);
+        const salvageCents = Math.round(Number(asset.salvageValue) * 100);
+        const depreciableCents = Math.max(0, costCents - salvageCents);
+        const periods = Math.min(asset.usefulLifeMonths, 12);
+        const perPeriodCents = Math.floor(depreciableCents / asset.usefulLifeMonths);
+        let accumulatedCents = Math.round(Number(asset.accumulatedDepreciation) * 100);
+        const entries: DepreciationEntry[] = Array.from({ length: periods }, (_, index) => {
+          const remaining = Math.max(0, depreciableCents - accumulatedCents);
+          const periodCents =
+            index === asset.usefulLifeMonths - 1 ? remaining : Math.min(perPeriodCents, remaining);
+          accumulatedCents += periodCents;
+          return {
+            period: index + 1,
+            amount: (periodCents / 100).toFixed(2),
+            accumulated: (accumulatedCents / 100).toFixed(2),
+            bookValue: ((costCents - accumulatedCents) / 100).toFixed(2),
+            status: 'scheduled',
+          } satisfies DepreciationEntry;
+        });
+        const schedule: DepreciationSchedule = {
+          assetId: asset.id,
+          method: asset.depreciationMethod,
+          entries,
+          totalDepreciation: (accumulatedCents / 100).toFixed(2),
+        };
+        finance.depreciationSchedules[asset.id] = schedule;
+        return schedule;
+      },
       getSchedule: async (id: string) => getMockFinanceData().depreciationSchedules[id] || null,
+      postDepreciation: async (id: string, periods: number) => {
+        const finance = getMockFinanceData();
+        const asset = finance.fixedAssets.find((item) => item.id === id);
+        if (!asset) {
+          throw new Error(`Fixed asset not found: ${id}`);
+        }
+        const schedule = finance.depreciationSchedules[id];
+        if (!schedule) {
+          throw new Error(`No depreciation schedule found for ${asset.assetNumber}`);
+        }
+        let posted = 0;
+        let lastEntry: DepreciationEntry | null = null;
+        for (const entry of schedule.entries) {
+          if (entry.status === 'scheduled' && posted < periods) {
+            entry.status = 'posted';
+            posted += 1;
+            lastEntry = entry;
+          }
+        }
+        if (lastEntry) {
+          asset.accumulatedDepreciation = lastEntry.accumulated;
+          asset.bookValue = lastEntry.bookValue;
+          if (schedule.entries.every((entry) => entry.status === 'posted')) {
+            asset.status = 'fully_depreciated';
+          }
+          asset.updatedAt = new Date().toISOString();
+        }
+        return asset;
+      },
+      dispose: async (id: string, proceeds: string, date?: string | null, notes?: string | null) => {
+        const finance = getMockFinanceData();
+        const asset = finance.fixedAssets.find((item) => item.id === id);
+        if (!asset) {
+          throw new Error(`Fixed asset not found: ${id}`);
+        }
+        const disposalDate = date || new Date().toISOString().slice(0, 10);
+        const gainLossCents =
+          Math.round(Number(proceeds) * 100) - Math.round(Number(asset.bookValue) * 100);
+        asset.disposal = {
+          disposalDate,
+          proceeds,
+          bookValueAtDisposal: asset.bookValue,
+          gainLoss: (gainLossCents / 100).toFixed(2),
+          notes: notes || undefined,
+        };
+        asset.status = 'disposed';
+        asset.updatedAt = new Date().toISOString();
+        return asset;
+      },
+      writeOff: async (id: string, date?: string | null, notes?: string | null) => {
+        const finance = getMockFinanceData();
+        const asset = finance.fixedAssets.find((item) => item.id === id);
+        if (!asset) {
+          throw new Error(`Fixed asset not found: ${id}`);
+        }
+        const disposalDate = date || new Date().toISOString().slice(0, 10);
+        const bookCents = Math.round(Number(asset.bookValue) * 100);
+        asset.disposal = {
+          disposalDate,
+          proceeds: '0.00',
+          bookValueAtDisposal: asset.bookValue,
+          gainLoss: (-bookCents / 100).toFixed(2),
+          notes: notes || undefined,
+        };
+        asset.status = 'written_off';
+        asset.updatedAt = new Date().toISOString();
+        return asset;
+      },
     },
     revenueRecognition: {
       listContracts: async (filter?: RevenueContractFilter) => {
@@ -1249,6 +1517,92 @@ function createMockCommerceEngine(): CommerceEngine {
           contracts = contracts.filter((contract) => contract.customerId === filter.customerId);
         }
         return contracts;
+      },
+      getSchedule: async (obligationId: string) => {
+        const contracts = getMockFinanceData().revenueContracts;
+        for (const contract of contracts) {
+          const ob = contract.obligations.find((o) => o.id === obligationId);
+          if (ob) {
+            return {
+              obligationId: ob.id,
+              method: ob.recognitionMethod,
+              recognitionStart: ob.recognitionStart,
+              recognitionEnd: ob.recognitionEnd,
+              entries: [
+                {
+                  period: 1,
+                  periodStart: ob.recognitionStart ?? contract.effectiveDate,
+                  amount: ob.recognizedAmount,
+                  status: 'recognized',
+                },
+                {
+                  period: 2,
+                  periodStart: ob.recognitionEnd ?? contract.effectiveDate,
+                  amount: ob.deferredAmount,
+                  status: Number(ob.deferredAmount) > 0 ? 'deferred' : 'recognized',
+                },
+              ],
+              totalAmount: ob.allocatedAmount,
+              recognizedTotal: ob.recognizedAmount,
+              deferredTotal: ob.deferredAmount,
+            } satisfies RevenueSchedule;
+          }
+        }
+        return null;
+      },
+      generateSchedule: async (obligationId: string) => {
+        const contracts = getMockFinanceData().revenueContracts;
+        for (const contract of contracts) {
+          const ob = contract.obligations.find((o) => o.id === obligationId);
+          if (ob) {
+            return {
+              obligationId: ob.id,
+              method: ob.recognitionMethod,
+              recognitionStart: ob.recognitionStart,
+              recognitionEnd: ob.recognitionEnd,
+              entries: [
+                {
+                  period: 1,
+                  periodStart: ob.recognitionStart ?? contract.effectiveDate,
+                  amount: ob.allocatedAmount,
+                  status: 'deferred',
+                },
+              ],
+              totalAmount: ob.allocatedAmount,
+              recognizedTotal: '0.00',
+              deferredTotal: ob.allocatedAmount,
+            } satisfies RevenueSchedule;
+          }
+        }
+        throw new Error(`Obligation ${obligationId} not found`);
+      },
+      recognize: async (obligationId: string, through: string) => {
+        const contracts = getMockFinanceData().revenueContracts;
+        for (const contract of contracts) {
+          const ob = contract.obligations.find((o) => o.id === obligationId);
+          if (ob) {
+            ob.recognizedAmount = ob.allocatedAmount;
+            ob.deferredAmount = '0.00';
+            return {
+              obligationId: ob.id,
+              method: ob.recognitionMethod,
+              recognitionStart: ob.recognitionStart,
+              recognitionEnd: ob.recognitionEnd,
+              entries: [
+                {
+                  period: 1,
+                  periodStart: through,
+                  amount: ob.allocatedAmount,
+                  status: 'recognized',
+                },
+              ],
+              totalAmount: ob.allocatedAmount,
+              recognizedTotal: ob.allocatedAmount,
+              deferredTotal: '0.00',
+            } satisfies RevenueSchedule;
+          }
+        }
+        throw new Error(`Obligation ${obligationId} not found`);
       },
     },
     ediDocuments: {
@@ -1272,6 +1626,36 @@ function createMockCommerceEngine(): CommerceEngine {
       },
       get: async (id: string) =>
         getMockFinanceData().ediDocuments.find((doc) => doc.id === id) || null,
+      create: async (input: CreateEdiDocumentInput) => {
+        const data = getMockFinanceData();
+        const now = new Date().toISOString();
+        const created: EdiDocument = {
+          id: `edi_${Date.now()}_${data.ediDocuments.length + 1}`,
+          documentType: input.documentType,
+          direction: input.direction || 'inbound',
+          status: 'pending',
+          partner: input.partner,
+          reference: input.reference,
+          payload: input.payload,
+          createdAt: now,
+          updatedAt: now,
+        };
+        data.ediDocuments.unshift(created);
+        return created;
+      },
+      setStatus: async (id: string, status: EdiStatus, errorMessage?: string | null) => {
+        const doc = getMockFinanceData().ediDocuments.find((item) => item.id === id);
+        if (!doc) {
+          throw new Error(`EDI document not found: ${id}`);
+        }
+        if (doc.status === 'processed' || doc.status === 'acknowledged') {
+          throw new Error(`Cannot update an EDI document in terminal status ${doc.status}`);
+        }
+        doc.status = status;
+        doc.errorMessage = status === 'error' ? (errorMessage ?? undefined) : undefined;
+        doc.updatedAt = new Date().toISOString();
+        return doc;
+      },
       summary: async () => summarizeEdiDocuments(getMockFinanceData().ediDocuments),
     },
     ...createMockOperationsSections(),
@@ -1948,6 +2332,27 @@ export interface JournalEntry {
   createdAt: string;
 }
 
+export interface CreateJournalEntryLineInput {
+  accountId: string;
+  description?: string;
+  /** Exact decimal string (never float) */
+  debitAmount?: string;
+  /** Exact decimal string (never float) */
+  creditAmount?: string;
+}
+
+export interface CreateJournalEntryInput {
+  externalEventId?: string;
+  /** ISO date (YYYY-MM-DD) */
+  entryDate: string;
+  entryType?: string;
+  description: string;
+  lines: CreateJournalEntryLineInput[];
+  autoPost?: boolean;
+  currency?: string;
+  exchangeRate?: string;
+}
+
 export interface TrialBalance {
   asOfDate: string;
   totalDebits: number;
@@ -2055,6 +2460,39 @@ export interface FixedAssetFilter {
   offset?: number;
 }
 
+export interface CreateFixedAssetInput {
+  assetNumber?: string;
+  name: string;
+  description?: string;
+  category: string;
+  /** ISO date (YYYY-MM-DD) */
+  acquisitionDate: string;
+  /** Exact decimal string */
+  acquisitionCost: string;
+  /** Exact decimal string */
+  salvageValue: string;
+  usefulLifeMonths: number;
+  /** One of `straight_line`, `declining_balance`, `units_of_production` */
+  depreciationMethod: string;
+  /** Required for `declining_balance`: exact decimal string strictly between 0 and 1 */
+  decliningBalanceRate?: string;
+  /** ISO date (YYYY-MM-DD) */
+  inServiceDate?: string;
+  currency?: string;
+}
+
+export interface AssetDisposal {
+  /** ISO date (YYYY-MM-DD) */
+  disposalDate: string;
+  /** Exact decimal string */
+  proceeds: string;
+  /** Exact decimal string */
+  bookValueAtDisposal: string;
+  /** Exact decimal string: proceeds - book value */
+  gainLoss: string;
+  notes?: string;
+}
+
 export interface FixedAsset {
   id: string;
   assetNumber: string;
@@ -2070,6 +2508,8 @@ export interface FixedAsset {
   usefulLifeMonths: number;
   /** One of `straight_line`, `declining_balance`, `units_of_production` */
   depreciationMethod: string;
+  /** Set when `depreciationMethod` is `declining_balance` */
+  decliningBalanceRate?: string;
   /** One of `draft`, `in_service`, `fully_depreciated`, `disposed`, `written_off` */
   status: string;
   inServiceDate?: string;
@@ -2078,6 +2518,7 @@ export interface FixedAsset {
   /** Exact decimal string: acquisition_cost - accumulated_depreciation */
   bookValue: string;
   currency: string;
+  disposal?: AssetDisposal;
   createdAt: string;
   updatedAt: string;
 }
@@ -2151,9 +2592,45 @@ export interface RevenueContract {
   updatedAt: string;
 }
 
+export interface RevenueScheduleEntry {
+  period: number;
+  /** ISO date (YYYY-MM-DD) */
+  periodStart: string;
+  /** Exact decimal string */
+  amount: string;
+  /** `deferred` or `recognized` */
+  status: string;
+}
+
+export interface RevenueSchedule {
+  obligationId: string;
+  method: string;
+  recognitionStart?: string;
+  recognitionEnd?: string;
+  entries: RevenueScheduleEntry[];
+  /** Exact decimal string */
+  totalAmount: string;
+  /** Exact decimal string */
+  recognizedTotal: string;
+  /** Exact decimal string */
+  deferredTotal: string;
+}
+
 // ============================================================================
 // EDI documents (trading-partner document tracking)
 // ============================================================================
+
+export type EdiDirection = 'inbound' | 'outbound';
+export type EdiStatus = 'pending' | 'sent' | 'acknowledged' | 'processed' | 'error';
+
+/** Input for ingesting / creating an EDI document (`commerce.ediDocuments.create`). */
+export interface CreateEdiDocumentInput {
+  documentType: string;
+  direction?: EdiDirection;
+  partner?: string;
+  reference?: string;
+  payload?: string;
+}
 
 /** An EDI document exchanged with a trading partner (850/855/856/810, …). */
 export interface EdiDocument {
@@ -2631,6 +3108,41 @@ export const generalLedgerApi = {
     return commerce.generalLedger.listJournalEntries();
   },
 
+  async createJournalEntry(
+    input: CreateJournalEntryInput,
+    actor?: string,
+  ): Promise<JournalEntry> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.generalLedger.createJournalEntry !== 'function') {
+      throw new Error('This engine build does not expose manual journal entry creation');
+    }
+    return commerce.generalLedger.createJournalEntry(input, actor);
+  },
+
+  async postJournalEntry(id: string, postedBy: string): Promise<JournalEntry> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.generalLedger.postJournalEntry !== 'function') {
+      throw new Error('This engine build does not expose journal entry posting');
+    }
+    return commerce.generalLedger.postJournalEntry(id, postedBy);
+  },
+
+  async reverseJournalEntry(id: string, reversalDate: string): Promise<JournalEntry> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.generalLedger.reverseJournalEntry !== 'function') {
+      throw new Error('This engine build does not expose journal entry reversal');
+    }
+    return commerce.generalLedger.reverseJournalEntry(id, reversalDate);
+  },
+
+  async voidJournalEntry(id: string): Promise<JournalEntry> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.generalLedger.voidJournalEntry !== 'function') {
+      throw new Error('This engine build does not expose journal entry voiding');
+    }
+    return commerce.generalLedger.voidJournalEntry(id);
+  },
+
   async listPeriods(): Promise<GlPeriod[]> {
     const commerce = await getCommerceEngine();
     // Not every engine build exposes period listing yet; degrade to an
@@ -2690,9 +3202,75 @@ export const fixedAssetsApi = {
     return commerce.fixedAssets.list(filter);
   },
 
+  async get(assetId: string): Promise<FixedAsset | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fixedAssets.get === 'function') {
+      return commerce.fixedAssets.get(assetId);
+    }
+    const assets = await commerce.fixedAssets.list();
+    return assets.find((asset) => asset.id === assetId) ?? null;
+  },
+
+  async create(input: CreateFixedAssetInput): Promise<FixedAsset> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fixedAssets.create !== 'function') {
+      throw new Error('This engine build does not expose fixed asset creation');
+    }
+    return commerce.fixedAssets.create(input);
+  },
+
+  async placeInService(assetId: string, date: string): Promise<FixedAsset> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fixedAssets.placeInService !== 'function') {
+      throw new Error('This engine build does not expose placing fixed assets in service');
+    }
+    return commerce.fixedAssets.placeInService(assetId, date);
+  },
+
+  async generateSchedule(assetId: string): Promise<DepreciationSchedule> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fixedAssets.generateSchedule !== 'function') {
+      throw new Error('This engine build does not expose depreciation schedule generation');
+    }
+    return commerce.fixedAssets.generateSchedule(assetId);
+  },
+
   async getSchedule(assetId: string): Promise<DepreciationSchedule | null> {
     const commerce = await getCommerceEngine();
     return commerce.fixedAssets.getSchedule(assetId);
+  },
+
+  async postDepreciation(assetId: string, periods: number): Promise<FixedAsset> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fixedAssets.postDepreciation !== 'function') {
+      throw new Error('This engine build does not expose posting fixed asset depreciation');
+    }
+    return commerce.fixedAssets.postDepreciation(assetId, periods);
+  },
+
+  async dispose(
+    assetId: string,
+    proceeds: string,
+    date?: string | null,
+    notes?: string | null,
+  ): Promise<FixedAsset> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fixedAssets.dispose !== 'function') {
+      throw new Error('This engine build does not expose fixed asset disposal');
+    }
+    return commerce.fixedAssets.dispose(assetId, proceeds, date, notes);
+  },
+
+  async writeOff(
+    assetId: string,
+    date?: string | null,
+    notes?: string | null,
+  ): Promise<FixedAsset> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fixedAssets.writeOff !== 'function') {
+      throw new Error('This engine build does not expose fixed asset write-off');
+    }
+    return commerce.fixedAssets.writeOff(assetId, date, notes);
   },
 };
 
@@ -2700,6 +3278,30 @@ export const revenueRecognitionApi = {
   async listContracts(filter?: RevenueContractFilter): Promise<RevenueContract[]> {
     const commerce = await getCommerceEngine();
     return commerce.revenueRecognition.listContracts(filter);
+  },
+
+  async getSchedule(obligationId: string): Promise<RevenueSchedule | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.revenueRecognition.getSchedule !== 'function') {
+      return null;
+    }
+    return commerce.revenueRecognition.getSchedule(obligationId);
+  },
+
+  async generateSchedule(obligationId: string): Promise<RevenueSchedule> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.revenueRecognition.generateSchedule !== 'function') {
+      throw new Error('This engine build does not expose revenue schedule generation');
+    }
+    return commerce.revenueRecognition.generateSchedule(obligationId);
+  },
+
+  async recognize(obligationId: string, through: string): Promise<RevenueSchedule> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.revenueRecognition.recognize !== 'function') {
+      throw new Error('This engine build does not expose revenue recognition');
+    }
+    return commerce.revenueRecognition.recognize(obligationId, through);
   },
 };
 
@@ -2723,6 +3325,26 @@ export const ediDocumentsApi = {
       return null;
     }
     return commerce.ediDocuments.get(id);
+  },
+
+  async create(input: CreateEdiDocumentInput): Promise<EdiDocument> {
+    const commerce = await getCommerceEngine();
+    if (!commerce.ediDocuments || typeof commerce.ediDocuments.create !== 'function') {
+      throw new Error('This engine build does not expose ediDocuments.create');
+    }
+    return commerce.ediDocuments.create(input);
+  },
+
+  async setStatus(
+    id: string,
+    status: EdiStatus,
+    errorMessage?: string | null,
+  ): Promise<EdiDocument> {
+    const commerce = await getCommerceEngine();
+    if (!commerce.ediDocuments || typeof commerce.ediDocuments.setStatus !== 'function') {
+      throw new Error('This engine build does not expose ediDocuments.setStatus');
+    }
+    return commerce.ediDocuments.setStatus(id, status, errorMessage);
   },
 
   /**
@@ -2753,11 +3375,38 @@ export interface PurchaseOrder {
   id: string;
   poNumber: string;
   supplierId: string;
+  currency?: string;
   status: string;
   subtotal: number;
+  subtotalExact?: string;
   total: number;
+  totalExact?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Input for creating a supplier (`commerce.purchaseOrders.createSupplier`). */
+export interface CreateSupplierInput {
+  name: string;
+  supplierCode?: string;
+  email?: string;
+  phone?: string;
+}
+
+/** Exact-decimal line item input for creating a purchase order. */
+export interface CreatePurchaseOrderItemInput {
+  sku: string;
+  name: string;
+  quantity: number;
+  unitCostExact: string;
+}
+
+/** Input for creating a purchase order (`commerce.purchaseOrders.create`). */
+export interface CreatePurchaseOrderInput {
+  supplierId: string;
+  items: CreatePurchaseOrderItemInput[];
+  notes?: string;
+  currency?: string;
 }
 
 /** A supplier record (`commerce.purchaseOrders.listSuppliers`). */
@@ -2782,6 +3431,14 @@ export interface WarehouseRecord {
   createdAt: string;
 }
 
+/** Input for creating a warehouse (`commerce.warehouse.createWarehouse`). */
+export interface CreateWarehouseInput {
+  code: string;
+  name: string;
+  warehouseType?: string;
+  timezone?: string;
+}
+
 /** A storage location inside a warehouse (`commerce.warehouse.listLocations`). */
 export interface WarehouseLocation {
   id: number;
@@ -2797,6 +3454,18 @@ export interface WarehouseLocation {
   isReceivable: boolean;
 }
 
+/** Input for creating a storage location (`commerce.warehouse.createLocation`). */
+export interface CreateLocationInput {
+  warehouseId: number;
+  locationType: string;
+  zone?: string;
+  aisle?: string;
+  rack?: string;
+  bin?: string;
+  isPickable?: boolean;
+  isReceivable?: boolean;
+}
+
 /** One counted line on a cycle count. Quantities are exact decimal strings. */
 export interface CycleCountLine {
   id: string;
@@ -2806,6 +3475,28 @@ export interface CycleCountLine {
   expectedQuantity: string;
   countedQuantity?: string;
   variance?: string;
+}
+
+/** Input line for creating a cycle count. */
+export interface CreateCycleCountLineInput {
+  sku: string;
+  lotId?: string;
+}
+
+/** Input for creating a cycle count (`commerce.cycleCounts.create`). */
+export interface CreateCycleCountInput {
+  warehouseId: number;
+  locationId?: number;
+  scheduledDate?: string;
+  countedBy?: string;
+  lines: CreateCycleCountLineInput[];
+}
+
+/** Input line for recording physical cycle count quantities. */
+export interface RecordCycleCountLineInput {
+  sku: string;
+  lotId?: string;
+  countedQuantity: string;
 }
 
 /** A cycle count (`commerce.cycleCounts.list`). */
@@ -2831,6 +3522,22 @@ export interface CycleCountFilter {
   offset?: number;
 }
 
+/** Input for creating a manufacturing work order (`commerce.workOrders.create`). */
+export interface WorkOrderStockInput {
+  sourceLocationId: number;
+  outputLocationId: number;
+  outputSku: string;
+}
+
+export interface CreateWorkOrderInput {
+  productId: string;
+  bomId?: string;
+  quantityToBuildExact: string;
+  priority?: string;
+  notes?: string;
+  stock?: WorkOrderStockInput;
+}
+
 /** A manufacturing work order (`commerce.workOrders.list`). */
 export interface WorkOrder {
   id: string;
@@ -2840,10 +3547,21 @@ export interface WorkOrder {
   status: string;
   priority: string;
   quantityToBuild: number;
+  quantityToBuildExact?: string;
   quantityCompleted: number;
+  quantityCompletedExact?: string;
   version: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Input for creating a quality inspection (`commerce.quality.createInspection`). */
+export interface CreateInspectionInput {
+  inspectionType: string;
+  referenceType: string;
+  referenceId: string;
+  assignedTo?: string;
+  notes?: string;
 }
 
 /** A quality inspection (`commerce.quality.listInspections`). */
@@ -2858,6 +3576,29 @@ export interface QualityInspection {
   updatedAt: string;
 }
 
+/** Input for creating a non-conformance report (`commerce.quality.createNcr`). */
+export interface CreateNcrInput {
+  source: string;
+  severity: string;
+  sku: string;
+  quantityAffected: number;
+  description: string;
+  lotNumber?: string;
+  locationId?: number;
+}
+
+/** Input for updating a non-conformance report (`commerce.quality.updateNcr`). */
+export interface UpdateNcrInput {
+  status?: string;
+  severity?: string;
+  rootCause?: string;
+  correctiveAction?: string;
+  preventiveAction?: string;
+  disposition?: string;
+  dispositionQuantityExact?: string;
+  assignedTo?: string;
+}
+
 /** A non-conformance report (`commerce.quality.listNcrs`). */
 export interface NonConformanceReport {
   id: string;
@@ -2868,7 +3609,20 @@ export interface NonConformanceReport {
   quantityAffected: number;
   status: string;
   description: string;
+  disposition?: string;
+  dispositionQuantityExact?: string;
+  rootCause?: string;
+  correctiveAction?: string;
   createdAt: string;
+  closedAt?: string;
+}
+
+/** Input for creating a fulfillment wave (`commerce.fulfillment.createWave`). */
+export interface CreateWaveInput {
+  warehouseId: number;
+  orderIds: string[];
+  priority?: number;
+  notes?: string;
 }
 
 /** A fulfillment wave (`commerce.fulfillment.listWaves`). */
@@ -2896,6 +3650,17 @@ export interface PickTask {
   assignedTo?: string;
 }
 
+/** Input for creating a lot (`commerce.lots.create`). */
+export interface CreateLotInput {
+  lotNumber?: string;
+  sku: string;
+  quantityProduced: number;
+  productionDate?: string;
+  expirationDate?: string;
+  supplierLotNumber?: string;
+  initialLocationId?: number;
+}
+
 /** A production/inventory lot (`commerce.lots.list`). */
 export interface Lot {
   id: string;
@@ -2911,6 +3676,14 @@ export interface Lot {
   createdAt: string;
 }
 
+/** Input for creating a serial number (`commerce.serials.create`). */
+export interface CreateSerialInput {
+  serial?: string;
+  sku: string;
+  lotNumber?: string;
+  manufacturedAt?: string;
+}
+
 /** A serial number (`commerce.serials.list`). */
 export interface SerialNumber {
   id: string;
@@ -2922,6 +3695,26 @@ export interface SerialNumber {
   ownerId?: string;
   locationId?: number;
   createdAt: string;
+}
+
+/** Expected line item input for creating a receipt. */
+export interface CreateReceiptItemInput {
+  sku: string;
+  description?: string;
+  expectedQuantityExact: string;
+  unitCostExact?: string;
+  lotNumber?: string;
+}
+
+/** Input for creating an inbound receipt (`commerce.receiving.createReceipt`). */
+export interface CreateReceiptInput {
+  receiptType: string;
+  warehouseId: number;
+  purchaseOrderId?: string;
+  supplierId?: string;
+  carrier?: string;
+  trackingNumber?: string;
+  items?: CreateReceiptItemInput[];
 }
 
 /** An inbound receipt (`commerce.receiving.listReceipts`). */
@@ -3270,6 +4063,72 @@ function createMockOperationsSections(): Pick<
       get: async (id: string) =>
         getMockOperationsData().purchaseOrders.find((po) => po.id === id) || null,
       listSuppliers: async () => getMockOperationsData().suppliers,
+      createSupplier: async (input: CreateSupplierInput) => {
+        const data = getMockOperationsData();
+        const now = new Date().toISOString();
+        const supplier: Supplier = {
+          id: `sup_${Date.now()}_${data.suppliers.length + 1}`,
+          name: input.name,
+          supplierCode: input.supplierCode || `SUP-${data.suppliers.length + 100}`,
+          email: input.email,
+          phone: input.phone,
+          isActive: true,
+          createdAt: now,
+        };
+        data.suppliers.unshift(supplier);
+        return supplier;
+      },
+      create: async (input: CreatePurchaseOrderInput) => {
+        const data = getMockOperationsData();
+        const now = new Date().toISOString();
+        const total = input.items.reduce(
+          (sum, item) => sum + item.quantity * Number(item.unitCostExact),
+          0,
+        );
+        const po: PurchaseOrder = {
+          id: `po_${Date.now()}_${data.purchaseOrders.length + 1}`,
+          poNumber: `PO-${7100 + data.purchaseOrders.length}`,
+          supplierId: input.supplierId,
+          currency: input.currency || 'USD',
+          status: 'draft',
+          subtotal: total,
+          subtotalExact: total.toFixed(2),
+          total,
+          totalExact: total.toFixed(2),
+          createdAt: now,
+          updatedAt: now,
+        };
+        data.purchaseOrders.unshift(po);
+        return po;
+      },
+      submit: async (id: string) => {
+        const po = getMockOperationsData().purchaseOrders.find((item) => item.id === id);
+        if (!po) throw new Error(`Purchase order not found: ${id}`);
+        po.status = 'pending_approval';
+        po.updatedAt = new Date().toISOString();
+        return po;
+      },
+      approve: async (id: string, _approvedBy: string) => {
+        const po = getMockOperationsData().purchaseOrders.find((item) => item.id === id);
+        if (!po) throw new Error(`Purchase order not found: ${id}`);
+        po.status = 'approved';
+        po.updatedAt = new Date().toISOString();
+        return po;
+      },
+      send: async (id: string) => {
+        const po = getMockOperationsData().purchaseOrders.find((item) => item.id === id);
+        if (!po) throw new Error(`Purchase order not found: ${id}`);
+        po.status = 'sent';
+        po.updatedAt = new Date().toISOString();
+        return po;
+      },
+      cancel: async (id: string) => {
+        const po = getMockOperationsData().purchaseOrders.find((item) => item.id === id);
+        if (!po) throw new Error(`Purchase order not found: ${id}`);
+        po.status = 'cancelled';
+        po.updatedAt = new Date().toISOString();
+        return po;
+      },
     },
     warehouse: {
       listWarehouses: async () => getMockOperationsData().warehouses,
@@ -3278,6 +4137,45 @@ function createMockOperationsSections(): Pick<
         return warehouseId === undefined
           ? locations
           : locations.filter((location) => location.warehouseId === warehouseId);
+      },
+      createWarehouse: async (input: CreateWarehouseInput) => {
+        const data = getMockOperationsData();
+        const nextId = data.warehouses.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+        const warehouse: WarehouseRecord = {
+          id: nextId,
+          code: input.code,
+          name: input.name,
+          warehouseType: input.warehouseType || 'distribution',
+          isActive: true,
+          timezone: input.timezone,
+          createdAt: new Date().toISOString(),
+        };
+        data.warehouses.unshift(warehouse);
+        return warehouse;
+      },
+      createLocation: async (input: CreateLocationInput) => {
+        const data = getMockOperationsData();
+        const nextId = data.locations.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+        const wh = data.warehouses.find((item) => item.id === input.warehouseId);
+        const prefix = wh?.code || `WH-${input.warehouseId}`;
+        const codeParts = [input.zone, input.aisle, input.rack, input.bin].filter(Boolean);
+        const location: WarehouseLocation = {
+          id: nextId,
+          warehouseId: input.warehouseId,
+          code: codeParts.length > 0 ? `${prefix}-${codeParts.join('-')}` : `${prefix}-LOC-${nextId}`,
+          locationType: input.locationType,
+          zone: input.zone,
+          aisle: input.aisle,
+          rack: input.rack,
+          bin: input.bin,
+          isActive: true,
+          isPickable: input.isPickable ?? input.locationType !== 'receiving',
+          isReceivable:
+            input.isReceivable ??
+            (input.locationType === 'receiving' || input.locationType === 'staging'),
+        };
+        data.locations.unshift(location);
+        return location;
       },
     },
     cycleCounts: {
@@ -3293,28 +4191,347 @@ function createMockOperationsSections(): Pick<
         const limit = filter?.limit;
         return counts.slice(offset, limit === undefined ? undefined : offset + limit);
       },
+      get: async (id: string) =>
+        getMockOperationsData().cycleCounts.find((count) => count.id === id) || null,
+      create: async (input: CreateCycleCountInput) => {
+        const data = getMockOperationsData();
+        const now = new Date().toISOString();
+        const id = `cc_${Date.now()}_${data.cycleCounts.length + 1}`;
+        const count: CycleCount = {
+          id,
+          warehouseId: input.warehouseId,
+          locationId: input.locationId,
+          status: 'draft',
+          scheduledDate: input.scheduledDate,
+          countedBy: input.countedBy,
+          lines: input.lines.map((line, index) => ({
+            id: `${id}_line_${index + 1}`,
+            cycleCountId: id,
+            sku: line.sku,
+            lotId: line.lotId,
+            expectedQuantity: '0.00',
+          })),
+          createdAt: now,
+          updatedAt: now,
+        };
+        data.cycleCounts.unshift(count);
+        return count;
+      },
+      start: async (id: string) => {
+        const count = getMockOperationsData().cycleCounts.find((item) => item.id === id);
+        if (!count) throw new Error(`Cycle count not found: ${id}`);
+        count.status = 'in_progress';
+        count.updatedAt = new Date().toISOString();
+        return count;
+      },
+      recordCounts: async (id: string, records: RecordCycleCountLineInput[]) => {
+        const count = getMockOperationsData().cycleCounts.find((item) => item.id === id);
+        if (!count) throw new Error(`Cycle count not found: ${id}`);
+        for (const rec of records) {
+          const line = count.lines.find((item) => item.sku === rec.sku);
+          if (line) {
+            line.countedQuantity = rec.countedQuantity;
+          }
+        }
+        count.updatedAt = new Date().toISOString();
+        return count;
+      },
+      complete: async (id: string) => {
+        const count = getMockOperationsData().cycleCounts.find((item) => item.id === id);
+        if (!count) throw new Error(`Cycle count not found: ${id}`);
+        const now = new Date().toISOString();
+        count.status = 'completed';
+        count.updatedAt = now;
+        count.completedAt = now;
+        return count;
+      },
+      cancel: async (id: string) => {
+        const count = getMockOperationsData().cycleCounts.find((item) => item.id === id);
+        if (!count) throw new Error(`Cycle count not found: ${id}`);
+        count.status = 'cancelled';
+        count.updatedAt = new Date().toISOString();
+        return count;
+      },
     },
     workOrders: {
       list: async () => getMockOperationsData().workOrders,
       get: async (id: string) =>
         getMockOperationsData().workOrders.find((order) => order.id === id) || null,
+      create: async (input: CreateWorkOrderInput) => {
+        const data = getMockOperationsData();
+        const now = new Date().toISOString();
+        const qtyNum = Number(input.quantityToBuildExact);
+        const order: WorkOrder = {
+          id: `wo_${Date.now()}_${data.workOrders.length + 1}`,
+          workOrderNumber: `WO-${9100 + data.workOrders.length}`,
+          productId: input.productId,
+          bomId: input.bomId,
+          status: 'planned',
+          priority: input.priority || 'normal',
+          quantityToBuild: Number.isFinite(qtyNum) ? qtyNum : 0,
+          quantityToBuildExact: input.quantityToBuildExact,
+          quantityCompleted: 0,
+          quantityCompletedExact: '0',
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        };
+        data.workOrders.unshift(order);
+        return order;
+      },
+      start: async (id: string) => {
+        const order = getMockOperationsData().workOrders.find((item) => item.id === id);
+        if (!order) throw new Error(`Work order not found: ${id}`);
+        order.status = 'in_progress';
+        order.updatedAt = new Date().toISOString();
+        return order;
+      },
+      completeExact: async (id: string, quantityCompleted: string) => {
+        const order = getMockOperationsData().workOrders.find((item) => item.id === id);
+        if (!order) throw new Error(`Work order not found: ${id}`);
+        const completedNum = Number(quantityCompleted);
+        order.quantityCompleted = Number.isFinite(completedNum) ? completedNum : order.quantityToBuild;
+        order.quantityCompletedExact = quantityCompleted;
+        order.status = 'completed';
+        order.updatedAt = new Date().toISOString();
+        return order;
+      },
+      cancel: async (id: string) => {
+        const order = getMockOperationsData().workOrders.find((item) => item.id === id);
+        if (!order) throw new Error(`Work order not found: ${id}`);
+        order.status = 'cancelled';
+        order.updatedAt = new Date().toISOString();
+        return order;
+      },
     },
     quality: {
       listInspections: async () => getMockOperationsData().inspections,
+      getInspection: async (id: string) =>
+        getMockOperationsData().inspections.find((insp) => insp.id === id) || null,
+      createInspection: async (input: CreateInspectionInput) => {
+        const data = getMockOperationsData();
+        const now = new Date().toISOString();
+        const insp: QualityInspection = {
+          id: `insp_${Date.now()}_${data.inspections.length + 1}`,
+          inspectionNumber: `QI-${9600 + data.inspections.length}`,
+          inspectionType: input.inspectionType,
+          referenceType: input.referenceType,
+          referenceId: input.referenceId,
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+        };
+        data.inspections.unshift(insp);
+        return insp;
+      },
+      startInspection: async (id: string) => {
+        const insp = getMockOperationsData().inspections.find((item) => item.id === id);
+        if (!insp) throw new Error(`Inspection not found: ${id}`);
+        insp.status = 'in_progress';
+        insp.updatedAt = new Date().toISOString();
+        return insp;
+      },
+      completeInspection: async (id: string) => {
+        const insp = getMockOperationsData().inspections.find((item) => item.id === id);
+        if (!insp) throw new Error(`Inspection not found: ${id}`);
+        insp.status = 'passed';
+        insp.updatedAt = new Date().toISOString();
+        return insp;
+      },
       listNcrs: async () => getMockOperationsData().ncrs,
+      getNcr: async (id: string) =>
+        getMockOperationsData().ncrs.find((ncr) => ncr.id === id) || null,
+      createNcr: async (input: CreateNcrInput) => {
+        const data = getMockOperationsData();
+        const ncr: NonConformanceReport = {
+          id: `ncr_${Date.now()}_${data.ncrs.length + 1}`,
+          ncrNumber: `NCR-${9800 + data.ncrs.length}`,
+          source: input.source,
+          severity: input.severity,
+          sku: input.sku,
+          quantityAffected: input.quantityAffected,
+          status: 'open',
+          description: input.description,
+          createdAt: new Date().toISOString(),
+        };
+        data.ncrs.unshift(ncr);
+        return ncr;
+      },
+      updateNcr: async (id: string, input: UpdateNcrInput) => {
+        const ncr = getMockOperationsData().ncrs.find((item) => item.id === id);
+        if (!ncr) throw new Error(`NCR not found: ${id}`);
+        if (input.status) ncr.status = input.status;
+        if (input.severity) ncr.severity = input.severity;
+        if (input.disposition) ncr.disposition = input.disposition;
+        if (input.dispositionQuantityExact) ncr.dispositionQuantityExact = input.dispositionQuantityExact;
+        if (input.rootCause) ncr.rootCause = input.rootCause;
+        if (input.correctiveAction) ncr.correctiveAction = input.correctiveAction;
+        return ncr;
+      },
+      closeNcr: async (id: string) => {
+        const ncr = getMockOperationsData().ncrs.find((item) => item.id === id);
+        if (!ncr) throw new Error(`NCR not found: ${id}`);
+        ncr.status = 'closed';
+        ncr.closedAt = new Date().toISOString();
+        return ncr;
+      },
     },
     fulfillment: {
       listWaves: async () => getMockOperationsData().waves,
       listPicks: async () => getMockOperationsData().picks,
+      createWave: async (input: CreateWaveInput) => {
+        const data = getMockOperationsData();
+        const wave: Wave = {
+          id: `wave_${Date.now()}_${data.waves.length + 1}`,
+          waveNumber: `WAVE-${4100 + data.waves.length}`,
+          warehouseId: input.warehouseId,
+          orderCount: input.orderIds.length,
+          status: 'draft',
+          createdAt: new Date().toISOString(),
+        };
+        data.waves.unshift(wave);
+        return wave;
+      },
+      getWave: async (id: string) =>
+        getMockOperationsData().waves.find((wave) => wave.id === id) || null,
+      releaseWave: async (id: string) => {
+        const wave = getMockOperationsData().waves.find((item) => item.id === id);
+        if (!wave) throw new Error(`Wave not found: ${id}`);
+        wave.status = 'released';
+        return wave;
+      },
+      completeWave: async (id: string) => {
+        const wave = getMockOperationsData().waves.find((item) => item.id === id);
+        if (!wave) throw new Error(`Wave not found: ${id}`);
+        wave.status = 'completed';
+        return wave;
+      },
+      cancelWave: async (id: string) => {
+        const wave = getMockOperationsData().waves.find((item) => item.id === id);
+        if (!wave) throw new Error(`Wave not found: ${id}`);
+        wave.status = 'cancelled';
+        return wave;
+      },
+      getPick: async (id: string) =>
+        getMockOperationsData().picks.find((pick) => pick.id === id) || null,
+      assignPick: async (id: string, assignedTo: string) => {
+        const pick = getMockOperationsData().picks.find((item) => item.id === id);
+        if (!pick) throw new Error(`Pick task not found: ${id}`);
+        pick.assignedTo = assignedTo;
+        pick.status = 'assigned';
+        return pick;
+      },
+      startPick: async (id: string) => {
+        const pick = getMockOperationsData().picks.find((item) => item.id === id);
+        if (!pick) throw new Error(`Pick task not found: ${id}`);
+        pick.status = 'in_progress';
+        return pick;
+      },
+      cancelPick: async (id: string) => {
+        const pick = getMockOperationsData().picks.find((item) => item.id === id);
+        if (!pick) throw new Error(`Pick task not found: ${id}`);
+        pick.status = 'cancelled';
+        return pick;
+      },
     },
     lots: {
       list: async () => getMockOperationsData().lots,
+      get: async (id: string) => getMockOperationsData().lots.find((lot) => lot.id === id) || null,
+      create: async (input: CreateLotInput) => {
+        const data = getMockOperationsData();
+        const now = new Date().toISOString();
+        const lot: Lot = {
+          id: `lot_${Date.now()}_${data.lots.length + 1}`,
+          lotNumber: input.lotNumber || `LOT-${3100 + data.lots.length}`,
+          sku: input.sku,
+          quantityProduced: input.quantityProduced,
+          quantityAvailable: input.quantityProduced,
+          quantityReserved: 0,
+          status: 'active',
+          productionDate: input.productionDate || now.slice(0, 10),
+          expirationDate: input.expirationDate,
+          createdAt: now,
+        };
+        data.lots.unshift(lot);
+        return lot;
+      },
+      quarantine: async (id: string, _reason: string) => {
+        const lot = getMockOperationsData().lots.find((item) => item.id === id);
+        if (!lot) throw new Error(`Lot not found: ${id}`);
+        lot.status = 'quarantined';
+        return lot;
+      },
+      releaseQuarantine: async (id: string) => {
+        const lot = getMockOperationsData().lots.find((item) => item.id === id);
+        if (!lot) throw new Error(`Lot not found: ${id}`);
+        lot.status = 'active';
+        return lot;
+      },
     },
     serials: {
       list: async () => getMockOperationsData().serials,
+      get: async (id: string) =>
+        getMockOperationsData().serials.find((serial) => serial.id === id) || null,
+      create: async (input: CreateSerialInput) => {
+        const data = getMockOperationsData();
+        const matchedLot = input.lotNumber
+          ? data.lots.find((item) => item.lotNumber === input.lotNumber)
+          : undefined;
+        const serial: SerialNumber = {
+          id: `ser_${Date.now()}_${data.serials.length + 1}`,
+          serial: input.serial || `SN-${(2100 + data.serials.length).toString().padStart(8, '0')}`,
+          sku: input.sku,
+          lotId: matchedLot?.id,
+          status: 'available',
+          createdAt: new Date().toISOString(),
+        };
+        data.serials.unshift(serial);
+        return serial;
+      },
+      quarantine: async (id: string, _reason: string) => {
+        const serial = getMockOperationsData().serials.find((item) => item.id === id);
+        if (!serial) throw new Error(`Serial not found: ${id}`);
+        serial.status = 'quarantined';
+        return serial;
+      },
     },
     receiving: {
       listReceipts: async () => getMockOperationsData().receipts,
+      getReceipt: async (id: string) =>
+        getMockOperationsData().receipts.find((receipt) => receipt.id === id) || null,
+      createReceipt: async (input: CreateReceiptInput) => {
+        const data = getMockOperationsData();
+        const receipt: Receipt = {
+          id: `rcpt_${Date.now()}_${data.receipts.length + 1}`,
+          receiptNumber: `RCV-${1600 + data.receipts.length}`,
+          receiptType: input.receiptType,
+          warehouseId: input.warehouseId,
+          status: 'expected',
+          carrier: input.carrier,
+          trackingNumber: input.trackingNumber,
+          createdAt: new Date().toISOString(),
+        };
+        data.receipts.unshift(receipt);
+        return receipt;
+      },
+      startReceiving: async (id: string) => {
+        const receipt = getMockOperationsData().receipts.find((item) => item.id === id);
+        if (!receipt) throw new Error(`Receipt not found: ${id}`);
+        receipt.status = 'in_progress';
+        return receipt;
+      },
+      completeReceiving: async (id: string) => {
+        const receipt = getMockOperationsData().receipts.find((item) => item.id === id);
+        if (!receipt) throw new Error(`Receipt not found: ${id}`);
+        receipt.status = 'completed';
+        return receipt;
+      },
+      cancelReceipt: async (id: string) => {
+        const receipt = getMockOperationsData().receipts.find((item) => item.id === id);
+        if (!receipt) throw new Error(`Receipt not found: ${id}`);
+        receipt.status = 'cancelled';
+        return receipt;
+      },
     },
   };
 }
@@ -3348,6 +4565,54 @@ export const purchaseOrdersApi = {
     }
     return commerce.purchaseOrders.listSuppliers();
   },
+
+  async createSupplier(input: CreateSupplierInput): Promise<Supplier> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.purchaseOrders?.createSupplier !== 'function') {
+      throw new Error('This engine build does not expose purchaseOrders.createSupplier');
+    }
+    return commerce.purchaseOrders.createSupplier(input);
+  },
+
+  async create(input: CreatePurchaseOrderInput): Promise<PurchaseOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.purchaseOrders?.create !== 'function') {
+      throw new Error('This engine build does not expose purchaseOrders.create');
+    }
+    return commerce.purchaseOrders.create(input);
+  },
+
+  async submit(id: string): Promise<PurchaseOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.purchaseOrders?.submit !== 'function') {
+      throw new Error('This engine build does not expose purchaseOrders.submit');
+    }
+    return commerce.purchaseOrders.submit(id);
+  },
+
+  async approve(id: string, approvedBy: string): Promise<PurchaseOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.purchaseOrders?.approve !== 'function') {
+      throw new Error('This engine build does not expose purchaseOrders.approve');
+    }
+    return commerce.purchaseOrders.approve(id, approvedBy);
+  },
+
+  async send(id: string): Promise<PurchaseOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.purchaseOrders?.send !== 'function') {
+      throw new Error('This engine build does not expose purchaseOrders.send');
+    }
+    return commerce.purchaseOrders.send(id);
+  },
+
+  async cancel(id: string): Promise<PurchaseOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.purchaseOrders?.cancel !== 'function') {
+      throw new Error('This engine build does not expose purchaseOrders.cancel');
+    }
+    return commerce.purchaseOrders.cancel(id);
+  },
 };
 
 /** Warehouse + location accessors. Degrade to empty lists on older builds. */
@@ -3367,6 +4632,22 @@ export const warehouseApi = {
     }
     return commerce.warehouse.listLocations(warehouseId);
   },
+
+  async createWarehouse(input: CreateWarehouseInput): Promise<WarehouseRecord> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.warehouse?.createWarehouse !== 'function') {
+      throw new Error('This engine build does not expose warehouse.createWarehouse');
+    }
+    return commerce.warehouse.createWarehouse(input);
+  },
+
+  async createLocation(input: CreateLocationInput): Promise<WarehouseLocation> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.warehouse?.createLocation !== 'function') {
+      throw new Error('This engine build does not expose warehouse.createLocation');
+    }
+    return commerce.warehouse.createLocation(input);
+  },
 };
 
 /** Cycle-count accessors. Degrade to an empty list on older builds. */
@@ -3377,6 +4658,55 @@ export const cycleCountsApi = {
       return [];
     }
     return commerce.cycleCounts.list(filter);
+  },
+
+  async get(id: string): Promise<CycleCount | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.cycleCounts?.get !== 'function') {
+      const counts = await this.list();
+      return counts.find((count) => count.id === id) || null;
+    }
+    return commerce.cycleCounts.get(id);
+  },
+
+  async create(input: CreateCycleCountInput): Promise<CycleCount> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.cycleCounts?.create !== 'function') {
+      throw new Error('This engine build does not expose cycleCounts.create');
+    }
+    return commerce.cycleCounts.create(input);
+  },
+
+  async start(id: string): Promise<CycleCount> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.cycleCounts?.start !== 'function') {
+      throw new Error('This engine build does not expose cycleCounts.start');
+    }
+    return commerce.cycleCounts.start(id);
+  },
+
+  async recordCounts(id: string, counts: RecordCycleCountLineInput[]): Promise<CycleCount> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.cycleCounts?.recordCounts !== 'function') {
+      throw new Error('This engine build does not expose cycleCounts.recordCounts');
+    }
+    return commerce.cycleCounts.recordCounts(id, counts);
+  },
+
+  async complete(id: string): Promise<CycleCount> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.cycleCounts?.complete !== 'function') {
+      throw new Error('This engine build does not expose cycleCounts.complete');
+    }
+    return commerce.cycleCounts.complete(id);
+  },
+
+  async cancel(id: string): Promise<CycleCount> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.cycleCounts?.cancel !== 'function') {
+      throw new Error('This engine build does not expose cycleCounts.cancel');
+    }
+    return commerce.cycleCounts.cancel(id);
   },
 };
 
@@ -3397,6 +4727,38 @@ export const workOrdersApi = {
     }
     return commerce.workOrders.get(id);
   },
+
+  async create(input: CreateWorkOrderInput): Promise<WorkOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.workOrders?.create !== 'function') {
+      throw new Error('This engine build does not expose workOrders.create');
+    }
+    return commerce.workOrders.create(input);
+  },
+
+  async start(id: string): Promise<WorkOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.workOrders?.start !== 'function') {
+      throw new Error('This engine build does not expose workOrders.start');
+    }
+    return commerce.workOrders.start(id);
+  },
+
+  async completeExact(id: string, quantityCompleted: string): Promise<WorkOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.workOrders?.completeExact !== 'function') {
+      throw new Error('This engine build does not expose workOrders.completeExact');
+    }
+    return commerce.workOrders.completeExact(id, quantityCompleted);
+  },
+
+  async cancel(id: string): Promise<WorkOrder> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.workOrders?.cancel !== 'function') {
+      throw new Error('This engine build does not expose workOrders.cancel');
+    }
+    return commerce.workOrders.cancel(id);
+  },
 };
 
 /** Quality accessors (inspections + NCRs). Degrade to empty lists. */
@@ -3409,12 +4771,78 @@ export const qualityApi = {
     return commerce.quality.listInspections();
   },
 
+  async getInspection(id: string): Promise<QualityInspection | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.getInspection !== 'function') {
+      const list = await this.listInspections();
+      return list.find((item) => item.id === id) || null;
+    }
+    return commerce.quality.getInspection(id);
+  },
+
+  async createInspection(input: CreateInspectionInput): Promise<QualityInspection> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.createInspection !== 'function') {
+      throw new Error('This engine build does not expose quality.createInspection');
+    }
+    return commerce.quality.createInspection(input);
+  },
+
+  async startInspection(id: string): Promise<QualityInspection> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.startInspection !== 'function') {
+      throw new Error('This engine build does not expose quality.startInspection');
+    }
+    return commerce.quality.startInspection(id);
+  },
+
+  async completeInspection(id: string): Promise<QualityInspection> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.completeInspection !== 'function') {
+      throw new Error('This engine build does not expose quality.completeInspection');
+    }
+    return commerce.quality.completeInspection(id);
+  },
+
   async listNcrs(): Promise<NonConformanceReport[]> {
     const commerce = await getCommerceEngine();
     if (typeof commerce.quality?.listNcrs !== 'function') {
       return [];
     }
     return commerce.quality.listNcrs();
+  },
+
+  async getNcr(id: string): Promise<NonConformanceReport | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.getNcr !== 'function') {
+      const list = await this.listNcrs();
+      return list.find((item) => item.id === id) || null;
+    }
+    return commerce.quality.getNcr(id);
+  },
+
+  async createNcr(input: CreateNcrInput): Promise<NonConformanceReport> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.createNcr !== 'function') {
+      throw new Error('This engine build does not expose quality.createNcr');
+    }
+    return commerce.quality.createNcr(input);
+  },
+
+  async updateNcr(id: string, input: UpdateNcrInput): Promise<NonConformanceReport> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.updateNcr !== 'function') {
+      throw new Error('This engine build does not expose quality.updateNcr');
+    }
+    return commerce.quality.updateNcr(id, input);
+  },
+
+  async closeNcr(id: string): Promise<NonConformanceReport> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.quality?.closeNcr !== 'function') {
+      throw new Error('This engine build does not expose quality.closeNcr');
+    }
+    return commerce.quality.closeNcr(id);
   },
 };
 
@@ -3439,6 +4867,80 @@ export const fulfillmentApi = {
     }
     return commerce.fulfillment.listPicks();
   },
+
+  async createWave(input: CreateWaveInput): Promise<Wave> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.createWave !== 'function') {
+      throw new Error('This engine build does not expose fulfillment.createWave');
+    }
+    return commerce.fulfillment.createWave(input);
+  },
+
+  async getWave(id: string): Promise<Wave | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.getWave !== 'function') {
+      const waves = await this.listWaves();
+      return waves.find((wave) => wave.id === id) || null;
+    }
+    return commerce.fulfillment.getWave(id);
+  },
+
+  async releaseWave(id: string): Promise<Wave> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.releaseWave !== 'function') {
+      throw new Error('This engine build does not expose fulfillment.releaseWave');
+    }
+    return commerce.fulfillment.releaseWave(id);
+  },
+
+  async completeWave(id: string): Promise<Wave> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.completeWave !== 'function') {
+      throw new Error('This engine build does not expose fulfillment.completeWave');
+    }
+    return commerce.fulfillment.completeWave(id);
+  },
+
+  async cancelWave(id: string): Promise<Wave> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.cancelWave !== 'function') {
+      throw new Error('This engine build does not expose fulfillment.cancelWave');
+    }
+    return commerce.fulfillment.cancelWave(id);
+  },
+
+  async getPick(id: string): Promise<PickTask | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.getPick !== 'function') {
+      const picks = await this.listPicks();
+      return picks.find((pick) => pick.id === id) || null;
+    }
+    return commerce.fulfillment.getPick(id);
+  },
+
+  async assignPick(id: string, assignedTo: string): Promise<PickTask> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.assignPick !== 'function') {
+      throw new Error('This engine build does not expose fulfillment.assignPick');
+    }
+    return commerce.fulfillment.assignPick(id, assignedTo);
+  },
+
+  async startPick(id: string): Promise<PickTask> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.startPick !== 'function') {
+      throw new Error('This engine build does not expose fulfillment.startPick');
+    }
+    return commerce.fulfillment.startPick(id);
+  },
+
+  async cancelPick(id: string): Promise<PickTask> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.fulfillment?.cancelPick !== 'function') {
+      throw new Error('This engine build does not expose fulfillment.cancelPick');
+    }
+    return commerce.fulfillment.cancelPick(id);
+  },
 };
 
 /** Lot accessors. Degrade to an empty list on older builds. */
@@ -3449,6 +4951,39 @@ export const lotsApi = {
       return [];
     }
     return commerce.lots.list();
+  },
+
+  async get(id: string): Promise<Lot | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.lots?.get !== 'function') {
+      const list = await this.list();
+      return list.find((item) => item.id === id) || null;
+    }
+    return commerce.lots.get(id);
+  },
+
+  async create(input: CreateLotInput): Promise<Lot> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.lots?.create !== 'function') {
+      throw new Error('This engine build does not expose lots.create');
+    }
+    return commerce.lots.create(input);
+  },
+
+  async quarantine(id: string, reason: string): Promise<Lot> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.lots?.quarantine !== 'function') {
+      throw new Error('This engine build does not expose lots.quarantine');
+    }
+    return commerce.lots.quarantine(id, reason);
+  },
+
+  async releaseQuarantine(id: string): Promise<Lot> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.lots?.releaseQuarantine !== 'function') {
+      throw new Error('This engine build does not expose lots.releaseQuarantine');
+    }
+    return commerce.lots.releaseQuarantine(id);
   },
 };
 
@@ -3461,6 +4996,31 @@ export const serialsApi = {
     }
     return commerce.serials.list();
   },
+
+  async get(id: string): Promise<SerialNumber | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.serials?.get !== 'function') {
+      const list = await this.list();
+      return list.find((item) => item.id === id) || null;
+    }
+    return commerce.serials.get(id);
+  },
+
+  async create(input: CreateSerialInput): Promise<SerialNumber> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.serials?.create !== 'function') {
+      throw new Error('This engine build does not expose serials.create');
+    }
+    return commerce.serials.create(input);
+  },
+
+  async quarantine(id: string, reason: string): Promise<SerialNumber> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.serials?.quarantine !== 'function') {
+      throw new Error('This engine build does not expose serials.quarantine');
+    }
+    return commerce.serials.quarantine(id, reason);
+  },
 };
 
 /** Receiving accessors. Degrade to an empty list on older builds. */
@@ -3471,5 +5031,384 @@ export const receivingApi = {
       return [];
     }
     return commerce.receiving.listReceipts();
+  },
+
+  async getReceipt(id: string): Promise<Receipt | null> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.receiving?.getReceipt !== 'function') {
+      const list = await this.listReceipts();
+      return list.find((item) => item.id === id) || null;
+    }
+    return commerce.receiving.getReceipt(id);
+  },
+
+  async createReceipt(input: CreateReceiptInput): Promise<Receipt> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.receiving?.createReceipt !== 'function') {
+      throw new Error('This engine build does not expose receiving.createReceipt');
+    }
+    return commerce.receiving.createReceipt(input);
+  },
+
+  async startReceiving(id: string): Promise<Receipt> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.receiving?.startReceiving !== 'function') {
+      throw new Error('This engine build does not expose receiving.startReceiving');
+    }
+    return commerce.receiving.startReceiving(id);
+  },
+
+  async completeReceiving(id: string): Promise<Receipt> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.receiving?.completeReceiving !== 'function') {
+      throw new Error('This engine build does not expose receiving.completeReceiving');
+    }
+    return commerce.receiving.completeReceiving(id);
+  },
+
+  async cancelReceipt(id: string): Promise<Receipt> {
+    const commerce = await getCommerceEngine();
+    if (typeof commerce.receiving?.cancelReceipt !== 'function') {
+      throw new Error('This engine build does not expose receiving.cancelReceipt');
+    }
+    return commerce.receiving.cancelReceipt(id);
+  },
+};
+
+// ============================================================================
+// Governance API (Engine Telemetry, Cryptographic Kernel Audit & Budgets)
+// ============================================================================
+
+type UnknownRecord = Record<string, unknown>;
+
+interface NativeKernelAuditHandle {
+  verifyChain: () => Promise<string>;
+  checkpoint: () => Promise<string>;
+  exportBundle: () => Promise<string>;
+}
+
+interface NativeGovernanceSurface {
+  backend?: () => string;
+  healthCheck?: () => Promise<UnknownRecord>;
+  metricsSnapshot?: () => UnknownRecord;
+  kernelAudit?: NativeKernelAuditHandle | (() => NativeKernelAuditHandle);
+  listEconomicBudgets?: (filter?: UnknownRecord | null) => Promise<unknown>;
+  provisionEconomicBudget?: (budget: UnknownRecord) => Promise<unknown>;
+  listEconomicBudgetCommitments?: (budgetId: string, limit?: number) => Promise<unknown>;
+}
+
+function resolveKernelAuditHandle(commerce: NativeGovernanceSurface): NativeKernelAuditHandle | null {
+  const candidate = commerce.kernelAudit;
+  if (typeof candidate === 'function') {
+    const resolved = candidate();
+    return resolved && typeof resolved.verifyChain === 'function' ? resolved : null;
+  }
+  if (candidate && typeof candidate === 'object' && typeof candidate.verifyChain === 'function') {
+    return candidate;
+  }
+  return null;
+}
+
+function asRecord(value: unknown): UnknownRecord {
+  return value && typeof value === 'object' ? (value as UnknownRecord) : {};
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function parseWireJson<T>(raw: unknown): T {
+  if (typeof raw === 'string') {
+    return JSON.parse(raw) as T;
+  }
+  return raw as T;
+}
+
+function mapBudgetStatus(raw: unknown): GovernanceBudgetSummary {
+  const row = asRecord(raw);
+  const budget = asRecord(row.budget);
+  const limit = asRecord(budget.limit);
+  const committed = asRecord(row.committed);
+  const available = asRecord(row.available);
+
+  return {
+    budgetId: asString(budget.budget_id ?? row.budget_id),
+    principalId: asString(budget.principal_id ?? row.principal_id),
+    tenantId: asNullableString(budget.tenant_id),
+    storeId: asNullableString(budget.store_id),
+    currency: asString(limit.currency ?? available.currency, 'USD'),
+    limitAmount: asString(limit.amount, '0.00'),
+    committedAmount: asString(committed.amount, '0'),
+    availableAmount: asString(available.amount, '0.00'),
+    validFrom: asString(budget.valid_from),
+    expiresAt: asString(budget.expires_at),
+  };
+}
+
+function mapCommitment(raw: unknown): GovernanceBudgetCommitment {
+  const row = asRecord(raw);
+  const amount = asRecord(row.amount);
+  return {
+    commandId: asString(row.command_id),
+    idempotencyKey: asString(row.idempotency_key),
+    budgetId: asString(row.budget_id),
+    amount: asString(amount.amount, '0'),
+    currency: asString(amount.currency, 'USD'),
+    createdAt: asString(row.created_at),
+  };
+}
+
+function mapAuditVerification(raw: unknown): AuditVerificationResult {
+  const row = asRecord(raw);
+  const seq = row.first_invalid_sequence;
+  return {
+    valid: row.valid === true,
+    entries: asNumber(row.entries, 0),
+    headHash: asNullableString(row.head_hash),
+    firstInvalidSequence: typeof seq === 'number' ? seq : null,
+  };
+}
+
+function mapAuditCheckpoint(raw: unknown): AuditCheckpointResult {
+  const row = asRecord(raw);
+  return {
+    contractVersion: asString(row.contract_version, '1.0'),
+    algorithm: asString(row.algorithm, 'sha256-jcs-v1'),
+    entries: asNumber(row.entries, 0),
+    headHash: asNullableString(row.head_hash),
+    generatedAt: asString(row.generated_at),
+    checkpointHash: asString(row.checkpoint_hash),
+  };
+}
+
+const mockGovernanceBudgets = new Map<string, GovernanceBudgetSummary>();
+const mockGovernanceCommitments = new Map<string, GovernanceBudgetCommitment[]>();
+
+function defaultMockTelemetry(): EngineTelemetrySnapshot {
+  return {
+    backend: 'mock',
+    healthy: true,
+    databaseReachable: true,
+    databaseError: null,
+    checkedAt: new Date(MOCK_NOW).toISOString(),
+    ordersCreated: getMockData().orders.length,
+    paymentsCompleted: getMockData().orders.length,
+    cartsCreated: getMockData().orders.length,
+    policyEvaluations: 0,
+    policyDenials: 0,
+    requests: 0,
+    errors: 0,
+    p95Ms: 0,
+    p99Ms: 0,
+  };
+}
+
+export const governanceApi = {
+  async getOverview(): Promise<GovernanceOverview> {
+    const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
+
+    const hasNativeTelemetry =
+      typeof commerce.backend === 'function' && typeof commerce.healthCheck === 'function';
+    const kernelAuditHandle = resolveKernelAuditHandle(commerce);
+    const hasNativeKernelAudit = kernelAuditHandle !== null;
+    const hasNativeBudgets = typeof commerce.listEconomicBudgets === 'function';
+
+    let engine: EngineTelemetrySnapshot = defaultMockTelemetry();
+    if (hasNativeTelemetry && commerce.backend && commerce.healthCheck) {
+      const backend = commerce.backend();
+      const health = asRecord(await commerce.healthCheck());
+      const metrics = asRecord(
+        health.metrics ??
+          (typeof commerce.metricsSnapshot === 'function' ? commerce.metricsSnapshot() : {}),
+      );
+      const red = asRecord(metrics.redGlobal ?? metrics.red_global);
+      engine = {
+        backend,
+        healthy: health.healthy === true,
+        databaseReachable: health.databaseReachable === true || health.database_reachable === true,
+        databaseError: asNullableString(health.databaseError ?? health.database_error),
+        checkedAt: asNullableString(health.checkedAt ?? health.checked_at),
+        ordersCreated: asNumber(metrics.ordersCreated ?? metrics.orders_created, 0),
+        paymentsCompleted: asNumber(metrics.paymentsCompleted ?? metrics.payments_completed, 0),
+        cartsCreated: asNumber(metrics.cartsCreated ?? metrics.carts_created, 0),
+        policyEvaluations: asNumber(metrics.policyEvaluations ?? metrics.policy_evaluations, 0),
+        policyDenials: asNumber(metrics.policyDenials ?? metrics.policy_denials, 0),
+        requests: asNumber(red.requests, 0),
+        errors: asNumber(red.errors, 0),
+        p95Ms: asNumber(red.p95Ms ?? red.p95_ms, 0),
+        p99Ms: asNumber(red.p99Ms ?? red.p99_ms, 0),
+      };
+    }
+
+    if (!hasNativeKernelAudit && !hasNativeBudgets) {
+      return {
+        supported: false,
+        engine,
+        audit: { valid: true, entries: 0, headHash: null, firstInvalidSequence: null },
+        checkpoint: null,
+        budgets: Array.from(mockGovernanceBudgets.values()),
+        warning:
+          'Governed kernel audit and durable budgets require the native @stateset/embedded engine.',
+      };
+    }
+
+    let audit: AuditVerificationResult | null = null;
+    let checkpoint: AuditCheckpointResult | null = null;
+    if (kernelAuditHandle) {
+      audit = mapAuditVerification(parseWireJson(await kernelAuditHandle.verifyChain()));
+      if (audit.valid) {
+        checkpoint = mapAuditCheckpoint(parseWireJson(await kernelAuditHandle.checkpoint()));
+      }
+    }
+
+    let budgets: GovernanceBudgetSummary[] = [];
+    if (hasNativeBudgets && commerce.listEconomicBudgets) {
+      const parsed = parseWireJson<unknown[]>(await commerce.listEconomicBudgets());
+      budgets = Array.isArray(parsed) ? parsed.map(mapBudgetStatus) : [];
+    }
+
+    return {
+      supported: true,
+      engine,
+      audit,
+      checkpoint,
+      budgets,
+    };
+  },
+
+  async exportAuditBundle(): Promise<string> {
+    const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
+    const handle = resolveKernelAuditHandle(commerce);
+    if (!handle) {
+      throw new Error('Kernel audit bundle export is unavailable on this engine build');
+    }
+    return handle.exportBundle();
+  },
+
+  async verifyAuditBundleOffline(bundleJson: string): Promise<OfflineBundleVerificationResult> {
+    let parsedBundle: UnknownRecord;
+    try {
+      const candidate = JSON.parse(bundleJson);
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        return {
+          valid: false,
+          entries: 0,
+          headHash: null,
+          firstInvalidSequence: null,
+          algorithm: null,
+          error: 'Bundle JSON must be an object',
+        };
+      }
+      parsedBundle = candidate as UnknownRecord;
+    } catch (error) {
+      return {
+        valid: false,
+        entries: 0,
+        headHash: null,
+        firstInvalidSequence: null,
+        algorithm: null,
+        error: error instanceof Error ? `Invalid JSON: ${error.message}` : 'Invalid JSON',
+      };
+    }
+
+    const algorithm = asNullableString(parsedBundle.algorithm);
+
+    try {
+      const mod = (await import('@stateset/embedded')) as unknown as {
+        KernelAudit?: { verifyBundle?: (json: string) => Promise<string> | string };
+      };
+      if (typeof mod.KernelAudit?.verifyBundle === 'function') {
+        const raw = await mod.KernelAudit.verifyBundle(bundleJson);
+        const verified = mapAuditVerification(parseWireJson(raw));
+        return {
+          ...verified,
+          algorithm,
+        };
+      }
+    } catch (error) {
+      return {
+        valid: false,
+        entries: 0,
+        headHash: null,
+        firstInvalidSequence: null,
+        algorithm,
+        error: error instanceof Error ? error.message : 'Offline bundle verification failed',
+      };
+    }
+
+    return {
+      valid: false,
+      entries: 0,
+      headHash: null,
+      firstInvalidSequence: null,
+      algorithm,
+      error: 'Native KernelAudit.verifyBundle verifier is not available in this runtime',
+    };
+  },
+
+  async listBudgetCommitments(
+    budgetId: string,
+    limit = 50,
+  ): Promise<GovernanceBudgetCommitment[]> {
+    const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
+    if (typeof commerce.listEconomicBudgetCommitments !== 'function') {
+      return mockGovernanceCommitments.get(budgetId) ?? [];
+    }
+    const raw = await commerce.listEconomicBudgetCommitments(budgetId, limit);
+    const parsed = parseWireJson<unknown[]>(raw);
+    return Array.isArray(parsed) ? parsed.map(mapCommitment) : [];
+  },
+
+  async provisionBudget(input: {
+    budgetId: string;
+    principalId: string;
+    tenantId?: string;
+    storeId?: string;
+    amount: string;
+    currency: string;
+    validFrom: string;
+    expiresAt: string;
+  }): Promise<GovernanceBudgetSummary> {
+    const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
+    const wirePayload = {
+      budget_id: input.budgetId,
+      principal_id: input.principalId,
+      tenant_id: input.tenantId || null,
+      store_id: input.storeId || null,
+      limit: {
+        amount: input.amount,
+        currency: input.currency,
+      },
+      valid_from: input.validFrom,
+      expires_at: input.expiresAt,
+    };
+
+    if (typeof commerce.provisionEconomicBudget !== 'function') {
+      const created: GovernanceBudgetSummary = {
+        budgetId: input.budgetId,
+        principalId: input.principalId,
+        tenantId: input.tenantId || null,
+        storeId: input.storeId || null,
+        currency: input.currency,
+        limitAmount: input.amount,
+        committedAmount: '0',
+        availableAmount: input.amount,
+        validFrom: input.validFrom,
+        expiresAt: input.expiresAt,
+      };
+      mockGovernanceBudgets.set(created.budgetId, created);
+      return created;
+    }
+
+    const raw = await commerce.provisionEconomicBudget(wirePayload);
+    return mapBudgetStatus(parseWireJson(raw));
   },
 };

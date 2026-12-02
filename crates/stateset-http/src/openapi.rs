@@ -430,6 +430,11 @@ use crate::state::AppState;
         // kernel
         crate::routes::kernel::verify_audit_chain,
         crate::routes::kernel::audit_checkpoint,
+        crate::routes::kernel::export_audit_bundle,
+        crate::routes::kernel::list_economic_budgets,
+        crate::routes::kernel::get_economic_budget,
+        crate::routes::kernel::list_economic_budget_commitments,
+        crate::routes::kernel::provision_economic_budget,
         // x402 payment intents
         crate::routes::tax::create_exemption,
         crate::routes::tax::list_exemptions,
@@ -788,6 +793,18 @@ use crate::state::AppState;
         CreateShippingZoneRequest,
         ShippingZoneResponse,
         ShippingZoneListResponse,
+        // Kernel Audit & Economic Budgets
+        crate::routes::kernel::KernelAuditVerificationResponse,
+        crate::routes::kernel::KernelAuditCheckpointResponse,
+        crate::routes::kernel::KernelAuditBundleEntryResponse,
+        crate::routes::kernel::KernelAuditBundleResponse,
+        crate::routes::kernel::MoneyWireDto,
+        crate::routes::kernel::EconomicBudgetDto,
+        crate::routes::kernel::EconomicBudgetStatusResponse,
+        crate::routes::kernel::EconomicBudgetListResponse,
+        crate::routes::kernel::EconomicBudgetCommitmentResponse,
+        crate::routes::kernel::EconomicBudgetCommitmentListResponse,
+        crate::routes::kernel::ProvisionEconomicBudgetRequest,
         // Error
         ErrorBody,
     )),
@@ -830,7 +847,7 @@ use crate::state::AppState;
         (name = "production_batches", description = "Production batch tracking"),
         (name = "purgatory", description = "Quarantined record review"),
         (name = "reports", description = "Computed business reports"),
-        (name = "kernel", description = "Kernel receipt audit chain verification and checkpoints"),
+        (name = "kernel", description = "Kernel receipt audit chain verification, portable bundle export, and durable economic budgets"),
         (
             name = "tax",
             description = "Tax exemption certificates: create, list, and verify (only verified certificates reduce tax)"

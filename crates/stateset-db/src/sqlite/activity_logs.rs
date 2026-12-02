@@ -1,6 +1,9 @@
 //! SQLite implementation of the activity log repository
 
-use super::{map_db_error, parse_datetime_row, parse_enum_row, parse_json_row, parse_uuid_row};
+use super::{
+    map_db_error, parse_datetime_row, parse_enum_row, parse_json_row, parse_uuid_row,
+    with_immediate_transaction,
+};
 use chrono::Utc;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -60,25 +63,41 @@ impl ActivityLogRepository for SqliteActivityLogRepository {
         let now_str = Utc::now().to_rfc3339();
         let metadata_json = serde_json::to_string(&input.metadata)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO activity_logs (id, subject_type, subject_id, action, summary, actor_kind, actor, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                &id_str,
-                &input.subject_type,
-                input.subject_id.to_string(),
-                &input.action,
-                &input.summary,
-                input.actor_kind.to_string(),
-                &input.actor,
-                &metadata_json,
-                &now_str,
-            ],
-        )
-        .map_err(map_db_error)?;
-        conn.query_row("SELECT * FROM activity_logs WHERE id = ?", [&id_str], Self::row_to_entry)
-            .map_err(map_db_error)
+        let subject_id_str = input.subject_id.to_string();
+        let actor_kind_str = input.actor_kind.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO activity_logs (id, subject_type, subject_id, action, summary, actor_kind, actor, metadata, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &input.subject_type,
+                    &subject_id_str,
+                    &input.action,
+                    &input.summary,
+                    &actor_kind_str,
+                    &input.actor,
+                    &metadata_json,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "activity_log.recorded",
+                    aggregate_type: "activity_log",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "activity_log_id": &id_str,
+                        "subject_type": &input.subject_type,
+                        "subject_id": &subject_id_str,
+                        "action": &input.action,
+                        "actor_kind": &actor_kind_str,
+                    }),
+                },
+            )?;
+            tx.query_row("SELECT * FROM activity_logs WHERE id = ?", [&id_str], Self::row_to_entry)
+        })
     }
 
     fn get(&self, id: ActivityLogId) -> Result<Option<ActivityLogEntry>> {

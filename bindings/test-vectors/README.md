@@ -19,6 +19,11 @@ diverge bindings from each other. With it, any divergence is a CI failure.
 - `v1.json` — version 1 vectors. Stable: rows may be appended, never
   removed or reordered. Renaming the file requires a major-version bump
   on the bindings.
+- `semantics-v1.json` — money-semantics vectors; see the dedicated section
+  below.
+- `audit-bundle-v1.json` — trust-kernel audit-bundle and signed-checkpoint
+  vectors. The Rust verifier and the independent JavaScript verifier at
+  `scripts/ci/audit_bundle_verifier.mjs` consume the same cases.
 
 ## Format
 

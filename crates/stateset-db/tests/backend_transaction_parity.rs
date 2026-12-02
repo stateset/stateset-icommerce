@@ -145,44 +145,17 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str, &str)] = &[
 
 /// SQLite guarded mutations that read outside the write transaction.
 ///
-/// Pre-existing at the time this lint was written; tracked for repair, not
-/// blessed. Delete an entry when you fix the method.
-const SQLITE_UNGUARDED_BACKLOG: &[(&str, &str)] = &[
-    // `void` and `expire` are a pooled `get()` -> `ensure_can_*` ->
-    // `self.update(...)`. The lint cannot see them: the write is delegated to
-    // another method, so no guarded statement appears in the body it scans.
-    // They are the same check-then-act the claim mutators had — two operators
-    // voiding and expiring at once each decide on their own snapshot and the
-    // later write wins — and the repair is the same: put the allowed status set
-    // into the UPDATE's own `WHERE` and report `Conflict` on zero rows.
-    ("warranties.rs", "void"),
-    ("warranties.rs", "expire"),
-];
+/// Backlog has been burned down to zero; keep this slice empty so new
+/// check-then-act violations fail the gate immediately.
+const SQLITE_UNGUARDED_BACKLOG: &[(&str, &str)] = &[];
 
 /// Postgres guarded mutations that read on the pool instead of in a
-/// transaction. Same policy as [`SQLITE_UNGUARDED_BACKLOG`].
-const POSTGRES_UNGUARDED_BACKLOG: &[(&str, &str)] = &[
-    // The Postgres twins of the SQLite `void` / `expire` entries above, with
-    // the same delegated write and the same repair.
-    ("warranties.rs", "void_async"),
-    ("warranties.rs", "expire_async"),
-];
+/// transaction. Backlog has been burned down to zero.
+const POSTGRES_UNGUARDED_BACKLOG: &[(&str, &str)] = &[];
 
 /// Postgres guarded mutations that *are* transactional but read the row they
-/// write without `FOR UPDATE`. Same policy as [`SQLITE_UNGUARDED_BACKLOG`].
-const POSTGRES_UNLOCKED_BACKLOG: &[(&str, &str)] = &[
-    // `delete_bin_async` locks the BIN it deletes (`load_bin_pg` is
-    // `SELECT … FOR UPDATE`), which is why the for-update gate no longer flags
-    // it — but the guard it actually rejects on is a `SELECT COUNT(*) FROM
-    // inventory_bin_levels … WHERE quantity_on_hand <> 0 OR quantity_allocated
-    // <> 0`, and *those* child rows are not locked. Stock can be moved into the
-    // bin between the count and the two DELETEs, so the bin is emptied of levels
-    // that were non-zero when they were removed. The lint's row-lock heuristic
-    // works on the parent row and cannot see this; the entry is kept so the
-    // child-table check-then-act stays visible until it is repaired (lock the
-    // levels too, or make the delete a guarded `DELETE … WHERE NOT EXISTS (…)`).
-    ("bins.rs", "delete_bin_async"),
-];
+/// write without `FOR UPDATE`. Backlog has been burned down to zero.
+const POSTGRES_UNLOCKED_BACKLOG: &[(&str, &str)] = &[];
 
 // ---------------------------------------------------------------------------
 // Source model

@@ -46,6 +46,8 @@ const REQUIRED_PACKED_FILES = [
   'tool-descriptors.json',
   'purchase-runtime.mjs',
   'purchase-runtime.d.ts',
+  'economic-budget.mjs',
+  'economic-budget.d.ts',
   'set-payment.mjs',
   'set-submission.mjs',
 ];

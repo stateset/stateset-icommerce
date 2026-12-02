@@ -209,10 +209,10 @@ describe('Agent Runtime Tools — lifecycle', () => {
 
     assert.strictEqual(result.success, true);
     const budget = result.agent.budget;
-    assert.strictEqual(budget.daily, 100);
-    assert.strictEqual(budget.monthly, 2000);
-    assert.strictEqual(budget.perTransaction, 50);
-    assert.strictEqual(budget.balance, 500);
+    assert.strictEqual(budget.daily, '100');
+    assert.strictEqual(budget.monthly, '2000');
+    assert.strictEqual(budget.perTransaction, '50');
+    assert.strictEqual(budget.balance, '500');
   });
 
   it('agent_create_runtime with always-accept strategy', async () => {
@@ -529,13 +529,13 @@ describe('Agent Runtime Tools — agent operations', () => {
 
     assert.strictEqual(result.success, true);
     assert.ok(result.budget);
-    assert.strictEqual(result.budget.daily, 200);
-    assert.strictEqual(result.budget.monthly, 5000);
-    assert.strictEqual(result.budget.perTransaction, 100);
-    assert.strictEqual(result.budget.spentToday, 0);
-    assert.strictEqual(result.budget.spentThisMonth, 0);
-    assert.strictEqual(result.budget.remainingDaily, 200);
-    assert.strictEqual(result.budget.remainingMonthly, 5000);
+    assert.strictEqual(result.budget.daily, '200');
+    assert.strictEqual(result.budget.monthly, '5000');
+    assert.strictEqual(result.budget.perTransaction, '100');
+    assert.strictEqual(result.budget.spentToday, '0');
+    assert.strictEqual(result.budget.spentThisMonth, '0');
+    assert.strictEqual(result.budget.remainingDaily, '200');
+    assert.strictEqual(result.budget.remainingMonthly, '5000');
   });
 
   it('agent_get_budget supports rail filters and mixed-rail breakdowns', async () => {

@@ -129,7 +129,27 @@ impl WishlistRepository for SqliteWishlistRepository {
                 ],
             )?;
 
-            tx.query_row("SELECT * FROM wishlists WHERE id = ?", [&id_str], Self::row_to_wishlist)
+            let wishlist = tx.query_row(
+                "SELECT * FROM wishlists WHERE id = ?",
+                [&id_str],
+                Self::row_to_wishlist,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wishlist.created",
+                    aggregate_type: "wishlist",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "wishlist_id": &id_str,
+                        "customer_id": wishlist.customer_id.to_string(),
+                        "is_public": wishlist.is_public,
+                    }),
+                },
+            )?;
+
+            Ok(wishlist)
         })
     }
 
@@ -172,7 +192,10 @@ impl WishlistRepository for SqliteWishlistRepository {
 
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
             let mut wishlist = tx.query_row(
                 "SELECT * FROM wishlists WHERE id = ?",
@@ -180,6 +203,20 @@ impl WishlistRepository for SqliteWishlistRepository {
                 Self::row_to_wishlist,
             )?;
             wishlist.items = Self::load_items(tx, &id_str)?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wishlist.updated",
+                    aggregate_type: "wishlist",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "wishlist_id": &id_str,
+                        "is_public": wishlist.is_public,
+                    }),
+                },
+            )?;
+
             Ok(wishlist)
         })
     }
@@ -223,13 +260,26 @@ impl WishlistRepository for SqliteWishlistRepository {
     }
 
     fn delete(&self, id: WishlistId) -> Result<()> {
-        let conn = self.conn()?;
         let id_str = id.to_string();
-        // Delete items first (foreign-key-like cleanup)
-        conn.execute("DELETE FROM wishlist_items WHERE wishlist_id = ?", [&id_str])
-            .map_err(map_db_error)?;
-        conn.execute("DELETE FROM wishlists WHERE id = ?", [&id_str]).map_err(map_db_error)?;
-        Ok(())
+        with_immediate_transaction(&self.pool, |tx| {
+            // Delete items first (foreign-key-like cleanup)
+            tx.execute("DELETE FROM wishlist_items WHERE wishlist_id = ?", [&id_str])?;
+            let affected = tx.execute("DELETE FROM wishlists WHERE id = ?", [&id_str])?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "wishlist.deleted",
+                        aggregate_type: "wishlist",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "wishlist_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn add_item(&self, wishlist_id: WishlistId, item: AddWishlistItem) -> Result<WishlistItem> {
@@ -271,30 +321,66 @@ impl WishlistRepository for SqliteWishlistRepository {
                 rusqlite::params![&now_str, &wl_id_str],
             )?;
 
-            tx.query_row("SELECT * FROM wishlist_items WHERE id = ?", [&item_id], Self::row_to_item)
+            let saved = tx.query_row(
+                "SELECT * FROM wishlist_items WHERE id = ?",
+                [&item_id],
+                Self::row_to_item,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wishlist.item_added",
+                    aggregate_type: "wishlist",
+                    aggregate_id: &wl_id_str,
+                    payload: serde_json::json!({
+                        "wishlist_id": &wl_id_str,
+                        "product_id": &product_id_str,
+                        "variant_id": &saved.variant_id,
+                        "quantity": saved.quantity,
+                        "priority": saved.priority,
+                    }),
+                },
+            )?;
+
+            Ok(saved)
         })
     }
 
     fn remove_item(&self, wishlist_id: WishlistId, product_id: ProductId) -> Result<()> {
-        let conn = self.conn()?;
         let wl_id_str = wishlist_id.to_string();
         let product_id_str = product_id.to_string();
         let now_str = Utc::now().to_rfc3339();
 
-        conn.execute(
-            "DELETE FROM wishlist_items WHERE wishlist_id = ? AND product_id = ?",
-            rusqlite::params![&wl_id_str, &product_id_str],
-        )
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected = tx.execute(
+                "DELETE FROM wishlist_items WHERE wishlist_id = ? AND product_id = ?",
+                rusqlite::params![&wl_id_str, &product_id_str],
+            )?;
 
-        // Update wishlist updated_at
-        conn.execute(
-            "UPDATE wishlists SET updated_at = ? WHERE id = ?",
-            rusqlite::params![&now_str, &wl_id_str],
-        )
-        .map_err(map_db_error)?;
+            // Update wishlist updated_at
+            tx.execute(
+                "UPDATE wishlists SET updated_at = ? WHERE id = ?",
+                rusqlite::params![&now_str, &wl_id_str],
+            )?;
 
-        Ok(())
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "wishlist.item_removed",
+                        aggregate_type: "wishlist",
+                        aggregate_id: &wl_id_str,
+                        payload: serde_json::json!({
+                            "wishlist_id": &wl_id_str,
+                            "product_id": &product_id_str,
+                        }),
+                    },
+                )?;
+            }
+
+            Ok(())
+        })
     }
 }
 

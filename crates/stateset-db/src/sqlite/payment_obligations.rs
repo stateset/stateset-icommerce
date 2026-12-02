@@ -129,7 +129,26 @@ impl PaymentObligationRepository for SqlitePaymentObligationRepository {
                     &now_str,
                 ],
             )?;
-            Self::fetch(tx, &id_str)
+            let obligation = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "payment_obligation.created",
+                    aggregate_type: "payment_obligation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "number": obligation.number,
+                        "supplier_id": obligation.supplier_id,
+                        "purchase_order_id": obligation.purchase_order_id,
+                        "amount": obligation.amount.to_string(),
+                        "currency": obligation.currency.to_string(),
+                        "due_date": obligation.due_date.to_string(),
+                        "status": obligation.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(obligation)
         })
     }
 
@@ -198,7 +217,7 @@ impl PaymentObligationRepository for SqlitePaymentObligationRepository {
             }
             obligation.amount_paid += amount;
             let new_status = obligation.derive_status();
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE payment_obligations SET amount_paid = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![
                     obligation.amount_paid.to_string(),
@@ -207,7 +226,25 @@ impl PaymentObligationRepository for SqlitePaymentObligationRepository {
                     &id_str
                 ],
             )?;
-            Self::fetch(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "payment_obligation.payment_recorded",
+                    aggregate_type: "payment_obligation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "amount": amount.to_string(),
+                        "amount_paid": updated.amount_paid.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -228,11 +265,28 @@ impl PaymentObligationRepository for SqlitePaymentObligationRepository {
                     )),
                 )));
             }
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE payment_obligations SET status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![status.to_string(), &now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "payment_obligation.status_changed",
+                    aggregate_type: "payment_obligation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "previous_status": current.status.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -247,15 +301,35 @@ impl PaymentObligationRepository for SqlitePaymentObligationRepository {
             )?;
             let mut ids: Vec<uuid::Uuid> =
                 serde_json::from_str(&current).map_err(Self::json_err)?;
-            if !ids.contains(&bill_id) {
+            let newly_linked = !ids.contains(&bill_id);
+            if newly_linked {
                 ids.push(bill_id);
             }
             let json = serde_json::to_string(&ids).map_err(Self::json_err)?;
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE payment_obligations SET linked_bill_ids = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![&json, &now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::fetch(tx, &id_str)?;
+            if newly_linked {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "payment_obligation.bill_linked",
+                        aggregate_type: "payment_obligation",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "id": id_str,
+                            "bill_id": bill_id,
+                            "linked_bill_count": updated.linked_bill_ids.len(),
+                        }),
+                    },
+                )?;
+            }
+            Ok(updated)
         })
     }
 

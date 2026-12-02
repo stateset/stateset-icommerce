@@ -149,6 +149,23 @@ impl PgStockSnapshotRepository {
             .map_err(map_db_error)?;
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "stock_snapshot.captured",
+                aggregate_type: "stock_snapshot",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "snapshot_id": &id_str,
+                    "total_skus": total_skus as u64,
+                    "total_units": total_units.to_string(),
+                    "line_count": lines.len(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.load_full(id)
@@ -193,17 +210,36 @@ impl PgStockSnapshotRepository {
 
     /// Delete a snapshot and its lines.
     pub async fn delete_async(&self, id: StockSnapshotId) -> Result<()> {
+        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query("DELETE FROM stock_snapshot_lines WHERE stock_snapshot_id = $1")
+        let lines_deleted =
+            sqlx::query("DELETE FROM stock_snapshot_lines WHERE stock_snapshot_id = $1")
+                .bind(id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        let snapshots_deleted = sqlx::query("DELETE FROM stock_snapshots WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
-        sqlx::query("DELETE FROM stock_snapshots WHERE id = $1")
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if snapshots_deleted > 0 || lines_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "stock_snapshot.deleted",
+                    aggregate_type: "stock_snapshot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "snapshot_id": &id_str,
+                        "lines_deleted": lines_deleted,
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

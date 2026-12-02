@@ -51,12 +51,13 @@ use crate::kernel::plans::payments::{
 };
 use crate::kernel::plans::returns::transition_return_guard;
 use crate::kernel::plans::storefront::{
-    DomainOutcome, PAYMENT_UNVERSIONED, RETURN_TRACKING_UNVERSIONED, SealDecision,
-    StorefrontAggregate, add_cart_item_guard, add_return_tracking_guard, apply_cart_coupon_guard,
-    calculate_cart_tax_guard, cart_tax_request, complete_payment_guard, create_cart_guard,
-    create_customer_guard, create_return_guard, create_shipment_guard, domain_rejection,
-    order_status_refuses_shipment, outcome, redact_payment_token, refuse_recapture, seal_decision,
-    set_cart_payment_method_guard, set_cart_shipping_address_guard, tax_basis, tax_basis_changed,
+    DomainOutcome, PAYMENT_UNVERSIONED, REFUND_UNVERSIONED, RETURN_TRACKING_UNVERSIONED,
+    SealDecision, StorefrontAggregate, add_cart_item_guard, add_return_tracking_guard,
+    apply_cart_coupon_guard, calculate_cart_tax_guard, cart_tax_request, complete_payment_guard,
+    complete_refund_guard, create_cart_guard, create_customer_guard, create_return_guard,
+    create_shipment_guard, domain_rejection, order_status_refuses_shipment, outcome,
+    redact_payment_token, refuse_recapture, seal_decision, set_cart_payment_method_guard,
+    set_cart_shipping_address_guard, tax_basis, tax_basis_changed,
 };
 use crate::kernel::receipt::{
     attach_command_context, checkout_error_code, preview_receipt, principal_kind_name,
@@ -67,7 +68,8 @@ use crate::kernel::{
     resolve_replay,
 };
 use crate::{KernelOutboxEvent, KernelReceiptRecord};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -75,21 +77,21 @@ use stateset_core::{
     A2ADispute, A2ADisputeEvidence, A2ADisputeResolution, A2ADisputeResolutionType,
     A2ADisputeStatus, A2AEscrow, A2AEscrowStatus, BillingCycleStatus, ChargeSubscription,
     CheckoutResult, CommandEnvelope, CommerceError, CommitCheckout, ConfirmInventoryReservation,
-    CreateA2AEscrow, CreateInventoryItem, CreatePayment, CreateProduct, CreateRefund,
-    DisputeA2AEscrow, EconomicBudget, EconomicBudgetStatus, ExecutionMode, ExecutionReceipt,
-    ExecutionStatus, FileA2ADispute, FulfillmentStatus, FundA2AEscrow, InventoryItem,
-    InventoryReservation, JournalEntry, JournalEntryStatus, KernelPolicy, Money, Order,
-    OrderStatus, Payment, PaymentTransactionStatus, PostJournalEntry, Product, ProductId,
-    ProductStatus, Refund, RefundA2AEscrow, RefundStatus, ReleaseA2AEscrow,
-    ReleaseInventoryReservation, ReservationStatus, ReserveInventory, ResolveA2ADispute, Result,
-    RetryDisposition, Return, SettleX402Intent, ShipOrderCommand, SubmitA2ADisputeEvidence,
-    SubscriptionCharge, SubscriptionStatus, TransitionOrder, TransitionReturn, Validate,
-    X402IntentStatus, X402PaymentIntent,
+    CreateA2AEscrow, CreateInventoryItem, CreatePayment, CreateProduct, CreateRefund, CurrencyCode,
+    DisputeA2AEscrow, EconomicBudget, EconomicBudgetCommitment, EconomicBudgetFilter,
+    EconomicBudgetStatus, ExecutionMode, ExecutionReceipt, ExecutionStatus, FileA2ADispute,
+    FulfillmentStatus, FundA2AEscrow, InventoryItem, InventoryReservation, JournalEntry,
+    JournalEntryStatus, KernelPolicy, Money, Order, OrderStatus, Payment, PaymentTransactionStatus,
+    PostJournalEntry, Product, ProductId, ProductStatus, Refund, RefundA2AEscrow, RefundStatus,
+    ReleaseA2AEscrow, ReleaseInventoryReservation, ReservationStatus, ReserveInventory,
+    ResolveA2ADispute, Result, RetryDisposition, Return, SettleX402Intent, ShipOrderCommand,
+    SubmitA2ADisputeEvidence, SubscriptionCharge, SubscriptionStatus, TransitionOrder,
+    TransitionReturn, Validate, X402IntentStatus, X402PaymentIntent,
 };
 use stateset_core::{
     AddCartItemCommand, AddReturnTracking, ApplyCartCoupon, CalculateCartTax, Cart,
-    CartTaxCalculated, CompletePayment, CreateCart, CreateCustomer, CreateReturn, CreateShipment,
-    Customer, SetCartPaymentMethod, SetCartShippingAddress, Shipment, UpdateReturn,
+    CartTaxCalculated, CompletePayment, CompleteRefund, CreateCart, CreateCustomer, CreateReturn,
+    CreateShipment, Customer, SetCartPaymentMethod, SetCartShippingAddress, Shipment, UpdateReturn,
 };
 use uuid::Uuid;
 
@@ -123,6 +125,7 @@ const SET_CART_PAYMENT_METHOD_COMMAND: &str = "carts.payment_method.set";
 const APPLY_CART_COUPON_COMMAND: &str = "carts.coupon.apply";
 const CALCULATE_CART_TAX_COMMAND: &str = "carts.tax.calculate";
 const COMPLETE_PAYMENT_COMMAND: &str = "payments.complete";
+const COMPLETE_REFUND_COMMAND: &str = "payments.complete_refund";
 const CREATE_SHIPMENT_COMMAND: &str = "shipments.create";
 const CREATE_RETURN_COMMAND: &str = "returns.create";
 const ADD_RETURN_TRACKING_COMMAND: &str = "returns.tracking.add";
@@ -280,6 +283,7 @@ impl PgKernelExecutor {
         let limit =
             budget.validate().map_err(|error| CommerceError::ValidationError(error.to_string()))?;
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(pg_err)?;
         let inserted = sqlx::query(
             "INSERT INTO kernel_economic_budgets (
                 budget_id, principal_id, tenant_id, store_id, limit_amount,
@@ -296,10 +300,11 @@ impl PgKernelExecutor {
         .bind(budget.valid_from)
         .bind(budget.expires_at)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(pg_err)?;
         if inserted.rows_affected() == 0 {
+            tx.rollback().await.map_err(pg_err)?;
             let existing =
                 self.economic_budget_status(&budget.budget_id).await?.ok_or_else(|| {
                     CommerceError::DatabaseError("conflicting economic budget disappeared".into())
@@ -312,6 +317,26 @@ impl PgKernelExecutor {
                 budget.budget_id
             )));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "kernel.economic_budget_provisioned",
+                aggregate_type: "economic_budget",
+                aggregate_id: &budget.budget_id,
+                payload: serde_json::json!({
+                    "budget_id": budget.budget_id,
+                    "principal_id": budget.principal_id,
+                    "tenant_id": budget.tenant_id,
+                    "store_id": budget.store_id,
+                    "limit_amount": limit.amount().to_string(),
+                    "currency": limit.currency(),
+                    "valid_from": budget.valid_from.to_rfc3339(),
+                    "expires_at": budget.expires_at.to_rfc3339(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(pg_err)?;
         self.economic_budget_status(&budget.budget_id).await?.ok_or_else(|| {
             CommerceError::DatabaseError("provisioned economic budget disappeared".into())
         })
@@ -332,6 +357,74 @@ impl PgKernelExecutor {
         .await
         .map_err(pg_err)?;
         row.map(budget_status_from_pg_row).transpose()
+    }
+
+    /// List operator-provisioned economic budgets matching an optional filter.
+    pub async fn list_economic_budgets(
+        &self,
+        filter: &EconomicBudgetFilter,
+    ) -> Result<Vec<EconomicBudgetStatus>> {
+        let limit = i64::from(filter.limit.unwrap_or(100).clamp(1, 1000));
+        let rows = sqlx::query_as::<_, EconomicBudgetRow>(
+            "SELECT budget_id, principal_id, tenant_id, store_id, limit_amount,
+                    committed_amount, currency, valid_from, expires_at
+             FROM kernel_economic_budgets
+             WHERE ($1::TEXT IS NULL OR principal_id = $1)
+               AND ($2::TEXT IS NULL OR tenant_id = $2)
+               AND ($3::TEXT IS NULL OR store_id = $3)
+               AND ($4::TEXT IS NULL OR UPPER(currency) = UPPER($4))
+             ORDER BY created_at DESC, budget_id ASC
+             LIMIT $5",
+        )
+        .bind(&filter.principal_id)
+        .bind(&filter.tenant_id)
+        .bind(&filter.store_id)
+        .bind(&filter.currency)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(pg_err)?;
+        rows.into_iter().map(budget_status_from_pg_row).collect()
+    }
+
+    /// List immutable debit commitments recorded against one economic budget.
+    pub async fn list_economic_budget_commitments(
+        &self,
+        budget_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<EconomicBudgetCommitment>> {
+        #[derive(sqlx::FromRow)]
+        struct CommitmentRow {
+            command_id: Uuid,
+            idempotency_key: String,
+            budget_id: String,
+            amount: Decimal,
+            currency: CurrencyCode,
+            created_at: DateTime<Utc>,
+        }
+        let limit = i64::from(limit.unwrap_or(100).clamp(1, 1000));
+        let rows = sqlx::query_as::<_, CommitmentRow>(
+            "SELECT command_id, idempotency_key, budget_id, amount, currency, created_at
+             FROM kernel_budget_commitments
+             WHERE budget_id = $1
+             ORDER BY created_at DESC, command_id ASC
+             LIMIT $2",
+        )
+        .bind(budget_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(pg_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| EconomicBudgetCommitment {
+                command_id: row.command_id,
+                idempotency_key: row.idempotency_key,
+                budget_id: row.budget_id,
+                amount: Money::new(row.amount, row.currency).to_wire(),
+                created_at: row.created_at,
+            })
+            .collect())
     }
 
     /// Preview or atomically create a SKU master and its exact initial stock.
@@ -4704,6 +4797,56 @@ impl PgKernelExecutor {
             &run,
             StorefrontAggregate::Cart,
             Some(input.cart_id.to_string()),
+            attempted,
+        )
+        .await?;
+        append_receipt(tx.as_mut(), &request_hash, &mut receipt).await?;
+        tx.commit().await.map_err(pg_err)?;
+        Ok(receipt)
+    }
+
+    /// Record a refund settlement with balances, journals, outbox and receipt.
+    pub async fn execute_complete_refund_async(
+        &self,
+        command: &CommandEnvelope<CompleteRefund>,
+    ) -> Result<ExecutionReceipt<Refund>> {
+        let input = &command.payload;
+        let run = CommandRun::prepare(
+            command,
+            input,
+            &self.policy,
+            EnvelopeGuard::unversioned(COMPLETE_REFUND_COMMAND, REFUND_UNVERSIONED),
+            "refund",
+        )?
+        .then_guard(|_| complete_refund_guard(input));
+        let request_hash = run.request_hash.clone();
+        let mut tx = self.pool.begin().await.map_err(pg_err)?;
+        lock_kernel_idempotency_pg(tx.as_mut(), &command.idempotency_key).await?;
+        if let Some(receipt) =
+            settled_receipt_tx(tx.as_mut(), command, &run, &request_hash, "refund").await?
+        {
+            tx.commit().await.map_err(pg_err)?;
+            return Ok(receipt);
+        }
+        let mut step = sqlx::Acquire::begin(&mut tx).await.map_err(pg_err)?;
+        let attempted = async {
+            let (refund, previous) =
+                super::payments::complete_refund_pg(&mut step, input.refund_id, Utc::now()).await?;
+            let previous = previous
+                .ok_or_else(|| CommerceError::NotPermitted("refund is already completed".into()))?;
+            let payload = serde_json::json!({
+                "refund_id": refund.id, "payment_id": refund.payment_id,
+                "amount": refund.amount.to_string(), "currency": refund.currency,
+                "previous_status": previous, "status": refund.status,
+            });
+            outcome(refund, input.refund_id.to_string(), "payments.refund_completed.v1", payload)
+        }
+        .await;
+        let mut receipt = finish_storefront_step_pg(
+            step,
+            &run,
+            StorefrontAggregate::Refund,
+            Some(input.refund_id.to_string()),
             attempted,
         )
         .await?;

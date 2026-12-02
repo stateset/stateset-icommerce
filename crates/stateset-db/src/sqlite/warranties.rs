@@ -1,10 +1,12 @@
 //! SQLite implementation of warranty repository
 
+use super::kernel_outbox::record_outbox_fact;
 use super::{
     build_in_clause, map_db_error, params_refs, parse_datetime_opt_row, parse_datetime_row,
     parse_decimal_opt_row, parse_enum_row, parse_uuid_opt_row, parse_uuid_row, uuid_params,
     with_immediate_transaction,
 };
+use crate::kernel_outbox::RecordedFact;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{OptionalExtension, Row, params};
@@ -56,23 +58,6 @@ impl SqliteWarrantyRepository {
             Ok(claim) => Ok(Some(claim)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e),
-        }
-    }
-
-    /// Explain a guarded claim UPDATE that matched no row: the claim is either
-    /// gone, or it left the status set the operation allows while the caller
-    /// was deciding. Re-running the guard on the row as it stands now gives the
-    /// same message the pre-check used to give, as a `Conflict`.
-    fn claim_write_lost(&self, id: Uuid, guard: fn(&WarrantyClaim) -> Result<()>) -> CommerceError {
-        match self.get_claim(id) {
-            Ok(Some(claim)) => match guard(&claim) {
-                Err(err) => err,
-                Ok(()) => {
-                    CommerceError::Conflict(format!("Warranty claim {id} changed concurrently"))
-                }
-            },
-            Ok(None) => CommerceError::NotFound,
-            Err(err) => err,
         }
     }
 
@@ -497,28 +482,31 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                 .map(|months| start_date + chrono::Duration::days(i64::from(months) * 30))
         });
 
-        {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let customer_id = input.resolve_customer(order_customer(&conn, input.order_id)?)?;
-            conn.execute(
+        let warranty_type = input.warranty_type.unwrap_or_default();
+        with_immediate_transaction(&self.pool, |tx| {
+            let customer_id = input
+                .resolve_customer(order_customer(tx, input.order_id).map_err(Self::smuggle)?)
+                .map_err(Self::smuggle)?;
+            let id_str = id.to_string();
+            tx.execute(
                 "INSERT INTO warranties (id, warranty_number, customer_id, order_id, order_item_id,
                  product_id, sku, serial_number, status, warranty_type, provider, coverage_description,
                  purchase_date, start_date, end_date, duration_months, max_coverage_amount, deductible,
                  max_claims, claims_used, terms, notes, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
-                    id.to_string(),
-                    warranty_number,
+                    &id_str,
+                    &warranty_number,
                     customer_id.to_string(),
                     input.order_id.map(|id| id.to_string()),
                     input.order_item_id.map(|id| id.to_string()),
                     input.product_id.map(|id| id.to_string()),
-                    input.sku,
-                    input.serial_number,
+                    &input.sku,
+                    &input.serial_number,
                     WarrantyStatus::Active.to_string(),
-                    input.warranty_type.unwrap_or_default().to_string(),
-                    input.provider,
-                    input.coverage_description,
+                    warranty_type.to_string(),
+                    &input.provider,
+                    &input.coverage_description,
                     purchase_date.to_rfc3339(),
                     start_date.to_rfc3339(),
                     end_date.map(|d| d.to_rfc3339()),
@@ -527,15 +515,36 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                     input.deductible.map(|d| d.to_string()),
                     input.max_claims,
                     0,
-                    input.terms,
-                    input.notes,
+                    &input.terms,
+                    &input.notes,
                     now.to_rfc3339(),
                     now.to_rfc3339(),
                 ],
-            ).map_err(map_db_error)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            )?;
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty.created",
+                    aggregate_type: "warranty",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "warranty_id": id_str,
+                        "warranty_number": warranty_number,
+                        "customer_id": customer_id.to_string(),
+                        "order_id": input.order_id.map(|id| id.to_string()),
+                        "product_id": input.product_id.map(|id| id.to_string()),
+                        "sku": input.sku,
+                        "warranty_type": warranty_type.to_string(),
+                        "status": WarrantyStatus::Active.to_string(),
+                        "duration_months": input.duration_months,
+                        "max_claims": input.max_claims,
+                        "max_coverage_amount": input.max_coverage_amount.map(|d| d.to_string()),
+                        "deductible": input.deductible.map(|d| d.to_string()),
+                    }),
+                },
+            )?;
+            Self::load_warranty_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     fn get(&self, id: WarrantyId) -> Result<Option<Warranty>> {
@@ -578,31 +587,45 @@ impl WarrantyRepository for SqliteWarrantyRepository {
 
     fn update(&self, id: WarrantyId, input: UpdateWarranty) -> Result<Warranty> {
         let now = chrono::Utc::now();
-        let warranty = self.get(id)?.ok_or(CommerceError::NotFound)?;
-
-        {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let warranty = Self::load_warranty_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            let new_status = input.status.unwrap_or(warranty.status);
+            let id_str = id.to_string();
+            tx.execute(
                 "UPDATE warranties SET status = ?, serial_number = ?, end_date = ?,
                  coverage_description = ?, terms = ?, notes = ?, updated_at = ? WHERE id = ?",
                 params![
-                    input.status.unwrap_or(warranty.status).to_string(),
-                    input.serial_number.or(warranty.serial_number),
+                    new_status.to_string(),
+                    input.serial_number.clone().or(warranty.serial_number),
                     input
                         .end_date
                         .map(|d| d.to_rfc3339())
                         .or(warranty.end_date.map(|d| d.to_rfc3339())),
-                    input.coverage_description.or(warranty.coverage_description),
-                    input.terms.or(warranty.terms),
-                    input.notes.or(warranty.notes),
+                    input.coverage_description.clone().or(warranty.coverage_description),
+                    input.terms.clone().or(warranty.terms),
+                    input.notes.clone().or(warranty.notes),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &id_str,
                 ],
-            )
-            .map_err(map_db_error)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            )?;
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty.updated",
+                    aggregate_type: "warranty",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "warranty_id": id_str,
+                        "warranty_number": warranty.warranty_number,
+                        "customer_id": warranty.customer_id.to_string(),
+                        "previous_status": warranty.status.to_string(),
+                        "status": new_status.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_warranty_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     fn list(&self, filter: WarrantyFilter) -> Result<Vec<Warranty>> {
@@ -671,21 +694,85 @@ impl WarrantyRepository for SqliteWarrantyRepository {
     }
 
     fn void(&self, id: WarrantyId) -> Result<Warranty> {
-        let warranty = self.get(id)?.ok_or(CommerceError::NotFound)?;
-        Self::ensure_can_void(&warranty)?;
-        self.update(
-            id,
-            UpdateWarranty { status: Some(WarrantyStatus::Voided), ..Default::default() },
-        )
+        let now = chrono::Utc::now();
+        with_immediate_transaction(&self.pool, |tx| {
+            let existing = Self::load_warranty_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            Self::ensure_can_void(&existing).map_err(Self::smuggle)?;
+            let id_str = id.to_string();
+            let rows = tx.execute(
+                "UPDATE warranties SET status = ?1, updated_at = ?2
+                 WHERE id = ?3 AND status IN (?4, ?5)",
+                params![
+                    WarrantyStatus::Voided.to_string(),
+                    now.to_rfc3339(),
+                    &id_str,
+                    WarrantyStatus::Active.to_string(),
+                    WarrantyStatus::Transferred.to_string(),
+                ],
+            )?;
+            if rows != 1 {
+                return Err(Self::smuggle(CommerceError::Conflict(format!(
+                    "Warranty {id} changed concurrently"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty.voided",
+                    aggregate_type: "warranty",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "warranty_id": id_str,
+                        "customer_id": existing.customer_id.to_string(),
+                        "previous_status": existing.status.to_string(),
+                        "status": WarrantyStatus::Voided.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_warranty_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     fn expire(&self, id: WarrantyId) -> Result<Warranty> {
-        let warranty = self.get(id)?.ok_or(CommerceError::NotFound)?;
-        Self::ensure_can_expire(&warranty)?;
-        self.update(
-            id,
-            UpdateWarranty { status: Some(WarrantyStatus::Expired), ..Default::default() },
-        )
+        let now = chrono::Utc::now();
+        with_immediate_transaction(&self.pool, |tx| {
+            let existing = Self::load_warranty_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            Self::ensure_can_expire(&existing).map_err(Self::smuggle)?;
+            let id_str = id.to_string();
+            let rows = tx.execute(
+                "UPDATE warranties SET status = ?1, updated_at = ?2
+                 WHERE id = ?3 AND status IN (?4, ?5)",
+                params![
+                    WarrantyStatus::Expired.to_string(),
+                    now.to_rfc3339(),
+                    &id_str,
+                    WarrantyStatus::Active.to_string(),
+                    WarrantyStatus::Transferred.to_string(),
+                ],
+            )?;
+            if rows != 1 {
+                return Err(Self::smuggle(CommerceError::Conflict(format!(
+                    "Warranty {id} changed concurrently"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty.expired",
+                    aggregate_type: "warranty",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "warranty_id": id_str,
+                        "customer_id": existing.customer_id.to_string(),
+                        "previous_status": existing.status.to_string(),
+                        "status": WarrantyStatus::Expired.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_warranty_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     /// Transfer a warranty to a new owner.
@@ -698,30 +785,45 @@ impl WarrantyRepository for SqliteWarrantyRepository {
     fn transfer(&self, id: WarrantyId, new_customer_id: CustomerId) -> Result<Warranty> {
         let now = chrono::Utc::now();
 
-        let rows = {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let existing = Self::load_warranty_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            Self::ensure_can_transfer(&existing, new_customer_id).map_err(Self::smuggle)?;
+            let id_str = id.to_string();
+            let rows = tx.execute(
                 "UPDATE warranties SET customer_id = ?1, status = ?2, updated_at = ?3
                  WHERE id = ?4 AND customer_id <> ?1 AND status IN (?5, ?6)",
                 params![
                     new_customer_id.to_string(),
                     WarrantyStatus::Transferred.to_string(),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &id_str,
                     WarrantyStatus::Active.to_string(),
                     WarrantyStatus::Transferred.to_string(),
                 ],
-            )
-            .map_err(map_db_error)?
-        };
-
-        if rows == 0 {
-            let warranty = self.get(id)?.ok_or(CommerceError::NotFound)?;
-            Self::ensure_can_transfer(&warranty, new_customer_id)?;
-            return Err(CommerceError::Conflict(format!("Warranty {id} changed concurrently")));
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            )?;
+            if rows == 0 {
+                return Err(Self::smuggle(CommerceError::Conflict(format!(
+                    "Warranty {id} changed concurrently"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty.transferred",
+                    aggregate_type: "warranty",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "warranty_id": id_str,
+                        "previous_customer_id": existing.customer_id.to_string(),
+                        "customer_id": new_customer_id.to_string(),
+                        "previous_status": existing.status.to_string(),
+                        "status": WarrantyStatus::Transferred.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_warranty_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     fn create_claim(&self, input: CreateWarrantyClaim) -> Result<WarrantyClaim> {
@@ -764,29 +866,48 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                 )));
             }
 
+            let claim_id_str = id.to_string();
             tx.execute(
                 "INSERT INTO warranty_claims (id, claim_number, warranty_id, customer_id, status,
                  resolution, issue_description, issue_category, issue_date, contact_phone, contact_email,
                  shipping_address, customer_notes, submitted_at, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
-                    id.to_string(),
-                    claim_number,
+                    &claim_id_str,
+                    &claim_number,
                     input.warranty_id.to_string(),
                     warranty.customer_id.to_string(),
                     ClaimStatus::Submitted.to_string(),
                     ClaimResolution::None.to_string(),
-                    input.issue_description,
-                    input.issue_category,
+                    &input.issue_description,
+                    &input.issue_category,
                     input.issue_date.map(|d| d.to_rfc3339()),
-                    input.contact_phone,
-                    input.contact_email,
-                    input.shipping_address,
-                    input.customer_notes,
+                    &input.contact_phone,
+                    &input.contact_email,
+                    &input.shipping_address,
+                    &input.customer_notes,
                     now.to_rfc3339(),
                     now.to_rfc3339(),
                     now.to_rfc3339(),
                 ],
+            )?;
+
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty_claim.created",
+                    aggregate_type: "warranty_claim",
+                    aggregate_id: &claim_id_str,
+                    payload: serde_json::json!({
+                        "claim_id": claim_id_str,
+                        "claim_number": claim_number,
+                        "warranty_id": input.warranty_id.to_string(),
+                        "customer_id": warranty.customer_id.to_string(),
+                        "status": ClaimStatus::Submitted.to_string(),
+                        "issue_category": input.issue_category,
+                        "claims_used": warranty.claims_used + 1,
+                    }),
+                },
             )?;
 
             Ok(())
@@ -917,6 +1038,11 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                 )));
             }
 
+            let new_repair_cost = input.repair_cost.or(claim.repair_cost);
+            let new_replacement_product_id =
+                input.replacement_product_id.or(claim.replacement_product_id);
+            let new_refund_amount = input.refund_amount.or(claim.refund_amount);
+            let claim_id_str = id.to_string();
             tx.execute(
                 "UPDATE warranty_claims SET status = ?, resolution = ?, repair_cost = ?,
                  replacement_product_id = ?, refund_amount = ?, denial_reason = ?,
@@ -924,26 +1050,38 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                 params![
                     status.to_string(),
                     resolution.to_string(),
-                    input
-                        .repair_cost
-                        .map(|d| d.to_string())
-                        .or(claim.repair_cost.map(|d| d.to_string())),
-                    input
-                        .replacement_product_id
-                        .map(|pid| pid.to_string())
-                        .or(claim.replacement_product_id.map(|pid| pid.to_string())),
-                    input
-                        .refund_amount
-                        .map(|d| d.to_string())
-                        .or(claim.refund_amount.map(|d| d.to_string())),
+                    new_repair_cost.map(|d| d.to_string()),
+                    new_replacement_product_id.map(|pid| pid.to_string()),
+                    new_refund_amount.map(|d| d.to_string()),
                     denial_reason,
                     input.internal_notes.clone().or(claim.internal_notes),
                     input.customer_notes.clone().or(claim.customer_notes),
                     approved_at.map(|d| d.to_rfc3339()),
                     resolved_at.map(|d| d.to_rfc3339()),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &claim_id_str,
                 ],
+            )?;
+
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty_claim.updated",
+                    aggregate_type: "warranty_claim",
+                    aggregate_id: &claim_id_str,
+                    payload: serde_json::json!({
+                        "claim_id": claim_id_str,
+                        "claim_number": claim.claim_number,
+                        "warranty_id": claim.warranty_id.to_string(),
+                        "customer_id": claim.customer_id.to_string(),
+                        "previous_status": claim.status.to_string(),
+                        "status": status.to_string(),
+                        "resolution": resolution.to_string(),
+                        "repair_cost": new_repair_cost.map(|d| d.to_string()),
+                        "refund_amount": new_refund_amount.map(|d| d.to_string()),
+                        "replacement_product_id": new_replacement_product_id.map(|pid| pid.to_string()),
+                    }),
+                },
             )?;
 
             Ok(())
@@ -1005,28 +1143,48 @@ impl WarrantyRepository for SqliteWarrantyRepository {
     fn approve_claim(&self, id: Uuid) -> Result<WarrantyClaim> {
         let now = chrono::Utc::now();
 
-        let rows = {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            conn.execute(
+        let claim = with_immediate_transaction(&self.pool, |tx| {
+            let claim_id_str = id.to_string();
+            let existing = Self::load_claim_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            Self::ensure_claim_can_approve(&existing).map_err(Self::smuggle)?;
+            let rows = tx.execute(
                 "UPDATE warranty_claims SET status = ?1, approved_at = ?2, updated_at = ?2
                  WHERE id = ?3 AND status IN (?4, ?5, ?6)",
                 params![
                     ClaimStatus::Approved.to_string(),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &claim_id_str,
                     ClaimStatus::Submitted.to_string(),
                     ClaimStatus::UnderReview.to_string(),
                     ClaimStatus::InfoRequested.to_string(),
                 ],
-            )
-            .map_err(map_db_error)?
-        };
+            )?;
+            if rows == 0 {
+                return Err(Self::smuggle(CommerceError::Conflict(format!(
+                    "Warranty claim {id} changed concurrently"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty_claim.approved",
+                    aggregate_type: "warranty_claim",
+                    aggregate_id: &claim_id_str,
+                    payload: serde_json::json!({
+                        "claim_id": claim_id_str,
+                        "claim_number": existing.claim_number,
+                        "warranty_id": existing.warranty_id.to_string(),
+                        "customer_id": existing.customer_id.to_string(),
+                        "previous_status": existing.status.to_string(),
+                        "status": ClaimStatus::Approved.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_claim_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })?;
 
-        if rows == 0 {
-            return Err(self.claim_write_lost(id, Self::ensure_claim_can_approve));
-        }
-
-        self.get_claim(id)?.ok_or(CommerceError::NotFound)
+        Ok(claim)
     }
 
     /// Deny a claim. Same guarded write as `approve_claim`; the reason is
@@ -1037,9 +1195,12 @@ impl WarrantyRepository for SqliteWarrantyRepository {
         }
         let now = chrono::Utc::now();
 
-        let rows = {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let claim_id_str = id.to_string();
+            let existing = Self::load_claim_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            Self::ensure_claim_can_deny(&existing).map_err(Self::smuggle)?;
+            let rows = tx.execute(
                 "UPDATE warranty_claims SET status = ?1, resolution = ?2, denial_reason = ?3,
                      resolved_at = ?4, updated_at = ?4
                  WHERE id = ?5 AND status IN (?6, ?7, ?8)",
@@ -1048,20 +1209,36 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                     ClaimResolution::Denied.to_string(),
                     reason,
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &claim_id_str,
                     ClaimStatus::Submitted.to_string(),
                     ClaimStatus::UnderReview.to_string(),
                     ClaimStatus::InfoRequested.to_string(),
                 ],
-            )
-            .map_err(map_db_error)?
-        };
-
-        if rows == 0 {
-            return Err(self.claim_write_lost(id, Self::ensure_claim_can_deny));
-        }
-
-        self.get_claim(id)?.ok_or(CommerceError::NotFound)
+            )?;
+            if rows == 0 {
+                return Err(Self::smuggle(CommerceError::Conflict(format!(
+                    "Warranty claim {id} changed concurrently"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty_claim.denied",
+                    aggregate_type: "warranty_claim",
+                    aggregate_id: &claim_id_str,
+                    payload: serde_json::json!({
+                        "claim_id": claim_id_str,
+                        "claim_number": existing.claim_number,
+                        "warranty_id": existing.warranty_id.to_string(),
+                        "customer_id": existing.customer_id.to_string(),
+                        "previous_status": existing.status.to_string(),
+                        "status": ClaimStatus::Denied.to_string(),
+                        "resolution": ClaimResolution::Denied.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_claim_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     /// Complete a claim. The resolution is caller input and is validated up
@@ -1070,9 +1247,12 @@ impl WarrantyRepository for SqliteWarrantyRepository {
         Self::ensure_resolution_can_complete(resolution)?;
         let now = chrono::Utc::now();
 
-        let rows = {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let claim_id_str = id.to_string();
+            let existing = Self::load_claim_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            Self::ensure_claim_can_complete(&existing).map_err(Self::smuggle)?;
+            let rows = tx.execute(
                 "UPDATE warranty_claims SET status = ?1, resolution = ?2, resolved_at = ?3,
                      updated_at = ?3
                  WHERE id = ?4 AND status IN (?5, ?6)",
@@ -1080,19 +1260,35 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                     ClaimStatus::Completed.to_string(),
                     resolution.to_string(),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &claim_id_str,
                     ClaimStatus::Approved.to_string(),
                     ClaimStatus::InProgress.to_string(),
                 ],
-            )
-            .map_err(map_db_error)?
-        };
-
-        if rows == 0 {
-            return Err(self.claim_write_lost(id, Self::ensure_claim_can_complete));
-        }
-
-        self.get_claim(id)?.ok_or(CommerceError::NotFound)
+            )?;
+            if rows == 0 {
+                return Err(Self::smuggle(CommerceError::Conflict(format!(
+                    "Warranty claim {id} changed concurrently"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty_claim.completed",
+                    aggregate_type: "warranty_claim",
+                    aggregate_id: &claim_id_str,
+                    payload: serde_json::json!({
+                        "claim_id": claim_id_str,
+                        "claim_number": existing.claim_number,
+                        "warranty_id": existing.warranty_id.to_string(),
+                        "customer_id": existing.customer_id.to_string(),
+                        "previous_status": existing.status.to_string(),
+                        "status": ClaimStatus::Completed.to_string(),
+                        "resolution": resolution.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_claim_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     /// Cancel a claim. Cancelling is legal from every live status, so the
@@ -1100,30 +1296,48 @@ impl WarrantyRepository for SqliteWarrantyRepository {
     fn cancel_claim(&self, id: Uuid) -> Result<WarrantyClaim> {
         let now = chrono::Utc::now();
 
-        let rows = {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let claim_id_str = id.to_string();
+            let existing = Self::load_claim_tx(tx, id)?
+                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+            Self::ensure_claim_can_cancel(&existing).map_err(Self::smuggle)?;
+            let rows = tx.execute(
                 "UPDATE warranty_claims SET status = ?1, resolved_at = ?2, updated_at = ?2
                  WHERE id = ?3 AND status IN (?4, ?5, ?6, ?7, ?8)",
                 params![
                     ClaimStatus::Cancelled.to_string(),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &claim_id_str,
                     ClaimStatus::Submitted.to_string(),
                     ClaimStatus::UnderReview.to_string(),
                     ClaimStatus::InfoRequested.to_string(),
                     ClaimStatus::Approved.to_string(),
                     ClaimStatus::InProgress.to_string(),
                 ],
-            )
-            .map_err(map_db_error)?
-        };
-
-        if rows == 0 {
-            return Err(self.claim_write_lost(id, Self::ensure_claim_can_cancel));
-        }
-
-        self.get_claim(id)?.ok_or(CommerceError::NotFound)
+            )?;
+            if rows == 0 {
+                return Err(Self::smuggle(CommerceError::Conflict(format!(
+                    "Warranty claim {id} changed concurrently"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "warranty_claim.cancelled",
+                    aggregate_type: "warranty_claim",
+                    aggregate_id: &claim_id_str,
+                    payload: serde_json::json!({
+                        "claim_id": claim_id_str,
+                        "claim_number": existing.claim_number,
+                        "warranty_id": existing.warranty_id.to_string(),
+                        "customer_id": existing.customer_id.to_string(),
+                        "previous_status": existing.status.to_string(),
+                        "status": ClaimStatus::Cancelled.to_string(),
+                    }),
+                },
+            )?;
+            Self::load_claim_tx(tx, id)?.ok_or_else(|| Self::smuggle(CommerceError::NotFound))
+        })
     }
 
     fn count(&self, filter: WarrantyFilter) -> Result<u64> {
@@ -1269,6 +1483,32 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                 ],
             ).map_err(map_db_error)?;
 
+            let id_str = id.to_string();
+            let warranty_type = input.warranty_type.unwrap_or_default();
+            record_outbox_fact(
+                &tx,
+                RecordedFact {
+                    event_type: "warranty.created",
+                    aggregate_type: "warranty",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "warranty_id": id_str,
+                        "warranty_number": warranty_number,
+                        "customer_id": customer_id.to_string(),
+                        "order_id": input.order_id.map(|id| id.to_string()),
+                        "product_id": input.product_id.map(|id| id.to_string()),
+                        "sku": input.sku,
+                        "warranty_type": warranty_type.to_string(),
+                        "status": WarrantyStatus::Active.to_string(),
+                        "duration_months": input.duration_months,
+                        "max_claims": input.max_claims,
+                        "max_coverage_amount": input.max_coverage_amount.map(|d| d.to_string()),
+                        "deductible": input.deductible.map(|d| d.to_string()),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+
             results.push(Warranty {
                 id,
                 warranty_number,
@@ -1279,7 +1519,7 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                 sku: input.sku,
                 serial_number: input.serial_number,
                 status: WarrantyStatus::Active,
-                warranty_type: input.warranty_type.unwrap_or_default(),
+                warranty_type,
                 provider: input.provider,
                 coverage_description: input.coverage_description,
                 purchase_date,
@@ -1374,6 +1614,24 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                 )
                 .map_err(map_db_error)?;
 
+            let id_str = id.to_string();
+            record_outbox_fact(
+                &tx,
+                RecordedFact {
+                    event_type: "warranty.updated",
+                    aggregate_type: "warranty",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "warranty_id": id_str,
+                        "warranty_number": updated.warranty_number,
+                        "customer_id": updated.customer_id.to_string(),
+                        "previous_status": warranty.status.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+
             results.push(updated);
         }
 
@@ -1404,23 +1662,41 @@ impl WarrantyRepository for SqliteWarrantyRepository {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
-        let placeholders = build_in_clause(ids.len());
         let now = chrono::Utc::now();
 
-        // Void warranties (set status to voided) rather than hard delete
-        let sql = format!(
-            "UPDATE warranties SET status = ?, updated_at = ? WHERE id IN ({placeholders})"
-        );
-
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-        params.push(Box::new(WarrantyStatus::Voided.to_string()));
-        params.push(Box::new(now.to_rfc3339()));
         for id in &ids {
-            params.push(Box::new(id.to_string()));
+            let id_str = id.to_string();
+            let existing = Self::load_warranty_tx(&tx, *id).map_err(map_db_error)?;
+            let Some(existing) = existing else {
+                continue;
+            };
+            if existing.status == WarrantyStatus::Voided {
+                continue;
+            }
+            let rows = tx
+                .execute(
+                    "UPDATE warranties SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status <> ?1",
+                    params![WarrantyStatus::Voided.to_string(), now.to_rfc3339(), &id_str],
+                )
+                .map_err(map_db_error)?;
+            if rows > 0 {
+                record_outbox_fact(
+                    &tx,
+                    RecordedFact {
+                        event_type: "warranty.voided",
+                        aggregate_type: "warranty",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "warranty_id": id_str,
+                            "customer_id": existing.customer_id.to_string(),
+                            "previous_status": existing.status.to_string(),
+                            "status": WarrantyStatus::Voided.to_string(),
+                        }),
+                    },
+                )
+                .map_err(map_db_error)?;
+            }
         }
-        let params_refs = params_refs(&params);
-
-        tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
 
         Ok(())

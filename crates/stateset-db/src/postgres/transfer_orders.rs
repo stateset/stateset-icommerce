@@ -291,6 +291,26 @@ impl PgTransferOrderRepository {
             .map_err(map_db_error)?;
         }
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.created",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "number": &number,
+                    "source_warehouse_id": input.source_warehouse_id.to_string(),
+                    "destination_warehouse_id": input.destination_warehouse_id.to_string(),
+                    "source_location_id": input.source_location_id,
+                    "destination_location_id": input.destination_location_id,
+                    "status": "draft",
+                    "item_count": input.items.len(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.require_full(id).await
@@ -416,6 +436,21 @@ impl PgTransferOrderRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.shipped",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "number": &order.number,
+                    "status": "in_transit",
+                    "item_count": order.items.len(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.require_full(id).await
     }
@@ -511,6 +546,23 @@ impl PgTransferOrderRepository {
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.line_received",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "item_id": item_id.to_string(),
+                    "quantity": quantity.to_string(),
+                    "new_received": new_received.to_string(),
+                    "status": derived.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.require_full(id).await
@@ -566,6 +618,26 @@ impl PgTransferOrderRepository {
             }
         }
         sqlx::query("UPDATE transfer_orders SET status = 'received', received_at = $1, updated_at = $1 WHERE id = $2").bind(now).bind(id).execute(tx.as_mut()).await.map_err(map_db_error)?;
+        let shortage_lines = order
+            .items
+            .iter()
+            .filter(|item| item.quantity_shipped > item.quantity_received)
+            .count();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.receiving_completed",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "number": &order.number,
+                    "status": "received",
+                    "shortage_lines": shortage_lines,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.require_full(id).await
     }
@@ -593,6 +665,20 @@ impl PgTransferOrderRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.cancelled",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "previous_status": status.to_string(),
+                    "status": "cancelled",
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.require_full(id).await
     }

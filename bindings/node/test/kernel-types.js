@@ -95,6 +95,7 @@ test('declarations: index.d.ts types the kernel surface (needs a rebuild after e
     'products.create',
     'payments.create',
     'payments.create_refund',
+    'payments.complete_refund',
     'inventory.reserve',
     'inventory.reservation.confirm',
     'inventory.reservation.release',

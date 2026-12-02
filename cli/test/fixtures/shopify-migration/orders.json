@@ -1,0 +1,49 @@
+{
+  "orders": [
+    {
+      "id": 501, "name": "#1001", "order_number": 1001, "email": "ada@example.com", "customer": { "id": 101 },
+      "financial_status": "paid", "fulfillment_status": null, "currency": "USD",
+      "total_price": "36.50", "total_tax": "2.50", "created_at": "2026-11-01T10:00:00Z",
+      "line_items": [
+        { "id": 601, "name": "Hex Bolt M8 - 30mm", "sku": "BOLT-M8-30", "quantity": 50, "fulfillable_quantity": 50, "price": "0.42", "variant_id": 301, "product_id": 201 },
+        { "id": 602, "name": "Washer Kit", "sku": "", "quantity": 1, "fulfillable_quantity": 1, "price": "12.00", "variant_id": 303, "product_id": 202 }
+      ],
+      "shipping_lines": [{ "price": "1.00" }],
+      "shipping_address": { "first_name": "Ada", "last_name": "Lovelace", "address1": "1 Engine Way", "city": "London", "province_code": "LND", "zip": "N1 9GU", "country_code": "GB" }
+    },
+    {
+      "id": 502, "name": "#1002", "order_number": 1002, "email": "grace@example.com", "customer": { "id": 102 },
+      "financial_status": "paid", "fulfillment_status": "partial", "currency": "USD",
+      "total_price": "55.00", "created_at": "2026-11-02T10:00:00Z",
+      "line_items": [
+        { "id": 603, "name": "Hex Bolt M8 - 50mm", "sku": "BOLT-M8-50", "quantity": 100, "fulfillable_quantity": 20, "price": "0.55", "variant_id": 302, "product_id": 201 }
+      ],
+      "shipping_address": { "address1": "2 Compiler Ct", "city": "Arlington", "province_code": "VA", "zip": "22201", "country_code": "US" }
+    },
+    {
+      "id": 503, "name": "#1003", "order_number": 1003, "email": "walkin@example.com", "customer": null,
+      "financial_status": "pending", "fulfillment_status": null, "currency": "USD",
+      "total_price": "9.99", "created_at": "2026-11-03T10:00:00Z",
+      "line_items": [
+        { "id": 604, "name": "Thread Locker - Blue", "sku": "TL 242/blue", "quantity": 1, "fulfillable_quantity": 1, "price": "9.99", "variant_id": 304, "product_id": 203 }
+      ],
+      "shipping_address": { "first_name": "Walk", "last_name": "In", "address1": "3 Side St", "city": "Austin", "province_code": "TX", "zip": "78701", "country_code": "US" }
+    },
+    {
+      "id": 504, "name": "#0990", "order_number": 990, "email": "ada@example.com", "customer": { "id": 101 },
+      "financial_status": "paid", "fulfillment_status": "fulfilled", "currency": "USD", "closed_at": "2026-10-05T10:00:00Z",
+      "total_price": "21.00", "created_at": "2026-10-01T10:00:00Z",
+      "line_items": [
+        { "id": 605, "name": "Hex Bolt M8 - 30mm", "sku": "BOLT-M8-30", "quantity": 50, "fulfillable_quantity": 0, "price": "0.42", "variant_id": 301, "product_id": 201 }
+      ]
+    },
+    {
+      "id": 505, "name": "#0991", "order_number": 991, "email": "grace@example.com", "customer": { "id": 102 },
+      "financial_status": "voided", "fulfillment_status": null, "currency": "USD", "cancelled_at": "2026-10-06T10:00:00Z",
+      "total_price": "5.50", "created_at": "2026-10-06T09:00:00Z",
+      "line_items": [
+        { "id": 606, "name": "Hex Bolt M8 - 50mm", "sku": "BOLT-M8-50", "quantity": 10, "fulfillable_quantity": 10, "price": "0.55", "variant_id": 302, "product_id": 201 }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 // Component test for the Operations > EDI page client: summary cards,
-// by-type breakdown, documents table, and the status filter.
+// by-type breakdown, documents table, status filter, preview-first ingestion,
+// and preview-first status transitions.
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const useEmbeddedDataMock = vi.fn();
@@ -13,9 +14,12 @@ vi.mock('@/hooks/use-embedded-data', () => ({
 // Enumerate named exports explicitly (Proxy mocks hang vitest imports).
 vi.mock('@/app/actions/edi', () => ({
   getEdiPageData: vi.fn(),
+  previewOrCreateEdiDocument: vi.fn(),
+  transitionEdiDocumentStatus: vi.fn(),
 }));
 
 import EdiClient from '@/components/operations/edi-client';
+import { previewOrCreateEdiDocument, transitionEdiDocumentStatus } from '@/app/actions/edi';
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -72,6 +76,8 @@ describe('EdiClient', () => {
     expect(screen.getByText('NORTHWIND')).toBeInTheDocument();
     expect(screen.getByText('Missing mandatory segment: BEG')).toBeInTheDocument();
     expect(screen.getByText('Documents (2)')).toBeInTheDocument();
+    expect(screen.getByText('Terminal')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Requeue' })).toBeInTheDocument();
   });
 
   it('filters documents by status', () => {
@@ -85,6 +91,109 @@ describe('EdiClient', () => {
     expect(screen.getByText('NORTHWIND')).toBeInTheDocument();
     expect(screen.queryByText('ACME-RETAIL')).not.toBeInTheDocument();
     expect(screen.getByText('Documents (1)')).toBeInTheDocument();
+  });
+
+  it('supports preview-before-apply EDI document ingestion and refetches', async () => {
+    const refetch = vi.fn().mockResolvedValue(undefined);
+    useEmbeddedDataMock.mockReturnValue({ data, isLoading: false, error: null, refetch });
+    vi.mocked(previewOrCreateEdiDocument)
+      .mockResolvedValueOnce({
+        preview: true,
+        documentType: '850',
+        direction: 'inbound',
+        partner: 'GLOBEX',
+        reference: 'PO-8800',
+        hasPayload: false,
+        payloadLength: 0,
+        initialStatus: 'pending',
+      })
+      .mockResolvedValueOnce({
+        preview: false,
+        documentType: '850',
+        direction: 'inbound',
+        partner: 'GLOBEX',
+        reference: 'PO-8800',
+        hasPayload: false,
+        payloadLength: 0,
+        initialStatus: 'pending',
+        actor: 'admin_edi_1',
+        document: doc({ id: 'edi_new', partner: 'GLOBEX', reference: 'PO-8800', status: 'pending' }),
+      });
+
+    render(<EdiClient />);
+
+    fireEvent.change(screen.getByLabelText('Trading partner'), { target: { value: 'GLOBEX' } });
+    fireEvent.change(screen.getByLabelText('EDI reference'), { target: { value: 'PO-8800' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Ingest' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edi-create-preview')).toBeInTheDocument();
+    });
+    expect(previewOrCreateEdiDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ documentType: '850', direction: 'inbound', partner: 'GLOBEX', apply: false }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply & Ingest' }));
+
+    await waitFor(() => {
+      expect(refetch).toHaveBeenCalledTimes(1);
+    });
+    expect(previewOrCreateEdiDocument).toHaveBeenLastCalledWith(
+      expect.objectContaining({ documentType: '850', direction: 'inbound', partner: 'GLOBEX', apply: true }),
+    );
+  });
+
+  it('supports preview-before-apply requeuing an errored EDI document', async () => {
+    const refetch = vi.fn().mockResolvedValue(undefined);
+    useEmbeddedDataMock.mockReturnValue({ data, isLoading: false, error: null, refetch });
+    vi.mocked(transitionEdiDocumentStatus)
+      .mockResolvedValueOnce({
+        preview: true,
+        documentId: 'edi_2',
+        documentType: '856',
+        direction: 'outbound',
+        partner: 'NORTHWIND',
+        reference: 'PO-7001',
+        currentStatus: 'error',
+        targetStatus: 'pending',
+      })
+      .mockResolvedValueOnce({
+        preview: false,
+        documentId: 'edi_2',
+        documentType: '856',
+        direction: 'outbound',
+        partner: 'NORTHWIND',
+        reference: 'PO-7001',
+        currentStatus: 'error',
+        targetStatus: 'pending',
+        actor: 'admin_edi_1',
+      });
+
+    render(<EdiClient />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Requeue' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edi-transition-preview')).toBeInTheDocument();
+    });
+    expect(transitionEdiDocumentStatus).toHaveBeenCalledWith({
+      documentId: 'edi_2',
+      targetStatus: 'pending',
+      errorMessage: undefined,
+      apply: false,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Status Change' }));
+
+    await waitFor(() => {
+      expect(refetch).toHaveBeenCalledTimes(1);
+    });
+    expect(transitionEdiDocumentStatus).toHaveBeenLastCalledWith({
+      documentId: 'edi_2',
+      targetStatus: 'pending',
+      errorMessage: undefined,
+      apply: true,
+    });
   });
 
   it('renders the empty state when the engine has no EDI documents', () => {

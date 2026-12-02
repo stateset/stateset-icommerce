@@ -250,6 +250,25 @@ impl SqliteReceivingRepository {
             )?;
         }
 
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.created",
+                aggregate_type: "receipt",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "receipt_number": &receipt_number,
+                    "receipt_type": input.receipt_type.to_string(),
+                    "warehouse_id": input.warehouse_id,
+                    "reference_type": &input.reference_type,
+                    "reference_id": input.reference_id.map(|r| r.to_string()),
+                    "expected_quantity": expected_total.to_string(),
+                    "item_count": input.items.len(),
+                }),
+            },
+        )?;
+
         Self::read_receipt_by_id_tx(tx, &id_str)
     }
 
@@ -416,7 +435,22 @@ impl SqliteReceivingRepository {
         // Update receipt totals
         Self::update_receipt_totals_tx(tx, &receipt_id)?;
 
-        Self::read_receipt_by_id_tx(tx, &receipt_id)
+        let updated = Self::read_receipt_by_id_tx(tx, &receipt_id)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.items_received",
+                aggregate_type: "receipt",
+                aggregate_id: &receipt_id,
+                payload: serde_json::json!({
+                    "id": &receipt_id,
+                    "status": updated.status.to_string(),
+                    "received_quantity": updated.received_quantity.to_string(),
+                    "item_count": input.items.len(),
+                }),
+            },
+        )?;
+        Ok(updated)
     }
 
     pub(super) fn complete_receiving_tx(
@@ -438,8 +472,23 @@ impl SqliteReceivingRepository {
         }
 
         // Line statuses remain derived from the quantities actually received.
+        let completed = Self::read_receipt_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.completed",
+                aggregate_type: "receipt",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "receipt_number": &completed.receipt_number,
+                    "status": completed.status.to_string(),
+                    "received_quantity": completed.received_quantity.to_string(),
+                }),
+            },
+        )?;
 
-        Self::read_receipt_by_id_tx(tx, &id_str)
+        Ok(completed)
     }
 
     pub(super) fn create_put_away_tx(
@@ -517,6 +566,23 @@ impl SqliteReceivingRepository {
                 input.notes,
                 now,
             ],
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.created",
+                aggregate_type: "put_away",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "receipt_id": &receipt_id,
+                    "receipt_item_id": &item_id,
+                    "sku": &input.sku,
+                    "to_location_id": input.to_location_id,
+                    "quantity": input.quantity.to_string(),
+                }),
+            },
         )?;
 
         Self::read_put_away_by_id_tx(tx, &id_str)
@@ -607,6 +673,22 @@ impl SqliteReceivingRepository {
             existing.quantity,
             to_location,
             &now,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.completed",
+                aggregate_type: "put_away",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "receipt_id": existing.receipt_id.to_string(),
+                    "sku": &existing.sku,
+                    "to_location_id": to_location,
+                    "quantity": existing.quantity.to_string(),
+                }),
+            },
         )?;
 
         Self::read_put_away_by_id_tx(tx, &id_str)
@@ -995,28 +1077,40 @@ impl ReceivingRepository for SqliteReceivingRepository {
     }
 
     fn update_receipt(&self, id: Uuid, input: UpdateReceipt) -> Result<Receipt> {
-        let conn = self.conn()?;
-        let existing = self.get_receipt(id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let existing = Self::read_receipt_by_id_tx(tx, &id_str)?;
 
-        let carrier = input.carrier.or(existing.carrier);
-        let tracking_number = input.tracking_number.or(existing.tracking_number);
-        let expected_date = input.expected_date.or(existing.expected_date);
-        let notes = input.notes.or(existing.notes);
+            let carrier = input.carrier.clone().or(existing.carrier);
+            let tracking_number = input.tracking_number.clone().or(existing.tracking_number);
+            let expected_date = input.expected_date.or(existing.expected_date);
+            let notes = input.notes.clone().or(existing.notes);
 
-        conn.execute(
-            "UPDATE receipts SET carrier = ?1, tracking_number = ?2, expected_date = ?3, notes = ?4 WHERE id = ?5",
-            params![
-                carrier,
-                tracking_number,
-                expected_date.map(|d| d.to_rfc3339()),
-                notes,
-                id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        self.get_receipt(id)?.ok_or_else(|| {
-            CommerceError::DatabaseError("Failed to retrieve updated receipt".into())
+            tx.execute(
+                "UPDATE receipts SET carrier = ?1, tracking_number = ?2, expected_date = ?3, notes = ?4 WHERE id = ?5",
+                params![
+                    carrier,
+                    tracking_number,
+                    expected_date.map(|d| d.to_rfc3339()),
+                    notes,
+                    &id_str,
+                ],
+            )?;
+            let updated = Self::read_receipt_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "receipt.updated",
+                    aggregate_type: "receipt",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "receipt_number": &updated.receipt_number,
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -1096,6 +1190,17 @@ impl ReceivingRepository for SqliteReceivingRepository {
                     "Can only delete receipts in 'expected' status".into()
                 }));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "receipt.deleted",
+                    aggregate_type: "receipt",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                    }),
+                },
+            )?;
             Ok(())
         })
     }
@@ -1116,6 +1221,18 @@ impl ReceivingRepository for SqliteReceivingRepository {
                     "Can only start receiving for 'expected' receipts".into()
                 }));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "receipt.started",
+                    aggregate_type: "receipt",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "status": ReceiptStatus::InProgress.to_string(),
+                    }),
+                },
+            )?;
             Self::read_receipt_by_id_tx(tx, &id_str)
         })
     }
@@ -1182,6 +1299,19 @@ impl ReceivingRepository for SqliteReceivingRepository {
                     format!("Cannot cancel a receipt in {status} status (goods already received)")
                 }));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "receipt.cancelled",
+                    aggregate_type: "receipt",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "previous_status": receipt.status.to_string(),
+                        "status": ReceiptStatus::Cancelled.to_string(),
+                    }),
+                },
+            )?;
             Self::read_receipt_by_id_tx(tx, &id_str)
         })
     }
@@ -1347,6 +1477,18 @@ impl ReceivingRepository for SqliteReceivingRepository {
             if changed == 0 {
                 return Err(Self::put_away_conflict(tx, &id_str, "assign"));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "put_away.assigned",
+                    aggregate_type: "put_away",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "status": PutAwayStatus::Assigned.to_string(),
+                    }),
+                },
+            )?;
             Self::read_put_away_by_id_tx(tx, &id_str)
         })
     }
@@ -1365,6 +1507,18 @@ impl ReceivingRepository for SqliteReceivingRepository {
             if changed == 0 {
                 return Err(Self::put_away_conflict(tx, &id_str, "start"));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "put_away.started",
+                    aggregate_type: "put_away",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "status": PutAwayStatus::InProgress.to_string(),
+                    }),
+                },
+            )?;
             Self::read_put_away_by_id_tx(tx, &id_str)
         })
     }
@@ -1408,6 +1562,18 @@ impl ReceivingRepository for SqliteReceivingRepository {
             if changed == 0 {
                 return Err(Self::put_away_conflict(tx, &id_str, "cancel"));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "put_away.cancelled",
+                    aggregate_type: "put_away",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "status": PutAwayStatus::Cancelled.to_string(),
+                    }),
+                },
+            )?;
             Self::read_put_away_by_id_tx(tx, &id_str)
         })
     }

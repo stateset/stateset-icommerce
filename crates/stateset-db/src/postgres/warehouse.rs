@@ -338,6 +338,7 @@ impl PgWarehouseRepository {
         let now = Utc::now();
         let address_json = serde_json::to_value(&input.address).unwrap_or_default();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row: (i32,) = sqlx::query_as(
             r#"
             INSERT INTO warehouses (code, name, warehouse_type, address_json, timezone, is_active, created_at, updated_at)
@@ -351,9 +352,25 @@ impl PgWarehouseRepository {
         .bind(address_json)
         .bind(&input.timezone)
         .bind(now)
-        .fetch_one(&self.pool)
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse.created",
+                aggregate_type: "warehouse",
+                aggregate_id: &row.0.to_string(),
+                payload: serde_json::json!({
+                    "id": row.0,
+                    "code": &input.code,
+                    "warehouse_type": input.warehouse_type.to_string(),
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(Warehouse {
             id: row.0,
@@ -401,6 +418,7 @@ impl PgWarehouseRepository {
         // read-back could observe a LATER concurrent update instead, so the
         // caller was told a value it had not written (SQLite returns the merged
         // row it wrote, from inside its transaction).
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, WarehouseRow>(
             r#"
             UPDATE warehouses SET
@@ -421,12 +439,29 @@ impl PgWarehouseRepository {
         .bind(input.is_active)
         .bind(now)
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
 
-        Self::row_to_warehouse(row)
+        let updated = Self::row_to_warehouse(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse.updated",
+                aggregate_type: "warehouse",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": updated.id,
+                    "code": &updated.code,
+                    "warehouse_type": updated.warehouse_type.to_string(),
+                    "is_active": updated.is_active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn list_warehouses_async(&self, filter: WarehouseFilter) -> Result<Vec<Warehouse>> {
@@ -474,11 +509,25 @@ impl PgWarehouseRepository {
             ));
         }
 
-        sqlx::query("DELETE FROM warehouses WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM warehouses WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if deleted.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse.deleted",
+                    aggregate_type: "warehouse",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id,
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -504,6 +553,7 @@ impl PgWarehouseRepository {
 
     pub async fn create_zone_async(&self, input: CreateZone) -> Result<Zone> {
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row: (i32,) = sqlx::query_as(
             r#"
             INSERT INTO warehouse_zones (warehouse_id, code, name, description, is_active, created_at)
@@ -516,9 +566,24 @@ impl PgWarehouseRepository {
         .bind(&input.name)
         .bind(&input.description)
         .bind(now)
-        .fetch_one(&self.pool)
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_zone.created",
+                aggregate_type: "warehouse_zone",
+                aggregate_id: &row.0.to_string(),
+                payload: serde_json::json!({
+                    "id": row.0,
+                    "warehouse_id": input.warehouse_id,
+                    "code": &input.code,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(Zone {
             id: row.0,
@@ -554,6 +619,7 @@ impl PgWarehouseRepository {
     }
 
     pub async fn update_zone_async(&self, id: i32, input: UpdateZone) -> Result<Zone> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // `RETURNING *` reports the row this statement wrote (see
         // `update_warehouse_async`).
         let row = sqlx::query_as::<_, ZoneRow>(
@@ -570,21 +636,53 @@ impl PgWarehouseRepository {
         .bind(input.description)
         .bind(input.is_active)
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
 
-        Ok(Self::row_to_zone(row))
+        let updated = Self::row_to_zone(row);
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_zone.updated",
+                aggregate_type: "warehouse_zone",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": updated.id,
+                    "warehouse_id": updated.warehouse_id,
+                    "code": &updated.code,
+                    "is_active": updated.is_active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn delete_zone_async(&self, id: i32) -> Result<()> {
-        sqlx::query("DELETE FROM warehouse_zones WHERE id = $1")
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query("DELETE FROM warehouse_zones WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-
+        if deleted.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_zone.deleted",
+                    aggregate_type: "warehouse_zone",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -594,6 +692,7 @@ impl PgWarehouseRepository {
         let is_pickable = input.is_pickable.unwrap_or(true);
         let is_receivable = input.is_receivable.unwrap_or(true);
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row: (i32,) = sqlx::query_as(
             r#"
             INSERT INTO locations (
@@ -617,9 +716,27 @@ impl PgWarehouseRepository {
         .bind(is_pickable)
         .bind(is_receivable)
         .bind(now)
-        .fetch_one(&self.pool)
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_location.created",
+                aggregate_type: "warehouse_location",
+                aggregate_id: &row.0.to_string(),
+                payload: serde_json::json!({
+                    "id": row.0,
+                    "warehouse_id": input.warehouse_id,
+                    "code": &code,
+                    "location_type": input.location_type.to_string(),
+                    "is_pickable": is_pickable,
+                    "is_receivable": is_receivable,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(Location {
             id: row.0,
@@ -675,6 +792,7 @@ impl PgWarehouseRepository {
 
         // `RETURNING *` reports the row this statement wrote (see
         // `update_warehouse_async`).
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, LocationRow>(
             r#"
             UPDATE locations SET
@@ -707,12 +825,32 @@ impl PgWarehouseRepository {
         .bind(input.is_active)
         .bind(now)
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
 
-        Self::row_to_location(row)
+        let updated = Self::row_to_location(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_location.updated",
+                aggregate_type: "warehouse_location",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": updated.id,
+                    "warehouse_id": updated.warehouse_id,
+                    "code": &updated.code,
+                    "location_type": updated.location_type.to_string(),
+                    "is_pickable": updated.is_pickable,
+                    "is_receivable": updated.is_receivable,
+                    "is_active": updated.is_active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn list_locations_async(&self, filter: LocationFilter) -> Result<Vec<Location>> {
@@ -839,6 +977,18 @@ impl PgWarehouseRepository {
         if deleted == 0 {
             return Err(CommerceError::NotFound);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_location.deleted",
+                aggregate_type: "warehouse_location",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -1018,8 +1168,27 @@ impl PgWarehouseRepository {
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        let inv = Self::row_to_location_inventory(row);
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_inventory.adjusted",
+                aggregate_type: "warehouse_location",
+                aggregate_id: &input.location_id.to_string(),
+                payload: serde_json::json!({
+                    "location_id": input.location_id,
+                    "sku": &input.sku,
+                    "lot_id": input.lot_id.map(|l| l.to_string()),
+                    "delta": input.quantity.to_string(),
+                    "quantity_on_hand": inv.quantity_on_hand.to_string(),
+                    "reference_type": &input.reference_type,
+                    "reference_id": input.reference_id.map(|r| r.to_string()),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(Self::row_to_location_inventory(row))
+        Ok(inv)
     }
     pub async fn move_inventory_async(&self, input: MoveInventory) -> Result<LocationMovement> {
         let now = Utc::now();
@@ -1046,6 +1215,23 @@ impl PgWarehouseRepository {
                 performed_by: input.performed_by.as_deref(),
             },
             now,
+        )
+        .await?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_inventory.moved",
+                aggregate_type: "warehouse_movement",
+                aggregate_id: &movement_id.to_string(),
+                payload: serde_json::json!({
+                    "movement_id": movement_id.to_string(),
+                    "from_location_id": input.from_location_id,
+                    "to_location_id": input.to_location_id,
+                    "sku": &input.sku,
+                    "lot_id": input.lot_id.map(|l| l.to_string()),
+                    "quantity": input.quantity.to_string(),
+                }),
+            },
         )
         .await?;
         tx.commit().await.map_err(map_db_error)?;
@@ -1354,6 +1540,22 @@ impl PgWarehouseRepository {
             .await
             .map_err(map_db_error)?;
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.created",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "warehouse_id": input.warehouse_id,
+                    "location_id": input.location_id,
+                    "status": CycleCountStatus::Draft.to_string(),
+                    "line_count": input.lines.len(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_cycle_count_async(id).await?.ok_or_else(|| {
@@ -1452,6 +1654,20 @@ impl PgWarehouseRepository {
                 "cycle count {id} is no longer in status {current}"
             )));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.status_changed",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": next.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_cycle_count_async(id).await?.ok_or_else(|| {
@@ -1538,6 +1754,19 @@ impl PgWarehouseRepository {
                 CycleCountStatus::InProgress
             )));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.counts_recorded",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "line_count": counts.len(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_cycle_count_async(id).await?.ok_or_else(|| {
@@ -1658,6 +1887,22 @@ impl PgWarehouseRepository {
                 "cycle count {id} is no longer in status {current}"
             )));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.completed",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "warehouse_id": existing.warehouse_id,
+                    "location_id": existing.location_id,
+                    "status": CycleCountStatus::Completed.to_string(),
+                    "line_count": existing.lines.len(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_cycle_count_async(id).await?.ok_or_else(|| {

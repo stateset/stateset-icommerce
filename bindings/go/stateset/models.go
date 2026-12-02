@@ -48,14 +48,14 @@ type Order struct {
 
 // OrderItem represents an item in an order (for creation)
 type OrderItem struct {
-	ProductID  string  `json:"product_id"`
-	VariantID  *string `json:"variant_id,omitempty"`
-	SKU        string  `json:"sku"`
-	Name       string  `json:"name"`
-	Quantity   int32   `json:"quantity"`
-	UnitPrice  string  `json:"unit_price"`
-	Discount   *string `json:"discount,omitempty"`
-	TaxAmount  *string `json:"tax_amount,omitempty"`
+	ProductID string  `json:"product_id"`
+	VariantID *string `json:"variant_id,omitempty"`
+	SKU       string  `json:"sku"`
+	Name      string  `json:"name"`
+	Quantity  int32   `json:"quantity"`
+	UnitPrice string  `json:"unit_price"`
+	Discount  *string `json:"discount,omitempty"`
+	TaxAmount *string `json:"tax_amount,omitempty"`
 }
 
 // InventoryItem represents an inventory item
@@ -91,12 +91,62 @@ type LocationStock struct {
 
 // Cart represents a shopping cart
 type Cart struct {
-	ID         string  `json:"id"`
-	CustomerID *string `json:"customer_id,omitempty"`
-	Status     string  `json:"status"`
-	GrandTotal string  `json:"grand_total"`
-	Currency   string  `json:"currency"`
-	CreatedAt  *string `json:"created_at,omitempty"`
+	ID              string       `json:"id"`
+	CartNumber      string       `json:"cart_number,omitempty"`
+	CustomerID      *string      `json:"customer_id,omitempty"`
+	Status          string       `json:"status"`
+	Subtotal        string       `json:"subtotal,omitempty"`
+	TaxAmount       string       `json:"tax_amount,omitempty"`
+	ShippingAmount  string       `json:"shipping_amount,omitempty"`
+	DiscountAmount  string       `json:"discount_amount,omitempty"`
+	GrandTotal      string       `json:"grand_total"`
+	Currency        string       `json:"currency"`
+	CouponCode      *string      `json:"coupon_code,omitempty"`
+	OrderID         *string      `json:"order_id,omitempty"`
+	OrderNumber     *string      `json:"order_number,omitempty"`
+	ShippingAddress *CartAddress `json:"shipping_address,omitempty"`
+	Items           []CartItem   `json:"items,omitempty"`
+	CreatedAt       *string      `json:"created_at,omitempty"`
+}
+
+// CartItem represents a line item inside a shopping cart
+type CartItem struct {
+	ID             string  `json:"id"`
+	CartID         string  `json:"cart_id"`
+	ProductID      *string `json:"product_id,omitempty"`
+	VariantID      *string `json:"variant_id,omitempty"`
+	SKU            string  `json:"sku"`
+	Name           string  `json:"name"`
+	Quantity       int32   `json:"quantity"`
+	UnitPrice      string  `json:"unit_price"`
+	DiscountAmount string  `json:"discount_amount"`
+	TaxAmount      string  `json:"tax_amount"`
+	Total          string  `json:"total"`
+}
+
+// CartAddress represents a shipping or billing address on a cart
+type CartAddress struct {
+	FirstName  string  `json:"first_name"`
+	LastName   string  `json:"last_name"`
+	Company    *string `json:"company,omitempty"`
+	Line1      string  `json:"line1"`
+	Line2      *string `json:"line2,omitempty"`
+	City       string  `json:"city"`
+	State      *string `json:"state,omitempty"`
+	PostalCode string  `json:"postal_code"`
+	Country    string  `json:"country"`
+	Phone      *string `json:"phone,omitempty"`
+	Email      *string `json:"email,omitempty"`
+}
+
+// CheckoutResult represents the order minted when a cart completes checkout
+type CheckoutResult struct {
+	CartID       string  `json:"cart_id"`
+	OrderID      string  `json:"order_id"`
+	OrderNumber  string  `json:"order_number"`
+	PaymentID    *string `json:"payment_id,omitempty"`
+	TotalCharged string  `json:"total_charged"`
+	Currency     string  `json:"currency"`
 }
 
 // Return represents a return request
@@ -177,12 +227,12 @@ const (
 type ReturnReason string
 
 const (
-	ReturnReasonDefective     ReturnReason = "defective"
-	ReturnReasonWrongItem     ReturnReason = "wrong_item"
+	ReturnReasonDefective      ReturnReason = "defective"
+	ReturnReasonWrongItem      ReturnReason = "wrong_item"
 	ReturnReasonNotAsDescribed ReturnReason = "not_as_described"
-	ReturnReasonChangedMind   ReturnReason = "changed_mind"
-	ReturnReasonDamaged       ReturnReason = "damaged"
-	ReturnReasonOther         ReturnReason = "other"
+	ReturnReasonChangedMind    ReturnReason = "changed_mind"
+	ReturnReasonDamaged        ReturnReason = "damaged"
+	ReturnReasonOther          ReturnReason = "other"
 )
 
 // PaymentMethod represents a payment method
@@ -217,23 +267,23 @@ const (
 
 // Shipment represents a shipment for order fulfillment
 type Shipment struct {
-	ID              string  `json:"id"`
-	ShipmentNumber  string  `json:"shipment_number"`
-	OrderID         string  `json:"order_id"`
-	Status          string  `json:"status"`
-	Carrier         *string `json:"carrier,omitempty"`
-	TrackingNumber  *string `json:"tracking_number,omitempty"`
-	TrackingURL     *string `json:"tracking_url,omitempty"`
-	RecipientName   string  `json:"recipient_name"`
-	RecipientEmail  *string `json:"recipient_email,omitempty"`
-	ShippingAddress string  `json:"shipping_address"`
-	ShippedAt       *string `json:"shipped_at,omitempty"`
-	DeliveredAt     *string `json:"delivered_at,omitempty"`
+	ID                string  `json:"id"`
+	ShipmentNumber    string  `json:"shipment_number"`
+	OrderID           string  `json:"order_id"`
+	Status            string  `json:"status"`
+	Carrier           *string `json:"carrier,omitempty"`
+	TrackingNumber    *string `json:"tracking_number,omitempty"`
+	TrackingURL       *string `json:"tracking_url,omitempty"`
+	RecipientName     string  `json:"recipient_name"`
+	RecipientEmail    *string `json:"recipient_email,omitempty"`
+	ShippingAddress   string  `json:"shipping_address"`
+	ShippedAt         *string `json:"shipped_at,omitempty"`
+	DeliveredAt       *string `json:"delivered_at,omitempty"`
 	EstimatedDelivery *string `json:"estimated_delivery,omitempty"`
-	Weight          *string `json:"weight,omitempty"`
-	Notes           *string `json:"notes,omitempty"`
-	CreatedAt       *string `json:"created_at,omitempty"`
-	UpdatedAt       *string `json:"updated_at,omitempty"`
+	Weight            *string `json:"weight,omitempty"`
+	Notes             *string `json:"notes,omitempty"`
+	CreatedAt         *string `json:"created_at,omitempty"`
+	UpdatedAt         *string `json:"updated_at,omitempty"`
 }
 
 // ShipmentItem represents an item in a shipment
@@ -276,11 +326,11 @@ const (
 type ShippingCarrier string
 
 const (
-	CarrierUPS     ShippingCarrier = "ups"
-	CarrierFedEx   ShippingCarrier = "fedex"
-	CarrierUSPS    ShippingCarrier = "usps"
-	CarrierDHL     ShippingCarrier = "dhl"
-	CarrierOther   ShippingCarrier = "other"
+	CarrierUPS   ShippingCarrier = "ups"
+	CarrierFedEx ShippingCarrier = "fedex"
+	CarrierUSPS  ShippingCarrier = "usps"
+	CarrierDHL   ShippingCarrier = "dhl"
+	CarrierOther ShippingCarrier = "other"
 )
 
 // =============================================================================
@@ -295,14 +345,21 @@ type Warranty struct {
 	ProductID           *string `json:"product_id,omitempty"`
 	OrderID             *string `json:"order_id,omitempty"`
 	OrderItemID         *string `json:"order_item_id,omitempty"`
+	SKU                 *string `json:"sku,omitempty"`
 	SerialNumber        *string `json:"serial_number,omitempty"`
 	Status              string  `json:"status"`
 	WarrantyType        string  `json:"warranty_type"`
+	Provider            *string `json:"provider,omitempty"`
 	DurationMonths      int32   `json:"duration_months"`
 	CoverageDescription *string `json:"coverage_description,omitempty"`
 	StartDate           string  `json:"start_date"`
 	EndDate             string  `json:"end_date"`
 	PurchaseDate        *string `json:"purchase_date,omitempty"`
+	MaxCoverageAmount   *string `json:"max_coverage_amount,omitempty"`
+	Deductible          *string `json:"deductible,omitempty"`
+	MaxClaims           *int32  `json:"max_claims,omitempty"`
+	ClaimsUsed          int32   `json:"claims_used,omitempty"`
+	Terms               *string `json:"terms,omitempty"`
 	Notes               *string `json:"notes,omitempty"`
 	CreatedAt           *string `json:"created_at,omitempty"`
 	UpdatedAt           *string `json:"updated_at,omitempty"`
@@ -310,19 +367,30 @@ type Warranty struct {
 
 // WarrantyClaim represents a warranty claim
 type WarrantyClaim struct {
-	ID               string  `json:"id"`
-	ClaimNumber      string  `json:"claim_number"`
-	WarrantyID       string  `json:"warranty_id"`
-	Status           string  `json:"status"`
-	IssueDescription string  `json:"issue_description"`
-	Resolution       *string `json:"resolution,omitempty"`
-	ResolutionNotes  *string `json:"resolution_notes,omitempty"`
-	ContactEmail     *string `json:"contact_email,omitempty"`
-	ContactPhone     *string `json:"contact_phone,omitempty"`
-	DenialReason     *string `json:"denial_reason,omitempty"`
-	ResolvedAt       *string `json:"resolved_at,omitempty"`
-	CreatedAt        *string `json:"created_at,omitempty"`
-	UpdatedAt        *string `json:"updated_at,omitempty"`
+	ID                   string  `json:"id"`
+	ClaimNumber          string  `json:"claim_number"`
+	WarrantyID           string  `json:"warranty_id"`
+	CustomerID           string  `json:"customer_id,omitempty"`
+	Status               string  `json:"status"`
+	IssueDescription     string  `json:"issue_description"`
+	IssueCategory        *string `json:"issue_category,omitempty"`
+	IssueDate            *string `json:"issue_date,omitempty"`
+	Resolution           *string `json:"resolution,omitempty"`
+	ResolutionNotes      *string `json:"resolution_notes,omitempty"`
+	ContactEmail         *string `json:"contact_email,omitempty"`
+	ContactPhone         *string `json:"contact_phone,omitempty"`
+	ShippingAddress      *string `json:"shipping_address,omitempty"`
+	RepairCost           *string `json:"repair_cost,omitempty"`
+	ReplacementProductID *string `json:"replacement_product_id,omitempty"`
+	RefundAmount         *string `json:"refund_amount,omitempty"`
+	DenialReason         *string `json:"denial_reason,omitempty"`
+	InternalNotes        *string `json:"internal_notes,omitempty"`
+	CustomerNotes        *string `json:"customer_notes,omitempty"`
+	SubmittedAt          *string `json:"submitted_at,omitempty"`
+	ApprovedAt           *string `json:"approved_at,omitempty"`
+	ResolvedAt           *string `json:"resolved_at,omitempty"`
+	CreatedAt            *string `json:"created_at,omitempty"`
+	UpdatedAt            *string `json:"updated_at,omitempty"`
 }
 
 // WarrantyType represents the type of warranty
@@ -425,16 +493,16 @@ type PurchaseOrderItem struct {
 type PurchaseOrderStatus string
 
 const (
-	POStatusDraft              PurchaseOrderStatus = "draft"
-	POStatusPendingApproval    PurchaseOrderStatus = "pending_approval"
-	POStatusApproved           PurchaseOrderStatus = "approved"
-	POStatusSent               PurchaseOrderStatus = "sent"
-	POStatusAcknowledged       PurchaseOrderStatus = "acknowledged"
-	POStatusPartiallyReceived  PurchaseOrderStatus = "partially_received"
-	POStatusReceived           PurchaseOrderStatus = "received"
-	POStatusCompleted          PurchaseOrderStatus = "completed"
-	POStatusCancelled          PurchaseOrderStatus = "cancelled"
-	POStatusOnHold             PurchaseOrderStatus = "on_hold"
+	POStatusDraft             PurchaseOrderStatus = "draft"
+	POStatusPendingApproval   PurchaseOrderStatus = "pending_approval"
+	POStatusApproved          PurchaseOrderStatus = "approved"
+	POStatusSent              PurchaseOrderStatus = "sent"
+	POStatusAcknowledged      PurchaseOrderStatus = "acknowledged"
+	POStatusPartiallyReceived PurchaseOrderStatus = "partially_received"
+	POStatusReceived          PurchaseOrderStatus = "received"
+	POStatusCompleted         PurchaseOrderStatus = "completed"
+	POStatusCancelled         PurchaseOrderStatus = "cancelled"
+	POStatusOnHold            PurchaseOrderStatus = "on_hold"
 )
 
 // PaymentTerms represents payment terms for suppliers
@@ -455,27 +523,27 @@ const (
 
 // Invoice represents an invoice for billing
 type Invoice struct {
-	ID              string  `json:"id"`
-	InvoiceNumber   string  `json:"invoice_number"`
-	CustomerID      string  `json:"customer_id"`
-	OrderID         *string `json:"order_id,omitempty"`
-	Status          string  `json:"status"`
-	InvoiceType     string  `json:"invoice_type"`
-	Subtotal        string  `json:"subtotal"`
-	TaxAmount       string  `json:"tax_amount"`
-	Total           string  `json:"total"`
-	AmountPaid      string  `json:"amount_paid"`
-	Currency        string  `json:"currency"`
-	BillingEmail    *string `json:"billing_email,omitempty"`
-	BillingName     *string `json:"billing_name,omitempty"`
-	BillingAddress  *string `json:"billing_address,omitempty"`
-	DueDate         *string `json:"due_date,omitempty"`
-	SentAt          *string `json:"sent_at,omitempty"`
-	ViewedAt        *string `json:"viewed_at,omitempty"`
-	PaidAt          *string `json:"paid_at,omitempty"`
-	Notes           *string `json:"notes,omitempty"`
-	CreatedAt       *string `json:"created_at,omitempty"`
-	UpdatedAt       *string `json:"updated_at,omitempty"`
+	ID             string  `json:"id"`
+	InvoiceNumber  string  `json:"invoice_number"`
+	CustomerID     string  `json:"customer_id"`
+	OrderID        *string `json:"order_id,omitempty"`
+	Status         string  `json:"status"`
+	InvoiceType    string  `json:"invoice_type"`
+	Subtotal       string  `json:"subtotal"`
+	TaxAmount      string  `json:"tax_amount"`
+	Total          string  `json:"total"`
+	AmountPaid     string  `json:"amount_paid"`
+	Currency       string  `json:"currency"`
+	BillingEmail   *string `json:"billing_email,omitempty"`
+	BillingName    *string `json:"billing_name,omitempty"`
+	BillingAddress *string `json:"billing_address,omitempty"`
+	DueDate        *string `json:"due_date,omitempty"`
+	SentAt         *string `json:"sent_at,omitempty"`
+	ViewedAt       *string `json:"viewed_at,omitempty"`
+	PaidAt         *string `json:"paid_at,omitempty"`
+	Notes          *string `json:"notes,omitempty"`
+	CreatedAt      *string `json:"created_at,omitempty"`
+	UpdatedAt      *string `json:"updated_at,omitempty"`
 }
 
 // InvoiceItem represents an item in an invoice
@@ -521,30 +589,37 @@ const (
 
 // BillOfMaterials represents a bill of materials for manufacturing
 type BillOfMaterials struct {
-	ID          string  `json:"id"`
-	BOMNumber   string  `json:"bom_number"`
-	ProductID   string  `json:"product_id"`
-	Name        string  `json:"name"`
-	Description *string `json:"description,omitempty"`
-	Version     string  `json:"version"`
-	Status      string  `json:"status"`
-	Notes       *string `json:"notes,omitempty"`
-	CreatedAt   *string `json:"created_at,omitempty"`
-	UpdatedAt   *string `json:"updated_at,omitempty"`
+	ID          string         `json:"id"`
+	BOMNumber   string         `json:"bom_number"`
+	ProductID   string         `json:"product_id"`
+	Name        string         `json:"name"`
+	Description *string        `json:"description,omitempty"`
+	Version     string         `json:"version"`
+	Revision    string         `json:"revision,omitempty"`
+	Status      string         `json:"status"`
+	Components  []BOMComponent `json:"components,omitempty"`
+	CreatedBy   *string        `json:"created_by,omitempty"`
+	UpdatedBy   *string        `json:"updated_by,omitempty"`
+	Notes       *string        `json:"notes,omitempty"`
+	CreatedAt   *string        `json:"created_at,omitempty"`
+	UpdatedAt   *string        `json:"updated_at,omitempty"`
 }
 
 // BOMComponent represents a component in a bill of materials
 type BOMComponent struct {
-	ID           string  `json:"id"`
-	BOMID        string  `json:"bom_id"`
-	ComponentSKU *string `json:"component_sku,omitempty"`
-	Name         string  `json:"name"`
-	Description  *string `json:"description,omitempty"`
-	Quantity     string  `json:"quantity"`
-	UnitOfMeasure *string `json:"unit_of_measure,omitempty"`
-	Position     *string `json:"position,omitempty"`
-	IsOptional   bool    `json:"is_optional"`
-	Notes        *string `json:"notes,omitempty"`
+	ID                 string  `json:"id"`
+	BOMID              string  `json:"bom_id"`
+	ComponentProductID *string `json:"component_product_id,omitempty"`
+	ComponentSKU       *string `json:"component_sku,omitempty"`
+	Name               string  `json:"name"`
+	Description        *string `json:"description,omitempty"`
+	Quantity           string  `json:"quantity"`
+	UnitOfMeasure      *string `json:"unit_of_measure,omitempty"`
+	Position           *string `json:"position,omitempty"`
+	IsOptional         bool    `json:"is_optional"`
+	Notes              *string `json:"notes,omitempty"`
+	CreatedAt          *string `json:"created_at,omitempty"`
+	UpdatedAt          *string `json:"updated_at,omitempty"`
 }
 
 // BOMStatus represents the status of a BOM
@@ -562,21 +637,29 @@ const (
 
 // WorkOrder represents a manufacturing work order
 type WorkOrder struct {
-	ID               string  `json:"id"`
-	WorkOrderNumber  string  `json:"work_order_number"`
-	ProductID        string  `json:"product_id"`
-	BOMID            *string `json:"bom_id,omitempty"`
-	Status           string  `json:"status"`
-	Priority         string  `json:"priority"`
-	QuantityToBuild  string  `json:"quantity_to_build"`
-	QuantityCompleted string `json:"quantity_completed"`
-	PlannedStart     *string `json:"planned_start,omitempty"`
-	PlannedEnd       *string `json:"planned_end,omitempty"`
-	ActualStart      *string `json:"actual_start,omitempty"`
-	ActualEnd        *string `json:"actual_end,omitempty"`
-	Notes            *string `json:"notes,omitempty"`
-	CreatedAt        *string `json:"created_at,omitempty"`
-	UpdatedAt        *string `json:"updated_at,omitempty"`
+	Stock             *WorkOrderStock     `json:"stock,omitempty"`
+	ID                string              `json:"id"`
+	WorkOrderNumber   string              `json:"work_order_number"`
+	ProductID         string              `json:"product_id"`
+	BOMID             *string             `json:"bom_id,omitempty"`
+	WorkCenterID      *string             `json:"work_center_id,omitempty"`
+	AssignedTo        *string             `json:"assigned_to,omitempty"`
+	Status            string              `json:"status"`
+	Priority          string              `json:"priority"`
+	QuantityToBuild   string              `json:"quantity_to_build"`
+	QuantityCompleted string              `json:"quantity_completed"`
+	PlannedStart      *string             `json:"planned_start,omitempty"`
+	PlannedEnd        *string             `json:"planned_end,omitempty"`
+	ScheduledStart    *string             `json:"scheduled_start,omitempty"`
+	ScheduledEnd      *string             `json:"scheduled_end,omitempty"`
+	ActualStart       *string             `json:"actual_start,omitempty"`
+	ActualEnd         *string             `json:"actual_end,omitempty"`
+	Tasks             []WorkOrderTask     `json:"tasks,omitempty"`
+	Materials         []WorkOrderMaterial `json:"materials,omitempty"`
+	Notes             *string             `json:"notes,omitempty"`
+	Version           int32               `json:"version,omitempty"`
+	CreatedAt         *string             `json:"created_at,omitempty"`
+	UpdatedAt         *string             `json:"updated_at,omitempty"`
 }
 
 // WorkOrderTask represents a task in a work order
@@ -589,18 +672,28 @@ type WorkOrderTask struct {
 	Status         string  `json:"status"`
 	EstimatedHours *string `json:"estimated_hours,omitempty"`
 	ActualHours    *string `json:"actual_hours,omitempty"`
+	AssignedTo     *string `json:"assigned_to,omitempty"`
 	StartedAt      *string `json:"started_at,omitempty"`
 	CompletedAt    *string `json:"completed_at,omitempty"`
+	Notes          *string `json:"notes,omitempty"`
+	CreatedAt      *string `json:"created_at,omitempty"`
+	UpdatedAt      *string `json:"updated_at,omitempty"`
 }
 
 // WorkOrderMaterial represents material used in a work order
 type WorkOrderMaterial struct {
-	ID              string  `json:"id"`
-	WorkOrderID     string  `json:"work_order_id"`
-	ComponentSKU    string  `json:"component_sku"`
-	ComponentName   string  `json:"component_name"`
-	QuantityRequired string `json:"quantity_required"`
-	QuantityConsumed string `json:"quantity_consumed"`
+	ID                     string  `json:"id"`
+	WorkOrderID            string  `json:"work_order_id"`
+	ComponentID            *string `json:"component_id,omitempty"`
+	ComponentSKU           string  `json:"component_sku"`
+	ComponentName          string  `json:"component_name"`
+	QuantityRequired       string  `json:"quantity_required"`
+	QuantityConsumed       string  `json:"quantity_consumed"`
+	ReservedQuantity       string  `json:"reserved_quantity,omitempty"`
+	ConsumedQuantity       string  `json:"consumed_quantity,omitempty"`
+	InventoryReservationID *string `json:"inventory_reservation_id,omitempty"`
+	CreatedAt              *string `json:"created_at,omitempty"`
+	UpdatedAt              *string `json:"updated_at,omitempty"`
 }
 
 // WorkOrderStatus represents the status of a work order
@@ -619,10 +712,10 @@ const (
 type WorkOrderPriority string
 
 const (
-	WOPriorityLow      WorkOrderPriority = "low"
-	WOPriorityNormal   WorkOrderPriority = "normal"
-	WOPriorityHigh     WorkOrderPriority = "high"
-	WOPriorityUrgent   WorkOrderPriority = "urgent"
+	WOPriorityLow    WorkOrderPriority = "low"
+	WOPriorityNormal WorkOrderPriority = "normal"
+	WOPriorityHigh   WorkOrderPriority = "high"
+	WOPriorityUrgent WorkOrderPriority = "urgent"
 )
 
 // TaskStatus represents the status of a work order task
@@ -734,15 +827,15 @@ const (
 
 // InventoryReservation represents a stock reservation
 type InventoryReservation struct {
-	ID           string  `json:"id"`
-	SKU          string  `json:"sku"`
-	Quantity     string  `json:"quantity"`
-	OrderID      *string `json:"order_id,omitempty"`
-	Status       string  `json:"status"`
-	ExpiresAt    *string `json:"expires_at,omitempty"`
-	ConfirmedAt  *string `json:"confirmed_at,omitempty"`
-	ReleasedAt   *string `json:"released_at,omitempty"`
-	CreatedAt    *string `json:"created_at,omitempty"`
+	ID          string  `json:"id"`
+	SKU         string  `json:"sku"`
+	Quantity    string  `json:"quantity"`
+	OrderID     *string `json:"order_id,omitempty"`
+	Status      string  `json:"status"`
+	ExpiresAt   *string `json:"expires_at,omitempty"`
+	ConfirmedAt *string `json:"confirmed_at,omitempty"`
+	ReleasedAt  *string `json:"released_at,omitempty"`
+	CreatedAt   *string `json:"created_at,omitempty"`
 }
 
 // ReservationStatus represents the status of an inventory reservation

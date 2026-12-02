@@ -1,23 +1,32 @@
-//! Kernel receipt audit-chain endpoints.
+//! Kernel receipt audit-chain and durable economic budget endpoints.
 //!
 //! Every governed kernel command seals its receipt into an append-only hash
-//! chain. These read-only endpoints recompute that chain and mint portable
-//! checkpoints operators can retain outside the database. Both backends seal
-//! the same chain, so both answer these endpoints.
+//! chain. The audit endpoints recompute that chain, mint portable checkpoints,
+//! and export self-contained bundles for offline verification. The budget
+//! endpoints let operators inspect and provision immutable durable monetary
+//! authority (`EconomicBudget`) for governed agents.
 //!
 //! # Authorization
 //!
-//! These are ordinary `/api/v1` routes: they run behind bearer authentication
-//! and the fail-closed authorization middleware, which maps them to the
-//! `kernel` resource with `Action::Read`, in addition to `x-tenant-id`
-//! routing. No further gate is added here — the chain exposes only hashes,
-//! counts and a head pointer (never receipt payloads), and operators need to
-//! be able to verify it. A deployment that wants to restrict verification to
-//! auditors grants `kernel:read` to that role alone.
+//! These are operator-only `/api/v1` routes behind bearer authentication and
+//! the fail-closed authorization middleware (`route_policy.rs`):
+//! - Read/list endpoints (`GET /api/v1/kernel/...`) map to `kernel` with
+//!   `ActionClass::Read` / `ActionClass::List` and `Access::Operator`.
+//! - Provisioning a durable monetary budget (`POST /api/v1/kernel/budgets`)
+//!   maps to `ActionClass::ManageFinance` (Admin permission level) and
+//!   `Access::Operator`, so a standard write key or customer principal cannot
+//!   grant itself monetary authority.
 
-use axum::{Json, Router, extract::State, http::HeaderMap, routing::get};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use stateset_core::{CurrencyCode, EconomicBudget, EconomicBudgetFilter, MoneyWire};
+use utoipa::{IntoParams, ToSchema};
 
 use crate::error::{ErrorBody, HttpError};
 use crate::state::{AppState, tenant_id_from_headers};
@@ -46,11 +55,165 @@ pub struct KernelAuditCheckpointResponse {
     pub checkpoint_hash: String,
 }
 
+/// Single entry inside a portable audit bundle.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct KernelAuditBundleEntryResponse {
+    pub sequence: i64,
+    pub request_hash: String,
+    pub previous_audit_hash: Option<String>,
+    pub audit_hash: String,
+    #[schema(value_type = Object)]
+    pub receipt: serde_json::Value,
+}
+
+/// Portable, database-free export of the full receipt audit chain plus checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct KernelAuditBundleResponse {
+    pub contract_version: String,
+    pub algorithm: String,
+    pub entries: Vec<KernelAuditBundleEntryResponse>,
+    pub checkpoint: KernelAuditCheckpointResponse,
+}
+
+/// Exact-decimal monetary amount and ISO 4217 currency code.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MoneyWireDto {
+    /// Exact base-10 decimal string (never floating point), e.g. `"250.00"`.
+    pub amount: String,
+    /// ISO 4217 currency code, e.g. `"USD"`.
+    pub currency: String,
+}
+
+impl From<MoneyWire> for MoneyWireDto {
+    fn from(value: MoneyWire) -> Self {
+        Self { amount: value.amount, currency: value.currency.to_string() }
+    }
+}
+
+/// Immutable operator-provisioned economic budget definition.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EconomicBudgetDto {
+    pub budget_id: String,
+    pub principal_id: String,
+    pub tenant_id: Option<String>,
+    pub store_id: Option<String>,
+    pub limit: MoneyWireDto,
+    pub valid_from: String,
+    pub expires_at: String,
+}
+
+impl From<EconomicBudget> for EconomicBudgetDto {
+    fn from(budget: EconomicBudget) -> Self {
+        Self {
+            budget_id: budget.budget_id,
+            principal_id: budget.principal_id,
+            tenant_id: budget.tenant_id,
+            store_id: budget.store_id,
+            limit: budget.limit.into(),
+            valid_from: budget.valid_from.to_rfc3339(),
+            expires_at: budget.expires_at.to_rfc3339(),
+        }
+    }
+}
+
+/// Current exact committed and available balance of a durable economic budget.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EconomicBudgetStatusResponse {
+    pub budget: EconomicBudgetDto,
+    pub committed: MoneyWireDto,
+    pub available: MoneyWireDto,
+}
+
+impl From<stateset_core::EconomicBudgetStatus> for EconomicBudgetStatusResponse {
+    fn from(status: stateset_core::EconomicBudgetStatus) -> Self {
+        Self {
+            budget: status.budget.into(),
+            committed: status.committed.into(),
+            available: status.available.into(),
+        }
+    }
+}
+
+/// List response for operator-provisioned economic budgets.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EconomicBudgetListResponse {
+    pub budgets: Vec<EconomicBudgetStatusResponse>,
+    pub total: usize,
+}
+
+/// Immutable ledger debit recorded against an economic budget.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EconomicBudgetCommitmentResponse {
+    pub command_id: String,
+    pub idempotency_key: String,
+    pub budget_id: String,
+    pub amount: MoneyWireDto,
+    pub created_at: String,
+}
+
+impl From<stateset_core::EconomicBudgetCommitment> for EconomicBudgetCommitmentResponse {
+    fn from(commitment: stateset_core::EconomicBudgetCommitment) -> Self {
+        Self {
+            command_id: commitment.command_id.to_string(),
+            idempotency_key: commitment.idempotency_key,
+            budget_id: commitment.budget_id,
+            amount: commitment.amount.into(),
+            created_at: commitment.created_at.to_rfc3339(),
+        }
+    }
+}
+
+/// List response for immutable commitments against a single budget.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EconomicBudgetCommitmentListResponse {
+    pub budget_id: String,
+    pub commitments: Vec<EconomicBudgetCommitmentResponse>,
+    pub total: usize,
+}
+
+/// Request body for `POST /api/v1/kernel/budgets`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProvisionEconomicBudgetRequest {
+    pub budget_id: String,
+    pub principal_id: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub store_id: Option<String>,
+    pub limit: MoneyWireDto,
+    /// RFC3339 start timestamp of the budget validity window.
+    pub valid_from: String,
+    /// RFC3339 end timestamp of the budget validity window.
+    pub expires_at: String,
+}
+
+/// Query filters for `GET /api/v1/kernel/budgets`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListBudgetsQuery {
+    pub principal_id: Option<String>,
+    pub tenant_id: Option<String>,
+    pub store_id: Option<String>,
+    pub currency: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Query parameters for `GET /api/v1/kernel/budgets/{budget_id}/commitments`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListBudgetCommitmentsQuery {
+    pub limit: Option<u32>,
+}
+
 /// Build the kernel sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/kernel/audit", get(verify_audit_chain))
         .route("/kernel/audit/checkpoint", get(audit_checkpoint))
+        .route("/kernel/audit/bundle", get(export_audit_bundle))
+        .route("/kernel/budgets", get(list_economic_budgets).post(provision_economic_budget))
+        .route("/kernel/budgets/{budget_id}", get(get_economic_budget))
+        .route("/kernel/budgets/{budget_id}/commitments", get(list_economic_budget_commitments))
 }
 
 /// `GET /api/v1/kernel/audit` — recompute the receipt audit chain.
@@ -103,4 +266,340 @@ pub(crate) async fn audit_checkpoint(
         generated_at: checkpoint.generated_at.to_rfc3339(),
         checkpoint_hash: checkpoint.checkpoint_hash,
     }))
+}
+
+/// `GET /api/v1/kernel/audit/bundle` — export the full audit chain for offline verification.
+///
+/// Fails with `400` when the local chain does not verify.
+#[utoipa::path(get, operation_id = "kernel_export_audit_bundle", path = "/api/v1/kernel/audit/bundle", tag = "kernel",
+    responses((status = 200, description = "Portable audit bundle", body = KernelAuditBundleResponse),
+        (status = 400, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn export_audit_bundle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<KernelAuditBundleResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let bundle = state
+        .run_blocking(tenant_id.as_deref(), |commerce| {
+            Ok(commerce.kernel_audit()?.export_bundle()?)
+        })
+        .await?;
+    Ok(Json(KernelAuditBundleResponse {
+        contract_version: bundle.contract_version,
+        algorithm: bundle.algorithm,
+        entries: bundle
+            .entries
+            .into_iter()
+            .map(|entry| KernelAuditBundleEntryResponse {
+                sequence: entry.sequence,
+                request_hash: entry.request_hash,
+                previous_audit_hash: entry.previous_audit_hash,
+                audit_hash: entry.audit_hash,
+                receipt: entry.receipt,
+            })
+            .collect(),
+        checkpoint: KernelAuditCheckpointResponse {
+            contract_version: bundle.checkpoint.contract_version,
+            algorithm: bundle.checkpoint.algorithm,
+            entries: bundle.checkpoint.entries,
+            head_hash: bundle.checkpoint.head_hash,
+            generated_at: bundle.checkpoint.generated_at.to_rfc3339(),
+            checkpoint_hash: bundle.checkpoint.checkpoint_hash,
+        },
+    }))
+}
+
+/// `GET /api/v1/kernel/budgets` — list operator-provisioned durable economic budgets.
+#[utoipa::path(get, operation_id = "kernel_list_economic_budgets", path = "/api/v1/kernel/budgets", tag = "kernel",
+    params(ListBudgetsQuery),
+    responses((status = 200, description = "List of economic budgets", body = EconomicBudgetListResponse),
+        (status = 400, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn list_economic_budgets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListBudgetsQuery>,
+) -> Result<Json<EconomicBudgetListResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let filter = EconomicBudgetFilter {
+        principal_id: query.principal_id,
+        tenant_id: query.tenant_id,
+        store_id: query.store_id,
+        currency: query.currency,
+        limit: query.limit,
+    };
+    let budgets = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.list_economic_budgets(&filter)?)
+        })
+        .await?;
+    let total = budgets.len();
+    Ok(Json(EconomicBudgetListResponse {
+        budgets: budgets.into_iter().map(Into::into).collect(),
+        total,
+    }))
+}
+
+/// `GET /api/v1/kernel/budgets/{budget_id}` — read exact committed and available balance of one budget.
+#[utoipa::path(get, operation_id = "kernel_get_economic_budget", path = "/api/v1/kernel/budgets/{budget_id}", tag = "kernel",
+    params(("budget_id" = String, Path, description = "Economic budget identifier")),
+    responses((status = 200, description = "Economic budget status", body = EconomicBudgetStatusResponse),
+        (status = 404, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn get_economic_budget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(budget_id): Path<String>,
+) -> Result<Json<EconomicBudgetStatusResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let lookup_id = budget_id.clone();
+    let status = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.economic_budget_status(&lookup_id)?)
+        })
+        .await?
+        .ok_or_else(|| HttpError::NotFound(format!("Economic budget '{budget_id}' not found")))?;
+    Ok(Json(status.into()))
+}
+
+/// `GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget.
+#[utoipa::path(get, operation_id = "kernel_list_economic_budget_commitments", path = "/api/v1/kernel/budgets/{budget_id}/commitments", tag = "kernel",
+    params(("budget_id" = String, Path, description = "Economic budget identifier"), ListBudgetCommitmentsQuery),
+    responses((status = 200, description = "Immutable budget commitments", body = EconomicBudgetCommitmentListResponse),
+        (status = 404, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn list_economic_budget_commitments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(budget_id): Path<String>,
+    Query(query): Query<ListBudgetCommitmentsQuery>,
+) -> Result<Json<EconomicBudgetCommitmentListResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let lookup_id = budget_id.clone();
+    let limit = query.limit;
+    let commitments = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            if commerce.economic_budget_status(&lookup_id)?.is_none() {
+                return Err(HttpError::NotFound(format!(
+                    "Economic budget '{lookup_id}' not found"
+                )));
+            }
+            Ok(commerce.list_economic_budget_commitments(&lookup_id, limit)?)
+        })
+        .await?;
+    let total = commitments.len();
+    Ok(Json(EconomicBudgetCommitmentListResponse {
+        budget_id,
+        commitments: commitments.into_iter().map(Into::into).collect(),
+        total,
+    }))
+}
+
+/// `POST /api/v1/kernel/budgets` — provision an immutable durable economic budget (Admin / `ManageFinance` only).
+#[utoipa::path(post, operation_id = "kernel_provision_economic_budget", path = "/api/v1/kernel/budgets", tag = "kernel",
+    request_body = ProvisionEconomicBudgetRequest,
+    responses((status = 201, description = "Provisioned economic budget status", body = EconomicBudgetStatusResponse),
+        (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 409, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn provision_economic_budget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ProvisionEconomicBudgetRequest>,
+) -> Result<(StatusCode, Json<EconomicBudgetStatusResponse>), HttpError> {
+    let valid_from = DateTime::parse_from_rfc3339(&req.valid_from)
+        .map_err(|e| HttpError::BadRequest(format!("Invalid valid_from RFC3339 timestamp: {e}")))?
+        .with_timezone(&Utc);
+    let expires_at = DateTime::parse_from_rfc3339(&req.expires_at)
+        .map_err(|e| HttpError::BadRequest(format!("Invalid expires_at RFC3339 timestamp: {e}")))?
+        .with_timezone(&Utc);
+
+    let currency: CurrencyCode = req.limit.currency.parse().map_err(|e| {
+        HttpError::BadRequest(format!(
+            "Invalid ISO 4217 currency code '{}': {e}",
+            req.limit.currency
+        ))
+    })?;
+
+    let budget = EconomicBudget {
+        budget_id: req.budget_id,
+        principal_id: req.principal_id,
+        tenant_id: req.tenant_id,
+        store_id: req.store_id,
+        limit: MoneyWire { amount: req.limit.amount, currency },
+        valid_from,
+        expires_at,
+    };
+
+    let tenant_id = tenant_id_from_headers(&headers);
+    let status = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.provision_economic_budget(&budget)?)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(status.into())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use serde_json::json;
+    use stateset_authz::{AuthzEngineBuilder, Role};
+    use stateset_embedded::Commerce;
+    use tower::ServiceExt;
+
+    use crate::ServerBuilder;
+
+    fn test_router() -> Router {
+        let commerce = Commerce::new(":memory:").expect("in-memory commerce");
+        let authz = AuthzEngineBuilder::new()
+            .add_role(Role::admin())
+            .add_role(Role::operator())
+            .add_role(Role::viewer())
+            .assign_role("op-admin", "admin")
+            .assign_role("op-operator", "operator")
+            .assign_role("op-viewer", "viewer")
+            .build();
+        ServerBuilder::new(commerce)
+            .without_auth()
+            .without_background_sweeps()
+            .with_ignore_tenant_header()
+            .add_bearer_auth_for_actor("admin-key", "op-admin")
+            .add_bearer_auth_for_actor("operator-key", "op-operator")
+            .add_bearer_auth_for_actor("viewer-key", "op-viewer")
+            .with_authz_engine(authz)
+            .build()
+    }
+
+    async fn json_response(
+        router: &Router,
+        mut req: Request<Body>,
+    ) -> (StatusCode, serde_json::Value) {
+        req.headers_mut()
+            .entry("x-tenant-id")
+            .or_insert_with(|| axum::http::HeaderValue::from_static("default"));
+        let resp = router.clone().oneshot(req).await.expect("oneshot");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.expect("body");
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn kernel_audit_bundle_and_budget_control_plane_round_trip() {
+        let router = test_router();
+
+        // 1. Export portable audit bundle (empty store still exports a valid verifiable bundle)
+        let (status, bundle_json) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/audit/bundle")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "bundle: {bundle_json}");
+        assert_eq!(bundle_json["contract_version"], "1.0");
+        assert_eq!(bundle_json["algorithm"], "sha256-jcs-v1");
+        assert_eq!(bundle_json["checkpoint"]["entries"], 0);
+
+        let parsed = serde_json::from_value(bundle_json).expect("valid KernelAuditBundle shape");
+        let verified =
+            stateset_embedded::KernelAudit::verify_bundle(&parsed).expect("offline verify");
+        assert!(verified.valid);
+
+        // 2. Standard operator role (Delete level) is denied provisioning a monetary budget (ManageFinance requires Admin)
+        let payload = json!({
+            "budget_id": "budget:ops-agent:2026",
+            "principal_id": "agent:ops-buyer",
+            "limit": { "amount": "500.00", "currency": "USD" },
+            "valid_from": "2026-01-01T00:00:00Z",
+            "expires_at": "2027-01-01T00:00:00Z"
+        });
+        let (denied_status, _) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/budgets")
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(denied_status, StatusCode::FORBIDDEN);
+
+        // 3. Admin provisions durable budget -> 201 Created
+        let (created_status, created) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/budgets")
+                .header("authorization", "Bearer admin-key")
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(created_status, StatusCode::CREATED, "created: {created}");
+        assert_eq!(created["budget"]["budget_id"], "budget:ops-agent:2026");
+        assert_eq!(created["available"]["amount"], "500.00");
+        assert_eq!(created["committed"]["amount"], "0");
+
+        // 4. List budgets, get single budget, list commitments, and 404 on unknown budget
+        let (list_status, list_body) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/budgets?principal_id=agent:ops-buyer")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(list_status, StatusCode::OK);
+        assert_eq!(list_body["total"], 1);
+
+        let (get_status, get_body) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/budgets/budget:ops-agent:2026")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(get_status, StatusCode::OK);
+        assert_eq!(get_body["available"]["amount"], "500.00");
+
+        let (commit_status, commit_body) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/budgets/budget:ops-agent:2026/commitments")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(commit_status, StatusCode::OK);
+        assert_eq!(commit_body["total"], 0);
+
+        let (missing_status, _) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/budgets/budget:does-not-exist")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    }
 }

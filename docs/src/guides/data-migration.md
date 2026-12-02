@@ -13,15 +13,26 @@ iCommerce supports bulk import from external commerce platforms. Migrate your ex
 
 ## Quick Import
 
-### Shopify
+### Shopify (5-Minute Deterministic Migration)
 
 ```bash
-# Export from Shopify Admin → Settings → Export
-# Then import the CSV files:
-stateset --apply "import shopify data from ./shopify-exports/"
+# Export from Shopify Admin (Customers, Products, Orders CSVs) into ./shopify-exports/
+# 1. Rehearse in memory — preview exact counts and stock reconciliation without writing:
+npx -y -p @stateset/cli stateset-migrate shopify --from ./shopify-exports --db ./store.db
+
+# 2. Apply to SQLite (creates store.db + idempotency ID map + archived closed orders JSONL):
+npx -y -p @stateset/cli stateset-migrate shopify --from ./shopify-exports --db ./store.db --apply
+
+# 3. Boot Studio + governed MCP HTTP against the migrated store:
+npx -y -p @stateset/cli stateset-dev --db ./store.db --no-seed --apply \
+  --kernel-policy ./kernel/examples/strict-policy.json \
+  --kernel-principal ./kernel/examples/strict-principal.json \
+  --kernel-store-id store:production
 ```
 
-Or via MCP tools:
+Or run the reproducible self-test from the repository root: `npm run test:shopify-migration`.
+
+Via MCP tools (with `--domains import`):
 
 ```javascript
 await toolkit.executeTool('import_shopify', {

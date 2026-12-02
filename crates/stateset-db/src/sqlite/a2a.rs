@@ -697,8 +697,9 @@ impl A2ACommerceRepository for SqliteA2ARepository {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         Self::ensure_participants(&tx, input.buyer_agent_id, input.seller_agent_id)?;
-        tx.execute(
-            r"
+        let rows = tx
+            .execute(
+                r"
             INSERT INTO a2a_quotes (
                 id, quote_number, status, buyer_agent_id, seller_agent_id, items,
                 subtotal, tax_amount, shipping_amount, discount_amount, total, currency,
@@ -711,32 +712,57 @@ impl A2ACommerceRepository for SqliteA2ARepository {
                 ?17, ?18, ?19, ?20
             )
             ",
-            rusqlite::params![
-                id.to_string(),
-                quote_number,
-                status.to_string(),
-                input.buyer_agent_id.to_string(),
-                input.seller_agent_id.to_string(),
-                items_json,
-                subtotal.to_string(),
-                tax_amount.to_string(),
-                shipping_amount.to_string(),
-                discount_amount.to_string(),
-                input.total.to_string(),
-                currency,
-                input.payment_network.map(|v| v.to_string()),
-                input.payment_asset.map(|v| v.to_string()),
-                shipping_json,
-                input.valid_until.to_rfc3339(),
-                input.notes,
-                input.metadata,
-                now_str,
-                now_str,
-            ],
-        )
-        .map_err(map_db_error)?;
+                rusqlite::params![
+                    id.to_string(),
+                    quote_number,
+                    status.to_string(),
+                    input.buyer_agent_id.to_string(),
+                    input.seller_agent_id.to_string(),
+                    items_json,
+                    subtotal.to_string(),
+                    tax_amount.to_string(),
+                    shipping_amount.to_string(),
+                    discount_amount.to_string(),
+                    input.total.to_string(),
+                    currency,
+                    input.payment_network.map(|v| v.to_string()),
+                    input.payment_asset.map(|v| v.to_string()),
+                    shipping_json,
+                    input.valid_until.to_rfc3339(),
+                    input.notes,
+                    input.metadata,
+                    now_str,
+                    now_str,
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_quotes insert affected unexpected row count".to_string(),
+            ));
+        }
 
         let quote = Self::get_quote_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_quote.created",
+                aggregate_type: "a2a_quote",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "quote_number": quote.quote_number,
+                    "status": quote.status.to_string(),
+                    "buyer_agent_id": quote.buyer_agent_id.to_string(),
+                    "seller_agent_id": quote.seller_agent_id.to_string(),
+                    "item_count": quote.items.len(),
+                    "total": quote.total.to_string(),
+                    "currency": quote.currency.as_str(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(quote)
     }
@@ -796,6 +822,21 @@ impl A2ACommerceRepository for SqliteA2ARepository {
         }
 
         let updated = Self::get_quote_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_quote.status_changed",
+                aggregate_type: "a2a_quote",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -898,8 +939,9 @@ impl A2ACommerceRepository for SqliteA2ARepository {
             None => None,
         };
 
-        tx.execute(
-            r"
+        let rows = tx
+            .execute(
+                r"
             INSERT INTO a2a_purchases (
                 id, purchase_number, status, buyer_agent_id, seller_agent_id, quote_id,
                 cart_id, order_id, payment_intent_id, items, total, currency,
@@ -910,27 +952,32 @@ impl A2ACommerceRepository for SqliteA2ARepository {
                 ?13, ?14, ?15, ?16, ?17
             )
             ",
-            rusqlite::params![
-                id.to_string(),
-                purchase_number,
-                PurchaseStatus::Initiated.to_string(),
-                input.buyer_agent_id.to_string(),
-                input.seller_agent_id.to_string(),
-                quote_id.map(|v| v.to_string()),
-                None::<String>,
-                None::<String>,
-                input.payment_intent_id.map(|v| v.to_string()),
-                items_json,
-                input.total.to_string(),
-                currency,
-                input.fulfillment_type,
-                input.notes,
-                input.metadata,
-                now_str,
-                now_str,
-            ],
-        )
-        .map_err(map_db_error)?;
+                rusqlite::params![
+                    id.to_string(),
+                    &purchase_number,
+                    PurchaseStatus::Initiated.to_string(),
+                    input.buyer_agent_id.to_string(),
+                    input.seller_agent_id.to_string(),
+                    quote_id.map(|v| v.to_string()),
+                    None::<String>,
+                    None::<String>,
+                    input.payment_intent_id.map(|v| v.to_string()),
+                    items_json,
+                    input.total.to_string(),
+                    currency,
+                    input.fulfillment_type,
+                    input.notes,
+                    input.metadata,
+                    now_str,
+                    now_str,
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_purchases insert affected unexpected row count".to_string(),
+            ));
+        }
 
         if let (Some(quote_id), Some(quote_status)) = (quote_id, quote_status) {
             // Conditional consume: only the status we validated above, and only
@@ -957,9 +1004,32 @@ impl A2ACommerceRepository for SqliteA2ARepository {
             }
         }
 
+        let created = Self::get_purchase_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.created",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "purchase_number": created.purchase_number,
+                    "status": created.status.to_string(),
+                    "buyer_agent_id": created.buyer_agent_id.to_string(),
+                    "seller_agent_id": created.seller_agent_id.to_string(),
+                    "quote_id": created.quote_id.map(|v| v.to_string()),
+                    "payment_intent_id": created.payment_intent_id.map(|v| v.to_string()),
+                    "item_count": created.items.len(),
+                    "total": created.total.to_string(),
+                    "currency": created.currency.as_str(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
 
-        self.get_purchase(id)?.ok_or(CommerceError::NotFound)
+        Ok(created)
     }
 
     fn get_purchase(&self, id: Uuid) -> Result<Option<A2APurchase>> {
@@ -1013,6 +1083,21 @@ impl A2ACommerceRepository for SqliteA2ARepository {
         }
 
         let updated = Self::get_purchase_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.status_changed",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1024,6 +1109,7 @@ impl A2ACommerceRepository for SqliteA2ARepository {
         // same order is an idempotent no-op.
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let order_id_str = order_id.to_string();
         let existing = tx
             .query_row(
                 "SELECT status, order_id FROM a2a_purchases WHERE id = ?",
@@ -1036,7 +1122,7 @@ impl A2ACommerceRepository for SqliteA2ARepository {
             return Err(CommerceError::NotFound);
         };
         if let Some(current) = current_order.as_deref()
-            && current != order_id.to_string()
+            && current != order_id_str
         {
             return Err(CommerceError::Conflict(format!(
                 "purchase {purchase_id} is already linked to order {current}"
@@ -1047,16 +1133,17 @@ impl A2ACommerceRepository for SqliteA2ARepository {
                 "cannot link an order to a purchase in {status} status"
             )));
         }
+        let already_linked = current_order.as_deref() == Some(order_id_str.as_str());
         let affected = tx
             .execute(
                 "UPDATE a2a_purchases SET order_id = ?, updated_at = ?
                  WHERE id = ? AND status NOT IN ('cancelled', 'completed')
                    AND (order_id IS NULL OR order_id = ?)",
                 rusqlite::params![
-                    order_id.to_string(),
+                    &order_id_str,
                     Utc::now().to_rfc3339(),
                     purchase_id.to_string(),
-                    order_id.to_string(),
+                    &order_id_str,
                 ],
             )
             .map_err(map_db_error)?;
@@ -1065,9 +1152,26 @@ impl A2ACommerceRepository for SqliteA2ARepository {
                 "purchase {purchase_id} changed concurrently; cannot link order"
             )));
         }
+        let updated = Self::get_purchase_on(&tx, purchase_id)?.ok_or(CommerceError::NotFound)?;
+        if !already_linked {
+            let id_str = purchase_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "a2a_purchase.order_linked",
+                    aggregate_type: "a2a_purchase",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "purchase_id": id_str,
+                        "order_id": order_id_str,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
         tx.commit().map_err(map_db_error)?;
 
-        self.get_purchase(purchase_id)?.ok_or(CommerceError::NotFound)
+        Ok(updated)
     }
 
     fn confirm_delivery(
@@ -1143,6 +1247,22 @@ impl A2ACommerceRepository for SqliteA2ARepository {
         }
 
         let updated = Self::get_purchase_on(&tx, purchase_id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = purchase_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.delivery_confirmed",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purchase_id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "buyer_rating": updated.buyer_rating,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }

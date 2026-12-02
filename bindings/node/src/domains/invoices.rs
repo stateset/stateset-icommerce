@@ -116,6 +116,71 @@ pub struct RecordPaymentInput {
     pub reference: Option<String>,
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct InvoiceItemOutput {
+    pub id: String,
+    pub invoice_id: String,
+    pub order_item_id: Option<String>,
+    pub product_id: Option<String>,
+    pub sku: Option<String>,
+    pub description: String,
+    pub quantity: String,
+    pub unit_of_measure: Option<String>,
+    pub unit_price: String,
+    pub discount_amount: String,
+    pub tax_amount: String,
+    pub line_total: String,
+    pub sort_order: i32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<stateset_core::InvoiceItem> for InvoiceItemOutput {
+    fn from(i: stateset_core::InvoiceItem) -> Self {
+        Self {
+            id: i.id.to_string(),
+            invoice_id: i.invoice_id.to_string(),
+            order_item_id: i.order_item_id.map(|id| id.to_string()),
+            product_id: i.product_id.map(|id| id.to_string()),
+            sku: i.sku,
+            description: i.description,
+            quantity: i.quantity.to_string(),
+            unit_of_measure: i.unit_of_measure,
+            unit_price: i.unit_price.to_string(),
+            discount_amount: i.discount_amount.to_string(),
+            tax_amount: i.tax_amount.to_string(),
+            line_total: i.line_total.to_string(),
+            sort_order: i.sort_order,
+            created_at: i.created_at.to_rfc3339(),
+            updated_at: i.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdateInvoiceInput {
+    pub due_date: Option<String>,
+    pub payment_terms: Option<String>,
+    pub billing_name: Option<String>,
+    pub billing_email: Option<String>,
+    pub billing_address: Option<String>,
+    pub billing_city: Option<String>,
+    pub billing_state: Option<String>,
+    pub billing_postal_code: Option<String>,
+    pub billing_country: Option<String>,
+    pub discount_amount: Option<String>,
+    pub discount_percent: Option<String>,
+    pub tax_amount: Option<String>,
+    pub tax_rate: Option<String>,
+    pub shipping_amount: Option<String>,
+    pub po_number: Option<String>,
+    pub notes: Option<String>,
+    pub terms: Option<String>,
+    pub footer: Option<String>,
+}
+
 #[napi]
 pub struct Invoices {
     pub(crate) commerce: Handle,
@@ -295,5 +360,223 @@ impl Invoices {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count invoices", e))?;
 
         Ok(count as u32)
+    }
+
+    #[napi]
+    pub async fn get_by_number(&self, invoice_number: String) -> Result<Option<InvoiceOutput>> {
+        let commerce = self.commerce.get()?;
+        let invoice = commerce
+            .invoices()
+            .get_by_number(&invoice_number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get invoice by number", e))?;
+        convert_optional_output(invoice)
+    }
+
+    #[napi]
+    pub async fn update(&self, id: String, input: UpdateInvoiceInput) -> Result<InvoiceOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid UUID"))?;
+        let invoice = commerce
+            .invoices()
+            .update(
+                uuid,
+                stateset_core::UpdateInvoice {
+                    due_date: parse_optional_datetime(input.due_date, "due date")?,
+                    payment_terms: input.payment_terms,
+                    billing_name: input.billing_name,
+                    billing_email: input.billing_email,
+                    billing_address: input.billing_address,
+                    billing_city: input.billing_city,
+                    billing_state: input.billing_state,
+                    billing_postal_code: input.billing_postal_code,
+                    billing_country: input.billing_country,
+                    discount_amount: parse_optional_decimal_str(
+                        input.discount_amount,
+                        "discount amount",
+                    )?,
+                    discount_percent: parse_optional_decimal_str(
+                        input.discount_percent,
+                        "discount percent",
+                    )?,
+                    tax_amount: parse_optional_decimal_str(input.tax_amount, "tax amount")?,
+                    tax_rate: parse_optional_decimal_str(input.tax_rate, "tax rate")?,
+                    shipping_amount: parse_optional_decimal_str(
+                        input.shipping_amount,
+                        "shipping amount",
+                    )?,
+                    po_number: input.po_number,
+                    notes: input.notes,
+                    terms: input.terms,
+                    footer: input.footer,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update invoice", e))?;
+        convert_output(invoice)
+    }
+
+    #[napi]
+    pub async fn for_customer(&self, customer_id: String) -> Result<Vec<InvoiceOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let invoices = commerce
+            .invoices()
+            .for_customer(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list customer invoices", e))?;
+        convert_outputs(invoices)
+    }
+
+    #[napi]
+    pub async fn for_order(&self, order_id: String) -> Result<Vec<InvoiceOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            order_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let invoices = commerce
+            .invoices()
+            .for_order(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list order invoices", e))?;
+        convert_outputs(invoices)
+    }
+
+    #[napi]
+    pub async fn mark_viewed(&self, id: String) -> Result<InvoiceOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid UUID"))?;
+        let invoice = commerce
+            .invoices()
+            .mark_viewed(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark invoice viewed", e))?;
+        convert_output(invoice)
+    }
+
+    #[napi]
+    pub async fn write_off(&self, id: String) -> Result<InvoiceOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid UUID"))?;
+        let invoice = commerce
+            .invoices()
+            .write_off(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to write off invoice", e))?;
+        convert_output(invoice)
+    }
+
+    #[napi]
+    pub async fn dispute(&self, id: String) -> Result<InvoiceOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid UUID"))?;
+        let invoice = commerce
+            .invoices()
+            .dispute(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to dispute invoice", e))?;
+        convert_output(invoice)
+    }
+
+    #[napi]
+    pub async fn add_item(
+        &self,
+        invoice_id: String,
+        item: CreateInvoiceItemInput,
+    ) -> Result<InvoiceItemOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            invoice_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid invoice UUID"))?;
+        let added = commerce
+            .invoices()
+            .add_item(
+                uuid,
+                stateset_core::CreateInvoiceItem {
+                    description: item.description,
+                    quantity: parse_decimal_str(&item.quantity, "invoice item quantity")?,
+                    unit_price: finance_money_input(
+                        item.unit_price_exact.as_deref(),
+                        item.unit_price,
+                        "invoice item unit price",
+                    )?,
+                    sku: item.sku,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to add invoice item", e))?;
+        Ok(added.into())
+    }
+
+    #[napi]
+    pub async fn update_item(
+        &self,
+        item_id: String,
+        input: CreateInvoiceItemInput,
+    ) -> Result<InvoiceItemOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            item_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid invoice item UUID"))?;
+        let updated = commerce
+            .invoices()
+            .update_item(
+                uuid,
+                stateset_core::CreateInvoiceItem {
+                    description: input.description,
+                    quantity: parse_decimal_str(&input.quantity, "invoice item quantity")?,
+                    unit_price: finance_money_input(
+                        input.unit_price_exact.as_deref(),
+                        input.unit_price,
+                        "invoice item unit price",
+                    )?,
+                    sku: input.sku,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update invoice item", e))?;
+        Ok(updated.into())
+    }
+
+    #[napi]
+    pub async fn remove_item(&self, item_id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            item_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid invoice item UUID"))?;
+        commerce
+            .invoices()
+            .remove_item(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to remove invoice item", e))
+    }
+
+    #[napi]
+    pub async fn get_items(&self, invoice_id: String) -> Result<Vec<InvoiceItemOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            invoice_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid invoice UUID"))?;
+        let items = commerce
+            .invoices()
+            .get_items(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get invoice items", e))?;
+        Ok(items.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn recalculate(&self, id: String) -> Result<InvoiceOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid UUID"))?;
+        let invoice = commerce
+            .invoices()
+            .recalculate(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to recalculate invoice", e))?;
+        convert_output(invoice)
+    }
+
+    #[napi]
+    pub async fn customer_balance(&self, customer_id: String) -> Result<String> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let balance = commerce
+            .invoices()
+            .customer_balance(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to compute customer balance", e))?;
+        Ok(balance.to_string())
     }
 }

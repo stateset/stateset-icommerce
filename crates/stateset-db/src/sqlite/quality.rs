@@ -106,6 +106,24 @@ impl SqliteQualityRepository {
             )));
         }
         let updated = Self::load_ncr_on(&tx, id)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: if to == NcrStatus::Closed { "ncr.closed" } else { "ncr.cancelled" },
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": updated.ncr_number,
+                    "sku": updated.sku,
+                    "previous_status": ncr.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "disposition": updated.disposition.map(|d| d.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -534,6 +552,25 @@ impl QualityRepository for SqliteQualityRepository {
             });
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.created",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": inspection_number,
+                    "inspection_type": input.inspection_type.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "status": InspectionStatus::Pending.to_string(),
+                    "item_count": items.len(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
 
         Ok(Inspection {
@@ -591,7 +628,8 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn update_inspection(&self, id: Uuid, input: UpdateInspection) -> Result<Inspection> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = Utc::now();
 
         let mut updates = vec!["updated_at = ?"];
@@ -614,15 +652,34 @@ impl QualityRepository for SqliteQualityRepository {
             params.push(Box::new(notes.clone()));
         }
 
-        params.push(Box::new(id.to_string()));
+        let id_str = id.to_string();
+        params.push(Box::new(id_str.clone()));
 
         let sql = format!("UPDATE inspections SET {} WHERE id = ?", updates.join(", "));
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
-        conn.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
-
-        self.get_inspection(id)?.ok_or(CommerceError::NotFound)
+        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if rows == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        let updated = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.updated",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": updated.inspection_number,
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(updated)
     }
 
     fn list_inspections(&self, filter: InspectionFilter) -> Result<Vec<Inspection>> {
@@ -703,9 +760,24 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn delete_inspection(&self, id: Uuid) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM inspections WHERE id = ?", [id.to_string()])
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let id_str = id.to_string();
+        let rows =
+            tx.execute("DELETE FROM inspections WHERE id = ?", [&id_str]).map_err(map_db_error)?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "inspection.deleted",
+                    aggregate_type: "inspection",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "inspection_id": id_str }),
+                },
+            )
             .map_err(map_db_error)?;
+        }
+        tx.commit().map_err(map_db_error)?;
         Ok(())
     }
 
@@ -744,6 +816,22 @@ impl QualityRepository for SqliteQualityRepository {
         }
 
         let started = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.started",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": started.inspection_number,
+                    "previous_status": inspection.status.to_string(),
+                    "status": started.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(started)
     }
@@ -797,6 +885,21 @@ impl QualityRepository for SqliteQualityRepository {
         Self::quarantine_failed_lots_on(&tx, &inspection, overall_status, now)?;
 
         let completed = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.completed",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": completed.inspection_number,
+                    "status": completed.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(completed)
     }
@@ -870,6 +973,26 @@ impl QualityRepository for SqliteQualityRepository {
                 Self::row_to_inspection_item,
             )
             .map_err(map_db_error)?;
+        let inspection_id_str = item.inspection_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.result_recorded",
+                aggregate_type: "inspection",
+                aggregate_id: &inspection_id_str,
+                payload: serde_json::json!({
+                    "inspection_id": inspection_id_str,
+                    "item_id": item.id.to_string(),
+                    "sku": item.sku,
+                    "quantity_inspected": item.quantity_inspected.to_string(),
+                    "quantity_passed": item.quantity_passed.to_string(),
+                    "quantity_failed": item.quantity_failed.to_string(),
+                    "result": item.result.to_string(),
+                    "defect_codes": item.defect_codes,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(item)
     }
@@ -926,18 +1049,20 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn create_ncr(&self, input: CreateNonConformance) -> Result<NonConformance> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let ncr_number = Self::generate_ncr_number();
         let now = Utc::now();
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO non_conformances (id, ncr_number, inspection_id, source, severity, status,
                                            sku, lot_number, serial_number, quantity_affected,
                                            description, assigned_to, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rusqlite::params![
-                id.to_string(),
+                &id_str,
                 &ncr_number,
                 input.inspection_id.map(|i| i.to_string()),
                 input.source.to_string(),
@@ -954,6 +1079,28 @@ impl QualityRepository for SqliteQualityRepository {
             ],
         )
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.created",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": ncr_number,
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                    "source": input.source.to_string(),
+                    "severity": input.severity.to_string(),
+                    "status": NcrStatus::Open.to_string(),
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "quantity_affected": input.quantity_affected.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
 
         Ok(NonConformance {
             id,
@@ -1086,6 +1233,26 @@ impl QualityRepository for SqliteQualityRepository {
             )));
         }
         let updated = Self::load_ncr_on(&tx, id)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.updated",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": updated.ncr_number,
+                    "sku": updated.sku,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "severity": updated.severity.to_string(),
+                    "disposition": updated.disposition.map(|d| d.to_string()),
+                    "disposition_quantity": updated.disposition_quantity.map(|q| q.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1227,17 +1394,19 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn create_hold(&self, input: CreateQualityHold) -> Result<QualityHold> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO quality_holds (id, sku, lot_number, serial_number, location_id,
                                         quantity_held, reason, hold_type, ncr_id, inspection_id,
                                         placed_by, placed_at, expires_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rusqlite::params![
-                id.to_string(),
+                &id_str,
                 &input.sku,
                 &input.lot_number,
                 &input.serial_number,
@@ -1253,6 +1422,27 @@ impl QualityRepository for SqliteQualityRepository {
             ],
         )
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.created",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "location_id": input.location_id,
+                    "quantity_held": input.quantity.to_string(),
+                    "hold_type": input.hold_type.to_string(),
+                    "ncr_id": input.ncr_id.map(|i| i.to_string()),
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
 
         Ok(QualityHold {
             id,
@@ -1340,12 +1530,14 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn release_hold(&self, id: Uuid, input: ReleaseQualityHold) -> Result<QualityHold> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = Utc::now();
+        let id_str = id.to_string();
 
         // Only an unreleased hold can be released: the first release's
         // audit trail (who / when / notes) must never be overwritten.
-        let updated = conn
+        let updated = tx
             .execute(
                 "UPDATE quality_holds SET released_by = ?, release_notes = ?, released_at = ?
                  WHERE id = ? AND released_at IS NULL",
@@ -1353,17 +1545,43 @@ impl QualityRepository for SqliteQualityRepository {
                     &input.released_by,
                     &input.release_notes,
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &id_str
                 ],
             )
             .map_err(map_db_error)?;
-        let hold = self.get_hold(id)?.ok_or(CommerceError::NotFound)?;
+        let hold = match tx.query_row(
+            "SELECT * FROM quality_holds WHERE id = ?",
+            [&id_str],
+            Self::row_to_hold,
+        ) {
+            Ok(h) => h,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Err(CommerceError::NotFound),
+            Err(e) => return Err(map_db_error(e)),
+        };
         if updated != 1 {
             return Err(CommerceError::ValidationError(format!(
                 "Quality hold {id} was already released at {}",
                 hold.released_at.map(|d| d.to_rfc3339()).unwrap_or_default()
             )));
         }
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.released",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": hold.sku,
+                    "lot_number": hold.lot_number,
+                    "location_id": hold.location_id,
+                    "quantity_held": hold.quantity_held.to_string(),
+                    "hold_type": hold.hold_type.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
         Ok(hold)
     }
 
@@ -1393,15 +1611,17 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn create_defect_code(&self, input: CreateDefectCode) -> Result<DefectCode> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO defect_codes (id, code, name, description, category, severity, is_active, created_at)
              VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
             rusqlite::params![
-                id.to_string(),
+                &id_str,
                 &input.code,
                 &input.name,
                 &input.description,
@@ -1411,6 +1631,23 @@ impl QualityRepository for SqliteQualityRepository {
             ],
         )
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "defect_code.created",
+                aggregate_type: "defect_code",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "defect_code_id": id_str,
+                    "code": input.code,
+                    "category": input.category,
+                    "severity": input.severity.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
 
         Ok(DefectCode {
             id,
@@ -1466,9 +1703,28 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn deactivate_defect_code(&self, id: Uuid) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("UPDATE defect_codes SET is_active = 0 WHERE id = ?", [id.to_string()])
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let id_str = id.to_string();
+        let rows = tx
+            .execute(
+                "UPDATE defect_codes SET is_active = 0 WHERE id = ? AND is_active = 1",
+                [&id_str],
+            )
             .map_err(map_db_error)?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "defect_code.deactivated",
+                    aggregate_type: "defect_code",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "defect_code_id": id_str }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+        tx.commit().map_err(map_db_error)?;
         Ok(())
     }
 }

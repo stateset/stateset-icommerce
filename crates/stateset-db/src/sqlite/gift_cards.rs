@@ -118,7 +118,7 @@ impl GiftCardRepository for SqliteGiftCardRepository {
         let code = input.code.unwrap_or_else(Self::generate_code);
 
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT INTO gift_cards (id, code, initial_balance, current_balance, currency, status, customer_id, issued_by, notes, expires_at, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
@@ -136,8 +136,36 @@ impl GiftCardRepository for SqliteGiftCardRepository {
                     &now_str,
                 ],
             )?;
+            if inserted != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 gift card row inserted, affected {inserted}"
+                    )),
+                )));
+            }
 
-            tx.query_row("SELECT * FROM gift_cards WHERE id = ?", [&id_str], Self::row_to_gift_card)
+            let card = tx.query_row(
+                "SELECT * FROM gift_cards WHERE id = ?",
+                [&id_str],
+                Self::row_to_gift_card,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "gift_card.created",
+                    aggregate_type: "gift_card",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "gift_card_id": id_str,
+                        "initial_balance": card.initial_balance.to_string(),
+                        "currency": card.currency.to_string(),
+                        "status": card.status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(card)
         })
     }
 
@@ -193,9 +221,42 @@ impl GiftCardRepository for SqliteGiftCardRepository {
 
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let updated = tx.execute(&sql, param_refs.as_slice())?;
+            if updated != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM gift_cards WHERE id = ?)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 gift card row updated, affected {updated}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                })));
+            }
 
-            tx.query_row("SELECT * FROM gift_cards WHERE id = ?", [&id_str], Self::row_to_gift_card)
+            let card = tx.query_row(
+                "SELECT * FROM gift_cards WHERE id = ?",
+                [&id_str],
+                Self::row_to_gift_card,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "gift_card.updated",
+                    aggregate_type: "gift_card",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "gift_card_id": id_str,
+                        "status": card.status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(card)
         })
     }
 
@@ -294,7 +355,7 @@ impl GiftCardRepository for SqliteGiftCardRepository {
                 GiftCardStatus::Active
             };
 
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE gift_cards SET current_balance = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![
                     new_balance.to_string(),
@@ -303,8 +364,15 @@ impl GiftCardRepository for SqliteGiftCardRepository {
                     &id_str,
                 ],
             )?;
+            if updated != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 gift card row updated on charge, affected {updated}"
+                    )),
+                )));
+            }
 
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT INTO gift_card_transactions (id, gift_card_id, amount, balance_after, type, reference_id, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
@@ -317,12 +385,37 @@ impl GiftCardRepository for SqliteGiftCardRepository {
                     &now_str,
                 ],
             )?;
+            if inserted != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 gift card charge transaction inserted, affected {inserted}"
+                    )),
+                )));
+            }
 
-            tx.query_row(
+            let txn = tx.query_row(
                 "SELECT * FROM gift_card_transactions WHERE id = ?",
                 [&txn_id_str],
                 Self::row_to_transaction,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "gift_card.charged",
+                    aggregate_type: "gift_card",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "gift_card_id": id_str,
+                        "transaction_id": txn_id_str,
+                        "amount": amount.to_string(),
+                        "balance_after": new_balance.to_string(),
+                        "status": new_status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(txn)
         })
     }
 
@@ -369,7 +462,7 @@ impl GiftCardRepository for SqliteGiftCardRepository {
                 GiftCardStatus::Active
             };
 
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE gift_cards SET current_balance = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![
                     new_balance.to_string(),
@@ -378,8 +471,15 @@ impl GiftCardRepository for SqliteGiftCardRepository {
                     &id_str
                 ],
             )?;
+            if updated != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 gift card row updated on refund, affected {updated}"
+                    )),
+                )));
+            }
 
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT INTO gift_card_transactions (id, gift_card_id, amount, balance_after, type, reference_id, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
@@ -392,12 +492,37 @@ impl GiftCardRepository for SqliteGiftCardRepository {
                     &now_str,
                 ],
             )?;
+            if inserted != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 gift card refund transaction inserted, affected {inserted}"
+                    )),
+                )));
+            }
 
-            tx.query_row(
+            let txn = tx.query_row(
                 "SELECT * FROM gift_card_transactions WHERE id = ?",
                 [&txn_id_str],
                 Self::row_to_transaction,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "gift_card.refunded",
+                    aggregate_type: "gift_card",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "gift_card_id": id_str,
+                        "transaction_id": txn_id_str,
+                        "amount": amount.to_string(),
+                        "balance_after": new_balance.to_string(),
+                        "status": new_status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(txn)
         })
     }
 
@@ -406,12 +531,45 @@ impl GiftCardRepository for SqliteGiftCardRepository {
         let now_str = Utc::now().to_rfc3339();
 
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE gift_cards SET status = 'disabled', updated_at = ? WHERE id = ?",
                 rusqlite::params![&now_str, &id_str],
             )?;
+            if updated != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM gift_cards WHERE id = ?)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 gift card row disabled, affected {updated}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                })));
+            }
 
-            tx.query_row("SELECT * FROM gift_cards WHERE id = ?", [&id_str], Self::row_to_gift_card)
+            let card = tx.query_row(
+                "SELECT * FROM gift_cards WHERE id = ?",
+                [&id_str],
+                Self::row_to_gift_card,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "gift_card.disabled",
+                    aggregate_type: "gift_card",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "gift_card_id": id_str,
+                        "status": "disabled",
+                    }),
+                },
+            )?;
+
+            Ok(card)
         })
     }
 

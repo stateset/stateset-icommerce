@@ -36,20 +36,24 @@ function makeStore() {
 
 function seedPayments(store, count, opts = {}) {
   const now = new Date();
+  const decimals = opts.assetDecimals ?? 6;
+  const amountVal = opts.amount || 100;
+  const amountUnits = String(Math.round(Number(amountVal) * 10 ** decimals));
   for (let i = 0; i < count; i++) {
     const created = new Date(now - i * 86400000).toISOString();
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, network, memo, created_at, updated_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, network, memo, created_at, updated_at, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         opts.idPrefix ? `${opts.idPrefix}-${i}` : `pay-${i}`,
         opts.status || 'completed',
         opts.sender || '0xSender',
         opts.recipient || '0xRecipient',
-        (opts.amount || 100) * 100,
-        opts.amount || 100,
+        amountUnits,
+        String(amountVal),
+        decimals,
         opts.asset || 'USDC',
         opts.network || 'set_chain',
         opts.memo || null,
@@ -369,10 +373,10 @@ describe('generate1099K', () => {
       const d = new Date(year, 3, i + 1).toISOString();
       store.db
         .prepare(
-          `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-         VALUES (?, 'completed', '0xBuyer', '0xSeller', ?, ?, 'USDC', ?, ?, ?)`,
+          `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+         VALUES (?, 'completed', '0xBuyer', '0xSeller', ?, ?, 6, 'USDC', ?, ?, ?)`,
         )
-        .run(`1099-pay-${i}`, 5000, 50, d, d, d);
+        .run(`1099-pay-${i}`, '50000000', '50', d, d, d);
     }
     const result = svc.generate1099K({ year, agentAddress: '0xSeller' });
     assert.equal(result.grossAmount, 250);
@@ -385,8 +389,8 @@ describe('generate1099K', () => {
       const d = new Date(year, 6, i + 1).toISOString();
       store.db
         .prepare(
-          `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-         VALUES (?, 'completed', '0xBuyer', '0xSeller', 10000, 100, 'USDC', ?, ?, ?)`,
+          `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+         VALUES (?, 'completed', '0xBuyer', '0xSeller', '100000000', '100', 6, 'USDC', ?, ?, ?)`,
         )
         .run(`tc-pay-${i}`, d, d, d);
     }
@@ -418,16 +422,16 @@ describe('generate1099K', () => {
     const d2024 = '2024-06-15T12:00:00.000Z';
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-       VALUES ('old-pay', 'completed', '0xBuyer', '0xSeller', 10000, 100, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+       VALUES ('old-pay', 'completed', '0xBuyer', '0xSeller', '100000000', '100', 6, 'USDC', ?, ?, ?)`,
       )
       .run(d2024, d2024, d2024);
     // Payment in 2025
     const d2025 = '2025-06-15T12:00:00.000Z';
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-       VALUES ('new-pay', 'completed', '0xBuyer', '0xSeller', 20000, 200, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+       VALUES ('new-pay', 'completed', '0xBuyer', '0xSeller', '200000000', '200', 6, 'USDC', ?, ?, ?)`,
       )
       .run(d2025, d2025, d2025);
 
@@ -442,14 +446,14 @@ describe('generate1099K', () => {
     const d = new Date(year, 5, 1).toISOString();
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-       VALUES ('aa-pay', 'completed', '0xBuyer', '0xAgentA', 5000, 50, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+       VALUES ('aa-pay', 'completed', '0xBuyer', '0xAgentA', '50000000', '50', 6, 'USDC', ?, ?, ?)`,
       )
       .run(d, d, d);
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-       VALUES ('bb-pay', 'completed', '0xBuyer', '0xAgentB', 7500, 75, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+       VALUES ('bb-pay', 'completed', '0xBuyer', '0xAgentB', '75000000', '75', 6, 'USDC', ?, ?, ?)`,
       )
       .run(d, d, d);
 
@@ -466,14 +470,14 @@ describe('generate1099K', () => {
     const mar = new Date(year, 2, 15).toISOString();
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-       VALUES ('jan-pay', 'completed', '0xBuyer', '0xSeller', 10000, 100, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+       VALUES ('jan-pay', 'completed', '0xBuyer', '0xSeller', '100000000', '100', 6, 'USDC', ?, ?, ?)`,
       )
       .run(jan, jan, jan);
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-       VALUES ('mar-pay', 'completed', '0xBuyer', '0xSeller', 20000, 200, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+       VALUES ('mar-pay', 'completed', '0xBuyer', '0xSeller', '200000000', '200', 6, 'USDC', ?, ?, ?)`,
       )
       .run(mar, mar, mar);
 
@@ -490,14 +494,14 @@ describe('generate1099K', () => {
     const d = new Date(year, 5, 1).toISOString();
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at)
-       VALUES ('pending-pay', 'pending', '0xBuyer', '0xSeller', 99900, 999, 'USDC', ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at)
+       VALUES ('pending-pay', 'pending', '0xBuyer', '0xSeller', '999000000', '999', 6, 'USDC', ?, ?)`,
       )
       .run(d, d);
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at, completed_at)
-       VALUES ('done-pay', 'completed', '0xBuyer', '0xSeller', 5000, 50, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at, completed_at)
+       VALUES ('done-pay', 'completed', '0xBuyer', '0xSeller', '50000000', '50', 6, 'USDC', ?, ?, ?)`,
       )
       .run(d, d, d);
 
@@ -780,14 +784,14 @@ describe('generateComplianceSummary', () => {
     const fiveDaysAgo = new Date(now - 5 * 86400000).toISOString();
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at)
-       VALUES ('today-pay', 'completed', '0xA', '0xB', 10000, 100, 'USDC', ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at)
+       VALUES ('today-pay', 'completed', '0xA', '0xB', '100000000', '100', 6, 'USDC', ?, ?)`,
       )
       .run(today, today);
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, created_at, updated_at)
-       VALUES ('old-pay', 'completed', '0xA', '0xB', 20000, 200, 'USDC', ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, created_at, updated_at)
+       VALUES ('old-pay', 'completed', '0xA', '0xB', '200000000', '200', 6, 'USDC', ?, ?)`,
       )
       .run(fiveDaysAgo, fiveDaysAgo);
     const result = svc.generateComplianceSummary({ period: 'day' });
@@ -1060,8 +1064,8 @@ describe('edge cases', () => {
   it('handles special characters in data', () => {
     store.db
       .prepare(
-        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset, memo, created_at, updated_at)
-       VALUES ('special-pay', 'completed', '0xSender', '0xRecipient', 10000, 100, 'USDC', ?, ?, ?)`,
+        `INSERT INTO a2a_payments (id, status, sender_address, recipient_address, amount, amount_decimal, asset_decimals, asset, memo, created_at, updated_at)
+       VALUES ('special-pay', 'completed', '0xSender', '0xRecipient', '100000000', '100', 6, 'USDC', ?, ?, ?)`,
       )
       .run(
         'memo with \'quotes\' and "double" and <html>',

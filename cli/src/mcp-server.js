@@ -61,6 +61,7 @@ import { createSimulateAgenticPlan } from './mcp/plan-simulator.js';
 import { createExecuteToolStepInPlan } from './mcp/plan-step-executor.js';
 import { createRunPlanRollback } from './mcp/plan-rollback.js';
 import { createExecuteAgenticPlan } from './mcp/plan-executor.js';
+import { capabilityAllowsTool, normalizeToolCapabilities } from './mcp/tool-capabilities.js';
 import { createToolDispatch } from './mcp/tool-dispatch.js';
 import { routeToAgentWithConfidence } from './agent-router.js';
 import { adaptCommerceApis } from './commerce.js';
@@ -216,8 +217,10 @@ function autoIndexEntity(entityType, entity) {
  * @param {string} options.agentConfig.agentId - This agent's ID
  * @param {string} options.agentConfig.walletAddress - This agent's wallet address
  * @param {Object} options.agentConfig.signingKey - Ed25519 signing key { privateKey, publicKey }
+ * @param {Object} [options.a2aPaymentAuthority] - Operator-owned identity, synchronous authorizer and shared budget/asset bindings
  * @param {Object} options.mcpEventStream - Optional MCP event stream service
  * @param {boolean} options.structuredToolResults - Return MCP tool responses with machine-readable metadata
+ * @param {string[]} [options.capabilities] - Operator-owned tool/domain/kernel capability scope
  */
 export function createStatesetMcpServer({
   commerce,
@@ -232,11 +235,13 @@ export function createStatesetMcpServer({
   dbPath = './store.db',
   treasury = null,
   agentConfig = null,
+  a2aPaymentAuthority = null,
   mcpEventStream = null,
   structuredToolResults = false,
   kernel = null,
   toolProfile = 'all',
   toolDomains = [],
+  capabilities = null,
 }) {
   if (
     actorId !== null &&
@@ -246,7 +251,15 @@ export function createStatesetMcpServer({
   }
   const strictKernelBoundary = Boolean(kernel && kernel.strict !== false);
   const isToolInProfile = resolveMcpToolFilter({ profile: toolProfile, domains: toolDomains });
-  const profileToolDefs = ALL_TOOL_DEFS.filter((tool) => isToolInProfile(tool.name));
+  const toolCapabilities = normalizeToolCapabilities(capabilities);
+  const profileToolDefs = ALL_TOOL_DEFS.filter(
+    (tool) =>
+      isToolInProfile(tool.name) &&
+      capabilityAllowsTool(
+        { ...tool, policyDomain: inferPolicyDomain(tool.name) },
+        toolCapabilities,
+      ),
+  );
   const exposedToolDefs = strictKernelBoundary
     ? selectStrictKernelToolDefinitions(profileToolDefs, KERNEL_CAPABILITY_BY_TOOL)
     : profileToolDefs;
@@ -268,7 +281,15 @@ export function createStatesetMcpServer({
   // names for its quote/card projections while `a2a_escrows` is deliberately
   // shared with the native kernel, so escrow release and its receipt/outbox
   // commit atomically against the record created by the public A2A tools.
-  const a2aStore = new A2AStore({ dbPath });
+  const a2aStore = new A2AStore({
+    dbPath,
+    paymentAuthority: a2aPaymentAuthority
+      ? {
+          ...a2aPaymentAuthority,
+          allowApply: allowApply === true && a2aPaymentAuthority.allowApply === true,
+        }
+      : null,
+  });
 
   // The A2A accessor is late-bound: `./mcp/a2a-service.js` starts it as a
   // pass-through over the store and swaps in the integrated service once
@@ -354,9 +375,12 @@ export function createStatesetMcpServer({
               storePath: resolvePolicyPath,
             });
           }
-          return null;
+          throw error;
         })
       : Promise.resolve();
+  // Keep startup asynchronous; each execution awaits this same promise and
+  // refuses if loading failed, even when the failure preceded the first call.
+  void policyLoad.catch(() => {});
 
   const activeMcpEventStream = mcpEventStream || createMcpEventStreamer();
   // Replay-log primitives — event-stream publisher, ring buffer, persistent

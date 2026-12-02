@@ -317,6 +317,51 @@ impl PgOrderRepository {
         Ok(())
     }
 
+    /// Redeem the native cart coupon and reserve the externally priced order in one transaction.
+    pub async fn create_from_cart_with_coupon_async(
+        &self,
+        id: Uuid,
+        input: CreateOrder,
+        coupon: &str,
+    ) -> Result<Order> {
+        use super::{carts::PgCartRepository, promotions::PgPromotionRepository};
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        sqlx::query("SELECT id FROM carts WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM orders WHERE cart_id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if let Some(existing) = existing {
+            return Self::load_order_in_tx(&mut tx, existing).await;
+        }
+        let mut cart = PgCartRepository::load_cart_in_tx(&mut tx, id).await?;
+        if cart.customer_id.is_none() {
+            cart.customer_id = Some(input.customer_id);
+        }
+        let code = coupon.to_uppercase();
+        let promotions = PgPromotionRepository::new(self.pool.clone());
+        let (_, promotion) = promotions
+            .validate_coupon_for_cart_in_tx(tx.as_mut(), &cart, &code, Utc::now())
+            .await?;
+        crate::cart_rules::validate_order_coupon_quote(&mut cart, &input, &code, &promotion)?;
+        let customer = input.customer_id;
+        let expected_notes = input.notes.clone();
+        let expected_discount = input.discount_amount;
+        let order = self.create_from_cart_in_tx(&mut tx, id, input).await?;
+        if order.notes != expected_notes || Some(order.discount_amount) != expected_discount {
+            return Err(CommerceError::Conflict("Cart already has another order".into()));
+        }
+        PgPromotionRepository::consume_cart_coupon_in_tx(&mut tx, &cart, Some(customer), order.id)
+            .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(order)
+    }
+
     /// Everything `create_in_tx` would refuse, evaluated without writing: the
     /// checkout PREVIEW path calls this so a preview never succeeds where the
     /// apply would fail.
@@ -770,6 +815,27 @@ impl PgOrderRepository {
             .await?;
         }
 
+        let order_id_str = order_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "order.created",
+                aggregate_type: "order",
+                aggregate_id: &order_id_str,
+                payload: serde_json::json!({
+                    "order_id": order_id_str,
+                    "order_number": order_number,
+                    "customer_id": input.customer_id.to_string(),
+                    "status": "pending",
+                    "currency": currency.as_str(),
+                    "total_amount": total.to_string(),
+                    "item_count": items.len(),
+                    "cart_id": cart_id.map(|cid| cid.to_string()),
+                }),
+            },
+        )
+        .await?;
+
         Ok(Order {
             id: OrderId::from(order_id),
             order_number: order_number.clone(),
@@ -1096,16 +1162,39 @@ impl PgOrderRepository {
             ));
         }
         self.release_order_stock_in_tx(tx, id).await?;
-        sqlx::query("DELETE FROM order_items WHERE order_id = $1")
+        let removed_item_count = sqlx::query("DELETE FROM order_items WHERE order_id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
-        sqlx::query("DELETE FROM orders WHERE id = $1")
+            .map_err(map_db_error)?
+            .rows_affected();
+        let deleted = sqlx::query("DELETE FROM orders WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "order delete affected {deleted} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "order.deleted",
+                aggregate_type: "order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "order_id": id_str,
+                    "previous_status": status.to_string(),
+                    "previous_payment_status": payment_status.to_string(),
+                    "removed_item_count": removed_item_count,
+                }),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -2116,6 +2205,15 @@ impl PgOrderRepository {
 }
 
 impl OrderRepository for PgOrderRepository {
+    fn create_from_cart_with_coupon(
+        &self,
+        id: CartId,
+        input: CreateOrder,
+        coupon: &str,
+    ) -> Result<Order> {
+        super::block_on(self.create_from_cart_with_coupon_async(id.into_uuid(), input, coupon))
+    }
+
     fn create(&self, input: CreateOrder) -> Result<Order> {
         super::block_on(self.create_async(input))
     }

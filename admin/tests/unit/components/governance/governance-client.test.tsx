@@ -1,0 +1,222 @@
+/**
+ * Component tests for the Governance Control Plane (`/governance`):
+ * - Engine telemetry & cryptographic audit chain status rendering
+ * - Portable bundle export & offline tamper-detecting verification
+ * - Durable budget commitments inspection
+ * - Preview-first + typed-confirmation guard on budget provisioning
+ */
+
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const useEmbeddedDataMock = vi.fn();
+vi.mock('@/hooks/use-embedded-data', () => ({
+  useEmbeddedData: (fetcher: () => Promise<unknown>, options?: unknown) =>
+    useEmbeddedDataMock(fetcher, options),
+}));
+
+const exportGovernanceAuditBundle = vi.fn();
+const verifyGovernanceAuditBundle = vi.fn();
+const getGovernanceBudgetCommitments = vi.fn();
+const provisionGovernanceBudget = vi.fn();
+
+vi.mock('@/app/actions/governance', () => ({
+  getGovernanceOverview: vi.fn(),
+  exportGovernanceAuditBundle: (...args: unknown[]) => exportGovernanceAuditBundle(...args),
+  verifyGovernanceAuditBundle: (...args: unknown[]) => verifyGovernanceAuditBundle(...args),
+  getGovernanceBudgetCommitments: (...args: unknown[]) => getGovernanceBudgetCommitments(...args),
+  provisionGovernanceBudget: (...args: unknown[]) => provisionGovernanceBudget(...args),
+}));
+
+import GovernanceClient from '@/components/governance/governance-client';
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+const sampleOverview = {
+  supported: true,
+  engine: {
+    backend: 'sqlite',
+    healthy: true,
+    databaseReachable: true,
+    databaseError: null,
+    checkedAt: '2026-11-24T00:00:00Z',
+    ordersCreated: 12,
+    paymentsCompleted: 9,
+    cartsCreated: 15,
+    policyEvaluations: 24,
+    policyDenials: 2,
+    requests: 120,
+    errors: 0,
+    p95Ms: 1.8,
+    p99Ms: 3.4,
+  },
+  audit: {
+    valid: true,
+    entries: 8,
+    headHash: '0123456789abcdef0123456789abcdef',
+    firstInvalidSequence: null,
+  },
+  checkpoint: {
+    contractVersion: '1.0',
+    algorithm: 'sha256-jcs-v1',
+    entries: 8,
+    headHash: '0123456789abcdef0123456789abcdef',
+    generatedAt: '2026-11-24T00:00:00Z',
+    checkpointHash: 'fedcba9876543210fedcba9876543210',
+  },
+  budgets: [
+    {
+      budgetId: 'budget:ops:2026',
+      principalId: 'agent:buyer-1',
+      tenantId: 'tenant:prod',
+      storeId: 'store:main',
+      currency: 'USD',
+      limitAmount: '500.00',
+      committedAmount: '125.50',
+      availableAmount: '374.50',
+      validFrom: '2026-01-01T00:00:00Z',
+      expiresAt: '2027-01-01T00:00:00Z',
+    },
+  ],
+};
+
+function mockOverview(refetch = vi.fn()) {
+  useEmbeddedDataMock.mockReturnValue({
+    data: sampleOverview,
+    isLoading: false,
+    error: null,
+    refetch,
+  });
+  return refetch;
+}
+
+describe('GovernanceClient', () => {
+  it('renders engine telemetry, verified audit chain status, and exact-decimal budgets', () => {
+    mockOverview();
+    render(<GovernanceClient />);
+
+    expect(screen.getByText(/Governance & Economic Budgets/i)).toBeInTheDocument();
+    expect(screen.getByText('sqlite')).toBeInTheDocument();
+    expect(screen.getByText('8 sealed')).toBeInTheDocument();
+    expect(screen.getByText('budget:ops:2026')).toBeInTheDocument();
+    expect(screen.getByText('374.50 USD')).toBeInTheDocument();
+  });
+
+  it('exports a portable bundle and verifies tampered vs valid results offline', async () => {
+    mockOverview();
+    exportGovernanceAuditBundle.mockResolvedValue('{"contract_version":"1.0","entries":[]}');
+    verifyGovernanceAuditBundle.mockResolvedValue({
+      valid: false,
+      entries: 8,
+      headHash: 'abc',
+      firstInvalidSequence: 3,
+      algorithm: 'sha256-jcs-v1',
+    });
+
+    render(<GovernanceClient />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Export portable bundle/i }));
+    await waitFor(() => {
+      expect(exportGovernanceAuditBundle).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Verify bundle offline/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Tamper \/ Integrity Failure/i)).toBeInTheDocument();
+      expect(screen.getByText(/First invalid sequence: #3/i)).toBeInTheDocument();
+    });
+  });
+
+  it('inspects immutable budget commitments on demand', async () => {
+    mockOverview();
+    getGovernanceBudgetCommitments.mockResolvedValue([
+      {
+        commandId: 'cmd-123',
+        idempotencyKey: 'idem-pay-1',
+        budgetId: 'budget:ops:2026',
+        amount: '125.50',
+        currency: 'USD',
+        createdAt: '2026-11-24T00:00:00Z',
+      },
+    ]);
+
+    render(<GovernanceClient />);
+    fireEvent.click(screen.getByRole('button', { name: /Inspect debits/i }));
+
+    await waitFor(() => {
+      expect(getGovernanceBudgetCommitments).toHaveBeenCalledWith('budget:ops:2026', 50);
+      expect(screen.getByText('idem-pay-1')).toBeInTheDocument();
+    });
+  });
+
+  it('enforces preview-first and exact typed budget-ID confirmation before applying', async () => {
+    const refetch = mockOverview();
+    provisionGovernanceBudget
+      .mockResolvedValueOnce({
+        mode: 'preview',
+        actor: 'admin-1',
+        budget: {
+          budgetId: 'budget:new:1',
+          principalId: 'agent:ops',
+          tenantId: null,
+          storeId: null,
+          currency: 'USD',
+          limitAmount: '500.00',
+          committedAmount: '0',
+          availableAmount: '500.00',
+          validFrom: '2026-01-01T00:00:00Z',
+          expiresAt: '2027-01-01T00:00:00Z',
+        },
+        warnings: ['No tenantId or storeId scope set.'],
+      })
+      .mockResolvedValueOnce({
+        mode: 'applied',
+        actor: 'admin-1',
+        budget: {
+          budgetId: 'budget:new:1',
+          principalId: 'agent:ops',
+          tenantId: null,
+          storeId: null,
+          currency: 'USD',
+          limitAmount: '500.00',
+          committedAmount: '0',
+          availableAmount: '500.00',
+          validFrom: '2026-01-01T00:00:00Z',
+          expiresAt: '2027-01-01T00:00:00Z',
+        },
+        warnings: [],
+      });
+
+    render(<GovernanceClient />);
+
+    fireEvent.change(screen.getByPlaceholderText('budget:agent:q4-2026'), {
+      target: { value: 'budget:new:1' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('agent:buyer-prod'), {
+      target: { value: 'agent:ops' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Preview budget/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Preview Only — Not Persisted/i)).toBeInTheDocument();
+    });
+
+    const confirmButton = screen.getByRole('button', { name: /Confirm & provision budget/i });
+    expect(confirmButton).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Confirm budget ID'), {
+      target: { value: 'budget:new:1' },
+    });
+    expect(confirmButton).toBeEnabled();
+
+    fireEvent.click(confirmButton);
+    await waitFor(() => {
+      expect(provisionGovernanceBudget).toHaveBeenLastCalledWith(
+        expect.objectContaining({ budgetId: 'budget:new:1', apply: true }),
+      );
+      expect(refetch).toHaveBeenCalled();
+    });
+  });
+});

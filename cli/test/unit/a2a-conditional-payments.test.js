@@ -232,14 +232,25 @@ describe('A2A Conditional Payments', () => {
     it('respects custom asset and computes correct smallest unit (DAI = 18 decimals)', async () => {
       await service.createConditionalPayment({
         sellerAddress: '0xSeller',
-        amount: 1,
+        amount: '0.001',
         asset: 'DAI',
       });
 
       const escrowArg = store.createEscrow.mock.calls[0].arguments[0];
       assert.equal(escrowArg.asset, 'DAI');
-      // 1 * 10^18 = 1000000000000000000
-      assert.equal(escrowArg.amount, 1_000_000_000_000_000_000);
+      assert.equal(escrowArg.amount, 1_000_000_000_000_000);
+    });
+
+    it('refuses DAI amounts beyond the legacy store exact range before creating an escrow', async () => {
+      await assert.rejects(
+        service.createConditionalPayment({
+          sellerAddress: '0xSeller',
+          amount: '1.000000000000000001',
+          asset: 'DAI',
+        }),
+        /exact numeric range/,
+      );
+      assert.equal(store.createEscrow.mock.calls.length, 0);
     });
 
     it('respects custom expiresInHours', async () => {

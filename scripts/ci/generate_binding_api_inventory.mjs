@@ -201,6 +201,18 @@ export async function buildGoBindingInventory() {
   const sourceFiles = [
     'bindings/go/stateset/stateset.go',
     'bindings/go/stateset/apis.go',
+    'bindings/go/stateset/kernel.go',
+    'bindings/go/stateset/storefront.go',
+    'bindings/go/stateset/finance_tax.go',
+    'bindings/go/stateset/b2b_finance.go',
+    'bindings/go/stateset/core_commerce_v2.go',
+    'bindings/go/stateset/credit_commerce.go',
+    'bindings/go/stateset/supply_chain.go',
+    'bindings/go/stateset/manufacturing_quality.go',
+    'bindings/go/stateset/b2b_storefront_v2.go',
+    'bindings/go/stateset/catalog_ops.go',
+    'bindings/go/stateset/agentic_events.go',
+    'bindings/go/stateset/crypto.go',
     'bindings/go/stateset/models.go',
   ];
   const [goMod, ...sources] = await Promise.all([

@@ -207,6 +207,26 @@ impl PgVendorReturnRepository {
             .await
             .map_err(map_db_error)?;
         }
+        let id_str = id_uuid.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.created",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": number,
+                    "supplier_id": input.supplier_id,
+                    "purchase_order_id": input.purchase_order_id,
+                    "warehouse_id": input.warehouse_id,
+                    "currency": currency.to_string(),
+                    "item_count": input.items.len(),
+                    "status": VendorReturnStatus::Draft.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.load_full_async(id_uuid).await?.ok_or(CommerceError::NotFound)
@@ -264,18 +284,37 @@ impl PgVendorReturnRepository {
     /// Submit a draft vendor return (async)
     pub async fn submit_async(&self, id: VendorReturnId) -> Result<VendorReturn> {
         let id_uuid = Uuid::from(id);
+        let id_str = id_uuid.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         if Self::current_status_locked(&mut tx, id_uuid).await? != VendorReturnStatus::Draft {
             return Err(CommerceError::Conflict(
                 "only draft vendor returns can be submitted".into(),
             ));
         }
-        sqlx::query("UPDATE vendor_returns SET status = 'pending', updated_at = $1 WHERE id = $2")
-            .bind(Utc::now())
-            .bind(id_uuid)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+        let updated = sqlx::query(
+            "UPDATE vendor_returns SET status = 'pending', updated_at = $1 WHERE id = $2",
+        )
+        .bind(Utc::now())
+        .bind(id_uuid)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.submitted",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": VendorReturnStatus::Pending.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.load_full_async(id_uuid).await?.ok_or(CommerceError::NotFound)
     }
@@ -307,13 +346,14 @@ impl PgVendorReturnRepository {
     /// Cancel a vendor return (async)
     pub async fn cancel_async(&self, id: VendorReturnId) -> Result<VendorReturn> {
         let id_uuid = Uuid::from(id);
+        let id_str = id_uuid.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         if Self::current_status_locked(&mut tx, id_uuid).await? == VendorReturnStatus::Processed {
             return Err(CommerceError::Conflict(
                 "processed vendor returns cannot be cancelled".into(),
             ));
         }
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE vendor_returns SET status = 'cancelled', updated_at = $1 WHERE id = $2",
         )
         .bind(Utc::now())
@@ -321,6 +361,22 @@ impl PgVendorReturnRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.cancelled",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": VendorReturnStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.load_full_async(id_uuid).await?.ok_or(CommerceError::NotFound)
     }

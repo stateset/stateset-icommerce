@@ -375,10 +375,15 @@ impl PgTaxRepository {
         input: CreateTaxJurisdiction,
     ) -> Result<TaxJurisdiction> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let code = normalize_code(&input.code);
+        let country_code = normalize_code(&input.country_code);
+        let state_code = input.state_code.as_deref().map(normalize_code);
         let postal_codes = serde_json::to_value(&input.postal_codes)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             r#"
             INSERT INTO tax_jurisdictions (
@@ -390,19 +395,37 @@ impl PgTaxRepository {
         .bind(id)
         .bind(input.parent_id)
         .bind(&input.name)
-        .bind(normalize_code(&input.code))
+        .bind(&code)
         .bind(input.level.to_string())
-        .bind(normalize_code(&input.country_code))
-        .bind(input.state_code.as_deref().map(normalize_code))
+        .bind(&country_code)
+        .bind(&state_code)
         .bind(&input.county)
         .bind(&input.city)
         .bind(postal_codes)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.jurisdiction_created",
+                aggregate_type: "tax_jurisdiction",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "jurisdiction_id": &id_str,
+                    "code": &code,
+                    "level": input.level.to_string(),
+                    "country_code": &country_code,
+                    "state_code": &state_code,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_jurisdiction_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -494,10 +517,12 @@ impl PgTaxRepository {
 
     pub async fn create_rate_async(&self, input: CreateTaxRate) -> Result<TaxRate> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
         let tax_type = input.tax_type.to_string();
         let category = input.product_category.to_string();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             r#"
             INSERT INTO tax_rates (
@@ -509,8 +534,8 @@ impl PgTaxRepository {
         )
         .bind(id)
         .bind(input.jurisdiction_id)
-        .bind(tax_type)
-        .bind(category)
+        .bind(&tax_type)
+        .bind(&category)
         .bind(input.rate)
         .bind(&input.name)
         .bind(&input.description)
@@ -523,10 +548,31 @@ impl PgTaxRepository {
         .bind(input.effective_to)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.rate_created",
+                aggregate_type: "tax_rate",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rate_id": &id_str,
+                    "jurisdiction_id": input.jurisdiction_id.to_string(),
+                    "tax_type": &tax_type,
+                    "product_category": &category,
+                    "rate": input.rate.to_string(),
+                    "is_compound": input.is_compound,
+                    "priority": input.priority,
+                    "effective_from": input.effective_from.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_rate_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -693,12 +739,14 @@ impl PgTaxRepository {
     /// called.
     pub async fn create_exemption_async(&self, input: CreateTaxExemption) -> Result<TaxExemption> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
         let jurisdiction_ids: Vec<String> =
             input.jurisdiction_ids.iter().map(|id| id.to_string()).collect();
         let exempt_categories: Vec<String> =
             input.exempt_categories.iter().map(|cat| cat.to_string()).collect();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             r#"
             INSERT INTO tax_exemptions (
@@ -713,17 +761,37 @@ impl PgTaxRepository {
         .bind(input.exemption_type.to_string())
         .bind(&input.certificate_number)
         .bind(&input.issuing_authority)
-        .bind(serde_json::to_value(jurisdiction_ids).unwrap_or_default())
-        .bind(serde_json::to_value(exempt_categories).unwrap_or_default())
+        .bind(serde_json::to_value(&jurisdiction_ids).unwrap_or_default())
+        .bind(serde_json::to_value(&exempt_categories).unwrap_or_default())
         .bind(input.effective_from)
         .bind(input.expires_at)
         .bind(&input.notes)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.exemption_created",
+                aggregate_type: "tax_exemption",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "exemption_id": &id_str,
+                    "customer_id": input.customer_id.to_string(),
+                    "exemption_type": input.exemption_type.to_string(),
+                    "jurisdiction_count": jurisdiction_ids.len(),
+                    "exempt_category_count": exempt_categories.len(),
+                    "effective_from": input.effective_from.to_string(),
+                    "verified": false,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_exemption_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -749,8 +817,10 @@ impl PgTaxRepository {
     ///
     /// Returns [`CommerceError::NotFound`] if no exemption has `id`.
     pub async fn verify_exemption_async(&self, id: Uuid, verified: bool) -> Result<TaxExemption> {
+        let id_str = id.to_string();
         let now = Utc::now();
         let verified_at = if verified { Some(now) } else { None };
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let changed = sqlx::query(
             "UPDATE tax_exemptions SET verified = $1, verified_at = $2, updated_at = $3 WHERE id = $4",
         )
@@ -758,13 +828,27 @@ impl PgTaxRepository {
         .bind(verified_at)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .rows_affected();
         if changed == 0 {
             return Err(CommerceError::NotFound);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.exemption_verification_updated",
+                aggregate_type: "tax_exemption",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "exemption_id": &id_str,
+                    "verified": verified,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         self.get_exemption_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -829,7 +913,9 @@ impl PgTaxRepository {
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let calc_method = settings.calculation_method.to_string();
         let compound_method = settings.compound_method.to_string();
+        let default_product_category = settings.default_product_category.to_string();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             r#"
             INSERT INTO tax_settings (
@@ -857,22 +943,46 @@ impl PgTaxRepository {
             "#,
         )
         .bind(settings.enabled)
-        .bind(calc_method)
-        .bind(compound_method)
+        .bind(&calc_method)
+        .bind(&compound_method)
         .bind(settings.tax_shipping)
         .bind(settings.tax_handling)
         .bind(settings.tax_gift_wrap)
         .bind(origin_address)
-        .bind(settings.default_product_category.to_string())
-        .bind(settings.rounding_mode)
+        .bind(&default_product_category)
+        .bind(&settings.rounding_mode)
         .bind(settings.decimal_places)
         .bind(settings.validate_addresses)
-        .bind(settings.tax_provider)
-        .bind(settings.provider_credentials)
-        .execute(&self.pool)
+        .bind(&settings.tax_provider)
+        .bind(&settings.provider_credentials)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.settings_updated",
+                aggregate_type: "tax_settings",
+                aggregate_id: "default",
+                payload: serde_json::json!({
+                    "enabled": settings.enabled,
+                    "calculation_method": &calc_method,
+                    "compound_method": &compound_method,
+                    "tax_shipping": settings.tax_shipping,
+                    "tax_handling": settings.tax_handling,
+                    "tax_gift_wrap": settings.tax_gift_wrap,
+                    "default_product_category": &default_product_category,
+                    "rounding_mode": &settings.rounding_mode,
+                    "decimal_places": settings.decimal_places,
+                    "validate_addresses": settings.validate_addresses,
+                    "tax_provider": &settings.tax_provider,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_settings_async().await
     }
 
@@ -950,6 +1060,7 @@ impl PgTaxRepository {
         address: &TaxAddress,
         currency: &str,
     ) -> Result<()> {
+        let calc_id_str = result.id.to_string();
         let address_json = serde_json::to_value(address)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let line_items_json = serde_json::to_value(&result.line_item_taxes)
@@ -963,6 +1074,7 @@ impl PgTaxRepository {
             .transpose()
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             r#"
             INSERT INTO tax_calculations (
@@ -989,10 +1101,36 @@ impl PgTaxRepository {
         .bind(exemption_json)
         .bind(result.is_estimate)
         .bind(result.calculated_at)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.calculation_saved",
+                aggregate_type: "tax_calculation",
+                aggregate_id: &calc_id_str,
+                payload: serde_json::json!({
+                    "calculation_id": &calc_id_str,
+                    "order_id": order_id.map(|id| id.to_string()),
+                    "cart_id": cart_id.map(|id| id.to_string()),
+                    "customer_id": customer_id.map(|id| id.to_string()),
+                    "subtotal": result.subtotal.to_string(),
+                    "total_tax": result.total_tax.to_string(),
+                    "shipping_tax": result.shipping_tax.to_string(),
+                    "total": result.total.to_string(),
+                    "currency": currency,
+                    "country": normalize_code(&address.country),
+                    "state": address.state.as_deref().map(normalize_code),
+                    "exemptions_applied": result.exemptions_applied,
+                    "is_estimate": result.is_estimate,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 }

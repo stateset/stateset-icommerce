@@ -143,7 +143,7 @@ describe('createExecuteAgenticPlan', () => {
     assert.equal(executed.length, 0);
     assert.equal(out.steps[0].status, 'invalid');
     assert.match(out.steps[0].error, /Unresolved plan parameter reference/);
-    assert.equal(out.finalStatus, 'success'); // 'invalid' is not in the failure set
+    assert.equal(out.finalStatus, 'failed');
     assert.equal(out.failedSteps, 1);
   });
 
@@ -166,6 +166,44 @@ describe('createExecuteAgenticPlan', () => {
     assert.equal(out.finalStatus, 'failed');
     assert.equal(out.costSummary.blockedEntries, 1);
   });
+
+  it('enforces a chain-specific budget with lowercase pricing chain IDs', async () => {
+    const { executeAgenticPlan, executed } = makeExecutor({
+      deps: {
+        getAgenticToolPricing: async () => ({ chainId: 'base', tokenSymbol: 'USDC', amount: '2' }),
+      },
+    });
+    const out = await executeAgenticPlan({
+      steps: [{ tool: 'create_order' }],
+      dryRun: false,
+      costBudget: { 'base:USDC': '1' },
+    });
+    assert.equal(out.finalStatus, 'failed');
+    assert.equal(out.budgetExceeded, true);
+    assert.equal(out.steps[0].status, 'treasury_block');
+    assert.equal(executed.length, 0);
+  });
+
+  for (const status of ['invalid', 'payment_required', 'unexpected_failure']) {
+    it(`treats ${status} as a failed plan and requests rollback`, async () => {
+      const { executeAgenticPlan, executed, rollbackCalls } = makeExecutor({
+        stepResult: (input) =>
+          input.stepIndex === 1
+            ? { index: 1, tool: input.toolName, status, result: null, error: status }
+            : undefined,
+      });
+      const out = await executeAgenticPlan({
+        steps: [{ tool: 'create_order' }, { tool: 'ship_order' }, { tool: 'list_orders' }],
+        dryRun: false,
+      });
+      assert.equal(out.finalStatus, 'failed');
+      assert.equal(out.failedSteps, 1);
+      assert.equal(out.completedSteps, 1);
+      assert.equal(executed.length, 2);
+      assert.equal(rollbackCalls[0].finalStatus, 'failed');
+      assert.equal(rollbackCalls[0].executedForRollback.length, 1);
+    });
+  }
 
   it('stops on the first failure when stopOnFailure is set and surfaces rollback', async () => {
     const rollback = { attempted: 1, steps: [], fullyReverted: true };

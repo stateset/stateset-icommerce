@@ -480,4 +480,18 @@ impl CurrencyOperations {
 
         Ok(commerce.currency().format(amount_decimal, currency))
     }
+
+    /// Convert an exact decimal amount string between currencies, returning an exact decimal string.
+    #[napi]
+    pub async fn convert_amount(&self, amount: String, from: String, to: String) -> Result<String> {
+        let commerce = self.commerce.get()?;
+        let amt = parse_decimal_str(&amount, "currency amount")?;
+        let from_cur = parse_currency(&from)?;
+        let to_cur = parse_currency(&to)?;
+        let converted = commerce
+            .currency()
+            .convert_amount(amt, from_cur, to_cur)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to convert currency amount", e))?;
+        Ok(converted.to_string())
+    }
 }

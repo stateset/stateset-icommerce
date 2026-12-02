@@ -25,4 +25,5 @@ Focused guides for common workflows and operations.
 ## Performance
 - [Async vs Sync](async-vs-sync.md) — Choosing the right API for your deployment
 - [Performance Tuning](performance.md) — Connection pooling, batching, indexes
+- [Benchmarks & Performance Report](benchmarks.md) — Reproducible Criterion latency & throughput numbers
 - [Logging & Debugging](logging.md) — Structured logging and troubleshooting

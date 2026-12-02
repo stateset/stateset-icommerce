@@ -109,8 +109,10 @@ impl PgWishlistRepository {
 
     async fn create_async(&self, input: CreateWishlist) -> Result<Wishlist> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO wishlists (id, customer_id, name, is_public, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -121,10 +123,26 @@ impl PgWishlistRepository {
         .bind(input.is_public)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wishlist.created",
+                aggregate_type: "wishlist",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wishlist_id": &id_str,
+                    "customer_id": input.customer_id.to_string(),
+                    "is_public": input.is_public,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -179,9 +197,49 @@ impl PgWishlistRepository {
 
         q = q.bind(id);
 
-        q.execute(&self.pool).await.map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = q.execute(tx.as_mut()).await.map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, WishlistRow>(
+            "SELECT id, customer_id, name, is_public, created_at, updated_at
+             FROM wishlists WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let item_rows = sqlx::query_as::<_, WishlistItemRow>(
+            "SELECT id, wishlist_id, product_id, variant_id, priority, quantity, notes, added_at
+             FROM wishlist_items WHERE wishlist_id = $1 ORDER BY added_at",
+        )
+        .bind(id)
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let items = item_rows.into_iter().map(Self::row_to_item).collect();
+        let wishlist = Self::row_to_wishlist(row, items);
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wishlist.updated",
+                aggregate_type: "wishlist",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wishlist_id": &id_str,
+                    "is_public": wishlist.is_public,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(wishlist)
     }
 
     async fn list_async(&self, filter: WishlistFilter) -> Result<Vec<Wishlist>> {
@@ -232,19 +290,37 @@ impl PgWishlistRepository {
     }
 
     async fn delete_async(&self, id: Uuid) -> Result<()> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // Items are cascade-deleted via foreign key, but we explicitly delete for safety
         sqlx::query("DELETE FROM wishlist_items WHERE wishlist_id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-        sqlx::query("DELETE FROM wishlists WHERE id = $1")
+        let res = sqlx::query("DELETE FROM wishlists WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wishlist.deleted",
+                    aggregate_type: "wishlist",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "wishlist_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -255,19 +331,22 @@ impl PgWishlistRepository {
     ) -> Result<WishlistItem> {
         let item_id = Uuid::new_v4();
         let now = Utc::now();
+        let wl_id_str = wishlist_id.to_string();
+        let product_id_str = item.product_id.to_string();
+        let quantity = item.quantity.unwrap_or(1);
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         // Verify wishlist exists
         let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM wishlists WHERE id = $1")
             .bind(wishlist_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
         if exists.is_none() {
             return Err(CommerceError::NotFound);
         }
-
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             "INSERT INTO wishlist_items (id, wishlist_id, product_id, variant_id, priority, quantity, notes, added_at)
@@ -278,7 +357,7 @@ impl PgWishlistRepository {
         .bind(item.product_id.into_uuid())
         .bind(&item.variant_id)
         .bind(item.priority)
-        .bind(i32::try_from(item.quantity.unwrap_or(1)).unwrap_or(1))
+        .bind(i32::try_from(quantity).unwrap_or(1))
         .bind(&item.note)
         .bind(now)
         .execute(tx.as_mut())
@@ -293,6 +372,23 @@ impl PgWishlistRepository {
             .await
             .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wishlist.item_added",
+                aggregate_type: "wishlist",
+                aggregate_id: &wl_id_str,
+                payload: serde_json::json!({
+                    "wishlist_id": &wl_id_str,
+                    "product_id": &product_id_str,
+                    "variant_id": &item.variant_id,
+                    "quantity": quantity,
+                    "priority": item.priority,
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(WishlistItem {
@@ -300,29 +396,50 @@ impl PgWishlistRepository {
             variant_id: item.variant_id,
             added_at: now,
             note: item.note,
-            quantity: item.quantity.unwrap_or(1),
+            quantity,
             priority: item.priority,
         })
     }
 
     async fn remove_item_async(&self, wishlist_id: Uuid, product_id: Uuid) -> Result<()> {
         let now = Utc::now();
+        let wl_id_str = wishlist_id.to_string();
+        let product_id_str = product_id.to_string();
 
-        sqlx::query("DELETE FROM wishlist_items WHERE wishlist_id = $1 AND product_id = $2")
-            .bind(wishlist_id)
-            .bind(product_id)
-            .execute(&self.pool)
-            .await
-            .map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res =
+            sqlx::query("DELETE FROM wishlist_items WHERE wishlist_id = $1 AND product_id = $2")
+                .bind(wishlist_id)
+                .bind(product_id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
 
         // Update wishlist updated_at
         sqlx::query("UPDATE wishlists SET updated_at = $1 WHERE id = $2")
             .bind(now)
             .bind(wishlist_id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wishlist.item_removed",
+                    aggregate_type: "wishlist",
+                    aggregate_id: &wl_id_str,
+                    payload: serde_json::json!({
+                        "wishlist_id": &wl_id_str,
+                        "product_id": &product_id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 }

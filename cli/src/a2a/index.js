@@ -35,8 +35,13 @@ import {
   getDefaultAssetForNetwork,
   getAssetDecimals,
   toSmallestUnit,
-  fromSmallestUnit,
+  getKnownAssetDecimals,
+  toSmallestUnitExact,
+  fromSmallestUnitExact,
 } from './assets.js';
+import { addDecimals, subtractDecimals } from '../utils/exact-decimal.js';
+import { normalizePaymentMoney, verifySettlementBinding } from './payment-money.js';
+import { payDocument } from './document-payments.js';
 
 /**
  * Create an A2A commerce service instance
@@ -489,6 +494,7 @@ export function createA2AService(commerce, config) {
       memo,
       referenceType,
       referenceId,
+      referenceFingerprint,
       idempotencyKey,
     } = params;
 
@@ -502,9 +508,20 @@ export function createA2AService(commerce, config) {
       throw new Error('Amount must be positive');
     }
 
+    if (
+      (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) &&
+      (await commerce.a2a().getPaymentBudgetStatus?.())
+    ) {
+      throw new Error('Governed payments require a stable idempotencyKey');
+    }
+
     const recipient = await resolveAgentAddress(to, network);
-    const decimals = getAssetDecimals(asset);
-    const amountSmallest = toSmallestUnit(amount, decimals);
+    const decimals = getKnownAssetDecimals(asset);
+    const amountSmallest = toSmallestUnitExact(amount, decimals).toString();
+    // The current native x402 binding takes a JS number. Keep its boundary
+    // explicit until it gains a wide-integer contract; direct chain adapters
+    // and local payment records accept the full exact amount below.
+    const intentAmount = sequencerClient && signingKey ? toSmallestUnit(amount, decimals) : null;
     const now = new Date().toISOString();
     const paymentId = randomUUID();
 
@@ -517,12 +534,15 @@ export function createA2AService(commerce, config) {
       recipient_agent_id: recipient.agentId,
       recipient_address: recipient.paymentAddress || recipient.address,
       amount: amountSmallest,
-      amount_decimal: amount,
+      amount_decimal: fromSmallestUnitExact(amountSmallest, decimals),
+      asset_decimals: decimals,
+      money_status: 'exact',
       asset: asset.toUpperCase(),
-      network,
+      network: network.trim().toLowerCase(),
       memo: memo || null,
       reference_type: referenceType || null,
       reference_id: referenceId || null,
+      reference_fingerprint: referenceFingerprint || null,
       idempotency_key: idempotencyKey || `a2a-pay-${paymentId}`,
       intent_id: null,
       tx_hash: null,
@@ -534,18 +554,44 @@ export function createA2AService(commerce, config) {
     };
 
     // Store the payment record
-    await commerce.a2a().createPayment(payment);
+    const persisted = await commerce.a2a().createPayment(payment);
+    if (!persisted?.id) throw new Error('Payment store did not return a durable payment');
+    if (persisted.id !== paymentId) {
+      return {
+        success: persisted.status !== 'failed',
+        payment: formatPayment(persisted),
+        replayed: true,
+        reconciliationRequired: ['processing', 'unknown'].includes(persisted.status),
+      };
+    }
 
     // If we have a sequencer client, create and submit the x402 payment intent
     if (sequencerClient && signingKey) {
+      if (typeof commerce.a2a().claimPayment !== 'function') {
+        throw new Error('Payment store must support durable payment claims');
+      }
+      if (!(await commerce.a2a().claimPayment(paymentId))) {
+        throw new Error('Payment is already claimed; reconcile its existing attempt');
+      }
+      let submissionStarted = false;
       try {
+        const authority = await commerce.a2a().getPaymentExecutionContext?.(paymentId);
+        if (authority) {
+          if (typeof sequencerClient.getAssetIdentity !== 'function')
+            throw new Error('Sequencer adapter must verify its asset identity');
+          verifySettlementBinding(
+            authority.binding,
+            await sequencerClient.getAssetIdentity(asset, network),
+            network,
+          );
+        }
         const x402 = getX402Api();
         // Create x402 payment intent
         const intent = await x402.createIntent(
           buildCreateIntentInput({
             payerAddress: walletAddress,
             payeeAddress: recipient.paymentAddress || recipient.address,
-            amount: amountSmallest,
+            amount: intentAmount,
             asset,
             network,
             description: memo,
@@ -557,7 +603,12 @@ export function createA2AService(commerce, config) {
         const signedIntent = await signIntentForSequencer(x402, intent);
         const submissionIntent = { ...intent, ...signedIntent };
 
+        // Persist the effect identity before any remote commitment. A lost
+        // response must leave enough evidence for an authoritative lookup.
+        await commerce.a2a().updatePayment(paymentId, { intent_id: intent.id });
+
         // Submit to sequencer
+        submissionStarted = true;
         await sequencerClient.submitPaymentIntent(
           buildSequencerPaymentIntentPayload(submissionIntent),
         );
@@ -585,11 +636,13 @@ export function createA2AService(commerce, config) {
       } catch (error) {
         // Update payment as failed
         await commerce.a2a().updatePayment(paymentId, {
-          status: 'failed',
+          status: submissionStarted ? 'unknown' : 'failed',
           metadata: JSON.stringify({ error: error.message }),
         });
 
-        throw new Error(`Payment failed: ${error.message}`);
+        throw new Error(
+          `Payment ${submissionStarted ? 'outcome unknown; reconciliation required' : 'failed'}: ${error.message}`,
+        );
       }
     }
 
@@ -646,8 +699,8 @@ export function createA2AService(commerce, config) {
 
     const requesterPaymentAddress = await getOwnPaymentAddress(network);
 
-    const decimals = getAssetDecimals(asset);
-    const amountSmallest = toSmallestUnit(amount, decimals);
+    const decimals = getKnownAssetDecimals(asset);
+    const amountSmallest = toSmallestUnitExact(amount, decimals).toString();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + expiresInHours * 60 * 60 * 1000);
 
@@ -659,7 +712,9 @@ export function createA2AService(commerce, config) {
       payer_agent_id: payer?.agentId || null,
       payer_address: payer?.address || null,
       amount: amountSmallest,
-      amount_decimal: amount,
+      amount_decimal: fromSmallestUnitExact(amountSmallest, decimals),
+      asset_decimals: decimals,
+      money_status: 'exact',
       asset: asset.toUpperCase(),
       accepted_networks: [network],
       description,
@@ -668,8 +723,11 @@ export function createA2AService(commerce, config) {
       reference_id: null,
       expires_at: expiresAt.toISOString(),
       allow_partial: allowPartial,
-      minimum_amount: minimumAmount ? toSmallestUnit(minimumAmount, decimals) : null,
-      amount_paid: 0,
+      minimum_amount:
+        minimumAmount !== undefined && minimumAmount !== null
+          ? toSmallestUnitExact(minimumAmount, decimals).toString()
+          : null,
+      amount_paid: '0',
       payment_ids: [],
       callback_url: callbackUrl || null,
       metadata: mergeMetadata(metadata, {
@@ -698,89 +756,14 @@ export function createA2AService(commerce, config) {
    * @returns {Promise<Object>} Payment result
    */
   async function payRequest(requestId, options = {}) {
-    const request = await commerce.a2a().getPaymentRequest(requestId);
-    if (!request) {
-      throw new Error('Payment request not found');
-    }
-
-    if (request.status === 'paid') {
-      throw new Error('Payment request already paid');
-    }
-    if (request.status === 'expired' || new Date(request.expires_at) < new Date()) {
-      throw new Error('Payment request has expired');
-    }
-    if (request.status === 'cancelled') {
-      throw new Error('Payment request was cancelled');
-    }
-
-    const decimals = getAssetDecimals(request.asset);
-    const amountToPay = options.amount
-      ? toSmallestUnit(options.amount, decimals)
-      : request.amount - request.amount_paid;
-
-    if (amountToPay <= 0) {
-      throw new Error('Invalid payment amount');
-    }
-
-    if (!request.allow_partial && amountToPay < request.amount - request.amount_paid) {
-      throw new Error('Partial payments not allowed for this request');
-    }
-
-    const requestMetadata = parseMetadata(request.metadata);
-    const paymentTarget = request.requester_agent_id
-      ? {
-          id: request.requester_agent_id,
-          wallet_address: request.requester_address,
-          paymentAddress: requestMetadata?.requester_payment_address,
-        }
-      : requestMetadata?.requester_payment_address || request.requester_address;
-
-    // Make the payment
-    const paymentResult = await pay({
-      to: paymentTarget,
-      amount: fromSmallestUnit(amountToPay, decimals),
-      asset: request.asset,
-      network: normalizeAcceptedNetworks(request.accepted_networks)[0],
-      memo: `Payment for: ${request.description}`,
-      referenceType: 'payment_request',
-      referenceId: requestId,
+    return payDocument({
+      commerce,
+      walletAddress,
+      pay,
+      type: 'payment_request',
+      id: requestId,
+      options,
     });
-
-    // Update the request
-    const newAmountPaid = request.amount_paid + amountToPay;
-    const isFullyPaid = newAmountPaid >= request.amount;
-
-    await commerce.a2a().updatePaymentRequest(requestId, {
-      status: isFullyPaid ? 'paid' : 'processing',
-      amount_paid: newAmountPaid,
-      payment_ids: [...(request.payment_ids || []), paymentResult.payment.id],
-      paid_at: isFullyPaid ? new Date().toISOString() : null,
-    });
-
-    // Trigger callback if configured
-    if (request.callback_url && isFullyPaid) {
-      triggerCallback(request.callback_url, {
-        event: 'payment_request.paid',
-        request_id: requestId,
-        payment_id: paymentResult.payment.id,
-        amount: amountToPay,
-        total_paid: newAmountPaid,
-      }).catch((err) => {
-        console.debug('callback trigger failed:', err.message);
-      }); // Fire and forget
-    }
-
-    return {
-      success: true,
-      payment: paymentResult.payment,
-      request: {
-        id: requestId,
-        status: isFullyPaid ? 'paid' : 'processing',
-        amountPaid: fromSmallestUnit(newAmountPaid, decimals),
-        amountRemaining: fromSmallestUnit(request.amount - newAmountPaid, decimals),
-        fullyPaid: isFullyPaid,
-      },
-    };
   }
 
   /**
@@ -819,12 +802,21 @@ export function createA2AService(commerce, config) {
     const quoteItems = items.map((item) => ({
       description: item.description || item.name,
       sku: item.sku || null,
-      quantity: item.quantity || 1,
-      unit_price: item.unitPrice ? toSmallestUnit(item.unitPrice, getAssetDecimals(asset)) : 0,
+      quantity: item.quantity ?? 1,
+      unit_price: toSmallestUnitExact(
+        item.unitPrice ?? '0',
+        getKnownAssetDecimals(asset),
+      ).toString(),
       metadata: item.metadata ? JSON.stringify(item.metadata) : null,
     }));
 
-    const subtotal = quoteItems.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
+    for (const item of quoteItems) {
+      if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0)
+        throw new Error('Quote quantity must be a positive safe integer');
+    }
+    const subtotal = quoteItems
+      .reduce((sum, item) => sum + BigInt(item.unit_price) * BigInt(item.quantity), 0n)
+      .toString();
 
     const quote = {
       id: randomUUID(),
@@ -835,10 +827,10 @@ export function createA2AService(commerce, config) {
       seller_address: sellerAgent.address,
       items: quoteItems,
       subtotal,
-      fees: 0,
-      tax: 0,
+      fees: '0',
+      tax: '0',
       total: subtotal,
-      total_decimal: fromSmallestUnit(subtotal, getAssetDecimals(asset)),
+      total_decimal: fromSmallestUnitExact(subtotal, getKnownAssetDecimals(asset)),
       asset: asset.toUpperCase(),
       accepted_networks: [network],
       expires_at: expiresAt.toISOString(),
@@ -910,17 +902,18 @@ export function createA2AService(commerce, config) {
       message,
     } = params;
 
-    const decimals = getAssetDecimals(quote.asset);
-    const totalSmallest = toSmallestUnit(total, decimals);
-    const feesSmallest = toSmallestUnit(fees, decimals);
-    const taxSmallest = toSmallestUnit(tax, decimals);
+    const decimals = getKnownAssetDecimals(quote.asset);
+    const totalSmallest = toSmallestUnitExact(total, decimals).toString();
+    const feesSmallest = toSmallestUnitExact(fees, decimals).toString();
+    const taxSmallest = toSmallestUnitExact(tax, decimals).toString();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + expiresInHours * 60 * 60 * 1000);
 
     await commerce.a2a().updateQuote(quoteId, {
       status: 'quoted',
       total: totalSmallest,
-      total_decimal: total,
+      total_decimal: fromSmallestUnitExact(totalSmallest, decimals),
+      subtotal: (BigInt(totalSmallest) - BigInt(feesSmallest) - BigInt(taxSmallest)).toString(),
       fees: feesSmallest,
       tax: taxSmallest,
       expires_at: expiresAt.toISOString(),
@@ -946,65 +939,7 @@ export function createA2AService(commerce, config) {
    * @returns {Promise<Object>} Payment result
    */
   async function acceptQuote(quoteId) {
-    const quote = await commerce.a2a().getQuote(quoteId);
-    if (!quote) {
-      throw new Error('Quote not found');
-    }
-
-    if (quote.status !== 'quoted') {
-      throw new Error(`Cannot accept quote in status: ${quote.status}`);
-    }
-
-    if (new Date(quote.expires_at) < new Date()) {
-      throw new Error('Quote has expired');
-    }
-
-    // Verify this agent is the buyer
-    if (quote.buyer_address !== walletAddress) {
-      throw new Error('Only the buyer can accept a quote');
-    }
-
-    const decimals = getAssetDecimals(quote.asset);
-    const quoteMetadata = parseMetadata(quote.metadata);
-    const paymentTarget = quote.seller_agent_id
-      ? {
-          id: quote.seller_agent_id,
-          wallet_address: quote.seller_address,
-          paymentAddress: quoteMetadata?.seller_payment_address,
-        }
-      : quoteMetadata?.seller_payment_address || quote.seller_address;
-
-    // Make the payment
-    const paymentResult = await pay({
-      to: paymentTarget,
-      amount: fromSmallestUnit(quote.total, decimals),
-      asset: quote.asset,
-      network: normalizeAcceptedNetworks(quote.accepted_networks)[0],
-      memo: `Payment for quote ${quoteId}`,
-      referenceType: 'quote',
-      referenceId: quoteId,
-    });
-
-    // Update the quote
-    await commerce.a2a().updateQuote(quoteId, {
-      status: 'accepted',
-      payment_id: paymentResult.payment.id,
-      accepted_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-
-    return {
-      success: true,
-      payment: paymentResult.payment,
-      quote: {
-        id: quoteId,
-        status: 'accepted',
-        total: fromSmallestUnit(quote.total, decimals),
-        asset: quote.asset,
-        network:
-          normalizeAcceptedNetworks(quote.accepted_networks)[0] || quote.network || defaultNetwork,
-      },
-    };
+    return payDocument({ commerce, walletAddress, pay, type: 'quote', id: quoteId });
   }
 
   /**
@@ -1046,8 +981,8 @@ export function createA2AService(commerce, config) {
       throw new Error('Quote has expired');
     }
 
-    const decimals = getAssetDecimals(quote.asset);
-    const totalSmallest = toSmallestUnit(total, decimals);
+    const decimals = getKnownAssetDecimals(quote.asset);
+    const totalSmallest = toSmallestUnitExact(total, decimals).toString();
     const now = new Date().toISOString();
     const newRound = counterCount + 1;
 
@@ -1057,15 +992,20 @@ export function createA2AService(commerce, config) {
       round: newRound,
       type: 'counter',
       from: 'buyer',
-      amount: total,
+      amount: fromSmallestUnitExact(totalSmallest, decimals),
       message: message || null,
       timestamp: now,
     });
 
     await commerce.a2a().updateQuote(quoteId, {
       status: 'counter_offered',
+      subtotal: (
+        BigInt(totalSmallest) -
+        BigInt(quote.fees || '0') -
+        BigInt(quote.tax || '0')
+      ).toString(),
       total: totalSmallest,
-      total_decimal: total,
+      total_decimal: fromSmallestUnitExact(totalSmallest, decimals),
       counter_count: newRound,
       negotiation_history: history,
       updated_at: now,
@@ -1114,10 +1054,10 @@ export function createA2AService(commerce, config) {
       throw new Error('Quote has expired');
     }
 
-    const decimals = getAssetDecimals(quote.asset);
-    const totalSmallest = toSmallestUnit(total, decimals);
-    const feesSmallest = toSmallestUnit(fees, decimals);
-    const taxSmallest = toSmallestUnit(tax, decimals);
+    const decimals = getKnownAssetDecimals(quote.asset);
+    const totalSmallest = toSmallestUnitExact(total, decimals).toString();
+    const feesSmallest = toSmallestUnitExact(fees, decimals).toString();
+    const taxSmallest = toSmallestUnitExact(tax, decimals).toString();
     const now = new Date().toISOString();
     const counterCount = quote.counter_count || 0;
     const newRound = counterCount + 1;
@@ -1128,9 +1068,9 @@ export function createA2AService(commerce, config) {
       round: newRound,
       type: 'revision',
       from: 'seller',
-      amount: total,
-      fees,
-      tax,
+      amount: fromSmallestUnitExact(totalSmallest, decimals),
+      fees: fromSmallestUnitExact(feesSmallest, decimals),
+      tax: fromSmallestUnitExact(taxSmallest, decimals),
       message: message || null,
       timestamp: now,
     });
@@ -1138,7 +1078,8 @@ export function createA2AService(commerce, config) {
     await commerce.a2a().updateQuote(quoteId, {
       status: 'quoted',
       total: totalSmallest,
-      total_decimal: total,
+      total_decimal: fromSmallestUnitExact(totalSmallest, decimals),
+      subtotal: (BigInt(totalSmallest) - BigInt(feesSmallest) - BigInt(taxSmallest)).toString(),
       fees: feesSmallest,
       tax: taxSmallest,
       counter_count: newRound,
@@ -1349,30 +1290,22 @@ export function createA2AService(commerce, config) {
 
       const updatedAt = new Date().toISOString();
       await commerce.a2a().updatePayment(paymentId, {
-        status: 'failed',
         metadata: mergeMetadata(payment.metadata, {
-          settlement_error: error.message,
+          status_lookup_error: error.message,
           chain_id: payment.network,
           simulated: metadata?.simulated ?? false,
         }),
         updated_at: updatedAt,
       });
-      const finality = markTrackedSettlementFailed(payment.id, error.message);
-      const failedPayment = await getStoredPaymentForAgent(paymentId);
+      const finality = hydrateTrackedSettlementFromPayment(payment);
+      const storedPayment = await getStoredPaymentForAgent(paymentId);
       return {
         success: false,
-        refreshed: true,
+        refreshed: false,
+        reason: 'status_unavailable',
         error: error.message,
-        payment: formatPayment(failedPayment),
-        onChain: {
-          txHash: payment.tx_hash,
-          chainId: payment.network,
-          confirmed: false,
-          final: false,
-          confirmations: 0,
-          requiredConfirmations,
-          blockNumber: payment.block_number ?? null,
-        },
+        payment: formatPayment(storedPayment),
+        onChain: null,
         finality,
       };
     }
@@ -1396,6 +1329,7 @@ export function createA2AService(commerce, config) {
         ? payment.completed_at || status?.confirmedAt || updatedAt
         : payment.completed_at,
       metadata: mergeMetadata(payment.metadata, {
+        status_lookup_error: null,
         explorer_url: metadata?.explorer_url || getExplorerTxUrl(payment.network, payment.tx_hash),
         confirmations,
         chain_id: payment.network,
@@ -1470,15 +1404,18 @@ export function createA2AService(commerce, config) {
 
   function createBalanceBucket() {
     return {
-      totalSent: 0,
-      totalReceived: 0,
-      netFlow: 0,
+      totalSent: '0',
+      totalReceived: '0',
+      netFlow: '0',
       paymentCountSent: 0,
       paymentCountReceived: 0,
       paymentCount: 0,
-      networks: {},
     };
   }
+
+  const addMoney = (a, b) => fromSmallestUnitExact(toSmallestUnitExact(addDecimals(a, b), 18), 18);
+  const subtractMoney = (a, b) =>
+    fromSmallestUnitExact(toSmallestUnitExact(subtractDecimals(a, b), 18), 18);
 
   function normalizeSummaryRows(rows = []) {
     return rows
@@ -1486,22 +1423,21 @@ export function createA2AService(commerce, config) {
         asset: row?.asset || null,
         network: row?.network || null,
         paymentCount: Number(row?.payment_count ?? row?.paymentCount ?? 0),
-        totalAmount: Number(row?.total_amount ?? row?.totalAmount ?? row?.total ?? 0),
+        totalAmount: addMoney('0', row?.total_amount ?? row?.totalAmount ?? row?.total ?? '0'),
       }))
       .filter((row) => row.asset && row.network);
   }
 
   function matchesPaymentSummaryFilter(payment, filter = {}) {
-    if (filter.sender_address && payment.sender_address !== filter.sender_address) return false;
-    if (filter.recipient_address && payment.recipient_address !== filter.recipient_address)
-      return false;
-    if (filter.sender_agent_id && payment.sender_agent_id !== filter.sender_agent_id) return false;
-    if (filter.recipient_agent_id && payment.recipient_agent_id !== filter.recipient_agent_id)
-      return false;
-    if (filter.status && payment.status !== filter.status) return false;
-    if (filter.asset && payment.asset !== filter.asset) return false;
-    if (filter.network && payment.network !== filter.network) return false;
-    return true;
+    return [
+      'sender_address',
+      'recipient_address',
+      'sender_agent_id',
+      'recipient_agent_id',
+      'status',
+      'asset',
+      'network',
+    ].every((field) => !filter[field] || payment[field] === filter[field]);
   }
 
   async function summarizePaymentsForFlow(filter = {}) {
@@ -1509,175 +1445,114 @@ export function createA2AService(commerce, config) {
     if (typeof store.summarizePayments === 'function') {
       return normalizeSummaryRows(await store.summarizePayments(filter));
     }
-
-    const listedPayments = await store.listPayments({
-      ...filter,
-      limit: filter.limit || 5000,
-      offset: filter.offset || 0,
-    });
     const grouped = new Map();
-
-    for (const payment of listedPayments || []) {
-      if (!matchesPaymentSummaryFilter(payment, filter)) continue;
-      const asset = payment.asset || null;
-      const network = payment.network || null;
-      if (!asset || !network) continue;
-
-      const key = `${asset}:${network}`;
-      const current = grouped.get(key) || {
-        asset,
-        network,
-        paymentCount: 0,
-        totalAmount: 0,
-      };
-      current.paymentCount += 1;
-      current.totalAmount += Number(payment.amount_decimal || 0);
-      grouped.set(key, current);
+    const seen = new Set();
+    // Page through custom stores instead of silently reporting a truncated total.
+    const limit = 500;
+    for (let offset = 0; ; offset += limit) {
+      const payments = await store.listPayments({ ...filter, limit, offset });
+      for (const payment of payments || []) {
+        if (seen.has(payment.id)) throw new Error('Payment store did not honor summary pagination');
+        seen.add(payment.id);
+        if (!matchesPaymentSummaryFilter(payment, filter)) continue;
+        normalizePaymentMoney(payment);
+        const { asset, network } = payment;
+        if (!asset || !network) throw new Error('Payment is missing its asset or network');
+        const key = JSON.stringify([asset, network]);
+        const group = grouped.get(key) || { asset, network, paymentCount: 0, totalAmount: '0' };
+        group.paymentCount++;
+        group.totalAmount = addMoney(group.totalAmount, payment.amount_decimal);
+        grouped.set(key, group);
+      }
+      if (!payments || payments.length < limit) break;
     }
-
-    return [...grouped.values()].sort((a, b) =>
-      a.asset === b.asset ? a.network.localeCompare(b.network) : a.asset.localeCompare(b.asset),
-    );
+    return [...grouped.values()];
   }
 
   function buildBalanceBreakdown(sentRows, receivedRows) {
-    const breakdownByAsset = {};
-
-    function applyRows(rows, direction) {
-      const totalKey = direction === 'sent' ? 'totalSent' : 'totalReceived';
-      const countKey = direction === 'sent' ? 'paymentCountSent' : 'paymentCountReceived';
-
+    const breakdownByAsset = Object.create(null);
+    for (const [rows, direction] of [
+      [sentRows, 'Sent'],
+      [receivedRows, 'Received'],
+    ]) {
       for (const row of rows) {
-        const assetBucket = breakdownByAsset[row.asset] || createBalanceBucket();
-        const networkBucket = assetBucket.networks[row.network] || {
-          totalSent: 0,
-          totalReceived: 0,
-          netFlow: 0,
-          paymentCountSent: 0,
-          paymentCountReceived: 0,
-          paymentCount: 0,
-        };
-
-        assetBucket[totalKey] += row.totalAmount;
-        assetBucket[countKey] += row.paymentCount;
-        breakdownByAsset[row.asset] = assetBucket;
-        assetBucket.networks[row.network] = networkBucket;
-
-        networkBucket[totalKey] += row.totalAmount;
-        networkBucket[countKey] += row.paymentCount;
+        const assetBucket = (breakdownByAsset[row.asset] ||= {
+          ...createBalanceBucket(),
+          networks: Object.create(null),
+        });
+        const networkBucket = (assetBucket.networks[row.network] ||= createBalanceBucket());
+        networkBucket[`total${direction}`] = addMoney(
+          networkBucket[`total${direction}`],
+          row.totalAmount,
+        );
+        networkBucket[`paymentCount${direction}`] += row.paymentCount;
       }
     }
-
-    applyRows(sentRows, 'sent');
-    applyRows(receivedRows, 'received');
-
-    const assets = Object.keys(breakdownByAsset).sort();
-    let totalSent = 0;
-    let totalReceived = 0;
-    let paymentCountSent = 0;
-    let paymentCountReceived = 0;
-
-    for (const asset of assets) {
-      const bucket = breakdownByAsset[asset];
-      bucket.netFlow = bucket.totalReceived - bucket.totalSent;
-      bucket.paymentCount = bucket.paymentCountSent + bucket.paymentCountReceived;
-      totalSent += bucket.totalSent;
-      totalReceived += bucket.totalReceived;
-      paymentCountSent += bucket.paymentCountSent;
-      paymentCountReceived += bucket.paymentCountReceived;
-
-      const orderedNetworks = Object.keys(bucket.networks).sort();
-      const nextNetworks = {};
-      for (const network of orderedNetworks) {
-        const networkBucket = bucket.networks[network];
-        networkBucket.netFlow = networkBucket.totalReceived - networkBucket.totalSent;
-        networkBucket.paymentCount =
-          networkBucket.paymentCountSent + networkBucket.paymentCountReceived;
-        nextNetworks[network] = networkBucket;
+    const rails = [];
+    for (const bucket of Object.values(breakdownByAsset)) {
+      const networks = Object.values(bucket.networks);
+      for (const network of networks) {
+        network.netFlow = subtractMoney(network.totalReceived, network.totalSent);
+        network.paymentCount = network.paymentCountSent + network.paymentCountReceived;
+        rails.push(network);
       }
-      bucket.networks = nextNetworks;
+      bucket.aggregateTotalsMeaningful = networks.length <= 1;
+      for (const field of ['totalSent', 'totalReceived', 'netFlow']) {
+        bucket[field] = networks.length === 1 ? networks[0][field] : null;
+      }
+      for (const field of ['paymentCountSent', 'paymentCountReceived', 'paymentCount']) {
+        bucket[field] = networks.reduce((sum, row) => sum + row[field], 0);
+      }
     }
-
+    const totals = createBalanceBucket();
+    for (const field of ['totalSent', 'totalReceived', 'netFlow']) {
+      totals[field] = rails.length > 1 ? null : rails[0]?.[field] || '0';
+    }
+    for (const field of ['paymentCountSent', 'paymentCountReceived', 'paymentCount']) {
+      totals[field] = rails.reduce((sum, row) => sum + row[field], 0);
+    }
     return {
+      ...totals,
       breakdownByAsset,
-      assets,
-      totalSent,
-      totalReceived,
-      paymentCountSent,
-      paymentCountReceived,
-      paymentCount: paymentCountSent + paymentCountReceived,
+      aggregateTotalsMeaningful: rails.length <= 1,
+      assets: Object.keys(breakdownByAsset).sort(),
     };
   }
 
-  /**
-   * Get balance/summary for this agent
-   */
+  /** Exact totals exist only for one asset/network; mixed rails have separate buckets. */
   async function getBalance(filter = {}) {
-    const includeBreakdown = filter.includeBreakdown !== false;
     const baseFilter = {
       status: 'completed',
-      asset: filter.asset,
-      network: filter.network,
+      asset: filter.asset?.toUpperCase(),
+      network: filter.network?.toLowerCase(),
     };
-
-    let totalSent = 0;
-    let totalReceived = 0;
-    let paymentCountSent = null;
-    let paymentCountReceived = null;
-    let paymentCount = null;
-    let breakdownByAsset = null;
-    let assets = [];
-    let summarySource = 'totals_only';
-
-    if (includeBreakdown) {
-      const [sentRows, receivedRows] = await Promise.all([
-        summarizePaymentsForFlow({ ...baseFilter, sender_address: walletAddress }),
-        summarizePaymentsForFlow({ ...baseFilter, recipient_address: walletAddress }),
-      ]);
-      const summary = buildBalanceBreakdown(sentRows, receivedRows);
-      totalSent = summary.totalSent;
-      totalReceived = summary.totalReceived;
-      paymentCountSent = summary.paymentCountSent;
-      paymentCountReceived = summary.paymentCountReceived;
-      paymentCount = summary.paymentCount;
-      breakdownByAsset = summary.breakdownByAsset;
-      assets = summary.assets;
-      summarySource =
-        typeof commerce.a2a().summarizePayments === 'function'
-          ? 'store_aggregate'
-          : 'list_payments_fallback';
-    } else {
-      [totalSent, totalReceived] = await Promise.all([
-        commerce.a2a().sumPayments({ ...baseFilter, sender_address: walletAddress }),
-        commerce.a2a().sumPayments({ ...baseFilter, recipient_address: walletAddress }),
-      ]);
-    }
-
-    const aggregateAsset = filter.asset || (assets.length === 1 ? assets[0] : null);
-    const aggregateTotalsMeaningful = Boolean(aggregateAsset) || assets.length <= 1;
-
+    const [sentRows, receivedRows] = await Promise.all([
+      summarizePaymentsForFlow({ ...baseFilter, sender_address: walletAddress }),
+      summarizePaymentsForFlow({ ...baseFilter, recipient_address: walletAddress }),
+    ]);
+    const summary = buildBalanceBreakdown(sentRows, receivedRows);
     return {
       walletAddress,
       agentId,
-      totalSent,
-      totalReceived,
-      netFlow: totalReceived - totalSent,
-      aggregateTotalsMeaningful,
-      aggregateAsset,
+      ...summary,
+      aggregateAsset: summary.aggregateTotalsMeaningful
+        ? filter.asset || summary.assets[0] || null
+        : null,
       asset: filter.asset || null,
       network: filter.network || null,
-      assets,
-      paymentCountSent,
-      paymentCountReceived,
-      paymentCount,
-      summarySource,
-      breakdownByAsset,
+      summarySource:
+        typeof commerce.a2a().summarizePayments === 'function'
+          ? 'store_aggregate'
+          : 'list_payments_fallback',
+      breakdownByAsset: filter.includeBreakdown === false ? null : summary.breakdownByAsset,
     };
   }
 
   // Format functions for consistent output
   function formatPayment(p) {
-    const decimals = getAssetDecimals(p.asset);
+    const decimals =
+      p.asset_decimals ??
+      (p.money_status === 'reconciliation_required' ? null : getKnownAssetDecimals(p.asset));
     const metadata = parseMetadata(p.metadata);
     const finality = hydrateTrackedSettlementFromPayment(p);
     return {
@@ -1686,9 +1561,16 @@ export function createA2AService(commerce, config) {
       from: p.sender_address,
       to: p.recipient_address,
       amount:
-        typeof p.amount_decimal === 'number'
-          ? p.amount_decimal
-          : fromSmallestUnit(p.amount, decimals),
+        p.amount_decimal !== null && p.amount_decimal !== undefined
+          ? String(p.amount_decimal)
+          : fromSmallestUnitExact(p.amount, decimals),
+      amountSmallest: String(p.amount),
+      assetDecimals: decimals,
+      moneyStatus: p.money_status || 'legacy',
+      reconciliationRequired:
+        p.money_status === 'reconciliation_required' ||
+        ['processing', 'unknown'].includes(p.status),
+      intentId: p.intent_id || null,
       asset: p.asset,
       network: p.network,
       memo: p.memo,
@@ -1701,7 +1583,8 @@ export function createA2AService(commerce, config) {
           : null,
       chainId: metadata?.chain_id || p.network || null,
       simulated: metadata?.simulated ?? null,
-      settlementError: metadata?.settlement_error || null,
+      settlementError: metadata?.settlement_error || metadata?.error || null,
+      statusLookupError: metadata?.status_lookup_error || null,
       finality,
       createdAt: p.created_at,
       completedAt: p.completed_at,
@@ -1709,7 +1592,10 @@ export function createA2AService(commerce, config) {
   }
 
   function formatPaymentRequest(r) {
-    const decimals = getAssetDecimals(r.asset);
+    const reconciliationRequired = r.money_status === 'reconciliation_required';
+    const decimals = reconciliationRequired
+      ? (r.asset_decimals ?? null)
+      : getKnownAssetDecimals(r.asset);
     const acceptedNetworks = normalizeAcceptedNetworks(r.accepted_networks);
     const metadata = parseMetadata(r.metadata);
     return {
@@ -1718,11 +1604,13 @@ export function createA2AService(commerce, config) {
       from: r.requester_address,
       payer: r.payer_address,
       requesterPaymentAddress: metadata?.requester_payment_address || r.requester_address,
-      amount:
-        typeof r.amount_decimal === 'number'
-          ? r.amount_decimal
-          : fromSmallestUnit(r.amount, decimals),
-      amountPaid: fromSmallestUnit(r.amount_paid, decimals),
+      amount: String(r.amount_decimal),
+      assetDecimals: r.asset_decimals ?? decimals,
+      moneyStatus: r.money_status || 'exact',
+      reconciliationRequired,
+      amountUnits: String(r.amount),
+      amountPaidUnits: String(r.amount_paid),
+      amountPaid: reconciliationRequired ? null : fromSmallestUnitExact(r.amount_paid, decimals),
       asset: r.asset,
       network: acceptedNetworks[0],
       acceptedNetworks,
@@ -1735,7 +1623,10 @@ export function createA2AService(commerce, config) {
   }
 
   function formatQuote(q) {
-    const decimals = getAssetDecimals(q.asset);
+    const reconciliationRequired = q.money_status === 'reconciliation_required';
+    const decimals = reconciliationRequired
+      ? (q.asset_decimals ?? null)
+      : getKnownAssetDecimals(q.asset);
     const acceptedNetworks = normalizeAcceptedNetworks(q.accepted_networks);
     const metadata = parseMetadata(q.metadata);
     return {
@@ -1745,11 +1636,14 @@ export function createA2AService(commerce, config) {
       seller: q.seller_address,
       sellerPaymentAddress: metadata?.seller_payment_address || q.seller_address,
       items: q.items,
-      subtotal: fromSmallestUnit(q.subtotal, decimals),
-      fees: fromSmallestUnit(q.fees, decimals),
-      tax: fromSmallestUnit(q.tax, decimals),
-      total:
-        typeof q.total_decimal === 'number' ? q.total_decimal : fromSmallestUnit(q.total, decimals),
+      subtotal: reconciliationRequired ? null : fromSmallestUnitExact(q.subtotal, decimals),
+      fees: reconciliationRequired ? null : fromSmallestUnitExact(q.fees, decimals),
+      tax: reconciliationRequired ? null : fromSmallestUnitExact(q.tax, decimals),
+      total: String(q.total_decimal),
+      totalUnits: String(q.total),
+      reconciliationRequired,
+      assetDecimals: q.asset_decimals ?? decimals,
+      moneyStatus: q.money_status || 'exact',
       asset: q.asset,
       network: acceptedNetworks[0],
       acceptedNetworks,
@@ -1761,19 +1655,6 @@ export function createA2AService(commerce, config) {
       acceptedAt: q.accepted_at,
       fulfilledAt: q.fulfilled_at,
     };
-  }
-
-  // Trigger webhook callback
-  async function triggerCallback(url, payload) {
-    try {
-      await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-    } catch (error) {
-      console.warn('Callback failed:', error.message);
-    }
   }
 
   // ===========================================================================

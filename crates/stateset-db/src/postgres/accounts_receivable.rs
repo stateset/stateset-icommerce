@@ -379,16 +379,6 @@ impl PgAccountsReceivableRepository {
         })
     }
 
-    async fn get_invoice_customer_id_async(&self, invoice_id: Uuid) -> Result<Uuid> {
-        let customer_id: Uuid =
-            sqlx::query_scalar("SELECT customer_id FROM invoices WHERE id = $1")
-                .bind(invoice_id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(map_db_error)?;
-        Ok(customer_id)
-    }
-
     pub(super) async fn recalculate_invoice_tx(
         tx: &mut sqlx::Transaction<'_, Postgres>,
         invoice_id: Uuid,
@@ -452,6 +442,25 @@ impl PgAccountsReceivableRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        if status != current_status {
+            let invoice_str = invoice_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "invoice.status_changed",
+                    aggregate_type: "invoice",
+                    aggregate_id: &invoice_str,
+                    payload: serde_json::json!({
+                        "invoice_id": invoice_id,
+                        "previous_status": current_status,
+                        "status": status,
+                        "balance_due": balance_due.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
 
         Ok(())
     }
@@ -648,8 +657,17 @@ impl PgAccountsReceivableRepository {
         input: CreateCollectionActivity,
     ) -> Result<CollectionActivity> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
-        let customer_id = self.get_invoice_customer_id_async(input.invoice_id).await?;
+        let invoice_str = input.invoice_id.to_string();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let customer_id: Uuid =
+            sqlx::query_scalar("SELECT customer_id FROM invoices WHERE id = $1")
+                .bind(input.invoice_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
 
         sqlx::query(
             "INSERT INTO ar_collection_activities (id, invoice_id, customer_id, activity_type, activity_date,
@@ -670,9 +688,27 @@ impl PgAccountsReceivableRepository {
         .bind(input.promise_to_pay_amount)
         .bind(input.performed_by.clone())
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_collection.activity_logged",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "invoice_id": input.invoice_id,
+                    "customer_id": customer_id,
+                    "activity_type": input.activity_type.to_string(),
+                    "dunning_letter_type": input.dunning_letter_type.map(|d| d.to_string()),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CollectionActivity {
             id,
@@ -739,12 +775,30 @@ impl PgAccountsReceivableRepository {
         invoice_id: Uuid,
         status: CollectionStatus,
     ) -> Result<()> {
-        sqlx::query("UPDATE invoices SET collection_status = $1 WHERE id = $2")
+        let invoice_str = invoice_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = sqlx::query("UPDATE invoices SET collection_status = $1 WHERE id = $2")
             .bind(status.to_string())
             .bind(invoice_id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if updated.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "invoice.collection_status_changed",
+                    aggregate_type: "invoice",
+                    aggregate_id: &invoice_str,
+                    payload: serde_json::json!({
+                        "invoice_id": invoice_str,
+                        "collection_status": status.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(())
     }
@@ -777,15 +831,6 @@ impl PgAccountsReceivableRepository {
         letter_type: DunningLetterType,
         sent_by: Option<&str>,
     ) -> Result<CollectionActivity> {
-        sqlx::query(
-            "UPDATE invoices SET last_dunning_date = NOW(), dunning_count = COALESCE(dunning_count, 0) + 1
-             WHERE id = $1",
-        )
-        .bind(invoice_id)
-        .execute(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
         let new_status = match letter_type {
             DunningLetterType::Reminder1 => CollectionStatus::Reminder1Sent,
             DunningLetterType::Reminder2 => CollectionStatus::Reminder2Sent,
@@ -795,18 +840,87 @@ impl PgAccountsReceivableRepository {
             }
             _ => CollectionStatus::InCollections,
         };
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let invoice_str = invoice_id.to_string();
+        let now = Utc::now();
+        let notes = Some(format!("Sent {} dunning letter", letter_type));
+        let performed_by = sent_by.map(|s| s.to_string());
 
-        self.update_collection_status_async(invoice_id, new_status).await?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let customer_id: Uuid =
+            sqlx::query_scalar("SELECT customer_id FROM invoices WHERE id = $1 FOR UPDATE")
+                .bind(invoice_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
 
-        self.log_collection_activity_async(CreateCollectionActivity {
-            invoice_id,
-            activity_type: CollectionActivityType::DunningLetterSent,
-            dunning_letter_type: Some(letter_type),
-            notes: Some(format!("Sent {} dunning letter", letter_type)),
-            performed_by: sent_by.map(|s| s.to_string()),
-            ..Default::default()
-        })
+        let updated = sqlx::query(
+            "UPDATE invoices SET last_dunning_date = NOW(), dunning_count = COALESCE(dunning_count, 0) + 1, collection_status = $1
+             WHERE id = $2",
+        )
+        .bind(new_status.to_string())
+        .bind(invoice_id)
+        .execute(tx.as_mut())
         .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+
+        sqlx::query(
+            "INSERT INTO ar_collection_activities (id, invoice_id, customer_id, activity_type, activity_date,
+                dunning_letter_type, notes, contact_method, contact_result, promise_to_pay_date,
+                promise_to_pay_amount, performed_by, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, NULL, NULL, NULL, $8, $9)",
+        )
+        .bind(id)
+        .bind(invoice_id)
+        .bind(customer_id)
+        .bind(CollectionActivityType::DunningLetterSent.to_string())
+        .bind(now)
+        .bind(letter_type.to_string())
+        .bind(&notes)
+        .bind(&performed_by)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_dunning.letter_sent",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_str,
+                payload: serde_json::json!({
+                    "activity_id": id_str,
+                    "invoice_id": invoice_id,
+                    "customer_id": customer_id,
+                    "letter_type": letter_type.to_string(),
+                    "collection_status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(CollectionActivity {
+            id,
+            invoice_id,
+            customer_id,
+            activity_type: CollectionActivityType::DunningLetterSent,
+            activity_date: now,
+            dunning_letter_type: Some(letter_type),
+            notes,
+            contact_method: None,
+            contact_result: None,
+            promise_to_pay_date: None,
+            promise_to_pay_amount: None,
+            performed_by,
+            created_at: now,
+        })
     }
 
     pub async fn create_write_off_async(&self, input: CreateWriteOff) -> Result<WriteOff> {
@@ -876,6 +990,24 @@ impl PgAccountsReceivableRepository {
         .map_err(map_db_error)?;
 
         Self::recalculate_invoice_tx(&mut tx, input.invoice_id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_write_off.created",
+                aggregate_type: "ar_write_off",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "write_off_number": write_off_number,
+                    "invoice_id": input.invoice_id,
+                    "customer_id": customer_id,
+                    "amount": input.amount.to_string(),
+                    "reason": input.reason.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(WriteOff {
@@ -1017,6 +1149,22 @@ impl PgAccountsReceivableRepository {
             chrono::Utc::now().date_naive(),
         )
         .await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_write_off.reversed",
+                aggregate_type: "ar_write_off",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "invoice_id": write_off.invoice_id,
+                    "customer_id": write_off.customer_id,
+                    "amount": write_off.amount.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(WriteOff { reversed_at: Some(now), ..write_off })
@@ -1078,6 +1226,25 @@ impl PgAccountsReceivableRepository {
             )
             .await?;
         }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_credit_memo.created",
+                aggregate_type: "ar_credit_memo",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "credit_memo_number": credit_memo_number,
+                    "customer_id": input.customer_id,
+                    "original_invoice_id": input.original_invoice_id,
+                    "amount": input.amount.to_string(),
+                    "reason": input.reason.to_string(),
+                    "status": CreditMemoStatus::Open.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.get_credit_memo_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -1267,6 +1434,25 @@ impl PgAccountsReceivableRepository {
         .map_err(map_db_error)?;
 
         Self::recalculate_invoice_tx(&mut tx, input.invoice_id).await?;
+        let cm_id_str = input.credit_memo_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_credit_memo.applied",
+                aggregate_type: "ar_credit_memo",
+                aggregate_id: &cm_id_str,
+                payload: serde_json::json!({
+                    "credit_memo_id": cm_id_str,
+                    "application_id": app_id,
+                    "invoice_id": input.invoice_id,
+                    "amount": input.amount.to_string(),
+                    "applied_amount": new_applied.to_string(),
+                    "unapplied_amount": new_unapplied.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(CreditMemo {
@@ -1315,6 +1501,21 @@ impl PgAccountsReceivableRepository {
             "credit_memo",
             id,
             chrono::Utc::now().date_naive(),
+        )
+        .await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_credit_memo.voided",
+                aggregate_type: "ar_credit_memo",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "customer_id": cm.customer_id,
+                    "status": CreditMemoStatus::Voided.to_string(),
+                }),
+            },
         )
         .await?;
         tx.commit().await.map_err(map_db_error)?;

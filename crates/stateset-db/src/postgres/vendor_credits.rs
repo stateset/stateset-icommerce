@@ -186,6 +186,26 @@ impl PgVendorCreditRepository {
         .await
         .map_err(map_db_error)?;
 
+        let id_str = id_uuid.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.created",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": number,
+                    "supplier_id": input.supplier_id,
+                    "vendor_return_id": input.vendor_return_id,
+                    "amount": input.amount.to_string(),
+                    "currency": currency.to_string(),
+                    "status": VendorCreditStatus::Open.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id_uuid).await?.ok_or(CommerceError::NotFound)
     }
@@ -258,14 +278,16 @@ impl PgVendorCreditRepository {
             input.amount,
         )
         .await?;
+        let id_str = id_uuid.to_string();
         let new_remaining = credit.remaining - input.amount;
         let new_status = Self::status_for(new_remaining, credit.status);
+        let app_id = VendorCreditApplicationId::new();
 
         sqlx::query(
             "INSERT INTO vendor_credit_applications (id, vendor_credit_id, target_type, target_id, amount, reversed, created_at)
              VALUES ($1, $2, $3, $4, $5, FALSE, $6)",
         )
-        .bind(Uuid::from(VendorCreditApplicationId::new()))
+        .bind(Uuid::from(app_id))
         .bind(id_uuid)
         .bind(input.target_type.to_string())
         .bind(input.target_id)
@@ -276,6 +298,24 @@ impl PgVendorCreditRepository {
         .map_err(map_db_error)?;
 
         Self::store_balance(&mut tx, id_uuid, new_remaining, new_status).await?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.applied",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_id.to_string(),
+                    "target_type": input.target_type.to_string(),
+                    "target_id": input.target_id,
+                    "amount": input.amount.to_string(),
+                    "remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id_uuid).await?.ok_or(CommerceError::NotFound)
     }
@@ -335,15 +375,39 @@ impl PgVendorCreditRepository {
             -amount,
         )
         .await?;
+        let id_str = id_uuid.to_string();
+        let app_str = app_uuid.to_string();
         let new_remaining = credit.remaining + amount;
         let new_status = Self::status_for(new_remaining, credit.status);
 
-        sqlx::query("UPDATE vendor_credit_applications SET reversed = TRUE WHERE id = $1")
-            .bind(app_uuid)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+        let app_res =
+            sqlx::query("UPDATE vendor_credit_applications SET reversed = TRUE WHERE id = $1")
+                .bind(app_uuid)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if app_res.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
         Self::store_balance(&mut tx, id_uuid, new_remaining, new_status).await?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.application_reversed",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_str,
+                    "target_type": target_kind,
+                    "target_id": target_id,
+                    "amount": amount.to_string(),
+                    "remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id_uuid).await?.ok_or(CommerceError::NotFound)
     }
@@ -351,6 +415,7 @@ impl PgVendorCreditRepository {
     /// Cancel a vendor credit with no active applications (async)
     pub async fn cancel_async(&self, id: VendorCreditId) -> Result<VendorCredit> {
         let id_uuid = Uuid::from(id);
+        let id_str = id_uuid.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // Lock the credit row before counting so a concurrent apply serializes.
         Self::fetch_locked(&mut tx, id_uuid).await?;
@@ -366,7 +431,7 @@ impl PgVendorCreditRepository {
                 "cannot cancel a vendor credit with active applications".into(),
             ));
         }
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE vendor_credits SET status = 'cancelled', updated_at = $1 WHERE id = $2",
         )
         .bind(Utc::now())
@@ -374,6 +439,22 @@ impl PgVendorCreditRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.cancelled",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": VendorCreditStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id_uuid).await?.ok_or(CommerceError::NotFound)
     }

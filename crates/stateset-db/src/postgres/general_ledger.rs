@@ -420,9 +420,11 @@ impl PgGeneralLedgerRepository {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let normal_balance = input.account_type.normal_balance();
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
         let is_header = input.is_header.unwrap_or(false);
         let is_posting = input.is_posting.unwrap_or(true);
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
 
         sqlx::query(
             "INSERT INTO gl_accounts (id, account_number, name, description, account_type,
@@ -445,11 +447,44 @@ impl PgGeneralLedgerRepository {
         .bind(Decimal::ZERO)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.get_account_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, AccountRow>(
+            "SELECT id, account_number, name, description, account_type, account_sub_type,
+                    parent_account_id, is_header, is_posting, normal_balance, currency, status,
+                    current_balance, created_at, updated_at
+             FROM gl_accounts WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let account = Self::row_to_account(row)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.account_created.v1",
+                aggregate_type: "gl_account",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "account_id": &id_str,
+                    "account_number": &account.account_number,
+                    "account_type": account.account_type.to_string(),
+                    "normal_balance": account.normal_balance.to_string(),
+                    "currency": account.currency.as_str(),
+                    "status": account.status.to_string(),
+                    "is_posting": account.is_posting,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(account)
     }
 
     pub async fn get_account_async(&self, id: Uuid) -> Result<Option<GlAccount>> {
@@ -505,6 +540,10 @@ impl PgGeneralLedgerRepository {
                 ));
             }
         }
+        let has_changes = input.name.is_some()
+            || input.description.is_some()
+            || input.parent_account_id.is_some()
+            || input.status.is_some();
         sqlx::query(
             "UPDATE gl_accounts SET
                 name = COALESCE($1, name),
@@ -524,8 +563,39 @@ impl PgGeneralLedgerRepository {
         .await
         .map_err(map_db_error)?;
 
+        let row = sqlx::query_as::<_, AccountRow>(
+            "SELECT id, account_number, name, description, account_type, account_sub_type,
+                    parent_account_id, is_header, is_posting, normal_balance, currency, status,
+                    current_balance, created_at, updated_at
+             FROM gl_accounts WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let account = Self::row_to_account(row)?;
+
+        if has_changes {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &mut tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ledger.account_updated.v1",
+                    aggregate_type: "gl_account",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "account_id": &id_str,
+                        "account_number": &account.account_number,
+                        "status": account.status.to_string(),
+                        "is_posting": account.is_posting,
+                    }),
+                },
+            )
+            .await?;
+        }
+
         tx.commit().await.map_err(map_db_error)?;
-        self.get_account_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(account)
     }
 
     pub async fn list_accounts_async(&self, filter: GlAccountFilter) -> Result<Vec<GlAccount>> {
@@ -585,10 +655,18 @@ impl PgGeneralLedgerRepository {
     }
 
     pub async fn delete_account_async(&self, id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existed: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM gl_accounts WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM gl_journal_entry_lines WHERE account_id = $1")
                 .bind(id)
-                .fetch_one(&self.pool)
+                .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
 
@@ -598,12 +676,34 @@ impl PgGeneralLedgerRepository {
             ));
         }
 
-        sqlx::query("DELETE FROM gl_accounts WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM gl_accounts WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if existed.is_some() && deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 gl_account row deleted, affected {deleted}"
+            )));
+        }
+        if deleted == 1 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &mut tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ledger.account_deleted.v1",
+                    aggregate_type: "gl_account",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "account_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
 
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -665,8 +765,38 @@ impl PgGeneralLedgerRepository {
         .await
         .map_err(map_db_error)?;
 
+        let row = sqlx::query_as::<_, PeriodRow>(
+            "SELECT id, period_name, fiscal_year, period_number, start_date, end_date,
+                    status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at
+             FROM gl_periods WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let period = Self::row_to_period(row)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_created.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                    "start_date": period.start_date.to_string(),
+                    "end_date": period.end_date.to_string(),
+                    "status": period.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
-        self.get_period_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(period)
     }
 
     pub async fn get_period_async(&self, id: Uuid) -> Result<Option<GlPeriod>> {
@@ -763,6 +893,23 @@ impl PgGeneralLedgerRepository {
         .map_err(map_db_error)?;
         let row = sqlx::query_as::<_, PeriodRow>("SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
         let period = Self::row_to_period(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
@@ -786,6 +933,23 @@ impl PgGeneralLedgerRepository {
         sqlx::query("UPDATE gl_periods SET status = 'closed', updated_at = CURRENT_TIMESTAMP, closed_at = $2, closed_by = $3 WHERE id = $1").bind(id).bind(now).bind(closed_by).execute(tx.as_mut()).await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, PeriodRow>("SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
         let period = Self::row_to_period(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
@@ -809,6 +973,23 @@ impl PgGeneralLedgerRepository {
         sqlx::query("UPDATE gl_periods SET status = 'locked', updated_at = CURRENT_TIMESTAMP, locked_at = $2, locked_by = $3 WHERE id = $1").bind(id).bind(now).bind(locked_by).execute(tx.as_mut()).await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, PeriodRow>("SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
         let period = Self::row_to_period(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
@@ -831,6 +1012,23 @@ impl PgGeneralLedgerRepository {
         sqlx::query("UPDATE gl_periods SET status = 'open', updated_at = CURRENT_TIMESTAMP, closed_at = NULL, closed_by = NULL WHERE id = $1").bind(id).execute(tx.as_mut()).await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, PeriodRow>("SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
         let period = Self::row_to_period(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
@@ -952,6 +1150,28 @@ impl PgGeneralLedgerRepository {
             .await
             .map_err(map_db_error)?;
         }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.journal_entry_created.v1",
+                aggregate_type: "journal_entry",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "journal_entry_id": &id_str,
+                    "entry_number": &entry_number,
+                    "period_id": period_id.to_string(),
+                    "entry_date": input.entry_date.to_string(),
+                    "total_debits": total_debits.to_string(),
+                    "total_credits": total_credits.to_string(),
+                    "is_balanced": is_balanced,
+                    "line_count": input.lines.len(),
+                    "status": JournalEntryStatus::Draft.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -1662,6 +1882,22 @@ impl PgGeneralLedgerRepository {
 
         let config =
             Self::get_auto_posting_config_tx(&mut tx).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.auto_posting_config_updated.v1",
+                aggregate_type: "gl_auto_posting_config",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "config_id": &id_str,
+                    "auto_post_depreciation": config.auto_post_depreciation,
+                    "auto_post_revenue_recognition": config.auto_post_revenue_recognition,
+                    "is_active": config.is_active,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(config)
     }

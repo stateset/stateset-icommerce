@@ -104,11 +104,28 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
                 ],
             )?;
             super::production_batch_members::add(tx, id.into(), &input.work_order_ids, &now_str)?;
-            tx.query_row(
+            let batch = tx.query_row(
                 "SELECT * FROM production_batch_state WHERE id = ?",
                 [&id_str],
                 Self::row_to_batch,
-            )
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "production_batch.created",
+                    aggregate_type: "production_batch",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "batch_id": id_str,
+                        "status": batch.status.to_string(),
+                        "vendor_id": batch.vendor_id.map(|v| v.to_string()),
+                        "work_order_count": batch.work_order_ids.len(),
+                        "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
+                        "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
+                    }),
+                },
+            )?;
+            Ok(batch)
         })
     }
 
@@ -165,11 +182,28 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
                 params.iter().map(|p| p.as_ref()).collect();
             tx.execute(&sql, param_refs.as_slice())?;
 
-            tx.query_row(
+            let batch = tx.query_row(
                 "SELECT * FROM production_batch_state WHERE id = ?",
                 [&id_str],
                 Self::row_to_batch,
-            )
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "production_batch.updated",
+                    aggregate_type: "production_batch",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "batch_id": id_str,
+                        "status": batch.status.to_string(),
+                        "vendor_id": batch.vendor_id.map(|v| v.to_string()),
+                        "work_order_count": batch.work_order_ids.len(),
+                        "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
+                        "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
+                    }),
+                },
+            )?;
+            Ok(batch)
         })
     }
 
@@ -202,7 +236,19 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
     fn delete(&self, id: ProductionBatchId) -> Result<()> {
         with_immediate_transaction(&self.pool, |tx| {
             super::production_batch_members::guard(tx, id.into(), true, &Utc::now().to_rfc3339())?;
-            tx.execute("DELETE FROM production_batches WHERE id = ?1", [id.to_string()])?;
+            let id_str = id.to_string();
+            let rows = tx.execute("DELETE FROM production_batches WHERE id = ?1", [&id_str])?;
+            if rows > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "production_batch.deleted",
+                        aggregate_type: "production_batch",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({ "batch_id": id_str }),
+                    },
+                )?;
+            }
             Ok(())
         })
     }
@@ -216,11 +262,26 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
         with_immediate_transaction(&self.pool, |tx| {
             super::production_batch_members::guard(tx, id.into(), true, &now)?;
             super::production_batch_members::add(tx, id.into(), &work_order_ids, &now)?;
-            tx.query_row(
+            let id_str = id.to_string();
+            let batch = tx.query_row(
                 "SELECT * FROM production_batch_state WHERE id = ?1",
-                [id.to_string()],
+                [&id_str],
                 Self::row_to_batch,
-            )
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "production_batch.work_orders_added",
+                    aggregate_type: "production_batch",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "batch_id": id_str,
+                        "requested_count": work_order_ids.len(),
+                        "work_order_count": batch.work_order_ids.len(),
+                    }),
+                },
+            )?;
+            Ok(batch)
         })
     }
 
@@ -232,13 +293,33 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
         let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
             super::production_batch_members::guard(tx, id.into(), true, &now)?;
-            tx.execute("DELETE FROM production_batch_work_orders WHERE batch_id = ?1 AND work_order_id = ?2", rusqlite::params![id.to_string(), work_order_id.to_string()])?;
+            let id_str = id.to_string();
+            let rows = tx.execute(
+                "DELETE FROM production_batch_work_orders WHERE batch_id = ?1 AND work_order_id = ?2",
+                rusqlite::params![&id_str, work_order_id.to_string()],
+            )?;
             super::production_batch_members::sync(tx, id.into(), &now)?;
-            tx.query_row(
+            let batch = tx.query_row(
                 "SELECT * FROM production_batch_state WHERE id = ?1",
-                [id.to_string()],
+                [&id_str],
                 Self::row_to_batch,
-            )
+            )?;
+            if rows > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "production_batch.work_order_removed",
+                        aggregate_type: "production_batch",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "batch_id": id_str,
+                            "work_order_id": work_order_id.to_string(),
+                            "work_order_count": batch.work_order_ids.len(),
+                        }),
+                    },
+                )?;
+            }
+            Ok(batch)
         })
     }
 }

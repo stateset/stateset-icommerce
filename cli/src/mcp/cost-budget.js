@@ -135,7 +135,9 @@ export const normalizeCostBudget = (costBudget = null) => {
  * Returns the matched numeric limit, or `null` if no rule matched.
  */
 export const resolveCostBudgetLimit = (costBudget = {}, chainId = null, tokenSymbol = null) => {
-  const chain = String(chainId || '*').trim();
+  const chain = String(chainId || '*')
+    .trim()
+    .toUpperCase();
   const token = String(tokenSymbol || '*')
     .trim()
     .toUpperCase();

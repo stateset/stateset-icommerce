@@ -2,6 +2,57 @@
 
 Import Shopify data via CSV exports or the Shopify API, with real-time webhook sync.
 
+## Migrating off Shopify
+
+`stateset-migrate` moves a store in one command. It uses no model and needs no
+API key. Without `--apply` it rehearses the whole migration against a
+throwaway in-memory store, so the rehearsal exercises the same engine
+validation the real run will.
+
+```bash
+# Rehearse from a folder of Shopify exports (.json or .csv)
+stateset-migrate shopify --from ./shopify-export
+
+# Migrate into a store
+stateset-migrate shopify --from ./shopify-export --db ./store.db --apply
+
+# Or read straight from the Admin API (token comes from the environment)
+SHOPIFY_ACCESS_TOKEN=shpat_... stateset-migrate shopify --shop my-store.myshopify.com
+```
+
+The folder may hold `customers`, `products` and `orders` as `.json` (Admin API
+response shape) or as the admin CSV exports (`*_export.csv`).
+
+| Shopify | StateSet | Notes |
+|---------|----------|-------|
+| Customer | Customer | Matched by email, case-insensitively. A customer without an email is refused and reported. |
+| Product + variants | Product + variants | Set to its Shopify status, so active products are purchasable. Blank, duplicate or non-`[A-Za-z0-9_-]` SKUs are renamed and every rename is reported. |
+| Variant stock | Inventory item | On-hand is Shopify "available" plus the units owed on migrated open orders, so native "available" equals Shopify "available". Untracked variants get no inventory item. |
+| Open order | Order | Created for the units still to ship, at the Shopify line price. |
+| Every order | Archive file | `<db>.shopify-orders.jsonl`, one Shopify order per line. |
+
+After writing, the command reads the store back and checks customers, prices,
+product status, available stock and order totals against Shopify. It exits `0`
+when there are no errors and verification passes, `1` otherwise.
+
+Re-running is safe: ID links are kept in `<db>.shopify-idmap.db` and records
+already migrated are skipped.
+
+**Not migrated**, and listed in every report:
+
+- Closed, fulfilled and cancelled orders as native orders. The engine cannot
+  backdate an order or keep its Shopify number, so they go to the archive file.
+- Order-level tax, shipping and discounts on open orders. Native totals are
+  merchandise only; the report lists each order whose total differs.
+- Payment records. Order payment status is derived from native payments, so an
+  order already paid on Shopify shows payment "pending". The report lists
+  these orders and each carries a note: do not collect payment again.
+- Fulfillments, per-location stock, customer addresses, discounts, gift cards,
+  collections, metafields, images, pages and themes.
+
+The Admin API path uses the same code as the file path but has not been run
+against a live shop.
+
 ## CSV Import
 
 ### Export from Shopify
@@ -164,25 +215,40 @@ The Shopify CSV parser handles standard Shopify export format:
 | `Financial Status` | Yes | Payment status |
 | `Fulfillment Status` | No | Shipping status |
 
-### Encoding
+### Encoding & Real-World Shopify CSV Quirks
 
-CSV files must be UTF-8 encoded. If you see garbled characters after import, check the file encoding.
+CSV files should be UTF-8 encoded. The parser automatically strips a leading UTF-8 BOM (`\uFEFF`), preserves multiline quoted fields (such as `Body (HTML)` and customer notes), skips Shopify gallery image-only continuation rows without creating blank `$0` variants, and combines `Option1 Value` / `Option2 Value` / `Option3 Value` into variant titles.
+
+## 5-Minute Deterministic Migration (`stateset-migrate`)
+
+For zero-model, preview-first migration directly into SQLite:
+
+```bash
+# 1. Rehearse in memory (nothing written to disk)
+npx -y -p @stateset/cli stateset-migrate shopify --from ./shopify-export --db ./store.db
+
+# 2. Apply to SQLite (writes store.db, sidecar ID map, and historical order archive)
+npx -y -p @stateset/cli stateset-migrate shopify --from ./shopify-export --db ./store.db --apply
+
+# 3. Boot Studio + MCP HTTP against the migrated store
+npx -y -p @stateset/cli stateset-dev --db ./store.db --no-seed
+```
+
+Run the self-contained golden-path demo from the repository root with `npm run test:shopify-migration` (see `examples/shopify-migration/README.md`).
 
 ## Troubleshooting
 
-### "CSV parse error: unexpected column count"
-
-Shopify CSV exports sometimes include extra commas in description fields. The parser handles quoted fields, but if descriptions contain unescaped quotes, wrap them manually.
-
 ### "Duplicate product after re-import"
 
-The ID mapping store (`id-map-store.js`) tracks Shopify ID → iCommerce ID mappings. If you delete and re-create the database but keep the ID map, duplicates won't occur. If the ID map is also deleted, duplicates may appear — use `--force` to overwrite.
+The ID mapping store (`id-map-store.js`, backed by `better-sqlite3` or built-in `node:sqlite`) tracks Shopify ID → iCommerce ID mappings. Re-running `stateset-migrate shopify --apply` against the same store and ID map skips already-migrated customers, products, and open orders without creating duplicates.
 
 ## MCP Tools
 
+Expose the `import` domain (e.g. `stateset-mcp --domains import`) for agent-driven import tools:
+
 | Tool | Description |
 |------|-------------|
-| `configure_shopify` | Set up Shopify adapter (domain, access token) |
-| `import_shopify_csv` | Import from CSV exports (products, orders, customers) |
-| `import_shopify_api` | Import via Shopify Admin API |
-| `shopify_write_back` | Push order status/tracking back to Shopify |
+| `import_shopify` | Import customers, products, inventory, and orders from Shopify CSV/JSON exports or Admin API |
+| `import_status` | Inspect import progress and per-entity counts |
+| `import_shadow_parity` | Verify entity count parity against source records |
+| `import_errors` | List failed records with actionable errors |

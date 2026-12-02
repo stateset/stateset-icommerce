@@ -195,6 +195,25 @@ fn allocate_in_tx(
          WHERE id = ? AND status = 'pending'",
         [now.to_rfc3339(), backorder_id.to_string()],
     )?;
+    let alloc_id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "backorder_allocation.created",
+            aggregate_type: "backorder_allocation",
+            aggregate_id: &alloc_id_str,
+            payload: serde_json::json!({
+                "allocation_id": alloc_id_str,
+                "backorder_id": backorder_id.to_string(),
+                "sku": sku,
+                "quantity": quantity.to_string(),
+                "location_id": location_id,
+                "lot_id": lot_id.map(|v| v.to_string()),
+                "reservation_id": reservation.id.to_string(),
+                "status": "reserved",
+            }),
+        },
+    )?;
 
     Ok(BackorderAllocation {
         id,
@@ -414,6 +433,27 @@ pub(crate) fn create_backorder_in_tx(
         ],
     )?;
 
+    let id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "backorder.created",
+            aggregate_type: "backorder",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "backorder_id": id_str,
+                "backorder_number": backorder_number,
+                "order_id": input.order_id.to_string(),
+                "order_line_id": input.order_line_id.map(|v| v.to_string()),
+                "customer_id": input.customer_id.to_string(),
+                "sku": input.sku,
+                "quantity_ordered": input.quantity.to_string(),
+                "priority": priority.to_string(),
+                "status": "pending",
+            }),
+        },
+    )?;
+
     let row = tx.query_row(
         "SELECT id, backorder_number, order_id, order_line_id, customer_id, sku,
                 quantity_ordered, quantity_fulfilled, quantity_remaining, status, priority,
@@ -448,6 +488,22 @@ pub(crate) fn cancel_backorders_for_order_in_tx(
          WHERE order_id = ? AND status NOT IN ('fulfilled', 'cancelled')",
         [now.to_rfc3339(), order_id.to_string()],
     )?;
+    for id in ids {
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.cancelled",
+                aggregate_type: "backorder",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "backorder_id": id_str,
+                    "order_id": order_id.to_string(),
+                    "status": "cancelled",
+                }),
+            },
+        )?;
+    }
 
     Ok(())
 }
@@ -470,6 +526,23 @@ pub(crate) fn cancel_backorders_for_order_line_in_tx(
            AND status NOT IN ('fulfilled', 'cancelled')",
         [now.to_rfc3339(), order_id.to_string(), order_line_id.to_string()],
     )?;
+    for id in ids {
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.cancelled",
+                aggregate_type: "backorder",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "backorder_id": id_str,
+                    "order_id": order_id.to_string(),
+                    "order_line_id": order_line_id.to_string(),
+                    "status": "cancelled",
+                }),
+            },
+        )?;
+    }
 
     Ok(())
 }
@@ -564,40 +637,7 @@ impl SqliteBackorderRepository {
 
 impl BackorderRepository for SqliteBackorderRepository {
     fn create_backorder(&self, input: CreateBackorder) -> Result<Backorder> {
-        validate_create_backorder(&input)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let backorder_number = generate_backorder_number();
-        let priority = input.priority.unwrap_or_default();
-
-        {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            conn.execute(
-                "INSERT INTO backorders (id, backorder_number, order_id, order_line_id, customer_id,
-                    sku, quantity_ordered, quantity_fulfilled, quantity_remaining, status, priority,
-                    expected_date, promised_date, source_location_id, notes, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    id.to_string(),
-                    &backorder_number,
-                    input.order_id.to_string(),
-                    input.order_line_id.map(|id| id.to_string()),
-                    input.customer_id.to_string(),
-                    &input.sku,
-                    input.quantity.to_string(),
-                    input.quantity.to_string(), // quantity_remaining starts same as ordered
-                    priority.to_string(),
-                    input.expected_date.map(|d| d.to_rfc3339()),
-                    input.promised_date.map(|d| d.to_rfc3339()),
-                    input.source_location_id,
-                    input.notes,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            ).map_err(map_db_error)?;
-        }
-
-        self.get_backorder(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| create_backorder_in_tx(tx, &input))
     }
 
     fn get_backorder(&self, id: Uuid) -> Result<Option<Backorder>> {
@@ -637,29 +677,46 @@ impl BackorderRepository for SqliteBackorderRepository {
     }
 
     fn update_backorder(&self, id: Uuid, input: UpdateBackorder) -> Result<Backorder> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let now = Utc::now();
-
-        conn.execute(
-            "UPDATE backorders SET
-                priority = COALESCE(?, priority),
-                expected_date = COALESCE(?, expected_date),
-                promised_date = COALESCE(?, promised_date),
-                source_location_id = COALESCE(?, source_location_id),
-                notes = COALESCE(?, notes),
-                updated_at = ?
-             WHERE id = ?",
-            rusqlite::params![
-                input.priority.map(|p| p.to_string()),
-                input.expected_date.map(|d| d.to_rfc3339()),
-                input.promised_date.map(|d| d.to_rfc3339()),
-                input.source_location_id,
-                input.notes,
-                now.to_rfc3339(),
-                id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            let id_str = id.to_string();
+            let rows = tx.execute(
+                "UPDATE backorders SET
+                    priority = COALESCE(?, priority),
+                    expected_date = COALESCE(?, expected_date),
+                    promised_date = COALESCE(?, promised_date),
+                    source_location_id = COALESCE(?, source_location_id),
+                    notes = COALESCE(?, notes),
+                    updated_at = ?
+                 WHERE id = ?",
+                rusqlite::params![
+                    input.priority.map(|p| p.to_string()),
+                    input.expected_date.map(|d| d.to_rfc3339()),
+                    input.promised_date.map(|d| d.to_rfc3339()),
+                    input.source_location_id,
+                    input.notes,
+                    now.to_rfc3339(),
+                    &id_str,
+                ],
+            )?;
+            if rows == 0 {
+                return Err(to_sql_err(CommerceError::NotFound));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder.updated",
+                    aggregate_type: "backorder",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "backorder_id": id_str,
+                        "priority": input.priority.map(|p| p.to_string()),
+                        "source_location_id": input.source_location_id,
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
 
         self.get_backorder(id)?.ok_or(CommerceError::NotFound)
     }
@@ -740,9 +797,23 @@ impl BackorderRepository for SqliteBackorderRepository {
             }
 
             release_open_allocations_in_tx(tx, &[id])?;
+            let id_str = id.to_string();
             tx.execute(
                 "UPDATE backorders SET status = 'cancelled', updated_at = ? WHERE id = ?",
-                [now.to_rfc3339(), id.to_string()],
+                [now.to_rfc3339(), id_str.clone()],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder.cancelled",
+                    aggregate_type: "backorder",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "backorder_id": id_str,
+                        "previous_status": status.to_string(),
+                        "status": "cancelled",
+                    }),
+                },
             )?;
             Ok(())
         })?;
@@ -857,8 +928,27 @@ impl BackorderRepository for SqliteBackorderRepository {
                     new_remaining.to_string(),
                     new_status.to_string(),
                     now.to_rfc3339(),
-                    backorder_id_str,
+                    &backorder_id_str,
                 ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder.fulfilled",
+                    aggregate_type: "backorder",
+                    aggregate_id: &backorder_id_str,
+                    payload: serde_json::json!({
+                        "backorder_id": backorder_id_str,
+                        "fulfillment_id": fulfillment_id.to_string(),
+                        "sku": sku,
+                        "quantity": input.quantity.to_string(),
+                        "quantity_fulfilled": new_fulfilled.to_string(),
+                        "quantity_remaining": new_remaining.to_string(),
+                        "status": new_status.to_string(),
+                        "source_type": input.source_type.to_string(),
+                        "source_id": input.source_id.map(|id| id.to_string()),
+                    }),
+                },
             )?;
             Ok(())
         })?;
@@ -976,6 +1066,23 @@ impl BackorderRepository for SqliteBackorderRepository {
                 [allocation_id.to_string()],
             )?;
             settle_backorder_allocation_status_in_tx(tx, allocation.backorder_id, now)?;
+            let alloc_id_str = allocation_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder_allocation.released",
+                    aggregate_type: "backorder_allocation",
+                    aggregate_id: &alloc_id_str,
+                    payload: serde_json::json!({
+                        "allocation_id": alloc_id_str,
+                        "backorder_id": allocation.backorder_id.to_string(),
+                        "sku": allocation.sku,
+                        "quantity": allocation.quantity.to_string(),
+                        "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
+                        "status": "released",
+                    }),
+                },
+            )?;
             self.get_allocation_in_tx(tx, allocation_id)
         })
     }
@@ -1014,6 +1121,23 @@ impl BackorderRepository for SqliteBackorderRepository {
                 "UPDATE backorder_allocations SET status = 'confirmed' WHERE id = ?",
                 [allocation_id.to_string()],
             )?;
+            let alloc_id_str = allocation_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder_allocation.confirmed",
+                    aggregate_type: "backorder_allocation",
+                    aggregate_id: &alloc_id_str,
+                    payload: serde_json::json!({
+                        "allocation_id": alloc_id_str,
+                        "backorder_id": allocation.backorder_id.to_string(),
+                        "sku": allocation.sku,
+                        "quantity": allocation.quantity.to_string(),
+                        "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
+                        "status": "confirmed",
+                    }),
+                },
+            )?;
             self.get_allocation_in_tx(tx, allocation_id)
         })
     }
@@ -1038,6 +1162,7 @@ impl BackorderRepository for SqliteBackorderRepository {
 
             let mut count = 0u32;
             for (id, backorder_id, reservation_id) in rows {
+                let res_id_opt = reservation_id.clone();
                 if let Some(reservation_id) = reservation_id {
                     let reservation_id =
                         parse_uuid(&reservation_id, "backorder_allocation", "reservation_id")
@@ -1049,10 +1174,24 @@ impl BackorderRepository for SqliteBackorderRepository {
                     "UPDATE backorder_allocations SET status = 'expired' WHERE id = ?",
                     [&id],
                 )?;
-                let backorder_id =
+                let backorder_uuid =
                     parse_uuid(&backorder_id, "backorder_allocation", "backorder_id")
                         .map_err(to_sql_err)?;
-                settle_backorder_allocation_status_in_tx(tx, backorder_id, now)?;
+                settle_backorder_allocation_status_in_tx(tx, backorder_uuid, now)?;
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "backorder_allocation.expired",
+                        aggregate_type: "backorder_allocation",
+                        aggregate_id: &id,
+                        payload: serde_json::json!({
+                            "allocation_id": id,
+                            "backorder_id": backorder_id,
+                            "reservation_id": res_id_opt,
+                            "status": "expired",
+                        }),
+                    },
+                )?;
                 count += 1;
             }
             Ok(count)

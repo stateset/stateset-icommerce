@@ -13,6 +13,8 @@
  *   - Edge cases — no quotes, no SLAs, missing metrics, already resolved
  */
 
+import { createDocumentQuote } from '../helpers/a2a-documents.js';
+import { toSmallestUnitExact } from '../../src/a2a/assets.js';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { A2AStore } from '../../src/a2a/store.js';
@@ -51,12 +53,12 @@ function createTestService(store, overrides = {}) {
  */
 function createTestQuote(store, { sellerAddress, createdAt, quotedAt, status = 'fulfilled' }) {
   const id = `quote-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  return store.createQuote({
+  return createDocumentQuote(store, {
     id,
     buyer_address: 'buyer-addr-001',
     seller_address: sellerAddress,
     status,
-    total: 100,
+    total: '100000000',
     total_decimal: 100,
     created_at: createdAt,
     quoted_at: quotedAt,
@@ -86,8 +88,8 @@ function createTestPayment(store, { recipientAddress, amount }) {
     id,
     sender_address: 'payer-001',
     recipient_address: recipientAddress,
-    amount,
-    amount_decimal: amount,
+    amount: toSmallestUnitExact(amount, 6).toString(),
+    amount_decimal: String(amount),
     status: 'completed',
   });
 }
@@ -573,12 +575,12 @@ describe('checkCompliance — metrics object', () => {
 
     // Quote with no quoted_at
     const qId = `q-no-ts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    store.createQuote({
+    createDocumentQuote(store, {
       id: qId,
       buyer_address: 'buyer-001',
       seller_address: agentAddress,
       status: 'fulfilled',
-      total: 100,
+      total: '100000000',
       total_decimal: 100,
       expires_at: new Date(Date.now() + 86400000).toISOString(),
       created_at: new Date().toISOString(),
@@ -749,6 +751,7 @@ describe('detectBreaches — penalty calculation', () => {
 
     const base = new Date('2025-01-01T00:00:00Z');
     createTestQuote(store, {
+      status: 'quoted',
       sellerAddress: agentAddress,
       createdAt: base.toISOString(),
       quotedAt: new Date(base.getTime() + 5000).toISOString(),
@@ -765,6 +768,7 @@ describe('detectBreaches — penalty calculation', () => {
 
     const base = new Date('2025-01-01T00:00:00Z');
     createTestQuote(store, {
+      status: 'quoted',
       sellerAddress: agentAddress,
       createdAt: base.toISOString(),
       quotedAt: new Date(base.getTime() + 5000).toISOString(),
@@ -784,6 +788,7 @@ describe('detectBreaches — penalty calculation', () => {
 
     const base = new Date('2025-01-01T00:00:00Z');
     createTestQuote(store, {
+      status: 'quoted',
       sellerAddress: agentAddress,
       createdAt: base.toISOString(),
       quotedAt: new Date(base.getTime() + 5000).toISOString(),

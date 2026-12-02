@@ -337,62 +337,94 @@ impl SqliteX402PaymentIntentRepository {
     }
 
     fn insert_new_intent(
-        conn: &rusqlite::Connection,
+        tx: &rusqlite::Transaction<'_>,
         input: &CreateX402PaymentIntent,
         row: NewIntentRow,
     ) -> Result<()> {
-        conn.execute(
-            "INSERT INTO x402_payment_intents (
+        let id_str = row.id.to_string();
+        let asset_str = input.asset.to_string().to_lowercase();
+        let network_str = input.network.to_string();
+        let rows = tx
+            .execute(
+                "INSERT INTO x402_payment_intents (
                 id, version, status, payer_address, payee_address, amount, amount_decimal,
                 asset, network, chain_id, token_address, created_at_unix, valid_until, nonce,
                 idempotency_key, resource_uri, resource_method, description, cart_id, order_id,
                 invoice_id, merchant_id, signing_hash, payer_signature_scheme, metadata, created_at, updated_at,
                 cart_claim_key, order_claim_key
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                row.id.to_string(),
-                "1.0",
-                X402IntentStatus::Created.to_string(),
-                input.payer_address,
-                input.payee_address,
-                input.amount as i64,
-                row.amount_decimal.to_string(),
-                input.asset.to_string().to_lowercase(),
-                input.network.to_string(),
-                row.chain_id as i64,
-                row.token_address,
-                row.now_unix as i64,
-                row.valid_until as i64,
-                row.nonce as i64,
-                input.idempotency_key,
-                input.resource_uri,
-                input.resource_method,
-                input.description,
-                input.cart_id.map(|id| id.to_string()),
-                input.order_id.map(|id| id.to_string()),
-                input.invoice_id.map(|id| id.to_string()),
-                input.merchant_id,
-                row.signing_hash,
-                row.signature_scheme,
-                input.metadata,
-                row.now.to_rfc3339(),
-                row.now.to_rfc3339(),
-                // New intents are `created`, which claims the cart/order.
-                input.cart_id.map(|id| id.to_string()),
-                input.order_id.map(|id| id.to_string()),
-            ],
+                rusqlite::params![
+                    &id_str,
+                    "1.0",
+                    X402IntentStatus::Created.to_string(),
+                    &input.payer_address,
+                    &input.payee_address,
+                    input.amount as i64,
+                    row.amount_decimal.to_string(),
+                    &asset_str,
+                    &network_str,
+                    row.chain_id as i64,
+                    &row.token_address,
+                    row.now_unix as i64,
+                    row.valid_until as i64,
+                    row.nonce as i64,
+                    &input.idempotency_key,
+                    &input.resource_uri,
+                    &input.resource_method,
+                    &input.description,
+                    input.cart_id.map(|id| id.to_string()),
+                    input.order_id.map(|id| id.to_string()),
+                    input.invoice_id.map(|id| id.to_string()),
+                    &input.merchant_id,
+                    &row.signing_hash,
+                    &row.signature_scheme,
+                    &input.metadata,
+                    row.now.to_rfc3339(),
+                    row.now.to_rfc3339(),
+                    // New intents are `created`, which claims the cart/order.
+                    input.cart_id.map(|id| id.to_string()),
+                    input.order_id.map(|id| id.to_string()),
+                ],
+            )
+            .map_err(|error| {
+                let message = error.to_string();
+                if is_claim_key_violation(&message) {
+                    CommerceError::Conflict(
+                        "cart or order already has a claiming x402 payment intent; reuse or cancel it instead of creating another"
+                            .into(),
+                    )
+                } else {
+                    map_db_error(error)
+                }
+            })?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "x402_payment_intents insert affected unexpected row count".to_string(),
+            ));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.created",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "payer_address": input.payer_address,
+                    "payee_address": input.payee_address,
+                    "amount": input.amount,
+                    "amount_decimal": row.amount_decimal.to_string(),
+                    "asset": asset_str,
+                    "network": network_str,
+                    "nonce": row.nonce,
+                    "cart_id": input.cart_id.map(|v| v.to_string()),
+                    "order_id": input.order_id.map(|v| v.to_string()),
+                    "invoice_id": input.invoice_id.map(|v| v.to_string()),
+                    "merchant_id": input.merchant_id,
+                }),
+            },
         )
-        .map_err(|error| {
-            let message = error.to_string();
-            if is_claim_key_violation(&message) {
-                CommerceError::Conflict(
-                    "cart or order already has a claiming x402 payment intent; reuse or cancel it instead of creating another"
-                        .into(),
-                )
-            } else {
-                map_db_error(error)
-            }
-        })?;
+        .map_err(map_db_error)?;
         Ok(())
     }
 
@@ -586,6 +618,27 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
             )
             .map_err(map_db_error)?;
 
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot sign"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.signed",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "signature_scheme": signature_scheme.to_string(),
+                    "signing_hash": signing_hash,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
         Self::finish_transition(tx, id, affected, "sign")
     }
 
@@ -616,6 +669,27 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
                 ],
             )
             .map_err(map_db_error)?;
+
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot sequence"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.sequenced",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "sequence_number": sequence_number,
+                    "batch_id": batch_id.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         Self::finish_transition(tx, id, affected, "sequence")
     }
@@ -657,6 +731,27 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
                 ],
             )
             .map_err(map_db_error)?;
+
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot batch"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.batched",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "batch_merkle_root": inclusion.merkle_root.trim(),
+                    "inclusion_proof_len": inclusion.inclusion_proof.len(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         Self::finish_transition(tx, id, affected, "batch")
     }
@@ -712,6 +807,28 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
             )
             .map_err(map_db_error)?;
 
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot settle"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.settled",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                    "tx_hash": tx_hash,
+                    "block_number": block_number,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
         Self::finish_transition(tx, id, affected, "settle")
     }
 
@@ -736,6 +853,26 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
             )
             .map_err(map_db_error)?;
 
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot fail"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.failed",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
         Self::finish_transition(tx, id, affected, "fail")
     }
 
@@ -757,6 +894,26 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
                 ],
             )
             .map_err(map_db_error)?;
+
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot expire"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.expired",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         Self::finish_transition(tx, id, affected, "expire")
     }
@@ -784,6 +941,26 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
                 ],
             )
             .map_err(map_db_error)?;
+
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot cancel"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.cancelled",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         Self::finish_transition(tx, id, affected, "cancel")
     }
@@ -956,7 +1133,8 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
     }
 
     fn expire_stale_intents(&self) -> Result<u64> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now_unix = Utc::now().timestamp();
 
         // `Sequenced` intents whose window closed can no longer settle (see
@@ -965,7 +1143,7 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
         // batch commitment (merkle root + inclusion proof) and its outcome is
         // decided by that batch's on-chain result via mark_settled/mark_failed,
         // not by the wall clock.
-        let count = conn
+        let count = tx
             .execute(
                 "UPDATE x402_payment_intents SET status = ?, updated_at = ?,
                 cart_claim_key = NULL, order_claim_key = NULL
@@ -980,6 +1158,24 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
                 ],
             )
             .map_err(map_db_error)?;
+
+        if count > 0 {
+            let agg_id = format!("sweep:{now_unix}");
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "x402_intent.stale_expired",
+                    aggregate_type: "x402_payment_intent",
+                    aggregate_id: &agg_id,
+                    payload: serde_json::json!({
+                        "expired_count": count as u64,
+                        "cutoff_unix": now_unix,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+        tx.commit().map_err(map_db_error)?;
 
         Ok(count as u64)
     }

@@ -1,6 +1,8 @@
 //! PostgreSQL product repository implementation
 
+use super::kernel_outbox::record_outbox_fact;
 use super::map_db_error;
+use crate::kernel_outbox::RecordedFact;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::postgres::{PgConnection, PgPool};
@@ -361,7 +363,7 @@ impl PgProductRepository {
         let options_json = serde_json::to_value(&options).unwrap_or_default();
         let is_default = input.is_default.unwrap_or(default_if_unset);
 
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"
             INSERT INTO product_variants (id, product_id, sku, name, price, compare_at_price, cost,
                                           barcode, weight, weight_unit, options, is_default, is_active,
@@ -386,7 +388,13 @@ impl PgProductRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product variant {id} insert affected {inserted} rows, expected 1"
+            )));
+        }
 
         Ok(ProductVariant {
             id,
@@ -444,7 +452,7 @@ impl PgProductRepository {
         let attributes_json = serde_json::to_value(&attributes).unwrap_or_default();
         let seo_json = input.seo.as_ref().map(|s| serde_json::to_value(s).unwrap_or_default());
 
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"
             INSERT INTO products (id, name, slug, description, status, product_type, attributes, seo, created_at, updated_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -462,13 +470,39 @@ impl PgProductRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product {id} insert affected {inserted} rows, expected 1"
+            )));
+        }
 
+        let mut variant_count: usize = 0;
         if let Some(variant_inputs) = &input.variants {
+            variant_count = variant_inputs.len();
             for (i, vi) in variant_inputs.iter().enumerate() {
                 Self::insert_variant_tx(conn, id, vi, i == 0, now).await?;
             }
         }
+
+        let id_str = id.to_string();
+        record_outbox_fact(
+            conn,
+            RecordedFact {
+                event_type: "product.created",
+                aggregate_type: "product",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "product_id": id_str,
+                    "slug": slug,
+                    "product_type": product_type.to_string(),
+                    "status": ProductStatus::Draft.to_string(),
+                    "variant_count": variant_count,
+                }),
+            },
+        )
+        .await?;
 
         Ok(Product {
             id,
@@ -529,25 +563,32 @@ impl PgProductRepository {
 
         let mut builder = QueryBuilder::new("UPDATE products SET updated_at = ");
         builder.push_bind(now);
+        let mut fields: Vec<&'static str> = Vec::new();
         if let Some(name) = &input.name {
             builder.push(", name = ").push_bind(name.clone());
+            fields.push("name");
         }
         if let Some(slug) = &input.slug {
             builder.push(", slug = ").push_bind(slug.clone());
+            fields.push("slug");
         }
         if let Some(description) = &input.description {
             builder.push(", description = ").push_bind(description.clone());
+            fields.push("description");
         }
         if let Some(status) = input.status {
             builder.push(", status = ").push_bind(status.to_string());
+            fields.push("status");
         }
         if let Some(attributes) = &input.attributes {
             let json = serde_json::to_value(attributes).unwrap_or_default();
             builder.push(", attributes = ").push_bind(json);
+            fields.push("attributes");
         }
         if let Some(seo) = &input.seo {
             let json = serde_json::to_value(seo).unwrap_or_default();
             builder.push(", seo = ").push_bind(json);
+            fields.push("seo");
         }
         builder.push(", version = version + 1 WHERE id = ").push_bind(id.into_uuid());
         builder.push(" AND version = ").push_bind(current_version);
@@ -567,7 +608,25 @@ impl PgProductRepository {
             .await
             .map_err(map_db_error)?
             .ok_or(CommerceError::ProductNotFound(id.into_uuid()))?;
-        Self::row_to_product(row)
+        let updated = Self::row_to_product(row)?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            conn,
+            RecordedFact {
+                event_type: "product.updated",
+                aggregate_type: "product",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "product_id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "version": current_version + 1,
+                    "fields": fields,
+                }),
+            },
+        )
+        .await?;
+        Ok(updated)
     }
 
     /// Archive one product, refusing while live references exist. Unknown or
@@ -588,14 +647,35 @@ impl PgProductRepository {
         product_reference_counts_pg(conn, id)
             .await?
             .ensure_none("archive", &format!("product {id}"))?;
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE products SET status = 'archived', updated_at = $1, version = version + 1 WHERE id = $2",
         )
         .bind(Utc::now())
         .bind(id.into_uuid())
         .execute(&mut *conn)
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product {id} archive affected {updated} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            conn,
+            RecordedFact {
+                event_type: "product.archived",
+                aggregate_type: "product",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "product_id": id_str,
+                    "previous_status": status,
+                    "status": ProductStatus::Archived.to_string(),
+                }),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -748,6 +828,23 @@ impl PgProductRepository {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let variant =
             Self::insert_variant_tx(tx.as_mut(), product_id, &input, false, Utc::now()).await?;
+        let id_str = variant.id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "product_variant.created",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": product_id.to_string(),
+                    "sku": variant.sku,
+                    "price": variant.price.to_string(),
+                    "is_default": variant.is_default,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(variant)
     }
@@ -851,8 +948,27 @@ impl PgProductRepository {
             .await
             .map_err(map_db_error)?
             .ok_or(CommerceError::ProductVariantNotFound(id))?;
+        let updated = Self::row_to_variant(row)?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "product_variant.updated",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": updated.product_id.to_string(),
+                    "previous_sku": current_sku,
+                    "sku": updated.sku,
+                    "price": updated.price.to_string(),
+                    "version": current_version + 1,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        Self::row_to_variant(row)
+        Ok(updated)
     }
 
     /// Delete variant (async) — soft delete (`is_active = false`), matching
@@ -860,13 +976,14 @@ impl PgProductRepository {
     pub async fn delete_variant_async(&self, id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        let row: Option<(String, bool)> =
-            sqlx::query_as("SELECT sku, is_active FROM product_variants WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        let Some((sku, is_active)) = row else {
+        let row: Option<(Uuid, String, bool)> = sqlx::query_as(
+            "SELECT product_id, sku, is_active FROM product_variants WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let Some((product_id, sku, is_active)) = row else {
             return Ok(());
         };
         if !is_active {
@@ -877,14 +994,35 @@ impl PgProductRepository {
             .await?
             .ensure_none("delete", &format!("variant {id} (SKU {sku})"))?;
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE product_variants SET is_active = false, updated_at = $1, version = version + 1 WHERE id = $2",
         )
         .bind(Utc::now())
         .bind(id)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product variant {id} delete affected {updated} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "product_variant.deleted",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": product_id.to_string(),
+                    "sku": sku,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())

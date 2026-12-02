@@ -54,13 +54,38 @@ return Err(invalid("Journal entry already has a reversal"));
         super::general_ledger::SqliteGeneralLedgerRepository::create_posted_entry_with_conn(
             tx, &input, actor,
         )?;
-    tx.execute(
+    let updated_orig = tx.execute(
         "UPDATE gl_journal_entries SET status = 'reversed', reversing_entry_id = ?1 WHERE id = ?2",
         rusqlite::params![(reversal.id).to_string(), (id).to_string()],
     )?;
-    tx.execute(
+    if updated_orig != 1 {
+        return Err(super::bins::smuggle(CommerceError::DatabaseError(format!(
+            "Expected 1 original gl_journal_entry marked reversed, affected {updated_orig}"
+        ))));
+    }
+    let updated_rev = tx.execute(
         "UPDATE gl_journal_entries SET reversed_entry_id = ?1 WHERE id = ?2",
         rusqlite::params![(id).to_string(), (reversal.id).to_string()],
+    )?;
+    if updated_rev != 1 {
+        return Err(super::bins::smuggle(CommerceError::DatabaseError(format!(
+            "Expected 1 reversing gl_journal_entry linked, affected {updated_rev}"
+        ))));
+    }
+    let orig_id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "ledger.journal_entry_reversed.v1",
+            aggregate_type: "journal_entry",
+            aggregate_id: &orig_id_str,
+            payload: serde_json::json!({
+                "journal_entry_id": &orig_id_str,
+                "reversing_entry_id": reversal.id.to_string(),
+                "reversal_date": date.to_string(),
+                "status": JournalEntryStatus::Reversed.to_string(),
+            }),
+        },
     )?;
     reversal.reversed_entry_id = Some(id);
     Ok(reversal)
@@ -86,7 +111,30 @@ pub(super) fn reverse_source(
     }
     if let Some((entry, status)) = entries.first() {
         if status == "draft" {
-            tx.execute("UPDATE gl_journal_entries SET status = 'voided', source_document_key = NULL WHERE id = ?1 AND status = 'draft'", rusqlite::params![(*entry).to_string()])?;
+            let entry_id_str = (*entry).to_string();
+            let updated = tx.execute(
+                "UPDATE gl_journal_entries SET status = 'voided', source_document_key = NULL WHERE id = ?1 AND status = 'draft'",
+                rusqlite::params![&entry_id_str],
+            )?;
+            if updated != 1 {
+                return Err(super::bins::smuggle(CommerceError::DatabaseError(format!(
+                    "Expected 1 draft gl_journal_entry voided, affected {updated}"
+                ))));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ledger.journal_entry_voided.v1",
+                    aggregate_type: "journal_entry",
+                    aggregate_id: &entry_id_str,
+                    payload: serde_json::json!({
+                        "journal_entry_id": &entry_id_str,
+                        "source_document_type": kind,
+                        "source_document_id": id.to_string(),
+                        "status": JournalEntryStatus::Voided.to_string(),
+                    }),
+                },
+            )?;
         } else {
             reverse(tx, *entry, date, "system", true)?;
         }

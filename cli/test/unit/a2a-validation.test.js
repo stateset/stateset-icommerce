@@ -38,6 +38,28 @@ const parseObservability = (toolName, data) => {
 // URL validators
 // ---------------------------------------------------------------------------
 describe('A2A tools Zod validation', () => {
+  it('accepts exact split strings and returns validation errors for malformed strings', () => {
+    const input = {
+      senderAddress: 'buyer',
+      totalAmount: '1000000000000000000.000000000000000001',
+      asset: 'ETH',
+      recipients: [
+        { address: 'a', percent: '50' },
+        { address: 'b', percent: '50' },
+      ],
+    };
+    assert.equal(parse('a2a_create_split_payment', input).success, true);
+    for (const value of ['NaN', 'Infinity', '1oops', '-1', '', '0']) {
+      assert.equal(
+        parse('a2a_create_split_payment', { ...input, totalAmount: value }).success,
+        false,
+      );
+    }
+    assert.equal(
+      parse('a2a_create_split_payment', { ...input, platformFeePercent: 'NaN' }).success,
+      false,
+    );
+  });
   describe('URL validators', () => {
     // -- a2a_request_payment: callbackUrl --
     it('a2a_request_payment accepts valid callbackUrl', () => {

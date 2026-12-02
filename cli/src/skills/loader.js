@@ -121,12 +121,10 @@ export function discoverFromDirectory(dirPath, origin) {
  */
 export function discoverSkills(opts = {}) {
   const defaults = getDefaultPaths();
-  const {
-    bundledDir = defaults.bundled,
-    installedDir = defaults.installed,
-    workspaceDir = defaults.workspace,
-    verbose = false,
-  } = opts;
+  const bundledDir = Object.hasOwn(opts, 'bundledDir') ? opts.bundledDir : defaults.bundled;
+  const installedDir = Object.hasOwn(opts, 'installedDir') ? opts.installedDir : defaults.installed;
+  const workspaceDir = Object.hasOwn(opts, 'workspaceDir') ? opts.workspaceDir : defaults.workspace;
+  const { verbose = false } = opts;
 
   const seenNames = new Set();
   const result = [];

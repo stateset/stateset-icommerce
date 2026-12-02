@@ -409,9 +409,12 @@ describe('createSubscription', () => {
     });
   });
 
-  it('throws when amount is a string', async () => {
-    await assert.rejects(svc.createSubscription(validCreateParams({ amount: '49.99' })), {
-      message: /amount must be a positive number/,
+  it('accepts exact decimal string amounts and throws on non-numeric strings', async () => {
+    const exact = await svc.createSubscription(validCreateParams({ amount: '49.99' }));
+    assert.strictEqual(exact.subscription.amount, '49990000');
+    assert.strictEqual(exact.subscription.amountDecimal, '49.99');
+    await assert.rejects(svc.createSubscription(validCreateParams({ amount: 'not-a-number' })), {
+      message: /decimal|positive|number/i,
     });
   });
 

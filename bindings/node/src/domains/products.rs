@@ -392,4 +392,15 @@ impl Products {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to delete variant", e))?;
         Ok(())
     }
+
+    /// List only active products (suitable for public storefront catalogs).
+    #[napi]
+    pub async fn list_active(&self) -> Result<Vec<ProductOutput>> {
+        let commerce = self.commerce.get()?;
+        let products = commerce
+            .products()
+            .list_active()
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list active products", e))?;
+        Ok(products.into_iter().map(Into::into).collect())
+    }
 }

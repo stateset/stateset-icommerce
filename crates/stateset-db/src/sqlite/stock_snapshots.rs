@@ -168,6 +168,20 @@ impl StockSnapshotRepository for SqliteStockSnapshotRepository {
                     ],
                 )?;
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "stock_snapshot.captured",
+                    aggregate_type: "stock_snapshot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "snapshot_id": &id_str,
+                        "total_skus": total_skus as u64,
+                        "total_units": total_units.to_string(),
+                        "line_count": lines.len(),
+                    }),
+                },
+            )?;
             Self::load_full(tx, &id_str)
         })
     }
@@ -213,8 +227,26 @@ impl StockSnapshotRepository for SqliteStockSnapshotRepository {
     fn delete(&self, id: StockSnapshotId) -> Result<()> {
         let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute("DELETE FROM stock_snapshot_lines WHERE stock_snapshot_id = ?", [&id_str])?;
-            tx.execute("DELETE FROM stock_snapshots WHERE id = ?", [&id_str])?;
+            let lines_deleted = tx.execute(
+                "DELETE FROM stock_snapshot_lines WHERE stock_snapshot_id = ?",
+                [&id_str],
+            )?;
+            let snapshots_deleted =
+                tx.execute("DELETE FROM stock_snapshots WHERE id = ?", [&id_str])?;
+            if snapshots_deleted > 0 || lines_deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "stock_snapshot.deleted",
+                        aggregate_type: "stock_snapshot",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "snapshot_id": &id_str,
+                            "lines_deleted": lines_deleted,
+                        }),
+                    },
+                )?;
+            }
             Ok(())
         })
     }

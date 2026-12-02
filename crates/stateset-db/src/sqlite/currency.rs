@@ -244,12 +244,31 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
             )
             ?;
 
-            tx.query_row(
+            let saved = tx.query_row(
                 "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
                  FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?",
                 params![input.base_currency.code(), input.quote_currency.code()],
                 Self::row_to_exchange_rate,
-            )
+            )?;
+
+            let rate_id = saved.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.exchange_rate_set",
+                    aggregate_type: "exchange_rate",
+                    aggregate_id: &rate_id,
+                    payload: serde_json::json!({
+                        "rate_id": &rate_id,
+                        "base_currency": saved.base_currency.code(),
+                        "quote_currency": saved.quote_currency.code(),
+                        "rate": saved.rate.to_string(),
+                        "source": &saved.source,
+                    }),
+                },
+            )?;
+
+            Ok(saved)
         })
     }
 
@@ -258,13 +277,28 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
     }
 
     fn delete_rate(&self, id: Uuid) -> Result<()> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let affected = conn
-            .execute("DELETE FROM exchange_rates WHERE id = ?", params![id.to_string()])
-            .map_err(map_db_error)?;
-
-        if affected == 0 { Err(CommerceError::NotFound) } else { Ok(()) }
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected =
+                tx.execute("DELETE FROM exchange_rates WHERE id = ?", params![&id_str])?;
+            if affected == 0 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::NotFound,
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.exchange_rate_deleted",
+                    aggregate_type: "exchange_rate",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rate_id": &id_str,
+                    }),
+                },
+            )?;
+            Ok(())
+        })
     }
 
     fn convert(&self, input: ConvertCurrency) -> Result<ConversionResult> {
@@ -381,6 +415,21 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
                 ],
             )
             .map_err(map_db_error)?;
+            super::kernel_outbox::record_outbox_fact(
+                &conn,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.settings_updated",
+                    aggregate_type: "currency_settings",
+                    aggregate_id: "default",
+                    payload: serde_json::json!({
+                        "base_currency": settings.base_currency.code(),
+                        "enabled_currency_count": settings.enabled_currencies.len(),
+                        "auto_convert": settings.auto_convert,
+                        "rounding_mode": settings.rounding_mode.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
             conn.commit().map_err(map_db_error)?;
         }
 
@@ -400,7 +449,7 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
         let now = Utc::now();
-        let mut rate_ids: Vec<(Currency, Currency)> = Vec::with_capacity(rates.len());
+        let mut results: Vec<ExchangeRate> = Vec::with_capacity(rates.len());
 
         for input in &rates {
             let id = Uuid::new_v4();
@@ -425,7 +474,7 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
                     input.base_currency.code(),
                     input.quote_currency.code(),
                     rate.to_string(),
-                    source,
+                    &source,
                     now.to_rfc3339(),
                     now.to_rfc3339(),
                     now.to_rfc3339()
@@ -442,24 +491,43 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
                     input.base_currency.code(),
                     input.quote_currency.code(),
                     rate.to_string(),
-                    source,
+                    &source,
                     now.to_rfc3339()
                 ],
             )
             .map_err(map_db_error)?;
 
-            rate_ids.push((input.base_currency, input.quote_currency));
+            let saved = tx
+                .query_row(
+                    "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
+                     FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?",
+                    params![input.base_currency.code(), input.quote_currency.code()],
+                    Self::row_to_exchange_rate,
+                )
+                .map_err(map_db_error)?;
+
+            let rate_id = saved.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.exchange_rate_set",
+                    aggregate_type: "exchange_rate",
+                    aggregate_id: &rate_id,
+                    payload: serde_json::json!({
+                        "rate_id": &rate_id,
+                        "base_currency": saved.base_currency.code(),
+                        "quote_currency": saved.quote_currency.code(),
+                        "rate": saved.rate.to_string(),
+                        "source": &saved.source,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+
+            results.push(saved);
         }
 
         tx.commit().map_err(map_db_error)?;
-
-        // Fetch and return all the rates
-        let mut results = Vec::with_capacity(rate_ids.len());
-        for (from, to) in rate_ids {
-            if let Some(rate) = self.get_rate(from, to)? {
-                results.push(rate);
-            }
-        }
 
         Ok(results)
     }
@@ -500,6 +568,22 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
         if affected != ids.len() {
             // Not all rates were found - rollback by not committing
             return Err(CommerceError::NotFound);
+        }
+
+        for id in &ids {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.exchange_rate_deleted",
+                    aggregate_type: "exchange_rate",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rate_id": &id_str,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
         }
 
         tx.commit().map_err(map_db_error)?;

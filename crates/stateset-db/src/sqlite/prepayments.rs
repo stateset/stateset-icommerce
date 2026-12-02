@@ -167,7 +167,25 @@ impl PrepaymentRepository for SqlitePrepaymentRepository {
                     &now_str,
                 ],
             )?;
-            Self::fetch(tx, &id_str)
+            let created = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "prepayment.created",
+                    aggregate_type: "prepayment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "number": created.number,
+                        "supplier_id": created.supplier_id,
+                        "amount": created.amount.to_string(),
+                        "currency": created.currency.to_string(),
+                        "method": created.method,
+                        "status": created.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(created)
         })
     }
 
@@ -230,11 +248,12 @@ impl PrepaymentRepository for SqlitePrepaymentRepository {
             )?;
             let new_remaining = prepayment.remaining - input.amount;
             let new_status = Self::status_for(new_remaining, prepayment.status);
+            let app_id = PrepaymentApplicationId::new();
             tx.execute(
                 "INSERT INTO prepayment_applications (id, prepayment_id, target_type, target_id, amount, reversed, created_at)
                  VALUES (?, ?, ?, ?, ?, 0, ?)",
                 rusqlite::params![
-                    PrepaymentApplicationId::new().to_string(),
+                    app_id.to_string(),
                     &id_str,
                     input.target_type.to_string(),
                     input.target_id.to_string(),
@@ -242,11 +261,32 @@ impl PrepaymentRepository for SqlitePrepaymentRepository {
                     &now,
                 ],
             )?;
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE prepayments SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "prepayment.applied",
+                    aggregate_type: "prepayment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "application_id": app_id.to_string(),
+                        "target_type": input.target_type.to_string(),
+                        "target_id": input.target_id,
+                        "amount": input.amount.to_string(),
+                        "remaining": updated.remaining.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -310,12 +350,36 @@ impl PrepaymentRepository for SqlitePrepaymentRepository {
             )?;
             let new_remaining = prepayment.remaining + amount;
             let new_status = Self::status_for(new_remaining, prepayment.status);
-            tx.execute("UPDATE prepayment_applications SET reversed = 1 WHERE id = ?", [&app_str])?;
-            tx.execute(
+            let app_rows = tx.execute(
+                "UPDATE prepayment_applications SET reversed = 1 WHERE id = ?",
+                [&app_str],
+            )?;
+            let prep_rows = tx.execute(
                 "UPDATE prepayments SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if app_rows != 1 || prep_rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "prepayment.application_reversed",
+                    aggregate_type: "prepayment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "application_id": app_str,
+                        "target_type": target_kind,
+                        "target_id": target_id,
+                        "amount": amount.to_string(),
+                        "remaining": updated.remaining.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -334,11 +398,29 @@ impl PrepaymentRepository for SqlitePrepaymentRepository {
                 return Err(Self::conflict("Prepayment has no unused balance to refund"));
             }
             // Refund zeroes the remaining balance and closes the prepayment.
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE prepayments SET refunded_amount=remaining,refunded_at=?1,remaining = '0', status = 'refunded', updated_at = ?1 WHERE id = ?2",
                 rusqlite::params![&now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let refunded = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "prepayment.refunded",
+                    aggregate_type: "prepayment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "refunded_amount": refunded.refunded_amount.to_string(),
+                        "currency": refunded.currency.to_string(),
+                        "status": refunded.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(refunded)
         })
     }
 }

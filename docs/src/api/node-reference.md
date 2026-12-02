@@ -14,6 +14,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
 - [Commerce](#commerce)
 - [Sub-APIs](#sub-apis)
   - [`commerce.customers`](#commercecustomers) — `Customers`
+  - [`commerce.kernelAudit`](#commercekernelaudit) — `KernelAudit`
   - [`commerce.orders`](#commerceorders) — `Orders`
   - [`commerce.products`](#commerceproducts) — `Products`
   - [`commerce.customObjects`](#commercecustomobjects) — `CustomObjects`
@@ -81,6 +82,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`commerce.supplierSkus`](#commercesupplierskus) — `SupplierSkus`
   - [`commerce.inboundShipments`](#commerceinboundshipments) — `InboundShipments`
   - [`commerce.events`](#commerceevents) — `Events`
+  - [`commerce.agent(agent, authority)`](#commerceagentagent-authority) — `EconomicAgentRuntime`
   - [`commerce.vector(apiKey)`](#commercevectorapikey) — `VectorSearch`
   - [`commerce.events.subscribe()`](#commerceeventssubscribe) — `CommerceEventSubscription`
 - [Functions](#functions)
@@ -97,6 +99,19 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`aesGcmEncrypt`](#aesgcmencrypt)
   - [`aesGcmDecrypt`](#aesgcmdecrypt)
   - [`merkleRoot`](#merkleroot)
+  - [`vesAgileGenerateSigningKeypair`](#vesagilegeneratesigningkeypair)
+  - [`vesAgileSignEventHash`](#vesagilesigneventhash)
+  - [`vesAgileVerifyEventSignature`](#vesagileverifyeventsignature)
+  - [`vesAgileGenerateSigningPop`](#vesagilegeneratesigningpop)
+  - [`vesAgileVerifySigningPop`](#vesagileverifysigningpop)
+  - [`vesAgileGenerateRecipientKeypair`](#vesagilegeneraterecipientkeypair)
+  - [`vesAgileEncryptPayload`](#vesagileencryptpayload)
+  - [`vesAgileDecryptPayload`](#vesagiledecryptpayload)
+  - [`vesSignBatchCommitmentRoot`](#vessignbatchcommitmentroot)
+  - [`vesVerifyBatchCommitmentRoot`](#vesverifybatchcommitmentroot)
+  - [`vesTestVectorMlDsa87PublicKey`](#vestestvectormldsa87publickey)
+  - [`vesTestVectorMlKem1024PublicKey`](#vestestvectormlkem1024publickey)
+  - [`vesTestVectorSlhDsaSha2128SPublicKey`](#vestestvectorslhdsasha2128spublickey)
   - [`jcsCanonicalize`](#jcscanonicalize)
   - [`domainHash`](#domainhash)
   - [`ed25519Sign`](#ed25519sign)
@@ -116,12 +131,22 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ActorKind`](#actorkind)
   - [`AddCartItemExactInput`](#addcartitemexactinput)
   - [`AddCartItemInput`](#addcartiteminput)
+  - [`AddCartonInput`](#addcartoninput)
+  - [`AddCartonItemInput`](#addcartoniteminput)
+  - [`AddLotCertificateInput`](#addlotcertificateinput)
+  - [`AddShipmentEventInput`](#addshipmenteventinput)
   - [`AddWishlistItemInput`](#addwishlistiteminput)
+  - [`AddWorkOrderMaterialInput`](#addworkordermaterialinput)
   - [`AddressType`](#addresstype)
+  - [`AdjustBinLevelInput`](#adjustbinlevelinput)
+  - [`AdjustLocationInventoryInput`](#adjustlocationinventoryinput)
+  - [`AdjustLotInput`](#adjustlotinput)
   - [`AdjustPointsInput`](#adjustpointsinput)
   - [`AdjustStoreCreditInput`](#adjuststorecreditinput)
+  - [`AgentCredential`](#agentcredential)
   - [`AgentFeedbackFilterInput`](#agentfeedbackfilterinput)
   - [`AgentFeedbackOutput`](#agentfeedbackoutput)
+  - [`AgentFeedbackResponseOutput`](#agentfeedbackresponseoutput)
   - [`AgentIdentityFilterInput`](#agentidentityfilterinput)
   - [`AgentIdentityOutput`](#agentidentityoutput)
   - [`AgentValidationRequestOutput`](#agentvalidationrequestoutput)
@@ -130,6 +155,12 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`AgentWalletProofInput`](#agentwalletproofinput)
   - [`AgentWalletProofType`](#agentwalletprooftype)
   - [`AgentWalletProofTypeInput`](#agentwalletprooftypeinput)
+  - [`AgileEncryptionResultOutput`](#agileencryptionresultoutput)
+  - [`AgileRecipientKeypairOutput`](#agilerecipientkeypairoutput)
+  - [`AgileRecipientPrivateKeyInput`](#agilerecipientprivatekeyinput)
+  - [`AgileRecipientPublicKeyInput`](#agilerecipientpublickeyinput)
+  - [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+  - [`AgileSigningKeypairOutput`](#agilesigningkeypairoutput)
   - [`AllocateBackorderInput`](#allocatebackorderinput)
   - [`AnalyticsGranularity`](#analyticsgranularity)
   - [`AnalyticsPeriod`](#analyticsperiod)
@@ -144,6 +175,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ApplyPromotionsInput`](#applypromotionsinput)
   - [`ApplyPromotionsOutput`](#applypromotionsoutput)
   - [`ApplyVendorCreditInput`](#applyvendorcreditinput)
+  - [`ArAgingFilterInput`](#aragingfilterinput)
   - [`ArAgingSummaryOutput`](#aragingsummaryoutput)
   - [`ArPaymentApplicationOutput`](#arpaymentapplicationoutput)
   - [`ArPaymentLineInput`](#arpaymentlineinput)
@@ -151,6 +183,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ArWriteOffOutput`](#arwriteoffoutput)
   - [`AssetAmountWire`](#assetamountwire)
   - [`AssetDisposalOutput`](#assetdisposaloutput)
+  - [`AuthorityAmount`](#authorityamount)
   - [`AutoPostingConfigInput`](#autopostingconfiginput)
   - [`AutoPostingConfigOutput`](#autopostingconfigoutput)
   - [`BackorderAllocationOutput`](#backorderallocationoutput)
@@ -169,16 +202,23 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`BackupManifestOutput`](#backupmanifestoutput)
   - [`BackupReportOutput`](#backupreportoutput)
   - [`BalanceSheetOutput`](#balancesheetoutput)
+  - [`BatchRootSigningParamsInput`](#batchrootsigningparamsinput)
+  - [`BillBatchErrorOutput`](#billbatcherroroutput)
+  - [`BillBatchResultOutput`](#billbatchresultoutput)
   - [`BillFilterInput`](#billfilterinput)
   - [`BillItemOutput`](#billitemoutput)
   - [`BillOutput`](#billoutput)
   - [`BillPaymentAllocationInput`](#billpaymentallocationinput)
+  - [`BillPaymentFilterInput`](#billpaymentfilterinput)
   - [`BillPaymentOutput`](#billpaymentoutput)
   - [`BillStatus`](#billstatus)
   - [`BillStatusInput`](#billstatusinput)
   - [`BillingCycleFilterInput`](#billingcyclefilterinput)
   - [`BillingCycleOutput`](#billingcycleoutput)
   - [`BillingCycleStatus`](#billingcyclestatus)
+  - [`BinLevelOutput`](#binleveloutput)
+  - [`BinMovementOutput`](#binmovementoutput)
+  - [`BinReconciliationOutput`](#binreconciliationoutput)
   - [`BomComponentOutput`](#bomcomponentoutput)
   - [`BomFilterInput`](#bomfilterinput)
   - [`BomOutput`](#bomoutput)
@@ -187,10 +227,12 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`BoostRuleOutput`](#boostruleoutput)
   - [`BulkSupplierSkuItemInput`](#bulksupplierskuiteminput)
   - [`CanadianTaxInfoOutput`](#canadiantaxinfooutput)
+  - [`CancelOrderInput`](#cancelorderinput)
   - [`CancelSubscriptionInput`](#cancelsubscriptioninput)
   - [`CaptureStockLineInput`](#capturestocklineinput)
   - [`CaptureStockSnapshotInput`](#capturestocksnapshotinput)
   - [`CaptureTopologySnapshotInput`](#capturetopologysnapshotinput)
+  - [`CardProcessorAccount`](#cardprocessoraccount)
   - [`CartAddressInput`](#cartaddressinput)
   - [`CartAddressOutput`](#cartaddressoutput)
   - [`CartAddressSnapshot`](#cartaddresssnapshot)
@@ -202,6 +244,9 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CartSnapshot`](#cartsnapshot)
   - [`CartStatus`](#cartstatus)
   - [`CartX402PaymentSnapshot`](#cartx402paymentsnapshot)
+  - [`CartonItemOutput`](#cartonitemoutput)
+  - [`CartonOutput`](#cartonoutput)
+  - [`ChangeSerialStatusInput`](#changeserialstatusinput)
   - [`ChannelFilterInput`](#channelfilterinput)
   - [`ChannelOutput`](#channeloutput)
   - [`ChannelProductMappingOutput`](#channelproductmappingoutput)
@@ -210,28 +255,46 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ChannelType`](#channeltype)
   - [`CheckoutResultOutput`](#checkoutresultoutput)
   - [`CheckoutSnapshot`](#checkoutsnapshot)
+  - [`CloseBooksReportOutput`](#closebooksreportoutput)
   - [`CloseMonthOptionsInput`](#closemonthoptionsinput)
   - [`CloseMonthReportOutput`](#closemonthreportoutput)
   - [`CloseMonthStepOutput`](#closemonthstepoutput)
   - [`CloseMonthStepStatus`](#closemonthstepstatus)
+  - [`CogsRowOutput`](#cogsrowoutput)
+  - [`CollectionActivityFilterInput`](#collectionactivityfilterinput)
+  - [`CollectionActivityOutput`](#collectionactivityoutput)
   - [`CommerceEvent`](#commerceevent)
+  - [`CommerceHealthOutput`](#commercehealthoutput)
   - [`CompanyFilterInput`](#companyfilterinput)
   - [`CompanyOutput`](#companyoutput)
   - [`CompanyPriceOverrideOutput`](#companypriceoverrideoutput)
   - [`CompanyShippingAddressOutput`](#companyshippingaddressoutput)
   - [`CompanyStatus`](#companystatus)
+  - [`CompletePickInput`](#completepickinput)
   - [`CompletePutAwayInput`](#completeputawayinput)
+  - [`CompleteShipInput`](#completeshipinput)
+  - [`ConsumeLotInput`](#consumelotinput)
   - [`ContactOutput`](#contactoutput)
   - [`ConversionResultOutput`](#conversionresultoutput)
   - [`ConversionRuleType`](#conversionruletype)
   - [`ConvertCurrencyInput`](#convertcurrencyinput)
+  - [`CostAdjustmentFilterInput`](#costadjustmentfilterinput)
+  - [`CostAdjustmentOutput`](#costadjustmentoutput)
+  - [`CostLayerFilterInput`](#costlayerfilterinput)
+  - [`CostLayerOutput`](#costlayeroutput)
   - [`CostMethod`](#costmethod)
   - [`CostMethodFilter`](#costmethodfilter)
   - [`CostMethodInput`](#costmethodinput)
+  - [`CostRollupOutput`](#costrollupoutput)
+  - [`CostTransactionFilterInput`](#costtransactionfilterinput)
+  - [`CostTransactionOutput`](#costtransactionoutput)
+  - [`CostVarianceFilterInput`](#costvariancefilterinput)
+  - [`CostVarianceOutput`](#costvarianceoutput)
   - [`CouponFilterInput`](#couponfilterinput)
   - [`CouponOutput`](#couponoutput)
   - [`CouponStatus`](#couponstatus)
   - [`CreateAgentFeedbackInput`](#createagentfeedbackinput)
+  - [`CreateAgentFeedbackResponseInput`](#createagentfeedbackresponseinput)
   - [`CreateAgentIdentityInput`](#createagentidentityinput)
   - [`CreateAgentValidationRequestInput`](#createagentvalidationrequestinput)
   - [`CreateAgentValidationResponseInput`](#createagentvalidationresponseinput)
@@ -244,8 +307,11 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateBomInput`](#createbominput)
   - [`CreateCartInput`](#createcartinput)
   - [`CreateChannelInput`](#createchannelinput)
+  - [`CreateCollectionActivityInput`](#createcollectionactivityinput)
   - [`CreateCompanyInput`](#createcompanyinput)
   - [`CreateContactInput`](#createcontactinput)
+  - [`CreateCostAdjustmentInput`](#createcostadjustmentinput)
+  - [`CreateCostLayerInput`](#createcostlayerinput)
   - [`CreateCouponInput`](#createcouponinput)
   - [`CreateCreditAccountInput`](#createcreditaccountinput)
   - [`CreateCreditMemoInput`](#createcreditmemoinput)
@@ -255,6 +321,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateCustomerInput`](#createcustomerinput)
   - [`CreateCycleCountInput`](#createcyclecountinput)
   - [`CreateCycleCountLineInput`](#createcyclecountlineinput)
+  - [`CreateDefectCodeInput`](#createdefectcodeinput)
   - [`CreateEdiDocumentInput`](#createedidocumentinput)
   - [`CreateExemptionInput`](#createexemptioninput)
   - [`CreateFixedAssetInput`](#createfixedassetinput)
@@ -284,10 +351,13 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateOrderInput`](#createorderinput)
   - [`CreateOrderItemExactInput`](#createorderitemexactinput)
   - [`CreateOrderItemInput`](#createorderiteminput)
+  - [`CreatePackTaskInput`](#createpacktaskinput)
   - [`CreatePaymentExactInput`](#createpaymentexactinput)
   - [`CreatePaymentInput`](#createpaymentinput)
+  - [`CreatePaymentMethodInput`](#createpaymentmethodinput)
   - [`CreatePaymentObligationInput`](#createpaymentobligationinput)
   - [`CreatePerformanceObligationInput`](#createperformanceobligationinput)
+  - [`CreatePickTaskInput`](#createpicktaskinput)
   - [`CreatePrepaymentInput`](#createprepaymentinput)
   - [`CreatePriceLevelInput`](#createpricelevelinput)
   - [`CreatePriceScheduleInput`](#createpricescheduleinput)
@@ -312,6 +382,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateSearchConfigInput`](#createsearchconfiginput)
   - [`CreateSegmentInput`](#createsegmentinput)
   - [`CreateSerialInput`](#createserialinput)
+  - [`CreateSerialNumbersBulkInput`](#createserialnumbersbulkinput)
+  - [`CreateShipTaskInput`](#createshiptaskinput)
   - [`CreateShipmentInput`](#createshipmentinput)
   - [`CreateShipmentItemInput`](#createshipmentiteminput)
   - [`CreateShippingZoneInput`](#createshippingzoneinput)
@@ -329,6 +401,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateVendorCreditInput`](#createvendorcreditinput)
   - [`CreateVendorReturnInput`](#createvendorreturninput)
   - [`CreateVendorReturnItemInput`](#createvendorreturniteminput)
+  - [`CreateWarehouseBinInput`](#createwarehousebininput)
   - [`CreateWarehouseInput`](#createwarehouseinput)
   - [`CreateWarrantyClaimInput`](#createwarrantyclaiminput)
   - [`CreateWarrantyInput`](#createwarrantyinput)
@@ -336,13 +409,20 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateWebhookInput`](#createwebhookinput)
   - [`CreateWishlistInput`](#createwishlistinput)
   - [`CreateWorkOrderInput`](#createworkorderinput)
+  - [`CreateWorkOrderTaskInput`](#createworkordertaskinput)
   - [`CreateWriteOffInput`](#createwriteoffinput)
+  - [`CreateZoneInput`](#createzoneinput)
   - [`CreateZoneShippingMethodInput`](#createzoneshippingmethodinput)
   - [`CreditAccountFilterInput`](#creditaccountfilterinput)
   - [`CreditAccountOutput`](#creditaccountoutput)
   - [`CreditAccountStatus`](#creditaccountstatus)
   - [`CreditAccountStatusInput`](#creditaccountstatusinput)
+  - [`CreditAgingReportEntryOutput`](#creditagingreportentryoutput)
+  - [`CreditApplicationFilterInput`](#creditapplicationfilterinput)
+  - [`CreditApplicationOutput`](#creditapplicationoutput)
   - [`CreditCheckOutput`](#creditcheckoutput)
+  - [`CreditHoldFilterInput`](#creditholdfilterinput)
+  - [`CreditHoldOutput`](#creditholdoutput)
   - [`CreditMemoFilterInput`](#creditmemofilterinput)
   - [`CreditMemoOutput`](#creditmemooutput)
   - [`CreditMemoReason`](#creditmemoreason)
@@ -350,6 +430,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreditMemoReasonInput`](#creditmemoreasoninput)
   - [`CreditMemoStatus`](#creditmemostatus)
   - [`CreditMemoStatusInput`](#creditmemostatusinput)
+  - [`CreditTransactionFilterInput`](#credittransactionfilterinput)
+  - [`CreditTransactionOutput`](#credittransactionoutput)
   - [`CustomFieldDefinitionInput`](#customfielddefinitioninput)
   - [`CustomFieldDefinitionOutput`](#customfielddefinitionoutput)
   - [`CustomFieldType`](#customfieldtype)
@@ -359,16 +441,21 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CustomObjectTypeFilterInput`](#customobjecttypefilterinput)
   - [`CustomObjectTypeOutput`](#customobjecttypeoutput)
   - [`CustomerAddressOutput`](#customeraddressoutput)
+  - [`CustomerArAgingOutput`](#customeraragingoutput)
+  - [`CustomerArSummaryOutput`](#customerarsummaryoutput)
+  - [`CustomerCreditSummaryOutput`](#customercreditsummaryoutput)
   - [`CustomerFilterInput`](#customerfilterinput)
   - [`CustomerMetadata`](#customermetadata)
   - [`CustomerMetricsOutput`](#customermetricsoutput)
   - [`CustomerOutput`](#customeroutput)
   - [`CustomerSearchResultOutput`](#customersearchresultoutput)
+  - [`CustomerStatementOutput`](#customerstatementoutput)
   - [`CustomerStatus`](#customerstatus)
   - [`CycleCountFilterInput`](#cyclecountfilterinput)
   - [`CycleCountLineOutput`](#cyclecountlineoutput)
   - [`CycleCountOutput`](#cyclecountoutput)
   - [`CycleCountStatus`](#cyclecountstatus)
+  - [`DefectCodeOutput`](#defectcodeoutput)
   - [`DemandForecastOutput`](#demandforecastoutput)
   - [`DemandTrend`](#demandtrend)
   - [`DepreciationEntryOutput`](#depreciationentryoutput)
@@ -377,10 +464,17 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`DepreciationMethodOutput`](#depreciationmethodoutput)
   - [`DepreciationScheduleOutput`](#depreciationscheduleoutput)
   - [`DomainCountOutput`](#domaincountoutput)
+  - [`EconomicAgent`](#economicagent)
+  - [`EconomicAuthority`](#economicauthority)
+  - [`EconomicAuthorityRule`](#economicauthorityrule)
   - [`EconomicBudget`](#economicbudget)
+  - [`EconomicBudgetCommitment`](#economicbudgetcommitment)
+  - [`EconomicBudgetFilter`](#economicbudgetfilter)
   - [`EconomicBudgetStatus`](#economicbudgetstatus)
   - [`EconomicCommitment`](#economiccommitment)
+  - [`EconomicIntent`](#economicintent)
   - [`EconomicMandate`](#economicmandate)
+  - [`EconomicVerb`](#economicverb)
   - [`EdiCountOutput`](#edicountoutput)
   - [`EdiDirection`](#edidirection)
   - [`EdiDocumentFilterInput`](#edidocumentfilterinput)
@@ -394,6 +488,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ExchangeRateFilterInput`](#exchangeratefilterinput)
   - [`ExchangeRateOutput`](#exchangerateoutput)
   - [`ExemptionDetailsOutput`](#exemptiondetailsoutput)
+  - [`ExportAllOutput`](#exportalloutput)
   - [`ExportOptionsInput`](#exportoptionsinput)
   - [`ExportReportOutput`](#exportreportoutput)
   - [`FacetConfigInput`](#facetconfiginput)
@@ -416,11 +511,14 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`FulfillmentMetricsOutput`](#fulfillmentmetricsoutput)
   - [`FulfillmentStatus`](#fulfillmentstatus)
   - [`FulfillmentType`](#fulfillmenttype)
+  - [`GenerateStatementInput`](#generatestatementinput)
   - [`GiftCardFilterInput`](#giftcardfilterinput)
   - [`GiftCardOutput`](#giftcardoutput)
   - [`GiftCardStatus`](#giftcardstatus)
   - [`GiftCardTransactionOutput`](#giftcardtransactionoutput)
   - [`GiftCardTransactionType`](#giftcardtransactiontype)
+  - [`GlAccountBatchErrorOutput`](#glaccountbatcherroroutput)
+  - [`GlAccountBatchResultOutput`](#glaccountbatchresultoutput)
   - [`GlAccountFilterInput`](#glaccountfilterinput)
   - [`GlAccountOutput`](#glaccountoutput)
   - [`GlAccountStatus`](#glaccountstatus)
@@ -462,13 +560,20 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`IntegrationFieldMappingOutput`](#integrationfieldmappingoutput)
   - [`IntegrationMappingFilterInput`](#integrationmappingfilterinput)
   - [`IntegrationMappingOutput`](#integrationmappingoutput)
+  - [`InventoryAgingBucketOutput`](#inventoryagingbucketoutput)
+  - [`InventoryAgingReportOutput`](#inventoryagingreportoutput)
+  - [`InventoryFilterInput`](#inventoryfilterinput)
   - [`InventoryHealthOutput`](#inventoryhealthoutput)
   - [`InventoryItemOutput`](#inventoryitemoutput)
   - [`InventoryMovementOutput`](#inventorymovementoutput)
   - [`InventorySearchResultOutput`](#inventorysearchresultoutput)
+  - [`InventoryTransactionOutput`](#inventorytransactionoutput)
+  - [`InventoryValuationOutput`](#inventoryvaluationoutput)
   - [`InvoiceFilterInput`](#invoicefilterinput)
+  - [`InvoiceItemOutput`](#invoiceitemoutput)
   - [`InvoiceOutput`](#invoiceoutput)
   - [`InvoiceStatus`](#invoicestatus)
+  - [`IssueCostLayersInput`](#issuecostlayersinput)
   - [`ItemCostFilterInput`](#itemcostfilterinput)
   - [`ItemCostOutput`](#itemcostoutput)
   - [`JournalEntryFilterInput`](#journalentryfilterinput)
@@ -485,6 +590,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`KernelCommandPolicy`](#kernelcommandpolicy)
   - [`KernelCommandType`](#kernelcommandtype)
   - [`KernelCommitCheckoutPayload`](#kernelcommitcheckoutpayload)
+  - [`KernelCompleteRefundPayload`](#kernelcompleterefundpayload)
   - [`KernelConfirmInventoryReservationPayload`](#kernelconfirminventoryreservationpayload)
   - [`KernelCreateA2AEscrowPayload`](#kernelcreatea2aescrowpayload)
   - [`KernelCreateInventoryItemPayload`](#kernelcreateinventoryitempayload)
@@ -521,11 +627,23 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`KernelTransitionReturnPayload`](#kerneltransitionreturnpayload)
   - [`KernelVariantOption`](#kernelvariantoption)
   - [`LineItemTaxOutput`](#lineitemtaxoutput)
+  - [`LocationBatchErrorOutput`](#locationbatcherroroutput)
+  - [`LocationBatchResultOutput`](#locationbatchresultoutput)
+  - [`LocationFilterInput`](#locationfilterinput)
+  - [`LocationInventoryFilterInput`](#locationinventoryfilterinput)
+  - [`LocationInventoryOutput`](#locationinventoryoutput)
+  - [`LocationMovementOutput`](#locationmovementoutput)
   - [`LocationOutput`](#locationoutput)
+  - [`LotBatchErrorOutput`](#lotbatcherroroutput)
+  - [`LotBatchResultOutput`](#lotbatchresultoutput)
+  - [`LotCertificateOutput`](#lotcertificateoutput)
   - [`LotFilterInput`](#lotfilterinput)
+  - [`LotGenealogyLinkOutput`](#lotgenealogylinkoutput)
+  - [`LotLocationOutput`](#lotlocationoutput)
   - [`LotOutput`](#lotoutput)
   - [`LotStatus`](#lotstatus)
   - [`LotStatusInput`](#lotstatusinput)
+  - [`LotTransactionOutput`](#lottransactionoutput)
   - [`LowStockItemOutput`](#lowstockitemoutput)
   - [`LoyaltyAccountFilterInput`](#loyaltyaccountfilterinput)
   - [`LoyaltyAccountOutput`](#loyaltyaccountoutput)
@@ -538,7 +656,13 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`LoyaltyTransactionType`](#loyaltytransactiontype)
   - [`MapPurgatoryLineInput`](#mappurgatorylineinput)
   - [`MappingLookupInput`](#mappinglookupinput)
+  - [`MergeLotsInput`](#mergelotsinput)
+  - [`MetricsSnapshotOutput`](#metricssnapshotoutput)
   - [`MoneyWire`](#moneywire)
+  - [`MoveBetweenBinsInput`](#movebetweenbinsinput)
+  - [`MoveInventoryInput`](#moveinventoryinput)
+  - [`MoveSerialInput`](#moveserialinput)
+  - [`MovementFilterInput`](#movementfilterinput)
   - [`NcrDisposition`](#ncrdisposition)
   - [`NcrDispositionInput`](#ncrdispositioninput)
   - [`NcrFilterInput`](#ncrfilterinput)
@@ -559,9 +683,14 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`OrderStatus`](#orderstatus)
   - [`OrderStatusBreakdownOutput`](#orderstatusbreakdownoutput)
   - [`OrderStatusUpdate`](#orderstatusupdate)
+  - [`PackTaskFilterInput`](#packtaskfilterinput)
+  - [`PackTaskOutput`](#packtaskoutput)
   - [`PairStationResultOutput`](#pairstationresultoutput)
   - [`PauseSubscriptionInput`](#pausesubscriptioninput)
+  - [`PayBillInput`](#paybillinput)
+  - [`PaymentAllocationOutput`](#paymentallocationoutput)
   - [`PaymentFilterInput`](#paymentfilterinput)
+  - [`PaymentMethodOutput`](#paymentmethodoutput)
   - [`PaymentMethodType`](#paymentmethodtype)
   - [`PaymentObligationDashboardOutput`](#paymentobligationdashboardoutput)
   - [`PaymentObligationFilterInput`](#paymentobligationfilterinput)
@@ -575,6 +704,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`PickTaskOutput`](#picktaskoutput)
   - [`PickTaskStatus`](#picktaskstatus)
   - [`PickTaskStatusInput`](#picktaskstatusinput)
+  - [`PlaceCreditHoldInput`](#placecreditholdinput)
   - [`PortableDomainsOutput`](#portabledomainsoutput)
   - [`PrepaymentApplicationOutput`](#prepaymentapplicationoutput)
   - [`PrepaymentFilterInput`](#prepaymentfilterinput)
@@ -638,6 +768,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`QualityHoldType`](#qualityholdtype)
   - [`QualityHoldTypeFilter`](#qualityholdtypefilter)
   - [`QualityHoldTypeInput`](#qualityholdtypeinput)
+  - [`ReceiptBatchErrorOutput`](#receiptbatcherroroutput)
+  - [`ReceiptBatchResultOutput`](#receiptbatchresultoutput)
   - [`ReceiptFilterInput`](#receiptfilterinput)
   - [`ReceiptItemOutput`](#receiptitemoutput)
   - [`ReceiptOutput`](#receiptoutput)
@@ -652,16 +784,26 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`RecognitionMethod`](#recognitionmethod)
   - [`RecognitionMethodOutput`](#recognitionmethodoutput)
   - [`RecordActivityInput`](#recordactivityinput)
+  - [`RecordCostTransactionInput`](#recordcosttransactioninput)
+  - [`RecordCostVarianceInput`](#recordcostvarianceinput)
+  - [`RecordCreditTransactionInput`](#recordcredittransactioninput)
   - [`RecordCycleCountLineInput`](#recordcyclecountlineinput)
+  - [`RecordInspectionResultInput`](#recordinspectionresultinput)
   - [`RecordPaymentInput`](#recordpaymentinput)
+  - [`RedSnapshotOutput`](#redsnapshotoutput)
   - [`RefundOutput`](#refundoutput)
   - [`RefundStatus`](#refundstatus)
   - [`RejectedPromotionOutput`](#rejectedpromotionoutput)
+  - [`ReleaseCreditHoldInput`](#releasecreditholdinput)
+  - [`RemoveOrderItemInput`](#removeorderiteminput)
   - [`ReservationOutput`](#reservationoutput)
   - [`ReservationStatus`](#reservationstatus)
+  - [`ReserveLotInput`](#reservelotinput)
+  - [`ReserveSerialInput`](#reserveserialinput)
   - [`RestoreOptionsInput`](#restoreoptionsinput)
   - [`RestoreReportOutput`](#restorereportoutput)
   - [`ReturnFilterInput`](#returnfilterinput)
+  - [`ReturnItemOutput`](#returnitemoutput)
   - [`ReturnMetricsOutput`](#returnmetricsoutput)
   - [`ReturnOutput`](#returnoutput)
   - [`ReturnReason`](#returnreason)
@@ -676,6 +818,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`RevenueForecastOutput`](#revenueforecastoutput)
   - [`RevenueScheduleEntryOutput`](#revenuescheduleentryoutput)
   - [`RevenueScheduleOutput`](#revenuescheduleoutput)
+  - [`ReviewCreditApplicationInput`](#reviewcreditapplicationinput)
   - [`ReviewFilterInput`](#reviewfilterinput)
   - [`ReviewOutput`](#reviewoutput)
   - [`ReviewStatus`](#reviewstatus)
@@ -683,6 +826,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`RewardFilterInput`](#rewardfilterinput)
   - [`RewardOutput`](#rewardoutput)
   - [`RoundingMode`](#roundingmode)
+  - [`RouteCardInput`](#routecardinput)
+  - [`RouteCardOutput`](#routecardoutput)
   - [`SalesSummaryOutput`](#salessummaryoutput)
   - [`SearchConfigFilterInput`](#searchconfigfilterinput)
   - [`SearchConfigOutput`](#searchconfigoutput)
@@ -696,16 +841,28 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`SegmentRuleInput`](#segmentruleinput)
   - [`SegmentRuleOutput`](#segmentruleoutput)
   - [`SegmentType`](#segmenttype)
+  - [`SerialBatchErrorOutput`](#serialbatcherroroutput)
+  - [`SerialBatchResultOutput`](#serialbatchresultoutput)
   - [`SerialFilterInput`](#serialfilterinput)
+  - [`SerialHistoryFilterInput`](#serialhistoryfilterinput)
+  - [`SerialHistoryOutput`](#serialhistoryoutput)
+  - [`SerialLookupResultOutput`](#seriallookupresultoutput)
   - [`SerialOutput`](#serialoutput)
+  - [`SerialReservationOutput`](#serialreservationoutput)
   - [`SerialStatus`](#serialstatus)
   - [`SerialStatusInput`](#serialstatusinput)
+  - [`SerialValidationOutput`](#serialvalidationoutput)
   - [`SetCartPaymentInput`](#setcartpaymentinput)
   - [`SetCartShippingInput`](#setcartshippinginput)
   - [`SetExchangeRateInput`](#setexchangerateinput)
   - [`SetItemCostInput`](#setitemcostinput)
+  - [`SetReturnDispositionInput`](#setreturndispositioninput)
+  - [`ShipTaskFilterInput`](#shiptaskfilterinput)
+  - [`ShipTaskOutput`](#shiptaskoutput)
+  - [`ShipmentEventOutput`](#shipmenteventoutput)
   - [`ShipmentFilterInput`](#shipmentfilterinput)
   - [`ShipmentItemOutput`](#shipmentitemoutput)
+  - [`ShipmentLineInput`](#shipmentlineinput)
   - [`ShipmentMethod`](#shipmentmethod)
   - [`ShipmentMethodInput`](#shipmentmethodinput)
   - [`ShipmentOutput`](#shipmentoutput)
@@ -721,6 +878,9 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ShippingZoneOutput`](#shippingzoneoutput)
   - [`SkipBillingCycleInput`](#skipbillingcycleinput)
   - [`SkuBackorderSummaryOutput`](#skubackordersummaryoutput)
+  - [`SkuCostSummaryOutput`](#skucostsummaryoutput)
+  - [`SplitLotInput`](#splitlotinput)
+  - [`StatementLineItemOutput`](#statementlineitemoutput)
   - [`StockLevelOutput`](#stockleveloutput)
   - [`StockPolicy`](#stockpolicy)
   - [`StockSnapshotFilterInput`](#stocksnapshotfilterinput)
@@ -739,6 +899,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`StrictRecipientPrivateKeyInput`](#strictrecipientprivatekeyinput)
   - [`StrictRecipientPublicKeyInput`](#strictrecipientpublickeyinput)
   - [`StrictSigningKeypairOutput`](#strictsigningkeypairoutput)
+  - [`SubmitCreditApplicationInput`](#submitcreditapplicationinput)
   - [`SubscriptionBillingInterval`](#subscriptionbillinginterval)
   - [`SubscriptionBillingIntervalInput`](#subscriptionbillingintervalinput)
   - [`SubscriptionEventOutput`](#subscriptioneventoutput)
@@ -749,6 +910,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`SubscriptionPlanOutput`](#subscriptionplanoutput)
   - [`SubscriptionPlanStatus`](#subscriptionplanstatus)
   - [`SubscriptionStatus`](#subscriptionstatus)
+  - [`SupplierApSummaryOutput`](#supplierapsummaryoutput)
   - [`SupplierFilterInput`](#supplierfilterinput)
   - [`SupplierOutput`](#supplieroutput)
   - [`SupplierSkuFilterInput`](#supplierskufilterinput)
@@ -780,10 +942,15 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`TopProductOutput`](#topproductoutput)
   - [`TopologySnapshotFilterInput`](#topologysnapshotfilterinput)
   - [`TopologySnapshotOutput`](#topologysnapshotoutput)
+  - [`TraceNodeOutput`](#tracenodeoutput)
+  - [`TraceabilityResultOutput`](#traceabilityresultoutput)
+  - [`TransactionCogsReportOutput`](#transactioncogsreportoutput)
+  - [`TransferLotInput`](#transferlotinput)
   - [`TransferOrderFilterInput`](#transferorderfilterinput)
   - [`TransferOrderItemOutput`](#transferorderitemoutput)
   - [`TransferOrderOutput`](#transferorderoutput)
   - [`TransferOrderStatus`](#transferorderstatus)
+  - [`TransferSerialOwnershipInput`](#transferserialownershipinput)
   - [`TrialBalanceOutput`](#trialbalanceoutput)
   - [`UnitClassFilterInput`](#unitclassfilterinput)
   - [`UnitClassOutput`](#unitclassoutput)
@@ -793,35 +960,55 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`UnitOfMeasureOutput`](#unitofmeasureoutput)
   - [`UpdateAgentIdentityInput`](#updateagentidentityinput)
   - [`UpdateBackorderInput`](#updatebackorderinput)
+  - [`UpdateBillInput`](#updatebillinput)
+  - [`UpdateBomInput`](#updatebominput)
   - [`UpdateCartInput`](#updatecartinput)
   - [`UpdateCartItemInput`](#updatecartiteminput)
   - [`UpdateChannelInput`](#updatechannelinput)
   - [`UpdateCompanyInput`](#updatecompanyinput)
+  - [`UpdateCreditAccountInput`](#updatecreditaccountinput)
   - [`UpdateCustomObjectInput`](#updatecustomobjectinput)
   - [`UpdateCustomObjectTypeInput`](#updatecustomobjecttypeinput)
   - [`UpdateCustomerInput`](#updatecustomerinput)
   - [`UpdateFixedAssetInput`](#updatefixedassetinput)
   - [`UpdateFraudRuleInput`](#updatefraudruleinput)
   - [`UpdateGiftCardInput`](#updategiftcardinput)
+  - [`UpdateGlAccountInput`](#updateglaccountinput)
+  - [`UpdateInspectionInput`](#updateinspectioninput)
   - [`UpdateIntegrationFieldMappingInput`](#updateintegrationfieldmappinginput)
   - [`UpdateIntegrationMappingInput`](#updateintegrationmappinginput)
+  - [`UpdateInvoiceInput`](#updateinvoiceinput)
+  - [`UpdateLocationInput`](#updatelocationinput)
+  - [`UpdateLotInput`](#updatelotinput)
   - [`UpdateNcrInput`](#updatencrinput)
   - [`UpdateOrderInput`](#updateorderinput)
+  - [`UpdatePaymentInput`](#updatepaymentinput)
   - [`UpdatePriceLevelInput`](#updatepricelevelinput)
   - [`UpdatePriceScheduleInput`](#updatepricescheduleinput)
   - [`UpdateProductInput`](#updateproductinput)
   - [`UpdateProductionBatchInput`](#updateproductionbatchinput)
   - [`UpdatePromotionInput`](#updatepromotioninput)
+  - [`UpdatePurchaseOrderInput`](#updatepurchaseorderinput)
+  - [`UpdateReceiptInput`](#updatereceiptinput)
+  - [`UpdateReturnInput`](#updatereturninput)
   - [`UpdateRevenueContractInput`](#updaterevenuecontractinput)
   - [`UpdateReviewInput`](#updatereviewinput)
   - [`UpdateSearchConfigInput`](#updatesearchconfiginput)
   - [`UpdateSegmentInput`](#updatesegmentinput)
+  - [`UpdateSerialInput`](#updateserialinput)
   - [`UpdateShipmentInput`](#updateshipmentinput)
   - [`UpdateShippingZoneInput`](#updateshippingzoneinput)
   - [`UpdateSubscriptionInput`](#updatesubscriptioninput)
   - [`UpdateSubscriptionPlanInput`](#updatesubscriptionplaninput)
+  - [`UpdateSupplierInput`](#updatesupplierinput)
   - [`UpdateSupplierSkuInput`](#updatesupplierskuinput)
+  - [`UpdateWarehouseBinInput`](#updatewarehousebininput)
+  - [`UpdateWarehouseInput`](#updatewarehouseinput)
+  - [`UpdateWarrantyClaimInput`](#updatewarrantyclaiminput)
+  - [`UpdateWarrantyInput`](#updatewarrantyinput)
   - [`UpdateWishlistInput`](#updatewishlistinput)
+  - [`UpdateWorkOrderTaskInput`](#updateworkordertaskinput)
+  - [`UpdateZoneInput`](#updatezoneinput)
   - [`UsStateTaxInfoOutput`](#usstatetaxinfooutput)
   - [`ValidationSummaryOutput`](#validationsummaryoutput)
   - [`VectorEntityType`](#vectorentitytype)
@@ -837,6 +1024,9 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`VendorReturnReason`](#vendorreturnreason)
   - [`VendorReturnStatus`](#vendorreturnstatus)
   - [`VesHashDomain`](#veshashdomain)
+  - [`WarehouseAddressInput`](#warehouseaddressinput)
+  - [`WarehouseBinFilterInput`](#warehousebinfilterinput)
+  - [`WarehouseBinOutput`](#warehousebinoutput)
   - [`WarehouseFilterInput`](#warehousefilterinput)
   - [`WarehouseLocationType`](#warehouselocationtype)
   - [`WarehouseLocationTypeInput`](#warehouselocationtypeinput)
@@ -844,41 +1034,61 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`WarehouseType`](#warehousetype)
   - [`WarehouseTypeFilter`](#warehousetypefilter)
   - [`WarehouseTypeInput`](#warehousetypeinput)
+  - [`WarrantyClaimFilterInput`](#warrantyclaimfilterinput)
   - [`WarrantyClaimOutput`](#warrantyclaimoutput)
   - [`WarrantyClaimResolution`](#warrantyclaimresolution)
   - [`WarrantyClaimResolutionInput`](#warrantyclaimresolutioninput)
   - [`WarrantyClaimStatus`](#warrantyclaimstatus)
   - [`WarrantyFilterInput`](#warrantyfilterinput)
+  - [`WarrantyLookupStatusOutput`](#warrantylookupstatusoutput)
   - [`WarrantyOutput`](#warrantyoutput)
   - [`WarrantyStatus`](#warrantystatus)
   - [`WarrantyType`](#warrantytype)
   - [`WarrantyTypeInput`](#warrantytypeinput)
+  - [`WaveBatchErrorOutput`](#wavebatcherroroutput)
+  - [`WaveBatchResultOutput`](#wavebatchresultoutput)
   - [`WaveFilterInput`](#wavefilterinput)
   - [`WaveOutput`](#waveoutput)
   - [`WaveStatus`](#wavestatus)
   - [`WaveStatusInput`](#wavestatusinput)
+  - [`WebhookDeliveryOutput`](#webhookdeliveryoutput)
   - [`WebhookOutput`](#webhookoutput)
   - [`WishlistFilterInput`](#wishlistfilterinput)
   - [`WishlistItemOutput`](#wishlistitemoutput)
   - [`WishlistOutput`](#wishlistoutput)
   - [`WorkOrderFilterInput`](#workorderfilterinput)
+  - [`WorkOrderMaterialOutput`](#workordermaterialoutput)
   - [`WorkOrderOutput`](#workorderoutput)
   - [`WorkOrderPriority`](#workorderpriority)
   - [`WorkOrderStatus`](#workorderstatus)
   - [`WorkOrderStockInput`](#workorderstockinput)
+  - [`WorkOrderTaskOutput`](#workordertaskoutput)
   - [`X402A2ASkill`](#x402a2askill)
   - [`X402A2ASkillInput`](#x402a2askillinput)
+  - [`X402AdjustCreditBalanceInput`](#x402adjustcreditbalanceinput)
   - [`X402AgentCardFilterInput`](#x402agentcardfilterinput)
   - [`X402AgentCardInput`](#x402agentcardinput)
   - [`X402AgentCardOutput`](#x402agentcardoutput)
+  - [`X402AgentMessageFilterInput`](#x402agentmessagefilterinput)
+  - [`X402AgentMessageOutput`](#x402agentmessageoutput)
   - [`X402Asset`](#x402asset)
   - [`X402AssetInput`](#x402assetinput)
+  - [`X402BatchInclusionInput`](#x402batchinclusioninput)
+  - [`X402CreateCartPaymentInput`](#x402createcartpaymentinput)
+  - [`X402CreateCreditTermsInput`](#x402createcredittermsinput)
   - [`X402CreateIntentInput`](#x402createintentinput)
+  - [`X402CreatePurchaseInput`](#x402createpurchaseinput)
+  - [`X402CreateQuoteInput`](#x402createquoteinput)
   - [`X402CreditAccountOutput`](#x402creditaccountoutput)
   - [`X402CreditAdjustmentInput`](#x402creditadjustmentinput)
   - [`X402CreditBalanceInput`](#x402creditbalanceinput)
   - [`X402CreditDirection`](#x402creditdirection)
   - [`X402CreditDirectionInput`](#x402creditdirectioninput)
+  - [`X402CreditEntryOutput`](#x402creditentryoutput)
+  - [`X402CreditMovementInput`](#x402creditmovementinput)
+  - [`X402CreditTermsFilterInput`](#x402credittermsfilterinput)
+  - [`X402CreditTermsMovementOutput`](#x402credittermsmovementoutput)
+  - [`X402CreditTermsOutput`](#x402credittermsoutput)
   - [`X402CreditTransactionFilterInput`](#x402credittransactionfilterinput)
   - [`X402CreditTransactionOutput`](#x402credittransactionoutput)
   - [`X402IntentFilterInput`](#x402intentfilterinput)
@@ -889,6 +1099,13 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`X402NetworkInput`](#x402networkinput)
   - [`X402PublicKeyBundleInput`](#x402publickeybundleinput)
   - [`X402PublicKeyBundleOutput`](#x402publickeybundleoutput)
+  - [`X402PurchaseFilterInput`](#x402purchasefilterinput)
+  - [`X402PurchaseOutput`](#x402purchaseoutput)
+  - [`X402QuoteFilterInput`](#x402quotefilterinput)
+  - [`X402QuoteOutput`](#x402quoteoutput)
+  - [`X402QuotedItemInput`](#x402quotediteminput)
+  - [`X402QuotedItemOutput`](#x402quoteditemoutput)
+  - [`X402SendAgentMessageInput`](#x402sendagentmessageinput)
   - [`X402SignIntentInput`](#x402signintentinput)
   - [`X402SignatureBundleInput`](#x402signaturebundleinput)
   - [`X402SignatureBundleOutput`](#x402signaturebundleoutput)
@@ -896,6 +1113,10 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`X402SigningHashInput`](#x402signinghashinput)
   - [`X402TrustLevel`](#x402trustlevel)
   - [`X402TrustLevelInput`](#x402trustlevelinput)
+  - [`X402UpdateAgentCardInput`](#x402updateagentcardinput)
+  - [`ZeroCostLineOutput`](#zerocostlineoutput)
+  - [`ZeroValuationItemOutput`](#zerovaluationitemoutput)
+  - [`ZoneOutput`](#zoneoutput)
   - [`ZoneShippingMethodFilterInput`](#zoneshippingmethodfilterinput)
   - [`ZoneShippingMethodOutput`](#zoneshippingmethodoutput)
   - [`ZoneShippingRateOutput`](#zoneshippingrateoutput)
@@ -972,6 +1193,52 @@ JavaScript-friendly Commerce instance
 
   Types: [`EconomicBudgetStatus`](#economicbudgetstatus)
 
+- **`listEconomicBudgets(filter?: EconomicBudgetFilter | null): Promise<EconomicBudgetStatus[]>`**
+
+  List operator-provisioned durable economic budgets matching an optional filter.
+  This is an operator API and should not be exposed as a model tool.
+
+  Types: [`EconomicBudgetFilter`](#economicbudgetfilter), [`EconomicBudgetStatus`](#economicbudgetstatus)
+
+- **`listEconomicBudgetCommitments(budgetId: string, limit?: number | undefined | null): Promise<EconomicBudgetCommitment[]>`**
+
+  List immutable debit commitments recorded against one economic budget.
+  This is an operator API and should not be exposed as a model tool.
+
+  Types: [`EconomicBudgetCommitment`](#economicbudgetcommitment)
+
+- **`agent(agent: EconomicAgent, authority: EconomicAuthority): EconomicAgentRuntime`**
+
+  Bind a trusted economic agent identity and operator-owned authority to a
+  deny-by-default governed runtime (`EconomicAgentRuntime`).
+
+  Both `agent` and `authority` must come from trusted host configuration,
+  never from model-generated tool arguments.
+
+  Types: [`EconomicAgent`](#economicagent), [`EconomicAuthority`](#economicauthority), [`EconomicAgentRuntime`](#commerceagentagent-authority)
+
+- **`backend(): string`**
+
+  Return the active database backend name (`"sqlite"`, `"postgres"`, or `"external"`).
+
+- **`healthCheck(): Promise<CommerceHealthOutput>`**
+
+  Run a lightweight, non-mutating engine health check.
+
+  Types: [`CommerceHealthOutput`](#commercehealthoutput)
+
+- **`metricsSnapshot(): Promise<MetricsSnapshotOutput>`**
+
+  Capture a point-in-time snapshot of engine counters and RED latency metrics.
+
+  Types: [`MetricsSnapshotOutput`](#metricssnapshotoutput)
+
+- **`calculateCartTax(cartId: string): Promise<TaxCalculationOutput>`**
+
+  Calculate tax for a cart using its items and shipping address, updating cart totals.
+
+  Types: [`TaxCalculationOutput`](#taxcalculationoutput)
+
 - **`vector(apiKey: string): VectorSearch`**
 
   Create a vector search instance with the given OpenAI API key
@@ -986,6 +1253,7 @@ JavaScript-friendly Commerce instance
 | Accessor | Class | Description |
 |---|---|---|
 | [`commerce.customers`](#commercecustomers) | `Customers` | Get the customers API |
+| [`commerce.kernelAudit`](#commercekernelaudit) | `KernelAudit` | Read-only native receipt audit access and portable bundle export. |
 | [`commerce.orders`](#commerceorders) | `Orders` | Get the orders API |
 | [`commerce.products`](#commerceproducts) | `Products` | Get the products API |
 | [`commerce.customObjects`](#commercecustomobjects) | `CustomObjects` | Get the custom objects API (custom states / metaobjects) |
@@ -1114,6 +1382,40 @@ Class `Customers`.
 
   Types: [`AddressType`](#addresstype)
 
+- **`anonymize(id: string): Promise<CustomerOutput>`**
+
+  Anonymize personally identifiable customer fields (GDPR right to erasure).
+
+  Types: [`CustomerOutput`](#customeroutput)
+
+### commerce.kernelAudit
+
+Class `KernelAudit`.
+
+- **`verifyChain(): Promise<string>`**
+
+  Verify the live receipt chain; returns the native verification as JSON.
+
+- **`checkpoint(): Promise<string>`**
+
+  Export a checkpoint as JSON for independent retention.
+
+- **`signedCheckpoint(signerId: string, keyId: string, privateKey: Buffer): Promise<string>`**
+
+  Export a checkpoint signed with a 32-byte Ed25519 private key as JSON.
+
+- **`verifyCheckpoint(checkpointJson: string): Promise<boolean>`**
+
+  Compare a retained checkpoint with the live chain.
+
+- **`exportBundle(): Promise<string>`**
+
+  Export the verified chain and checkpoint as portable JSON text.
+
+- **`static verifyBundle(bundleJson: string): Promise<string>`**
+
+  Verify a bundle offline. No Commerce instance, database or network is required.
+
 ### commerce.orders
 
 Class `Orders`.
@@ -1125,6 +1427,12 @@ Class `Orders`.
 - **`createExact(input: CreateOrderExactInput): Promise<OrderOutput>`**
 
   Create an order without any floating-point conversion.
+
+  Types: [`CreateOrderExactInput`](#createorderexactinput), [`OrderOutput`](#orderoutput)
+
+- **`createWithCouponExact(input: CreateOrderExactInput, code: string, discount: string): Promise<OrderOutput>`**
+
+  Reserve inventory and redeem the cart's native coupon under the same transaction.
 
   Types: [`CreateOrderExactInput`](#createorderexactinput), [`OrderOutput`](#orderoutput)
 
@@ -1165,6 +1473,34 @@ Class `Orders`.
   Types: [`OrderOutput`](#orderoutput)
 
 - **`count(): Promise<number>`**
+
+- **`listForCustomer(customerId: string): Promise<Array<OrderOutput>>`**
+
+  Types: [`OrderOutput`](#orderoutput)
+
+- **`delete(id: string): Promise<void>`**
+
+- **`addItem(orderId: string, item: CreateOrderItemInput): Promise<OrderItemOutput>`**
+
+  Types: [`CreateOrderItemInput`](#createorderiteminput), [`OrderItemOutput`](#orderitemoutput)
+
+- **`removeItem(orderId: string, itemId: string): Promise<void>`**
+
+- **`removeItemWith(orderId: string, itemId: string, input?: RemoveOrderItemInput | undefined | null): Promise<void>`**
+
+  Types: [`RemoveOrderItemInput`](#removeorderiteminput)
+
+- **`cancelWith(id: string, input?: CancelOrderInput | undefined | null): Promise<OrderOutput>`**
+
+  Types: [`CancelOrderInput`](#cancelorderinput), [`OrderOutput`](#orderoutput)
+
+- **`shipLines(id: string, trackingNumber?: string | undefined | null, lines?: Array<ShipmentLineInput> | undefined | null): Promise<OrderOutput>`**
+
+  Types: [`ShipmentLineInput`](#shipmentlineinput), [`OrderOutput`](#orderoutput)
+
+- **`deliver(id: string): Promise<OrderOutput>`**
+
+  Types: [`OrderOutput`](#orderoutput)
 
 ### commerce.products
 
@@ -1231,6 +1567,12 @@ Class `Products`.
   Types: [`CreateProductVariantInput`](#createproductvariantinput), [`ProductVariantOutput`](#productvariantoutput)
 
 - **`deleteVariant(id: string): Promise<void>`**
+
+- **`listActive(): Promise<Array<ProductOutput>>`**
+
+  List only active products (suitable for public storefront catalogs).
+
+  Types: [`ProductOutput`](#productoutput)
 
 ### commerce.customObjects
 
@@ -1307,6 +1649,42 @@ Class `Inventory`.
 
 - **`releaseReservation(reservationId: string): Promise<void>`**
 
+- **`getItem(id: number): Promise<InventoryItemOutput | null>`**
+
+  Types: [`InventoryItemOutput`](#inventoryitemoutput)
+
+- **`getItemBySku(sku: string): Promise<InventoryItemOutput | null>`**
+
+  Types: [`InventoryItemOutput`](#inventoryitemoutput)
+
+- **`list(filter?: InventoryFilterInput | undefined | null): Promise<Array<InventoryItemOutput>>`**
+
+  Types: [`InventoryFilterInput`](#inventoryfilterinput), [`InventoryItemOutput`](#inventoryitemoutput)
+
+- **`adjustAtLocation(sku: string, locationId: number, quantity: string, reason: string): Promise<InventoryTransactionOutput>`**
+
+  Types: [`InventoryTransactionOutput`](#inventorytransactionoutput)
+
+- **`getReservation(reservationId: string): Promise<ReservationOutput | null>`**
+
+  Types: [`ReservationOutput`](#reservationoutput)
+
+- **`listReservationsByReference(referenceType: string, referenceId: string): Promise<Array<ReservationOutput>>`**
+
+  Types: [`ReservationOutput`](#reservationoutput)
+
+- **`expireReservations(now?: string | undefined | null, limit?: number | undefined | null): Promise<number>`**
+
+- **`getReorderNeeded(): Promise<Array<StockLevelOutput>>`**
+
+  Types: [`StockLevelOutput`](#stockleveloutput)
+
+- **`getTransactions(itemId: number, limit?: number | undefined | null): Promise<Array<InventoryTransactionOutput>>`**
+
+  Types: [`InventoryTransactionOutput`](#inventorytransactionoutput)
+
+- **`hasStock(sku: string, quantity: string): Promise<boolean>`**
+
 ### commerce.returns
 
 Class `Returns`.
@@ -1364,6 +1742,14 @@ Class `Returns`.
 - **`addTracking(id: string, trackingNumber: string): Promise<ReturnOutput>`**
 
   Types: [`ReturnOutput`](#returnoutput)
+
+- **`update(id: string, input: UpdateReturnInput): Promise<ReturnOutput>`**
+
+  Types: [`UpdateReturnInput`](#updatereturninput), [`ReturnOutput`](#returnoutput)
+
+- **`setItemDisposition(returnId: string, itemId: string, input: SetReturnDispositionInput): Promise<ReturnItemOutput>`**
+
+  Types: [`SetReturnDispositionInput`](#setreturndispositioninput), [`ReturnItemOutput`](#returnitemoutput)
 
 ### commerce.giftCards
 
@@ -1611,9 +1997,17 @@ Class `Segments`.
 
 - **`isMember(segmentId: string, customerId: string): Promise<boolean>`**
 
+- **`countMembers(segmentId: string): Promise<number>`**
+
 ### commerce.payments
 
 Class `Payments`.
+
+- **`routeCard(input: RouteCardInput): Promise<RouteCardOutput>`**
+
+  Route a card operation through operator-owned accounts. Network calls run outside the async runtime.
+
+  Types: [`RouteCardInput`](#routecardinput), [`RouteCardOutput`](#routecardoutput)
 
 - **`supportsPaymentIdempotency(): boolean`**
 
@@ -1695,6 +2089,50 @@ Class `Payments`.
 
 - **`count(): Promise<number>`**
 
+- **`getByExternalId(externalId: string): Promise<PaymentOutput | null>`**
+
+  Look up a payment by its external processor ID (e.g. Stripe PaymentIntent ID `pi_*`).
+
+  Types: [`PaymentOutput`](#paymentoutput)
+
+- **`update(id: string, input: UpdatePaymentInput): Promise<PaymentOutput>`**
+
+  Update payment metadata or transition status (e.g. `disputed`, `completed`, `refunded`).
+
+  Types: [`UpdatePaymentInput`](#updatepaymentinput), [`PaymentOutput`](#paymentoutput)
+
+- **`getByNumber(paymentNumber: string): Promise<PaymentOutput | null>`**
+
+  Types: [`PaymentOutput`](#paymentoutput)
+
+- **`forOrder(orderId: string): Promise<Array<PaymentOutput>>`**
+
+  Types: [`PaymentOutput`](#paymentoutput)
+
+- **`forInvoice(invoiceId: string): Promise<Array<PaymentOutput>>`**
+
+  Types: [`PaymentOutput`](#paymentoutput)
+
+- **`openCapturesForOrder(orderId: string): Promise<Array<PaymentOutput>>`**
+
+  Types: [`PaymentOutput`](#paymentoutput)
+
+- **`markProcessing(id: string): Promise<PaymentOutput>`**
+
+  Types: [`PaymentOutput`](#paymentoutput)
+
+- **`createPaymentMethod(input: CreatePaymentMethodInput): Promise<PaymentMethodOutput>`**
+
+  Types: [`CreatePaymentMethodInput`](#createpaymentmethodinput), [`PaymentMethodOutput`](#paymentmethodoutput)
+
+- **`getPaymentMethods(customerId: string): Promise<Array<PaymentMethodOutput>>`**
+
+  Types: [`PaymentMethodOutput`](#paymentmethodoutput)
+
+- **`deletePaymentMethod(id: string): Promise<void>`**
+
+- **`setDefaultPaymentMethod(customerId: string, methodId: string): Promise<void>`**
+
 ### commerce.x402
 
 Class `X402`.
@@ -1765,6 +2203,310 @@ Class `X402`.
 
   Types: [`X402CreditTransactionFilterInput`](#x402credittransactionfilterinput), [`X402CreditTransactionOutput`](#x402credittransactionoutput)
 
+- **`markSequenced(id: string, sequenceNumber: number, batchId: string): Promise<X402IntentOutput>`**
+
+  Mark a signed payment intent as sequenced into a batch.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`markBatched(id: string, inclusion: X402BatchInclusionInput): Promise<X402IntentOutput>`**
+
+  Mark a payment intent as included in a Merkle batch.
+
+  Types: [`X402BatchInclusionInput`](#x402batchinclusioninput), [`X402IntentOutput`](#x402intentoutput)
+
+- **`markFailed(id: string, reason: string): Promise<X402IntentOutput>`**
+
+  Mark a payment intent as failed with a reason.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`markExpired(id: string): Promise<X402IntentOutput>`**
+
+  Mark a payment intent as expired.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`cancelIntent(id: string): Promise<X402IntentOutput>`**
+
+  Cancel a payment intent.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`intentsForCart(cartId: string): Promise<Array<X402IntentOutput>>`**
+
+  List payment intents linked to a cart.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`intentsForOrder(orderId: string): Promise<Array<X402IntentOutput>>`**
+
+  List payment intents linked to an order.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`countIntents(filter?: X402IntentFilterInput | undefined | null): Promise<number>`**
+
+  Count payment intents matching an optional filter.
+
+  Types: [`X402IntentFilterInput`](#x402intentfilterinput)
+
+- **`expireStaleIntents(): Promise<number>`**
+
+  Expire stale payment intents past their `valid_until` deadline.
+
+- **`intentsByStatus(status: X402IntentStatusInput): Promise<Array<X402IntentOutput>>`**
+
+  List payment intents with a specific status.
+
+  Types: [`X402IntentStatusInput`](#x402intentstatusinput), [`X402IntentOutput`](#x402intentoutput)
+
+- **`pendingIntents(): Promise<Array<X402IntentOutput>>`**
+
+  List pending (created) payment intents.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`signedIntents(): Promise<Array<X402IntentOutput>>`**
+
+  List signed payment intents awaiting sequencing/settlement.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`settledIntents(): Promise<Array<X402IntentOutput>>`**
+
+  List settled payment intents.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`createQuote(input: X402CreateQuoteInput): Promise<X402QuoteOutput>`**
+
+  Create an A2A skill quote between buyer and seller agents.
+
+  Types: [`X402CreateQuoteInput`](#x402createquoteinput), [`X402QuoteOutput`](#x402quoteoutput)
+
+- **`getQuote(id: string): Promise<X402QuoteOutput | null>`**
+
+  Get an A2A quote by ID.
+
+  Types: [`X402QuoteOutput`](#x402quoteoutput)
+
+- **`getQuoteByNumber(quoteNumber: string): Promise<X402QuoteOutput | null>`**
+
+  Get an A2A quote by quote number.
+
+  Types: [`X402QuoteOutput`](#x402quoteoutput)
+
+- **`updateQuoteStatus(id: string, status: string): Promise<X402QuoteOutput>`**
+
+  Update the status of an A2A quote.
+
+  Types: [`X402QuoteOutput`](#x402quoteoutput)
+
+- **`listQuotes(filter?: X402QuoteFilterInput | undefined | null): Promise<Array<X402QuoteOutput>>`**
+
+  List A2A quotes matching an optional filter.
+
+  Types: [`X402QuoteFilterInput`](#x402quotefilterinput), [`X402QuoteOutput`](#x402quoteoutput)
+
+- **`countQuotes(filter?: X402QuoteFilterInput | undefined | null): Promise<number>`**
+
+  Count A2A quotes matching an optional filter.
+
+  Types: [`X402QuoteFilterInput`](#x402quotefilterinput)
+
+- **`createPurchase(input: X402CreatePurchaseInput): Promise<X402PurchaseOutput>`**
+
+  Create an A2A purchase between buyer and seller agents.
+
+  Types: [`X402CreatePurchaseInput`](#x402createpurchaseinput), [`X402PurchaseOutput`](#x402purchaseoutput)
+
+- **`getPurchase(id: string): Promise<X402PurchaseOutput | null>`**
+
+  Get an A2A purchase by ID.
+
+  Types: [`X402PurchaseOutput`](#x402purchaseoutput)
+
+- **`getPurchaseByNumber(purchaseNumber: string): Promise<X402PurchaseOutput | null>`**
+
+  Get an A2A purchase by purchase number.
+
+  Types: [`X402PurchaseOutput`](#x402purchaseoutput)
+
+- **`updatePurchaseStatus(id: string, status: string): Promise<X402PurchaseOutput>`**
+
+  Update the status of an A2A purchase.
+
+  Types: [`X402PurchaseOutput`](#x402purchaseoutput)
+
+- **`linkPurchaseToOrder(purchaseId: string, orderId: string): Promise<X402PurchaseOutput>`**
+
+  Link an A2A purchase to a commerce order.
+
+  Types: [`X402PurchaseOutput`](#x402purchaseoutput)
+
+- **`confirmDelivery(purchaseId: string, signature: string, rating?: number | undefined | null, feedback?: string | undefined | null): Promise<X402PurchaseOutput>`**
+
+  Confirm delivery of an A2A purchase with buyer signature and optional rating/feedback.
+
+  Types: [`X402PurchaseOutput`](#x402purchaseoutput)
+
+- **`listPurchases(filter?: X402PurchaseFilterInput | undefined | null): Promise<Array<X402PurchaseOutput>>`**
+
+  List A2A purchases matching an optional filter.
+
+  Types: [`X402PurchaseFilterInput`](#x402purchasefilterinput), [`X402PurchaseOutput`](#x402purchaseoutput)
+
+- **`countPurchases(filter?: X402PurchaseFilterInput | undefined | null): Promise<number>`**
+
+  Count A2A purchases matching an optional filter.
+
+  Types: [`X402PurchaseFilterInput`](#x402purchasefilterinput)
+
+- **`getOrCreateCreditAccount(input: X402CreditBalanceInput): Promise<X402CreditAccountOutput>`**
+
+  Get or create a metered credit account for a payer/asset/network tuple.
+
+  Types: [`X402CreditBalanceInput`](#x402creditbalanceinput), [`X402CreditAccountOutput`](#x402creditaccountoutput)
+
+- **`adjustCreditBalance(input: X402AdjustCreditBalanceInput): Promise<X402CreditTransactionOutput>`**
+
+  Adjust a metered credit balance in either credit or debit direction.
+
+  Types: [`X402AdjustCreditBalanceInput`](#x402adjustcreditbalanceinput), [`X402CreditTransactionOutput`](#x402credittransactionoutput)
+
+- **`createCreditTerms(input: X402CreateCreditTermsInput): Promise<X402CreditTermsOutput>`**
+
+  Create bilateral Net-30/60/90 credit terms between two agents.
+
+  Types: [`X402CreateCreditTermsInput`](#x402createcredittermsinput), [`X402CreditTermsOutput`](#x402credittermsoutput)
+
+- **`getCreditTerms(tenantId: string, id: string): Promise<X402CreditTermsOutput | null>`**
+
+  Get A2A credit terms by tenant and ID.
+
+  Types: [`X402CreditTermsOutput`](#x402credittermsoutput)
+
+- **`listCreditTerms(filter: X402CreditTermsFilterInput): Promise<Array<X402CreditTermsOutput>>`**
+
+  List A2A credit terms matching a filter.
+
+  Types: [`X402CreditTermsFilterInput`](#x402credittermsfilterinput), [`X402CreditTermsOutput`](#x402credittermsoutput)
+
+- **`chargeCreditTerms(input: X402CreditMovementInput): Promise<X402CreditTermsMovementOutput>`**
+
+  Charge against an A2A credit terms line.
+
+  Types: [`X402CreditMovementInput`](#x402creditmovementinput), [`X402CreditTermsMovementOutput`](#x402credittermsmovementoutput)
+
+- **`recordCreditTermsPayment(input: X402CreditMovementInput): Promise<X402CreditTermsMovementOutput>`**
+
+  Record a payment against an A2A credit terms line.
+
+  Types: [`X402CreditMovementInput`](#x402creditmovementinput), [`X402CreditTermsMovementOutput`](#x402credittermsmovementoutput)
+
+- **`listCreditTermsEntries(tenantId: string, termsId: string): Promise<Array<X402CreditEntryOutput>>`**
+
+  List ledger entries for an A2A credit terms line.
+
+  Types: [`X402CreditEntryOutput`](#x402creditentryoutput)
+
+- **`sendAgentMessage(input: X402SendAgentMessageInput): Promise<X402AgentMessageOutput>`**
+
+  Send a durable A2A agent message.
+
+  Types: [`X402SendAgentMessageInput`](#x402sendagentmessageinput), [`X402AgentMessageOutput`](#x402agentmessageoutput)
+
+- **`getAgentMessage(tenantId: string, id: string): Promise<X402AgentMessageOutput | null>`**
+
+  Get an A2A agent message by tenant and ID.
+
+  Types: [`X402AgentMessageOutput`](#x402agentmessageoutput)
+
+- **`listAgentMessages(filter: X402AgentMessageFilterInput): Promise<Array<X402AgentMessageOutput>>`**
+
+  List A2A agent messages matching a filter.
+
+  Types: [`X402AgentMessageFilterInput`](#x402agentmessagefilterinput), [`X402AgentMessageOutput`](#x402agentmessageoutput)
+
+- **`acknowledgeAgentMessage(tenantId: string, id: string): Promise<X402AgentMessageOutput>`**
+
+  Acknowledge receipt of an A2A agent message.
+
+  Types: [`X402AgentMessageOutput`](#x402agentmessageoutput)
+
+- **`failAgentMessage(tenantId: string, id: string, error: string): Promise<X402AgentMessageOutput>`**
+
+  Mark an A2A agent message as failed with an error reason.
+
+  Types: [`X402AgentMessageOutput`](#x402agentmessageoutput)
+
+- **`updateAgent(id: string, input: X402UpdateAgentCardInput): Promise<X402AgentCardOutput>`**
+
+  Update an agent card by ID.
+
+  Types: [`X402UpdateAgentCardInput`](#x402updateagentcardinput), [`X402AgentCardOutput`](#x402agentcardoutput)
+
+- **`deleteAgent(id: string): Promise<void>`**
+
+  Delete an agent card by ID.
+
+- **`countAgents(filter?: X402AgentCardFilterInput | undefined | null): Promise<number>`**
+
+  Count agent cards matching an optional filter.
+
+  Types: [`X402AgentCardFilterInput`](#x402agentcardfilterinput)
+
+- **`suspendAgent(id: string, reason: string): Promise<X402AgentCardOutput>`**
+
+  Suspend an agent card with a reason.
+
+  Types: [`X402AgentCardOutput`](#x402agentcardoutput)
+
+- **`reactivateAgent(id: string): Promise<X402AgentCardOutput>`**
+
+  Reactivate a suspended agent card.
+
+  Types: [`X402AgentCardOutput`](#x402agentcardoutput)
+
+- **`activeAgents(): Promise<Array<X402AgentCardOutput>>`**
+
+  List all active agent cards.
+
+  Types: [`X402AgentCardOutput`](#x402agentcardoutput)
+
+- **`agentsByTrustLevel(level: X402TrustLevelInput): Promise<Array<X402AgentCardOutput>>`**
+
+  List agent cards at a given trust level.
+
+  Types: [`X402TrustLevelInput`](#x402trustlevelinput), [`X402AgentCardOutput`](#x402agentcardoutput)
+
+- **`verifiedAgents(): Promise<Array<X402AgentCardOutput>>`**
+
+  List all verified agent cards.
+
+  Types: [`X402AgentCardOutput`](#x402agentcardoutput)
+
+- **`createCartPayment(input: X402CreateCartPaymentInput): Promise<X402IntentOutput>`**
+
+  Create an x402 payment intent linked to a cart from an exact decimal amount.
+
+  Types: [`X402CreateCartPaymentInput`](#x402createcartpaymentinput), [`X402IntentOutput`](#x402intentoutput)
+
+- **`activeIntentForCart(cartId: string): Promise<X402IntentOutput | null>`**
+
+  Get the active payment intent for a cart, if any.
+
+  Types: [`X402IntentOutput`](#x402intentoutput)
+
+- **`isReadyForSettlement(id: string): Promise<boolean>`**
+
+  Check whether a payment intent is ready for settlement.
+
+- **`hasValidSignature(id: string): Promise<boolean>`**
+
+  Check whether a payment intent carries a valid payer signature.
+
 ### commerce.shipments
 
 Class `Shipments`.
@@ -1815,6 +2557,12 @@ Class `Shipments`.
 
   Types: [`ShipmentOutput`](#shipmentoutput)
 
+- **`markDelivered(id: string, expectedVersion?: number | undefined | null): Promise<ShipmentOutput>`**
+
+  Alias for `deliver` matching the canonical `spec.yaml` method name (`mark_delivered`).
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
 - **`cancel(id: string, expectedVersion?: number | undefined | null): Promise<ShipmentOutput>`**
 
   Cancel a shipment; optional expectedVersion must be an integer from 1 to 2147483647.
@@ -1822,6 +2570,54 @@ Class `Shipments`.
   Types: [`ShipmentOutput`](#shipmentoutput)
 
 - **`count(): Promise<number>`**
+
+- **`getByNumber(shipmentNumber: string): Promise<ShipmentOutput | null>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`getByTracking(trackingNumber: string): Promise<ShipmentOutput | null>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`forOrder(orderId: string): Promise<Array<ShipmentOutput>>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`getItems(shipmentId: string): Promise<Array<ShipmentItemOutput>>`**
+
+  Types: [`ShipmentItemOutput`](#shipmentitemoutput)
+
+- **`addEvent(shipmentId: string, input: AddShipmentEventInput): Promise<ShipmentEventOutput>`**
+
+  Types: [`AddShipmentEventInput`](#addshipmenteventinput), [`ShipmentEventOutput`](#shipmenteventoutput)
+
+- **`getEvents(shipmentId: string): Promise<Array<ShipmentEventOutput>>`**
+
+  Types: [`ShipmentEventOutput`](#shipmenteventoutput)
+
+- **`markProcessing(id: string): Promise<ShipmentOutput>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`markReady(id: string): Promise<ShipmentOutput>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`markInTransit(id: string): Promise<ShipmentOutput>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`markOutForDelivery(id: string): Promise<ShipmentOutput>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`markFailed(id: string): Promise<ShipmentOutput>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
+
+- **`hold(id: string): Promise<ShipmentOutput>`**
+
+  Types: [`ShipmentOutput`](#shipmentoutput)
 
 ### commerce.warranties
 
@@ -1835,6 +2631,24 @@ Class `Warranties`.
 
   Types: [`WarrantyOutput`](#warrantyoutput)
 
+- **`getByNumber(warrantyNumber: string): Promise<WarrantyOutput | null>`**
+
+  Get a warranty by warranty number
+
+  Types: [`WarrantyOutput`](#warrantyoutput)
+
+- **`getBySerial(serialNumber: string): Promise<WarrantyOutput | null>`**
+
+  Get a warranty by serial number
+
+  Types: [`WarrantyOutput`](#warrantyoutput)
+
+- **`update(id: string, input: UpdateWarrantyInput): Promise<WarrantyOutput>`**
+
+  Update a warranty
+
+  Types: [`UpdateWarrantyInput`](#updatewarrantyinput), [`WarrantyOutput`](#warrantyoutput)
+
 - **`list(filter?: WarrantyFilterInput | undefined | null): Promise<Array<WarrantyOutput>>`**
 
   List warranties, optionally filtered/paginated.
@@ -1843,9 +2657,85 @@ Class `Warranties`.
 
   Types: [`WarrantyFilterInput`](#warrantyfilterinput), [`WarrantyOutput`](#warrantyoutput)
 
+- **`forCustomer(customerId: string): Promise<Array<WarrantyOutput>>`**
+
+  List warranties for a customer
+
+  Types: [`WarrantyOutput`](#warrantyoutput)
+
+- **`forOrder(orderId: string): Promise<Array<WarrantyOutput>>`**
+
+  List warranties for an order
+
+  Types: [`WarrantyOutput`](#warrantyoutput)
+
+- **`expire(id: string): Promise<WarrantyOutput>`**
+
+  Mark a warranty as expired
+
+  Types: [`WarrantyOutput`](#warrantyoutput)
+
+- **`void(id: string): Promise<WarrantyOutput>`**
+
+  Void a warranty
+
+  Types: [`WarrantyOutput`](#warrantyoutput)
+
+- **`transfer(id: string, newCustomerId: string): Promise<WarrantyOutput>`**
+
+  Transfer a warranty to a new customer
+
+  Types: [`WarrantyOutput`](#warrantyoutput)
+
+- **`isValid(id: string): Promise<boolean>`**
+
+  Check whether a warranty is currently valid
+
 - **`createClaim(input: CreateWarrantyClaimInput): Promise<WarrantyClaimOutput>`**
 
   Types: [`CreateWarrantyClaimInput`](#createwarrantyclaiminput), [`WarrantyClaimOutput`](#warrantyclaimoutput)
+
+- **`getClaim(id: string): Promise<WarrantyClaimOutput | null>`**
+
+  Get a warranty claim by ID
+
+  Types: [`WarrantyClaimOutput`](#warrantyclaimoutput)
+
+- **`getClaimByNumber(claimNumber: string): Promise<WarrantyClaimOutput | null>`**
+
+  Get a warranty claim by claim number
+
+  Types: [`WarrantyClaimOutput`](#warrantyclaimoutput)
+
+- **`updateClaim(id: string, input: UpdateWarrantyClaimInput): Promise<WarrantyClaimOutput>`**
+
+  Update a warranty claim
+
+  Types: [`UpdateWarrantyClaimInput`](#updatewarrantyclaiminput), [`WarrantyClaimOutput`](#warrantyclaimoutput)
+
+- **`getClaims(warrantyId: string): Promise<Array<WarrantyClaimOutput>>`**
+
+  Get all claims for a warranty
+
+  Types: [`WarrantyClaimOutput`](#warrantyclaimoutput)
+
+- **`listClaims(filter?: WarrantyClaimFilterInput | undefined | null): Promise<Array<WarrantyClaimOutput>>`**
+
+  List warranty claims matching an optional filter
+
+  Types: [`WarrantyClaimFilterInput`](#warrantyclaimfilterinput), [`WarrantyClaimOutput`](#warrantyclaimoutput)
+
+- **`cancelClaim(id: string): Promise<WarrantyClaimOutput>`**
+
+  Cancel a warranty claim
+
+  Types: [`WarrantyClaimOutput`](#warrantyclaimoutput)
+
+- **`countClaims(filter?: WarrantyClaimFilterInput | undefined | null): Promise<number>`**
+
+  Count warranty claims matching an optional filter
+
+  Types: [`WarrantyClaimFilterInput`](#warrantyclaimfilterinput)
 
 - **`approveClaim(id: string): Promise<WarrantyClaimOutput>`**
 
@@ -1929,6 +2819,54 @@ Class `PurchaseOrders`.
 
 - **`count(): Promise<number>`**
 
+- **`getSupplierByCode(code: string): Promise<SupplierOutput | null>`**
+
+  Types: [`SupplierOutput`](#supplieroutput)
+
+- **`updateSupplier(id: string, input: UpdateSupplierInput): Promise<SupplierOutput>`**
+
+  Types: [`UpdateSupplierInput`](#updatesupplierinput), [`SupplierOutput`](#supplieroutput)
+
+- **`deleteSupplier(id: string): Promise<void>`**
+
+- **`countSuppliers(filter?: SupplierFilterInput | undefined | null): Promise<number>`**
+
+  Types: [`SupplierFilterInput`](#supplierfilterinput)
+
+- **`getByNumber(poNumber: string): Promise<PurchaseOrderOutput | null>`**
+
+  Types: [`PurchaseOrderOutput`](#purchaseorderoutput)
+
+- **`update(id: string, input: UpdatePurchaseOrderInput): Promise<PurchaseOrderOutput>`**
+
+  Types: [`UpdatePurchaseOrderInput`](#updatepurchaseorderinput), [`PurchaseOrderOutput`](#purchaseorderoutput)
+
+- **`forSupplier(supplierId: string): Promise<Array<PurchaseOrderOutput>>`**
+
+  Types: [`PurchaseOrderOutput`](#purchaseorderoutput)
+
+- **`acknowledge(id: string, supplierReference?: string | undefined | null): Promise<PurchaseOrderOutput>`**
+
+  Types: [`PurchaseOrderOutput`](#purchaseorderoutput)
+
+- **`hold(id: string): Promise<PurchaseOrderOutput>`**
+
+  Types: [`PurchaseOrderOutput`](#purchaseorderoutput)
+
+- **`complete(id: string): Promise<PurchaseOrderOutput>`**
+
+  Types: [`PurchaseOrderOutput`](#purchaseorderoutput)
+
+- **`addItem(poId: string, item: CreatePurchaseOrderItemInput): Promise<PurchaseOrderItemOutput>`**
+
+  Types: [`CreatePurchaseOrderItemInput`](#createpurchaseorderiteminput), [`PurchaseOrderItemOutput`](#purchaseorderitemoutput)
+
+- **`updateItem(itemId: string, input: CreatePurchaseOrderItemInput): Promise<PurchaseOrderItemOutput>`**
+
+  Types: [`CreatePurchaseOrderItemInput`](#createpurchaseorderiteminput), [`PurchaseOrderItemOutput`](#purchaseorderitemoutput)
+
+- **`removeItem(itemId: string): Promise<void>`**
+
 ### commerce.invoices
 
 Class `Invoices`.
@@ -1971,6 +2909,54 @@ Class `Invoices`.
 
 - **`count(): Promise<number>`**
 
+- **`getByNumber(invoiceNumber: string): Promise<InvoiceOutput | null>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`update(id: string, input: UpdateInvoiceInput): Promise<InvoiceOutput>`**
+
+  Types: [`UpdateInvoiceInput`](#updateinvoiceinput), [`InvoiceOutput`](#invoiceoutput)
+
+- **`forCustomer(customerId: string): Promise<Array<InvoiceOutput>>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`forOrder(orderId: string): Promise<Array<InvoiceOutput>>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`markViewed(id: string): Promise<InvoiceOutput>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`writeOff(id: string): Promise<InvoiceOutput>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`dispute(id: string): Promise<InvoiceOutput>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`addItem(invoiceId: string, item: CreateInvoiceItemInput): Promise<InvoiceItemOutput>`**
+
+  Types: [`CreateInvoiceItemInput`](#createinvoiceiteminput), [`InvoiceItemOutput`](#invoiceitemoutput)
+
+- **`updateItem(itemId: string, input: CreateInvoiceItemInput): Promise<InvoiceItemOutput>`**
+
+  Types: [`CreateInvoiceItemInput`](#createinvoiceiteminput), [`InvoiceItemOutput`](#invoiceitemoutput)
+
+- **`removeItem(itemId: string): Promise<void>`**
+
+- **`getItems(invoiceId: string): Promise<Array<InvoiceItemOutput>>`**
+
+  Types: [`InvoiceItemOutput`](#invoiceitemoutput)
+
+- **`recalculate(id: string): Promise<InvoiceOutput>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`customerBalance(customerId: string): Promise<string>`**
+
 ### commerce.bom
 
 Class `Bom`.
@@ -2005,6 +2991,26 @@ Class `Bom`.
 
 - **`count(): Promise<number>`**
 
+- **`getByNumber(bomNumber: string): Promise<BomOutput | null>`**
+
+  Types: [`BomOutput`](#bomoutput)
+
+- **`update(id: string, input: UpdateBomInput): Promise<BomOutput>`**
+
+  Types: [`UpdateBomInput`](#updatebominput), [`BomOutput`](#bomoutput)
+
+- **`delete(id: string): Promise<void>`**
+
+- **`updateComponent(componentId: string, input: CreateBomComponentInput): Promise<BomComponentOutput>`**
+
+  Types: [`CreateBomComponentInput`](#createbomcomponentinput), [`BomComponentOutput`](#bomcomponentoutput)
+
+- **`removeComponent(componentId: string): Promise<void>`**
+
+- **`forProduct(productId: string): Promise<Array<BomOutput>>`**
+
+  Types: [`BomOutput`](#bomoutput)
+
 ### commerce.workOrders
 
 Class `WorkOrders`.
@@ -2029,6 +3035,16 @@ Class `WorkOrders`.
 
   Types: [`WorkOrderOutput`](#workorderoutput)
 
+- **`getByNumber(workOrderNumber: string): Promise<WorkOrderOutput | null>`**
+
+  Get a work order by number
+
+  Types: [`WorkOrderOutput`](#workorderoutput)
+
+- **`delete(id: string): Promise<void>`**
+
+  Delete a work order
+
 - **`list(filter?: WorkOrderFilterInput | undefined | null): Promise<Array<WorkOrderOutput>>`**
 
   List work orders, optionally filtered/paginated.
@@ -2036,6 +3052,18 @@ Class `WorkOrders`.
   Calling with no argument keeps the previous behaviour (server default page size).
 
   Types: [`WorkOrderFilterInput`](#workorderfilterinput), [`WorkOrderOutput`](#workorderoutput)
+
+- **`forProduct(productId: string): Promise<Array<WorkOrderOutput>>`**
+
+  List work orders for a product
+
+  Types: [`WorkOrderOutput`](#workorderoutput)
+
+- **`forBom(bomId: string): Promise<Array<WorkOrderOutput>>`**
+
+  List work orders for a BOM
+
+  Types: [`WorkOrderOutput`](#workorderoutput)
 
 - **`start(id: string): Promise<WorkOrderOutput>`**
 
@@ -2045,9 +3073,73 @@ Class `WorkOrders`.
 
   Types: [`WorkOrderOutput`](#workorderoutput)
 
+- **`hold(id: string): Promise<WorkOrderOutput>`**
+
+  Put a work order on hold
+
+  Types: [`WorkOrderOutput`](#workorderoutput)
+
+- **`resume(id: string): Promise<WorkOrderOutput>`**
+
+  Resume a held work order
+
+  Types: [`WorkOrderOutput`](#workorderoutput)
+
 - **`cancel(id: string): Promise<WorkOrderOutput>`**
 
   Types: [`WorkOrderOutput`](#workorderoutput)
+
+- **`addTask(workOrderId: string, input: CreateWorkOrderTaskInput): Promise<WorkOrderTaskOutput>`**
+
+  Add a task to a work order
+
+  Types: [`CreateWorkOrderTaskInput`](#createworkordertaskinput), [`WorkOrderTaskOutput`](#workordertaskoutput)
+
+- **`updateTask(taskId: string, input: UpdateWorkOrderTaskInput): Promise<WorkOrderTaskOutput>`**
+
+  Update a work order task
+
+  Types: [`UpdateWorkOrderTaskInput`](#updateworkordertaskinput), [`WorkOrderTaskOutput`](#workordertaskoutput)
+
+- **`removeTask(taskId: string): Promise<void>`**
+
+  Remove a task from a work order
+
+- **`getTasks(workOrderId: string): Promise<Array<WorkOrderTaskOutput>>`**
+
+  Get tasks for a work order
+
+  Types: [`WorkOrderTaskOutput`](#workordertaskoutput)
+
+- **`startTask(taskId: string): Promise<WorkOrderTaskOutput>`**
+
+  Start a work order task
+
+  Types: [`WorkOrderTaskOutput`](#workordertaskoutput)
+
+- **`completeTask(taskId: string, actualHours?: string | undefined | null): Promise<WorkOrderTaskOutput>`**
+
+  Complete a work order task
+
+  Types: [`WorkOrderTaskOutput`](#workordertaskoutput)
+
+- **`addMaterial(workOrderId: string, input: AddWorkOrderMaterialInput): Promise<WorkOrderMaterialOutput>`**
+
+  Add a material requirement to a work order
+
+  Types: [`AddWorkOrderMaterialInput`](#addworkordermaterialinput), [`WorkOrderMaterialOutput`](#workordermaterialoutput)
+
+- **`consumeMaterial(materialId: string, quantity: string): Promise<WorkOrderMaterialOutput>`**
+
+  Consume material on a work order
+
+  Types: [`WorkOrderMaterialOutput`](#workordermaterialoutput)
+
+- **`getMaterials(workOrderId: string): Promise<Array<WorkOrderMaterialOutput>>`**
+
+  Get materials for a work order
+
+  Types: [`WorkOrderMaterialOutput`](#workordermaterialoutput)
 
 - **`count(): Promise<number>`**
 
@@ -2250,6 +3342,12 @@ Class `Carts`.
 
   Count carts
 
+- **`completeSettledExternally(id: string): Promise<CheckoutResultOutput>`**
+
+  Complete checkout for a cart whose payment was already settled on an external rail.
+
+  Types: [`CheckoutResultOutput`](#checkoutresultoutput)
+
 ### commerce.analytics
 
 Class `Analytics`.
@@ -2434,6 +3532,10 @@ Currency and exchange rate operations API
 
   Format an amount with currency symbol
 
+- **`convertAmount(amount: string, from: string, to: string): Promise<string>`**
+
+  Convert an exact decimal amount string between currencies, returning an exact decimal string.
+
 ### commerce.subscriptions
 
 Class `Subscriptions`.
@@ -2486,6 +3588,18 @@ Class `Subscriptions`.
 
   Types: [`CreateSubscriptionInput`](#createsubscriptioninput), [`SubscriptionOutput`](#subscriptionoutput)
 
+- **`enrollPaidMembership(paymentId: string, planId: string): Promise<SubscriptionOutput>`**
+
+  Enroll a paid order in a membership plan once, with externally managed renewals.
+
+  Types: [`SubscriptionOutput`](#subscriptionoutput)
+
+- **`recordPaidRenewal(subscriptionId: string, paymentId: string, invoiceKey: string, periodStart: string, periodEnd: string, tax: string): Promise<BillingCycleOutput>`**
+
+  Record a processor-collected payment on an externally billed membership.
+
+  Types: [`BillingCycleOutput`](#billingcycleoutput)
+
 - **`get(id: string): Promise<SubscriptionOutput | null>`**
 
   Get a subscription by ID
@@ -2534,11 +3648,23 @@ Class `Subscriptions`.
 
   Types: [`SkipBillingCycleInput`](#skipbillingcycleinput), [`SubscriptionOutput`](#subscriptionoutput)
 
+- **`skipNextCycle(id: string, input?: SkipBillingCycleInput | undefined | null): Promise<SubscriptionOutput>`**
+
+  Alias for `skipBilling` matching the canonical `spec.yaml` method name (`skip_next_cycle`).
+
+  Types: [`SkipBillingCycleInput`](#skipbillingcycleinput), [`SubscriptionOutput`](#subscriptionoutput)
+
 - **`listBillingCycles(filter?: BillingCycleFilterInput | undefined | null): Promise<Array<BillingCycleOutput>>`**
 
   List billing cycles for a subscription
 
   Types: [`BillingCycleFilterInput`](#billingcyclefilterinput), [`BillingCycleOutput`](#billingcycleoutput)
+
+- **`markCyclePaid(id: string): Promise<BillingCycleOutput>`**
+
+  Record settlement for a billing cycle after the provider confirms payment.
+
+  Types: [`BillingCycleOutput`](#billingcycleoutput)
 
 - **`getBillingCycle(id: string): Promise<BillingCycleOutput | null>`**
 
@@ -2551,6 +3677,52 @@ Class `Subscriptions`.
   Get events for a subscription
 
   Types: [`SubscriptionEventOutput`](#subscriptioneventoutput)
+
+- **`getActivePlans(): Promise<Array<SubscriptionPlanOutput>>`**
+
+  Types: [`SubscriptionPlanOutput`](#subscriptionplanoutput)
+
+- **`getCustomerSubscriptions(customerId: string): Promise<Array<SubscriptionOutput>>`**
+
+  Types: [`SubscriptionOutput`](#subscriptionoutput)
+
+- **`getActiveCustomerSubscriptions(customerId: string): Promise<Array<SubscriptionOutput>>`**
+
+  Types: [`SubscriptionOutput`](#subscriptionoutput)
+
+- **`isActive(id: string): Promise<boolean>`**
+
+- **`isInTrial(id: string): Promise<boolean>`**
+
+- **`getDueForBilling(before?: string | undefined | null): Promise<Array<SubscriptionOutput>>`**
+
+  Types: [`SubscriptionOutput`](#subscriptionoutput)
+
+- **`claimDueForBilling(limit: number, workerId: string, leaseSecs: number, now?: string | undefined | null): Promise<Array<SubscriptionOutput>>`**
+
+  Types: [`SubscriptionOutput`](#subscriptionoutput)
+
+- **`releaseBillingClaim(id: string, workerId: string): Promise<boolean>`**
+
+- **`getTrialsEnding(withinDays: number): Promise<Array<SubscriptionOutput>>`**
+
+  Types: [`SubscriptionOutput`](#subscriptionoutput)
+
+- **`createBillingCycle(subscriptionId: string, cycleNumber: number, periodStart: string, periodEnd: string): Promise<BillingCycleOutput>`**
+
+  Types: [`BillingCycleOutput`](#billingcycleoutput)
+
+- **`createClaimedBillingCycle(workerId: string, subscriptionId: string, cycleNumber: number, periodStart: string, periodEnd: string): Promise<BillingCycleOutput>`**
+
+  Types: [`BillingCycleOutput`](#billingcycleoutput)
+
+- **`updateBillingCycleStatus(id: string, status: BillingCycleStatus): Promise<BillingCycleOutput>`**
+
+  Types: [`BillingCycleStatus`](#billingcyclestatus), [`BillingCycleOutput`](#billingcycleoutput)
+
+- **`markCycleFailed(id: string): Promise<BillingCycleOutput>`**
+
+  Types: [`BillingCycleOutput`](#billingcycleoutput)
 
 ### commerce.promotions
 
@@ -2813,6 +3985,22 @@ Class `Tax`.
 
   Check if a country is in the EU
 
+- **`getRatesForAddress(address: TaxAddressInput, category?: string | undefined | null, date?: string | undefined | null): Promise<Array<TaxRateOutput>>`**
+
+  Get applicable tax rates for an address, category, and optional ISO date (YYYY-MM-DD).
+
+  Types: [`TaxAddressInput`](#taxaddressinput), [`TaxRateOutput`](#taxrateoutput)
+
+- **`verifyExemption(id: string, verified: boolean): Promise<TaxExemptionOutput>`**
+
+  Mark a customer tax exemption certificate as verified or unverified.
+
+  Types: [`TaxExemptionOutput`](#taxexemptionoutput)
+
+- **`customerIsExemptOn(customerId: string, date: string): Promise<boolean>`**
+
+  Check whether a customer is tax-exempt on a specific ISO date (`YYYY-MM-DD`).
+
 ### commerce.quality
 
 Class `Quality`.
@@ -2835,6 +4023,28 @@ Class `Quality`.
 
   Types: [`InspectionOutput`](#inspectionoutput)
 
+- **`getInspectionByNumber(number: string): Promise<InspectionOutput | null>`**
+
+  Get an inspection by inspection number
+
+  Types: [`InspectionOutput`](#inspectionoutput)
+
+- **`updateInspection(id: string, input: UpdateInspectionInput): Promise<InspectionOutput>`**
+
+  Update an inspection
+
+  Types: [`UpdateInspectionInput`](#updateinspectioninput), [`InspectionOutput`](#inspectionoutput)
+
+- **`recordInspectionResult(input: RecordInspectionResultInput): Promise<InspectionItemOutput>`**
+
+  Record the result of an inspection item
+
+  Types: [`RecordInspectionResultInput`](#recordinspectionresultinput), [`InspectionItemOutput`](#inspectionitemoutput)
+
+- **`deleteInspection(id: string): Promise<void>`**
+
+  Delete an inspection
+
 - **`listInspections(filter?: InspectionFilterInput | undefined | null): Promise<Array<InspectionOutput>>`**
 
   List inspections, optionally filtered/paginated.
@@ -2842,6 +4052,18 @@ Class `Quality`.
   Calling with no argument keeps the previous behaviour (server default page size).
 
   Types: [`InspectionFilterInput`](#inspectionfilterinput), [`InspectionOutput`](#inspectionoutput)
+
+- **`countInspections(filter?: InspectionFilterInput | undefined | null): Promise<number>`**
+
+  Count inspections matching an optional filter
+
+  Types: [`InspectionFilterInput`](#inspectionfilterinput)
+
+- **`getPendingInspections(): Promise<Array<InspectionOutput>>`**
+
+  Get pending inspections
+
+  Types: [`InspectionOutput`](#inspectionoutput)
 
 - **`startInspection(id: string): Promise<InspectionOutput>`**
 
@@ -2867,6 +4089,12 @@ Class `Quality`.
 
   Types: [`NcrOutput`](#ncroutput)
 
+- **`getNcrByNumber(number: string): Promise<NcrOutput | null>`**
+
+  Get an NCR by NCR number
+
+  Types: [`NcrOutput`](#ncroutput)
+
 - **`listNcrs(filter?: NcrFilterInput | undefined | null): Promise<Array<NcrOutput>>`**
 
   List NCRs, optionally filtered/paginated.
@@ -2874,6 +4102,18 @@ Class `Quality`.
   Calling with no argument keeps the previous behaviour (server default page size).
 
   Types: [`NcrFilterInput`](#ncrfilterinput), [`NcrOutput`](#ncroutput)
+
+- **`countNcrs(filter?: NcrFilterInput | undefined | null): Promise<number>`**
+
+  Count NCRs matching an optional filter
+
+  Types: [`NcrFilterInput`](#ncrfilterinput)
+
+- **`getOpenNcrs(): Promise<Array<NcrOutput>>`**
+
+  Get open NCRs
+
+  Types: [`NcrOutput`](#ncroutput)
 
 - **`updateNcr(id: string, input: UpdateNcrInput): Promise<NcrOutput>`**
 
@@ -2888,6 +4128,12 @@ Class `Quality`.
   Close an NCR. It must have a disposition (see `updateNcr`); an NCR
   without one is refused with a validation error. Re-closing a closed
   NCR is a no-op.
+
+  Types: [`NcrOutput`](#ncroutput)
+
+- **`cancelNcr(id: string): Promise<NcrOutput>`**
+
+  Cancel an NCR
 
   Types: [`NcrOutput`](#ncroutput)
 
@@ -2921,9 +4167,43 @@ Class `Quality`.
 
   Types: [`QualityHoldOutput`](#qualityholdoutput)
 
+- **`getActiveHoldsForSku(sku: string): Promise<Array<QualityHoldOutput>>`**
+
+  Get active quality holds for a SKU
+
+  Types: [`QualityHoldOutput`](#qualityholdoutput)
+
+- **`getActiveHoldsForLot(lotNumber: string): Promise<Array<QualityHoldOutput>>`**
+
+  Get active quality holds for a lot number
+
+  Types: [`QualityHoldOutput`](#qualityholdoutput)
+
 - **`countActiveHolds(): Promise<number>`**
 
   Count active holds
+
+- **`createDefectCode(input: CreateDefectCodeInput): Promise<DefectCodeOutput>`**
+
+  Create a defect code
+
+  Types: [`CreateDefectCodeInput`](#createdefectcodeinput), [`DefectCodeOutput`](#defectcodeoutput)
+
+- **`getDefectCode(code: string): Promise<DefectCodeOutput | null>`**
+
+  Get a defect code by code string
+
+  Types: [`DefectCodeOutput`](#defectcodeoutput)
+
+- **`listDefectCodes(category?: string | undefined | null): Promise<Array<DefectCodeOutput>>`**
+
+  List defect codes, optionally filtered by category
+
+  Types: [`DefectCodeOutput`](#defectcodeoutput)
+
+- **`deactivateDefectCode(id: string): Promise<void>`**
+
+  Deactivate a defect code by ID
 
 ### commerce.lots
 
@@ -2947,11 +4227,137 @@ Class `Lots`.
 
   Types: [`LotOutput`](#lotoutput)
 
+- **`update(id: string, input: UpdateLotInput): Promise<LotOutput>`**
+
+  Update a lot
+
+  Types: [`UpdateLotInput`](#updatelotinput), [`LotOutput`](#lotoutput)
+
+- **`delete(id: string): Promise<void>`**
+
+  Delete a lot
+
 - **`list(filter?: LotFilterInput | undefined | null): Promise<Array<LotOutput>>`**
 
   List lots, optionally filtered and paginated. No argument lists all.
 
   Types: [`LotFilterInput`](#lotfilterinput), [`LotOutput`](#lotoutput)
+
+- **`adjust(input: AdjustLotInput): Promise<LotTransactionOutput>`**
+
+  Adjust lot quantity (signed decimal change)
+
+  Types: [`AdjustLotInput`](#adjustlotinput), [`LotTransactionOutput`](#lottransactionoutput)
+
+- **`consume(input: ConsumeLotInput): Promise<LotTransactionOutput>`**
+
+  Consume quantity from a lot
+
+  Types: [`ConsumeLotInput`](#consumelotinput), [`LotTransactionOutput`](#lottransactionoutput)
+
+- **`reserve(input: ReserveLotInput): Promise<string>`**
+
+  Reserve quantity from a lot; returns reservation UUID
+
+  Types: [`ReserveLotInput`](#reservelotinput)
+
+- **`releaseReservation(reservationId: string): Promise<void>`**
+
+  Release a lot reservation
+
+- **`confirmReservation(reservationId: string): Promise<LotTransactionOutput>`**
+
+  Confirm (consume) a lot reservation
+
+  Types: [`LotTransactionOutput`](#lottransactionoutput)
+
+- **`transfer(input: TransferLotInput): Promise<LotTransactionOutput>`**
+
+  Transfer lot quantity between warehouse locations
+
+  Types: [`TransferLotInput`](#transferlotinput), [`LotTransactionOutput`](#lottransactionoutput)
+
+- **`split(input: SplitLotInput): Promise<LotOutput>`**
+
+  Split a lot into a new child lot
+
+  Types: [`SplitLotInput`](#splitlotinput), [`LotOutput`](#lotoutput)
+
+- **`merge(input: MergeLotsInput): Promise<LotOutput>`**
+
+  Merge multiple source lots into a new target lot
+
+  Types: [`MergeLotsInput`](#mergelotsinput), [`LotOutput`](#lotoutput)
+
+- **`addCertificate(input: AddLotCertificateInput): Promise<LotCertificateOutput>`**
+
+  Add a certificate (COA, COC, MSDS, etc.) to a lot
+
+  Types: [`AddLotCertificateInput`](#addlotcertificateinput), [`LotCertificateOutput`](#lotcertificateoutput)
+
+- **`getCertificates(lotId: string): Promise<Array<LotCertificateOutput>>`**
+
+  Get certificates for a lot
+
+  Types: [`LotCertificateOutput`](#lotcertificateoutput)
+
+- **`deleteCertificate(certificateId: string): Promise<void>`**
+
+  Delete a lot certificate
+
+- **`getLocations(lotId: string): Promise<Array<LotLocationOutput>>`**
+
+  Get warehouse locations holding stock of a lot
+
+  Types: [`LotLocationOutput`](#lotlocationoutput)
+
+- **`getQuantityAtLocation(lotId: string, locationId: number): Promise<string | null>`**
+
+  Get quantity of a lot at a specific location (exact decimal string)
+
+- **`getParents(lotId: string): Promise<Array<LotGenealogyLinkOutput>>`**
+
+  Get parent lots in genealogy
+
+  Types: [`LotGenealogyLinkOutput`](#lotgenealogylinkoutput)
+
+- **`getChildren(lotId: string): Promise<Array<LotGenealogyLinkOutput>>`**
+
+  Get child lots in genealogy
+
+  Types: [`LotGenealogyLinkOutput`](#lotgenealogylinkoutput)
+
+- **`getTransactions(lotId: string, limit?: number | undefined | null): Promise<Array<LotTransactionOutput>>`**
+
+  Get transactions for a lot
+
+  Types: [`LotTransactionOutput`](#lottransactionoutput)
+
+- **`trace(lotId: string): Promise<TraceabilityResultOutput>`**
+
+  Trace full upstream and downstream genealogy of a lot
+
+  Types: [`TraceabilityResultOutput`](#traceabilityresultoutput)
+
+- **`expireLots(): Promise<number>`**
+
+  Expire all past-expiration lots; returns count expired
+
+- **`releaseExpiredReservations(now?: string | undefined | null): Promise<number>`**
+
+  Release expired lot reservations as of an optional RFC 3339 timestamp (defaults to now)
+
+- **`createBatch(inputs: Array<CreateLotInput>): Promise<LotBatchResultOutput>`**
+
+  Create multiple lots in a batch
+
+  Types: [`CreateLotInput`](#createlotinput), [`LotBatchResultOutput`](#lotbatchresultoutput)
+
+- **`getBatch(ids: Array<string>): Promise<Array<LotOutput>>`**
+
+  Get multiple lots by IDs
+
+  Types: [`LotOutput`](#lotoutput)
 
 - **`getActiveLots(sku: string): Promise<Array<LotOutput>>`**
 
@@ -3009,6 +4415,12 @@ Class `Serials`.
 
   Types: [`CreateSerialInput`](#createserialinput), [`SerialOutput`](#serialoutput)
 
+- **`createBulk(input: CreateSerialNumbersBulkInput): Promise<Array<SerialOutput>>`**
+
+  Create serial numbers in bulk for a SKU
+
+  Types: [`CreateSerialNumbersBulkInput`](#createserialnumbersbulkinput), [`SerialOutput`](#serialoutput)
+
 - **`get(id: string): Promise<SerialOutput | null>`**
 
   Get a serial by ID
@@ -3020,6 +4432,16 @@ Class `Serials`.
   Get a serial by serial number string
 
   Types: [`SerialOutput`](#serialoutput)
+
+- **`update(id: string, input: UpdateSerialInput): Promise<SerialOutput>`**
+
+  Update a serial number
+
+  Types: [`UpdateSerialInput`](#updateserialinput), [`SerialOutput`](#serialoutput)
+
+- **`delete(id: string): Promise<void>`**
+
+  Delete a serial number
 
 - **`list(filter?: SerialFilterInput | undefined | null): Promise<Array<SerialOutput>>`**
 
@@ -3033,9 +4455,33 @@ Class `Serials`.
 
   Types: [`SerialOutput`](#serialoutput)
 
+- **`changeStatus(input: ChangeSerialStatusInput): Promise<SerialOutput>`**
+
+  Change the status of a serial number with optional context
+
+  Types: [`ChangeSerialStatusInput`](#changeserialstatusinput), [`SerialOutput`](#serialoutput)
+
 - **`markSold(id: string, customerId: string, orderId?: string | undefined | null): Promise<SerialOutput>`**
 
   Mark a serial as sold
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`markShipped(id: string, shipmentId: string): Promise<SerialOutput>`**
+
+  Mark a serial as shipped
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`markReturned(id: string, returnId: string): Promise<SerialOutput>`**
+
+  Mark a serial as returned
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`activate(id: string): Promise<SerialOutput>`**
+
+  Activate a serial number
 
   Types: [`SerialOutput`](#serialoutput)
 
@@ -3045,9 +4491,117 @@ Class `Serials`.
 
   Types: [`SerialOutput`](#serialoutput)
 
+- **`releaseQuarantine(id: string): Promise<SerialOutput>`**
+
+  Release a serial from quarantine
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`quarantineForLot(lotId: string, reason: string): Promise<number>`**
+
+  Quarantine all serials belonging to a lot; returns count quarantined
+
+- **`releaseQuarantineForLot(lotId: string): Promise<number>`**
+
+  Release quarantine on all serials belonging to a lot; returns count released
+
+- **`scrap(id: string, reason: string): Promise<SerialOutput>`**
+
+  Scrap a serial number
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`reserve(input: ReserveSerialInput): Promise<SerialReservationOutput>`**
+
+  Reserve a serial number
+
+  Types: [`ReserveSerialInput`](#reserveserialinput), [`SerialReservationOutput`](#serialreservationoutput)
+
+- **`releaseReservation(reservationId: string): Promise<void>`**
+
+  Release a serial reservation
+
+- **`confirmReservation(reservationId: string): Promise<void>`**
+
+  Confirm a serial reservation
+
+- **`getReservation(reservationId: string): Promise<SerialReservationOutput | null>`**
+
+  Get a serial reservation by ID
+
+  Types: [`SerialReservationOutput`](#serialreservationoutput)
+
+- **`releaseExpiredReservations(now?: string | undefined | null): Promise<number>`**
+
+  Release expired serial reservations as of an optional RFC 3339 timestamp (defaults to now)
+
+- **`moveSerial(input: MoveSerialInput): Promise<SerialOutput>`**
+
+  Move a serial number to another warehouse location
+
+  Types: [`MoveSerialInput`](#moveserialinput), [`SerialOutput`](#serialoutput)
+
+- **`transferOwnership(input: TransferSerialOwnershipInput): Promise<SerialOutput>`**
+
+  Transfer ownership of a serial number
+
+  Types: [`TransferSerialOwnershipInput`](#transferserialownershipinput), [`SerialOutput`](#serialoutput)
+
+- **`getHistory(serialId: string, filter?: SerialHistoryFilterInput | undefined | null): Promise<Array<SerialHistoryOutput>>`**
+
+  Get lifecycle history for a serial number
+
+  Types: [`SerialHistoryFilterInput`](#serialhistoryfilterinput), [`SerialHistoryOutput`](#serialhistoryoutput)
+
+- **`lookup(serial: string): Promise<SerialLookupResultOutput | null>`**
+
+  Look up rich details (serial, lot, warranty, history) by serial string
+
+  Types: [`SerialLookupResultOutput`](#seriallookupresultoutput)
+
+- **`validate(serial: string): Promise<SerialValidationOutput>`**
+
+  Validate a serial number string
+
+  Types: [`SerialValidationOutput`](#serialvalidationoutput)
+
+- **`getForLot(lotId: string): Promise<Array<SerialOutput>>`**
+
+  List serials belonging to a lot
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`getForCustomer(customerId: string): Promise<Array<SerialOutput>>`**
+
+  List serials owned by a customer
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`createBatch(inputs: Array<CreateSerialInput>): Promise<SerialBatchResultOutput>`**
+
+  Create multiple serials in a batch
+
+  Types: [`CreateSerialInput`](#createserialinput), [`SerialBatchResultOutput`](#serialbatchresultoutput)
+
+- **`getBatch(ids: Array<string>): Promise<Array<SerialOutput>>`**
+
+  Get multiple serials by IDs
+
+  Types: [`SerialOutput`](#serialoutput)
+
+- **`getBatchBySerial(serials: Array<string>): Promise<Array<SerialOutput>>`**
+
+  Get multiple serials by serial number strings
+
+  Types: [`SerialOutput`](#serialoutput)
+
 - **`isAvailable(serial: string): Promise<boolean>`**
 
   Check if a serial is available
+
+- **`canShip(serial: string): Promise<boolean>`**
+
+  Check if a serial can be shipped
 
 - **`count(): Promise<number>`**
 
@@ -3081,6 +4635,44 @@ Class `Warehouse`.
 
   Types: [`WarehouseFilterInput`](#warehousefilterinput), [`WarehouseOutput`](#warehouseoutput)
 
+- **`updateWarehouse(id: number, input: UpdateWarehouseInput): Promise<WarehouseOutput>`**
+
+  Update a warehouse
+
+  Types: [`UpdateWarehouseInput`](#updatewarehouseinput), [`WarehouseOutput`](#warehouseoutput)
+
+- **`deleteWarehouse(id: number): Promise<void>`**
+
+  Delete a warehouse
+
+- **`createZone(input: CreateZoneInput): Promise<ZoneOutput>`**
+
+  Create a zone in a warehouse
+
+  Types: [`CreateZoneInput`](#createzoneinput), [`ZoneOutput`](#zoneoutput)
+
+- **`getZone(id: number): Promise<ZoneOutput | null>`**
+
+  Get a zone by ID
+
+  Types: [`ZoneOutput`](#zoneoutput)
+
+- **`getZones(warehouseId: number): Promise<Array<ZoneOutput>>`**
+
+  List zones for a warehouse
+
+  Types: [`ZoneOutput`](#zoneoutput)
+
+- **`updateZone(id: number, input: UpdateZoneInput): Promise<ZoneOutput>`**
+
+  Update a zone
+
+  Types: [`UpdateZoneInput`](#updatezoneinput), [`ZoneOutput`](#zoneoutput)
+
+- **`deleteZone(id: number): Promise<void>`**
+
+  Delete a zone
+
 - **`createLocation(input: CreateLocationInput): Promise<LocationOutput>`**
 
   Create a new location
@@ -3093,9 +4685,37 @@ Class `Warehouse`.
 
   Types: [`LocationOutput`](#locationoutput)
 
+- **`getLocationByCode(warehouseId: number, code: string): Promise<LocationOutput | null>`**
+
+  Get a location by warehouse ID and code
+
+  Types: [`LocationOutput`](#locationoutput)
+
+- **`updateLocation(id: number, input: UpdateLocationInput): Promise<LocationOutput>`**
+
+  Update a location
+
+  Types: [`UpdateLocationInput`](#updatelocationinput), [`LocationOutput`](#locationoutput)
+
+- **`deleteLocation(id: number): Promise<void>`**
+
+  Delete a location
+
 - **`listLocations(warehouseId?: number | undefined | null): Promise<Array<LocationOutput>>`**
 
   List locations in a warehouse
+
+  Types: [`LocationOutput`](#locationoutput)
+
+- **`countLocations(filter?: LocationFilterInput | undefined | null): Promise<number>`**
+
+  Count locations matching an optional filter
+
+  Types: [`LocationFilterInput`](#locationfilterinput)
+
+- **`getLocationsForWarehouse(warehouseId: number): Promise<Array<LocationOutput>>`**
+
+  Get all locations for a warehouse
 
   Types: [`LocationOutput`](#locationoutput)
 
@@ -3105,9 +4725,143 @@ Class `Warehouse`.
 
   Types: [`LocationOutput`](#locationoutput)
 
+- **`getReceivableLocations(warehouseId: number): Promise<Array<LocationOutput>>`**
+
+  Get receivable locations in a warehouse
+
+  Types: [`LocationOutput`](#locationoutput)
+
+- **`createLocationsBatch(inputs: Array<CreateLocationInput>): Promise<LocationBatchResultOutput>`**
+
+  Create multiple locations in a batch
+
+  Types: [`CreateLocationInput`](#createlocationinput), [`LocationBatchResultOutput`](#locationbatchresultoutput)
+
+- **`getLocationsBatch(ids: Array<number>): Promise<Array<LocationOutput>>`**
+
+  Get multiple locations by IDs
+
+  Types: [`LocationOutput`](#locationoutput)
+
+- **`getLocationInventory(locationId: number): Promise<Array<LocationInventoryOutput>>`**
+
+  Get inventory at a location
+
+  Types: [`LocationInventoryOutput`](#locationinventoryoutput)
+
+- **`getInventoryForSku(warehouseId: number, sku: string): Promise<Array<LocationInventoryOutput>>`**
+
+  Get inventory across locations for a SKU in a warehouse
+
+  Types: [`LocationInventoryOutput`](#locationinventoryoutput)
+
+- **`adjustInventory(input: AdjustLocationInventoryInput): Promise<LocationInventoryOutput>`**
+
+  Adjust inventory at a location
+
+  Types: [`AdjustLocationInventoryInput`](#adjustlocationinventoryinput), [`LocationInventoryOutput`](#locationinventoryoutput)
+
+- **`moveInventory(input: MoveInventoryInput): Promise<LocationMovementOutput>`**
+
+  Move inventory between locations
+
+  Types: [`MoveInventoryInput`](#moveinventoryinput), [`LocationMovementOutput`](#locationmovementoutput)
+
+- **`listLocationInventory(filter?: LocationInventoryFilterInput | undefined | null): Promise<Array<LocationInventoryOutput>>`**
+
+  List location inventory matching an optional filter
+
+  Types: [`LocationInventoryFilterInput`](#locationinventoryfilterinput), [`LocationInventoryOutput`](#locationinventoryoutput)
+
+- **`getTotalOnHand(warehouseId: number, sku: string): Promise<string>`**
+
+  Get total on-hand quantity (exact decimal string) for a SKU in a warehouse
+
 - **`getTotalAvailable(warehouseId: number, sku: string): Promise<number>`**
 
   Get total available quantity for a SKU in a warehouse
+
+- **`getMovements(filter?: MovementFilterInput | undefined | null): Promise<Array<LocationMovementOutput>>`**
+
+  Get location movements matching an optional filter
+
+  Types: [`MovementFilterInput`](#movementfilterinput), [`LocationMovementOutput`](#locationmovementoutput)
+
+- **`countMovements(filter?: MovementFilterInput | undefined | null): Promise<number>`**
+
+  Count location movements matching an optional filter
+
+  Types: [`MovementFilterInput`](#movementfilterinput)
+
+- **`createBin(input: CreateWarehouseBinInput): Promise<WarehouseBinOutput>`**
+
+  Create a warehouse bin
+
+  Types: [`CreateWarehouseBinInput`](#createwarehousebininput), [`WarehouseBinOutput`](#warehousebinoutput)
+
+- **`getBin(id: number): Promise<WarehouseBinOutput | null>`**
+
+  Get a bin by ID
+
+  Types: [`WarehouseBinOutput`](#warehousebinoutput)
+
+- **`getBinByCode(warehouseId: number, code: string): Promise<WarehouseBinOutput | null>`**
+
+  Get a bin by warehouse ID and code
+
+  Types: [`WarehouseBinOutput`](#warehousebinoutput)
+
+- **`updateBin(id: number, input: UpdateWarehouseBinInput): Promise<WarehouseBinOutput>`**
+
+  Update a warehouse bin
+
+  Types: [`UpdateWarehouseBinInput`](#updatewarehousebininput), [`WarehouseBinOutput`](#warehousebinoutput)
+
+- **`listBins(filter?: WarehouseBinFilterInput | undefined | null): Promise<Array<WarehouseBinOutput>>`**
+
+  List bins matching an optional filter
+
+  Types: [`WarehouseBinFilterInput`](#warehousebinfilterinput), [`WarehouseBinOutput`](#warehousebinoutput)
+
+- **`countBins(filter?: WarehouseBinFilterInput | undefined | null): Promise<number>`**
+
+  Count bins matching an optional filter
+
+  Types: [`WarehouseBinFilterInput`](#warehousebinfilterinput)
+
+- **`deleteBin(id: number): Promise<void>`**
+
+  Delete a warehouse bin
+
+- **`getBinLevels(binId: number): Promise<Array<BinLevelOutput>>`**
+
+  Get stock levels for a bin
+
+  Types: [`BinLevelOutput`](#binleveloutput)
+
+- **`getBinLevelsForSku(warehouseId: number, sku: string): Promise<Array<BinLevelOutput>>`**
+
+  Get bin levels for a SKU in a warehouse
+
+  Types: [`BinLevelOutput`](#binleveloutput)
+
+- **`adjustBinLevel(input: AdjustBinLevelInput): Promise<BinLevelOutput>`**
+
+  Adjust stock level in a bin
+
+  Types: [`AdjustBinLevelInput`](#adjustbinlevelinput), [`BinLevelOutput`](#binleveloutput)
+
+- **`moveBetweenBins(input: MoveBetweenBinsInput): Promise<BinMovementOutput>`**
+
+  Move stock between bins
+
+  Types: [`MoveBetweenBinsInput`](#movebetweenbinsinput), [`BinMovementOutput`](#binmovementoutput)
+
+- **`reconcileBins(warehouseId: number, sku: string): Promise<BinReconciliationOutput>`**
+
+  Reconcile bin levels against warehouse on-hand stock for a SKU
+
+  Types: [`BinReconciliationOutput`](#binreconciliationoutput)
 
 - **`countWarehouses(): Promise<number>`**
 
@@ -3209,6 +4963,28 @@ Class `Receiving`.
 
   Count receipts
 
+- **`updateReceipt(id: string, input: UpdateReceiptInput): Promise<ReceiptOutput>`**
+
+  Types: [`UpdateReceiptInput`](#updatereceiptinput), [`ReceiptOutput`](#receiptoutput)
+
+- **`deleteReceipt(id: string): Promise<void>`**
+
+- **`getPendingPutAways(receiptId: string): Promise<Array<PutAwayOutput>>`**
+
+  Types: [`PutAwayOutput`](#putawayoutput)
+
+- **`countPutAways(filter?: PutAwayFilterInput | undefined | null): Promise<number>`**
+
+  Types: [`PutAwayFilterInput`](#putawayfilterinput)
+
+- **`createReceiptsBatch(inputs: Array<CreateReceiptInput>): Promise<ReceiptBatchResultOutput>`**
+
+  Types: [`CreateReceiptInput`](#createreceiptinput), [`ReceiptBatchResultOutput`](#receiptbatchresultoutput)
+
+- **`getReceiptsBatch(ids: Array<string>): Promise<Array<ReceiptOutput>>`**
+
+  Types: [`ReceiptOutput`](#receiptoutput)
+
 ### commerce.fulfillment
 
 Class `Fulfillment`.
@@ -3224,6 +5000,16 @@ Class `Fulfillment`.
   Get a wave by ID
 
   Types: [`WaveOutput`](#waveoutput)
+
+- **`getWaveByNumber(number: string): Promise<WaveOutput | null>`**
+
+  Get a wave by wave number
+
+  Types: [`WaveOutput`](#waveoutput)
+
+- **`getWaveOrders(waveId: string): Promise<Array<string>>`**
+
+  Get order IDs belonging to a wave
 
 - **`listWaves(filter?: WaveFilterInput | undefined | null): Promise<Array<WaveOutput>>`**
 
@@ -3249,9 +5035,45 @@ Class `Fulfillment`.
 
   Types: [`WaveOutput`](#waveoutput)
 
+- **`createWavesBatch(inputs: Array<CreateWaveInput>): Promise<WaveBatchResultOutput>`**
+
+  Create multiple waves in a batch
+
+  Types: [`CreateWaveInput`](#createwaveinput), [`WaveBatchResultOutput`](#wavebatchresultoutput)
+
+- **`createPick(input: CreatePickTaskInput): Promise<PickTaskOutput>`**
+
+  Create a pick task
+
+  Types: [`CreatePickTaskInput`](#createpicktaskinput), [`PickTaskOutput`](#picktaskoutput)
+
+- **`createPicksForOrder(orderId: string, warehouseId: number): Promise<Array<PickTaskOutput>>`**
+
+  Create pick tasks for all line items of an order
+
+  Types: [`PickTaskOutput`](#picktaskoutput)
+
 - **`getPick(id: string): Promise<PickTaskOutput | null>`**
 
   Get a pick task by ID
+
+  Types: [`PickTaskOutput`](#picktaskoutput)
+
+- **`getPicksBatch(ids: Array<string>): Promise<Array<PickTaskOutput>>`**
+
+  Get multiple pick tasks by IDs
+
+  Types: [`PickTaskOutput`](#picktaskoutput)
+
+- **`getPicksForOrder(orderId: string): Promise<Array<PickTaskOutput>>`**
+
+  Get pick tasks for an order
+
+  Types: [`PickTaskOutput`](#picktaskoutput)
+
+- **`getPicksForWave(waveId: string): Promise<Array<PickTaskOutput>>`**
+
+  Get pick tasks for a wave
 
   Types: [`PickTaskOutput`](#picktaskoutput)
 
@@ -3260,6 +5082,12 @@ Class `Fulfillment`.
   List pick tasks, optionally filtered and paginated. No argument lists all.
 
   Types: [`PickTaskFilterInput`](#picktaskfilterinput), [`PickTaskOutput`](#picktaskoutput)
+
+- **`countPicks(filter?: PickTaskFilterInput | undefined | null): Promise<number>`**
+
+  Count pick tasks matching an optional filter
+
+  Types: [`PickTaskFilterInput`](#picktaskfilterinput)
 
 - **`assignPick(id: string, assignedTo: string): Promise<PickTaskOutput>`**
 
@@ -3273,11 +5101,149 @@ Class `Fulfillment`.
 
   Types: [`PickTaskOutput`](#picktaskoutput)
 
+- **`completePick(input: CompletePickInput): Promise<PickTaskOutput>`**
+
+  Complete a pick task
+
+  Types: [`CompletePickInput`](#completepickinput), [`PickTaskOutput`](#picktaskoutput)
+
+- **`reportShort(id: string, shortQty: string, reason: string): Promise<PickTaskOutput>`**
+
+  Report a short pick
+
+  Types: [`PickTaskOutput`](#picktaskoutput)
+
 - **`cancelPick(id: string): Promise<PickTaskOutput>`**
 
   Cancel a pick task
 
   Types: [`PickTaskOutput`](#picktaskoutput)
+
+- **`createPack(input: CreatePackTaskInput): Promise<PackTaskOutput>`**
+
+  Create a pack task
+
+  Types: [`CreatePackTaskInput`](#createpacktaskinput), [`PackTaskOutput`](#packtaskoutput)
+
+- **`getPack(id: string): Promise<PackTaskOutput | null>`**
+
+  Get a pack task by ID
+
+  Types: [`PackTaskOutput`](#packtaskoutput)
+
+- **`listPacks(filter?: PackTaskFilterInput | undefined | null): Promise<Array<PackTaskOutput>>`**
+
+  List pack tasks matching an optional filter
+
+  Types: [`PackTaskFilterInput`](#packtaskfilterinput), [`PackTaskOutput`](#packtaskoutput)
+
+- **`assignPack(id: string, assignedTo: string): Promise<PackTaskOutput>`**
+
+  Assign a pack task
+
+  Types: [`PackTaskOutput`](#packtaskoutput)
+
+- **`startPack(id: string): Promise<PackTaskOutput>`**
+
+  Start a pack task
+
+  Types: [`PackTaskOutput`](#packtaskoutput)
+
+- **`completePack(id: string): Promise<PackTaskOutput>`**
+
+  Complete a pack task
+
+  Types: [`PackTaskOutput`](#packtaskoutput)
+
+- **`addCarton(input: AddCartonInput): Promise<CartonOutput>`**
+
+  Add a carton to a pack task
+
+  Types: [`AddCartonInput`](#addcartoninput), [`CartonOutput`](#cartonoutput)
+
+- **`addCartonItem(input: AddCartonItemInput): Promise<CartonItemOutput>`**
+
+  Add an item to a carton
+
+  Types: [`AddCartonItemInput`](#addcartoniteminput), [`CartonItemOutput`](#cartonitemoutput)
+
+- **`getCartons(packTaskId: string): Promise<Array<CartonOutput>>`**
+
+  Get cartons for a pack task
+
+  Types: [`CartonOutput`](#cartonoutput)
+
+- **`getCartonItems(cartonId: string): Promise<Array<CartonItemOutput>>`**
+
+  Get items in a carton
+
+  Types: [`CartonItemOutput`](#cartonitemoutput)
+
+- **`markLabelPrinted(cartonId: string): Promise<CartonOutput>`**
+
+  Mark a carton shipping label as printed
+
+  Types: [`CartonOutput`](#cartonoutput)
+
+- **`cancelPack(id: string): Promise<PackTaskOutput>`**
+
+  Cancel a pack task
+
+  Types: [`PackTaskOutput`](#packtaskoutput)
+
+- **`countPacks(filter?: PackTaskFilterInput | undefined | null): Promise<number>`**
+
+  Count pack tasks matching an optional filter
+
+  Types: [`PackTaskFilterInput`](#packtaskfilterinput)
+
+- **`createShip(input: CreateShipTaskInput): Promise<ShipTaskOutput>`**
+
+  Create a ship task
+
+  Types: [`CreateShipTaskInput`](#createshiptaskinput), [`ShipTaskOutput`](#shiptaskoutput)
+
+- **`getShip(id: string): Promise<ShipTaskOutput | null>`**
+
+  Get a ship task by ID
+
+  Types: [`ShipTaskOutput`](#shiptaskoutput)
+
+- **`listShips(filter?: ShipTaskFilterInput | undefined | null): Promise<Array<ShipTaskOutput>>`**
+
+  List ship tasks matching an optional filter
+
+  Types: [`ShipTaskFilterInput`](#shiptaskfilterinput), [`ShipTaskOutput`](#shiptaskoutput)
+
+- **`assignShip(id: string, assignedTo: string): Promise<ShipTaskOutput>`**
+
+  Assign a ship task
+
+  Types: [`ShipTaskOutput`](#shiptaskoutput)
+
+- **`printLabel(id: string, labelUrl: string): Promise<ShipTaskOutput>`**
+
+  Attach a printed label URL to a ship task
+
+  Types: [`ShipTaskOutput`](#shiptaskoutput)
+
+- **`completeShip(input: CompleteShipInput): Promise<ShipTaskOutput>`**
+
+  Complete a ship task
+
+  Types: [`CompleteShipInput`](#completeshipinput), [`ShipTaskOutput`](#shiptaskoutput)
+
+- **`cancelShip(id: string): Promise<ShipTaskOutput>`**
+
+  Cancel a ship task
+
+  Types: [`ShipTaskOutput`](#shiptaskoutput)
+
+- **`countShips(filter?: ShipTaskFilterInput | undefined | null): Promise<number>`**
+
+  Count ship tasks matching an optional filter
+
+  Types: [`ShipTaskFilterInput`](#shiptaskfilterinput)
 
 - **`isOrderReadyToPack(orderId: string): Promise<boolean>`**
 
@@ -3420,6 +5386,62 @@ Class `AccountsPayable`.
 
   Types: [`ThreeWayMatchOutput`](#threewaymatchoutput)
 
+- **`updateBill(id: string, input: UpdateBillInput): Promise<BillOutput>`**
+
+  Types: [`UpdateBillInput`](#updatebillinput), [`BillOutput`](#billoutput)
+
+- **`deleteBill(id: string): Promise<void>`**
+
+- **`addBillItem(billId: string, item: CreateBillItemInput): Promise<BillItemOutput>`**
+
+  Types: [`CreateBillItemInput`](#createbilliteminput), [`BillItemOutput`](#billitemoutput)
+
+- **`removeBillItem(itemId: string): Promise<void>`**
+
+- **`getPaymentByNumber(number: string): Promise<BillPaymentOutput | null>`**
+
+  Types: [`BillPaymentOutput`](#billpaymentoutput)
+
+- **`listPayments(filter?: BillPaymentFilterInput | undefined | null): Promise<Array<BillPaymentOutput>>`**
+
+  Types: [`BillPaymentFilterInput`](#billpaymentfilterinput), [`BillPaymentOutput`](#billpaymentoutput)
+
+- **`clearPayment(id: string): Promise<BillPaymentOutput>`**
+
+  Types: [`BillPaymentOutput`](#billpaymentoutput)
+
+- **`getPaymentAllocations(paymentId: string): Promise<Array<PaymentAllocationOutput>>`**
+
+  Types: [`PaymentAllocationOutput`](#paymentallocationoutput)
+
+- **`getPaymentsForBill(billId: string): Promise<Array<BillPaymentOutput>>`**
+
+  Types: [`BillPaymentOutput`](#billpaymentoutput)
+
+- **`countPayments(filter?: BillPaymentFilterInput | undefined | null): Promise<number>`**
+
+  Types: [`BillPaymentFilterInput`](#billpaymentfilterinput)
+
+- **`payBill(billId: string, input: PayBillInput): Promise<BillOutput>`**
+
+  Types: [`PayBillInput`](#paybillinput), [`BillOutput`](#billoutput)
+
+- **`getPaymentRunBills(runId: string): Promise<Array<BillOutput>>`**
+
+  Types: [`BillOutput`](#billoutput)
+
+- **`getSupplierSummary(supplierId: string): Promise<SupplierApSummaryOutput | null>`**
+
+  Types: [`SupplierApSummaryOutput`](#supplierapsummaryoutput)
+
+- **`createBillsBatch(inputs: Array<CreateBillInput>): Promise<BillBatchResultOutput>`**
+
+  Types: [`CreateBillInput`](#createbillinput), [`BillBatchResultOutput`](#billbatchresultoutput)
+
+- **`getBillsBatch(ids: Array<string>): Promise<Array<BillOutput>>`**
+
+  Types: [`BillOutput`](#billoutput)
+
 ### commerce.accountsReceivable
 
 Class `AccountsReceivable`.
@@ -3494,6 +5516,54 @@ Class `AccountsReceivable`.
 
   Types: [`CreditMemoOutput`](#creditmemooutput)
 
+- **`getCustomerAging(customerId: string): Promise<CustomerArAgingOutput | null>`**
+
+  Types: [`CustomerArAgingOutput`](#customeraragingoutput)
+
+- **`getAgingReport(filter?: ArAgingFilterInput | undefined | null): Promise<Array<CustomerArAgingOutput>>`**
+
+  Types: [`ArAgingFilterInput`](#aragingfilterinput), [`CustomerArAgingOutput`](#customeraragingoutput)
+
+- **`logCollectionActivity(input: CreateCollectionActivityInput): Promise<CollectionActivityOutput>`**
+
+  Types: [`CreateCollectionActivityInput`](#createcollectionactivityinput), [`CollectionActivityOutput`](#collectionactivityoutput)
+
+- **`listCollectionActivities(filter?: CollectionActivityFilterInput | undefined | null): Promise<Array<CollectionActivityOutput>>`**
+
+  Types: [`CollectionActivityFilterInput`](#collectionactivityfilterinput), [`CollectionActivityOutput`](#collectionactivityoutput)
+
+- **`updateCollectionStatus(invoiceId: string, status: string): Promise<void>`**
+
+- **`getInvoicesDueForDunning(): Promise<Array<InvoiceOutput>>`**
+
+  Types: [`InvoiceOutput`](#invoiceoutput)
+
+- **`sendDunningLetter(invoiceId: string, letterType: string, sentBy?: string | undefined | null): Promise<CollectionActivityOutput>`**
+
+  Types: [`CollectionActivityOutput`](#collectionactivityoutput)
+
+- **`getWriteOff(id: string): Promise<ArWriteOffOutput | null>`**
+
+  Types: [`ArWriteOffOutput`](#arwriteoffoutput)
+
+- **`getCreditMemoByNumber(number: string): Promise<CreditMemoOutput | null>`**
+
+  Types: [`CreditMemoOutput`](#creditmemooutput)
+
+- **`getCustomerSummary(customerId: string): Promise<CustomerArSummaryOutput | null>`**
+
+  Types: [`CustomerArSummaryOutput`](#customerarsummaryoutput)
+
+- **`generateStatement(input: GenerateStatementInput): Promise<CustomerStatementOutput>`**
+
+  Types: [`GenerateStatementInput`](#generatestatementinput), [`CustomerStatementOutput`](#customerstatementoutput)
+
+- **`getAverageDaysToPay(customerId: string): Promise<number | null>`**
+
+- **`getCustomersBatch(ids: Array<string>): Promise<Array<CustomerArSummaryOutput>>`**
+
+  Types: [`CustomerArSummaryOutput`](#customerarsummaryoutput)
+
 ### commerce.costAccounting
 
 Class `CostAccounting`.
@@ -3525,6 +5595,98 @@ Class `CostAccounting`.
 - **`getTotalInventoryValue(): Promise<string>`**
 
   Get total inventory value
+
+- **`updateLastCost(sku: string, unitCost: string): Promise<ItemCostOutput>`**
+
+  Types: [`ItemCostOutput`](#itemcostoutput)
+
+- **`createCostLayer(input: CreateCostLayerInput): Promise<CostLayerOutput>`**
+
+  Types: [`CreateCostLayerInput`](#createcostlayerinput), [`CostLayerOutput`](#costlayeroutput)
+
+- **`getCostLayer(id: string): Promise<CostLayerOutput | null>`**
+
+  Types: [`CostLayerOutput`](#costlayeroutput)
+
+- **`listCostLayers(filter?: CostLayerFilterInput | undefined | null): Promise<Array<CostLayerOutput>>`**
+
+  Types: [`CostLayerFilterInput`](#costlayerfilterinput), [`CostLayerOutput`](#costlayeroutput)
+
+- **`issueFifo(input: IssueCostLayersInput): Promise<Array<CostTransactionOutput>>`**
+
+  Types: [`IssueCostLayersInput`](#issuecostlayersinput), [`CostTransactionOutput`](#costtransactionoutput)
+
+- **`issueLifo(input: IssueCostLayersInput): Promise<Array<CostTransactionOutput>>`**
+
+  Types: [`IssueCostLayersInput`](#issuecostlayersinput), [`CostTransactionOutput`](#costtransactionoutput)
+
+- **`getLayersRemaining(sku: string): Promise<string>`**
+
+- **`recordCostTransaction(input: RecordCostTransactionInput): Promise<CostTransactionOutput>`**
+
+  Types: [`RecordCostTransactionInput`](#recordcosttransactioninput), [`CostTransactionOutput`](#costtransactionoutput)
+
+- **`listCostTransactions(filter?: CostTransactionFilterInput | undefined | null): Promise<Array<CostTransactionOutput>>`**
+
+  Types: [`CostTransactionFilterInput`](#costtransactionfilterinput), [`CostTransactionOutput`](#costtransactionoutput)
+
+- **`recordVariance(input: RecordCostVarianceInput): Promise<CostVarianceOutput>`**
+
+  Types: [`RecordCostVarianceInput`](#recordcostvarianceinput), [`CostVarianceOutput`](#costvarianceoutput)
+
+- **`listVariances(filter?: CostVarianceFilterInput | undefined | null): Promise<Array<CostVarianceOutput>>`**
+
+  Types: [`CostVarianceFilterInput`](#costvariancefilterinput), [`CostVarianceOutput`](#costvarianceoutput)
+
+- **`getVarianceSummary(from: string, to: string): Promise<string>`**
+
+- **`createAdjustment(input: CreateCostAdjustmentInput): Promise<CostAdjustmentOutput>`**
+
+  Types: [`CreateCostAdjustmentInput`](#createcostadjustmentinput), [`CostAdjustmentOutput`](#costadjustmentoutput)
+
+- **`getAdjustment(id: string): Promise<CostAdjustmentOutput | null>`**
+
+  Types: [`CostAdjustmentOutput`](#costadjustmentoutput)
+
+- **`listAdjustments(filter?: CostAdjustmentFilterInput | undefined | null): Promise<Array<CostAdjustmentOutput>>`**
+
+  Types: [`CostAdjustmentFilterInput`](#costadjustmentfilterinput), [`CostAdjustmentOutput`](#costadjustmentoutput)
+
+- **`approveAdjustment(id: string, approvedBy: string): Promise<CostAdjustmentOutput>`**
+
+  Types: [`CostAdjustmentOutput`](#costadjustmentoutput)
+
+- **`applyAdjustment(id: string): Promise<CostAdjustmentOutput>`**
+
+  Types: [`CostAdjustmentOutput`](#costadjustmentoutput)
+
+- **`rejectAdjustment(id: string): Promise<CostAdjustmentOutput>`**
+
+  Types: [`CostAdjustmentOutput`](#costadjustmentoutput)
+
+- **`calculateRollup(sku: string, bomId?: string | undefined | null): Promise<CostRollupOutput>`**
+
+  Types: [`CostRollupOutput`](#costrollupoutput)
+
+- **`getRollup(sku: string): Promise<CostRollupOutput | null>`**
+
+  Types: [`CostRollupOutput`](#costrollupoutput)
+
+- **`getInventoryValuation(costMethod?: CostMethodFilter): Promise<InventoryValuationOutput>`**
+
+  Types: [`CostMethodFilter`](#costmethodfilter), [`InventoryValuationOutput`](#inventoryvaluationoutput)
+
+- **`getSkuCostSummary(sku: string): Promise<SkuCostSummaryOutput | null>`**
+
+  Types: [`SkuCostSummaryOutput`](#skucostsummaryoutput)
+
+- **`transactionCogs(from: string, to: string): Promise<TransactionCogsReportOutput>`**
+
+  Types: [`TransactionCogsReportOutput`](#transactioncogsreportoutput)
+
+- **`closeBooksCheck(): Promise<CloseBooksReportOutput>`**
+
+  Types: [`CloseBooksReportOutput`](#closebooksreportoutput)
 
 ### commerce.credit
 
@@ -3583,6 +5745,86 @@ Class `Credit`.
   Get over-limit customers
 
   Types: [`CreditAccountOutput`](#creditaccountoutput)
+
+- **`updateCreditAccount(id: string, input: UpdateCreditAccountInput): Promise<CreditAccountOutput>`**
+
+  Types: [`UpdateCreditAccountInput`](#updatecreditaccountinput), [`CreditAccountOutput`](#creditaccountoutput)
+
+- **`reserveCredit(customerId: string, orderId: string, amount: string): Promise<CreditAccountOutput>`**
+
+  Types: [`CreditAccountOutput`](#creditaccountoutput)
+
+- **`releaseCreditReservation(customerId: string, orderId: string): Promise<CreditAccountOutput>`**
+
+  Types: [`CreditAccountOutput`](#creditaccountoutput)
+
+- **`chargeCredit(customerId: string, orderId: string, amount: string): Promise<CreditAccountOutput>`**
+
+  Types: [`CreditAccountOutput`](#creditaccountoutput)
+
+- **`applyPayment(customerId: string, amount: string, referenceId?: string | undefined | null): Promise<CreditAccountOutput>`**
+
+  Types: [`CreditAccountOutput`](#creditaccountoutput)
+
+- **`placeHold(input: PlaceCreditHoldInput): Promise<CreditHoldOutput>`**
+
+  Types: [`PlaceCreditHoldInput`](#placecreditholdinput), [`CreditHoldOutput`](#creditholdoutput)
+
+- **`getHold(id: string): Promise<CreditHoldOutput | null>`**
+
+  Types: [`CreditHoldOutput`](#creditholdoutput)
+
+- **`listHolds(filter?: CreditHoldFilterInput | undefined | null): Promise<Array<CreditHoldOutput>>`**
+
+  Types: [`CreditHoldFilterInput`](#creditholdfilterinput), [`CreditHoldOutput`](#creditholdoutput)
+
+- **`releaseHold(input: ReleaseCreditHoldInput): Promise<CreditHoldOutput>`**
+
+  Types: [`ReleaseCreditHoldInput`](#releasecreditholdinput), [`CreditHoldOutput`](#creditholdoutput)
+
+- **`getActiveHolds(customerId: string): Promise<Array<CreditHoldOutput>>`**
+
+  Types: [`CreditHoldOutput`](#creditholdoutput)
+
+- **`getHoldsForOrder(orderId: string): Promise<Array<CreditHoldOutput>>`**
+
+  Types: [`CreditHoldOutput`](#creditholdoutput)
+
+- **`submitApplication(input: SubmitCreditApplicationInput): Promise<CreditApplicationOutput>`**
+
+  Types: [`SubmitCreditApplicationInput`](#submitcreditapplicationinput), [`CreditApplicationOutput`](#creditapplicationoutput)
+
+- **`getApplication(id: string): Promise<CreditApplicationOutput | null>`**
+
+  Types: [`CreditApplicationOutput`](#creditapplicationoutput)
+
+- **`listApplications(filter?: CreditApplicationFilterInput | undefined | null): Promise<Array<CreditApplicationOutput>>`**
+
+  Types: [`CreditApplicationFilterInput`](#creditapplicationfilterinput), [`CreditApplicationOutput`](#creditapplicationoutput)
+
+- **`reviewApplication(input: ReviewCreditApplicationInput): Promise<CreditApplicationOutput>`**
+
+  Types: [`ReviewCreditApplicationInput`](#reviewcreditapplicationinput), [`CreditApplicationOutput`](#creditapplicationoutput)
+
+- **`withdrawApplication(id: string): Promise<CreditApplicationOutput>`**
+
+  Types: [`CreditApplicationOutput`](#creditapplicationoutput)
+
+- **`recordTransaction(input: RecordCreditTransactionInput): Promise<CreditTransactionOutput>`**
+
+  Types: [`RecordCreditTransactionInput`](#recordcredittransactioninput), [`CreditTransactionOutput`](#credittransactionoutput)
+
+- **`listTransactions(filter?: CreditTransactionFilterInput | undefined | null): Promise<Array<CreditTransactionOutput>>`**
+
+  Types: [`CreditTransactionFilterInput`](#credittransactionfilterinput), [`CreditTransactionOutput`](#credittransactionoutput)
+
+- **`getCustomerSummary(customerId: string): Promise<CustomerCreditSummaryOutput | null>`**
+
+  Types: [`CustomerCreditSummaryOutput`](#customercreditsummaryoutput)
+
+- **`getAgingReport(): Promise<Array<CreditAgingReportEntryOutput>>`**
+
+  Types: [`CreditAgingReportEntryOutput`](#creditagingreportentryoutput)
 
 ### commerce.backorder
 
@@ -3764,6 +6006,10 @@ Class `GeneralLedger`.
 
   Types: [`GlAccountOutput`](#glaccountoutput)
 
+- **`supportsExternalEventIds(): boolean`**
+
+  Detect idempotent merchant-event support before posting through this binding.
+
 - **`createJournalEntry(i: CreateJournalEntryInput, actor?: string | undefined | null): Promise<JournalEntryOutput>`**
 
   Create a balanced draft or post it atomically using a trusted host identity.
@@ -3877,6 +6123,112 @@ Class `GeneralLedger`.
   writing anything.
 
   Types: [`CloseMonthOptionsInput`](#closemonthoptionsinput), [`CloseMonthReportOutput`](#closemonthreportoutput)
+
+- **`updateAccount(id: string, input: UpdateGlAccountInput): Promise<GlAccountOutput>`**
+
+  Update a GL account.
+
+  Types: [`UpdateGlAccountInput`](#updateglaccountinput), [`GlAccountOutput`](#glaccountoutput)
+
+- **`deleteAccount(id: string): Promise<void>`**
+
+  Delete a GL account (only when it has no transactions).
+
+- **`getAccountHierarchy(): Promise<Array<GlAccountOutput>>`**
+
+  Get the full GL account hierarchy.
+
+  Types: [`GlAccountOutput`](#glaccountoutput)
+
+- **`createAccountsBatch(inputs: Array<CreateGlAccountInput>): Promise<GlAccountBatchResultOutput>`**
+
+  Create multiple GL accounts in a batch.
+
+  Types: [`CreateGlAccountInput`](#createglaccountinput), [`GlAccountBatchResultOutput`](#glaccountbatchresultoutput)
+
+- **`getAccountsBatch(ids: Array<string>): Promise<Array<GlAccountOutput>>`**
+
+  Fetch multiple GL accounts by IDs.
+
+  Types: [`GlAccountOutput`](#glaccountoutput)
+
+- **`getCurrentPeriod(): Promise<GlPeriodOutput | null>`**
+
+  Get the current open accounting period.
+
+  Types: [`GlPeriodOutput`](#glperiodoutput)
+
+- **`getPeriodForDate(date: string): Promise<GlPeriodOutput | null>`**
+
+  Get the accounting period covering an ISO date (`YYYY-MM-DD`).
+
+  Types: [`GlPeriodOutput`](#glperiodoutput)
+
+- **`runPeriodClose(periodId: string, closedBy: string): Promise<JournalEntryOutput>`**
+
+  Run period close (generate closing entry and close the period).
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`getJournalEntryByNumber(number: string): Promise<JournalEntryOutput | null>`**
+
+  Get a journal entry by entry number.
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`getJournalEntryLines(journalEntryId: string): Promise<Array<JournalEntryLineOutput>>`**
+
+  Get all lines for a journal entry.
+
+  Types: [`JournalEntryLineOutput`](#journalentrylineoutput)
+
+- **`getAccountTransactions(accountId: string, filter?: JournalEntryFilterInput | undefined | null): Promise<Array<JournalEntryLineOutput>>`**
+
+  Get journal entry lines for an account with optional filtering.
+
+  Types: [`JournalEntryFilterInput`](#journalentryfilterinput), [`JournalEntryLineOutput`](#journalentrylineoutput)
+
+- **`autoPostInvoice(invoiceId: string): Promise<JournalEntryOutput>`**
+
+  Auto-post a customer invoice (debit AR, credit Revenue).
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`autoPostPaymentReceived(paymentId: string): Promise<JournalEntryOutput>`**
+
+  Auto-post a received payment (debit Cash, credit AR).
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`autoPostBill(billId: string): Promise<JournalEntryOutput>`**
+
+  Auto-post a supplier bill (debit Inventory/Expense, credit AP).
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`autoPostBillPayment(paymentId: string): Promise<JournalEntryOutput>`**
+
+  Auto-post a supplier bill payment (debit AP, credit Cash).
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`autoPostInventoryCost(costTransactionId: string): Promise<JournalEntryOutput | null>`**
+
+  Auto-post inventory cost (COGS on sale).
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`autoPostCreditMemo(creditMemoId: string): Promise<JournalEntryOutput>`**
+
+  Auto-post a customer credit memo.
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
+
+- **`autoPostWriteOff(writeOffId: string): Promise<JournalEntryOutput>`**
+
+  Auto-post a bad-debt write-off.
+
+  Types: [`JournalEntryOutput`](#journalentryoutput)
 
 ### commerce.fixedAssets
 
@@ -4071,6 +6423,10 @@ Class `EdiDocuments`.
   Aggregate summary across all EDI documents (counts by status and type).
 
   Types: [`EdiSummaryOutput`](#edisummaryoutput)
+
+- **`isSupported(): Promise<boolean>`**
+
+  Whether the EDI documents backend is available on this engine build.
 
 ### commerce.activityLogs
 
@@ -4331,6 +6687,12 @@ Class `StockSnapshots`.
 
 - **`delete(id: string): Promise<void>`**
 
+- **`inventoryAging(asOf: string): Promise<InventoryAgingReportOutput>`**
+
+  Compute inventory aging buckets as of an ISO `YYYY-MM-DD` date.
+
+  Types: [`InventoryAgingReportOutput`](#inventoryagingreportoutput)
+
 ### commerce.printStations
 
 Class `PrintStations`.
@@ -4546,9 +6908,21 @@ Class `Maintenance`.
 
 - **`exportToFile(path: string, options?: ExportOptionsInput | undefined | null): Promise<ExportReportOutput>`**
 
-  Alias of `export`.
+  Write a structured JSON export to `path` (using engine defaults when `options` is omitted).
 
   Types: [`ExportOptionsInput`](#exportoptionsinput), [`ExportReportOutput`](#exportreportoutput)
+
+- **`exportAll(options?: ExportOptionsInput | undefined | null): Promise<ExportAllOutput>`**
+
+  Export all portable domains to an in-memory JSON envelope string.
+
+  Types: [`ExportOptionsInput`](#exportoptionsinput), [`ExportAllOutput`](#exportalloutput)
+
+- **`importAll(data: string, options?: ImportOptionsInput | undefined | null): Promise<ImportReportOutput>`**
+
+  Import portable domains from an in-memory JSON envelope string.
+
+  Types: [`ImportOptionsInput`](#importoptionsinput), [`ImportReportOutput`](#importreportoutput)
 
 - **`import(path: string, options?: ImportOptionsInput | undefined | null): Promise<ImportReportOutput>`**
 
@@ -4823,6 +7197,44 @@ Class `Erc8004`.
   Aggregate validation summary for an agent.
 
   Types: [`ValidationSummaryOutput`](#validationsummaryoutput)
+
+- **`setIdentityMetadata(agentRegistry: string, agentId: string, metadataKey: string, metadataValue: Buffer): Promise<void>`**
+
+  Set or update an agent identity metadata entry (raw bytes).
+
+- **`getIdentityMetadata(agentRegistry: string, agentId: string, metadataKey: string): Promise<Buffer | null>`**
+
+  Get an agent identity metadata value by key.
+
+- **`deleteIdentityMetadata(agentRegistry: string, agentId: string, metadataKey: string): Promise<void>`**
+
+  Delete an agent identity metadata entry.
+
+- **`appendFeedbackResponse(input: CreateAgentFeedbackResponseInput): Promise<AgentFeedbackResponseOutput>`**
+
+  Append a response to an existing feedback entry.
+
+  Types: [`CreateAgentFeedbackResponseInput`](#createagentfeedbackresponseinput), [`AgentFeedbackResponseOutput`](#agentfeedbackresponseoutput)
+
+- **`feedbackResponseCount(agentRegistry: string, agentId: string, clientAddress: string, feedbackIndex: string, responders?: Array<string> | undefined | null): Promise<string>`**
+
+  Count responses to a feedback entry, optionally restricted to specific responders.
+
+- **`feedbackClients(agentRegistry: string, agentId: string): Promise<Array<string>>`**
+
+  List distinct client addresses that have left feedback for an agent.
+
+- **`lastFeedbackIndex(agentRegistry: string, agentId: string, clientAddress: string): Promise<string>`**
+
+  Get the last feedback index submitted by a client for an agent (as decimal string).
+
+- **`agentValidations(agentRegistry: string, agentId: string): Promise<Array<string>>`**
+
+  List validation request hashes associated with an agent.
+
+- **`validatorRequests(validatorAddress: string): Promise<Array<string>>`**
+
+  List validation request hashes assigned to a validator address.
 
 ### commerce.vendorReturns
 
@@ -5239,9 +7651,63 @@ Class `Events`.
 
   Types: [`CreateWebhookInput`](#createwebhookinput)
 
+- **`registerWebhookStrict(input: CreateWebhookInput): Promise<string>`**
+
+  Strictly register a webhook endpoint, failing on unsafe URLs, duplicates, or disabled webhooks.
+
+  Types: [`CreateWebhookInput`](#createwebhookinput)
+
+- **`tryRegisterWebhook(input: CreateWebhookInput): Promise<string | null>`**
+
+  Attempt to register a webhook endpoint, returning `null` if rejected or disabled.
+
+  Types: [`CreateWebhookInput`](#createwebhookinput)
+
 - **`unregisterWebhook(id: string): Promise<boolean>`**
 
   Unregister a webhook endpoint.
+
+- **`webhookDeliveries(id: string): Promise<Array<WebhookDeliveryOutput>>`**
+
+  Get delivery history for a registered webhook.
+
+  Types: [`WebhookDeliveryOutput`](#webhookdeliveryoutput)
+
+- **`emitEvent(eventJson: string): Promise<void>`**
+
+  Emit a serialized `CommerceEvent` JSON payload into the local event bus.
+
+### commerce.agent(agent, authority)
+
+Class `EconomicAgentRuntime`.
+
+An autonomous economic agent bound to its operator-owned authority and
+governed kernel executor (`stateset_embedded::EconomicAgentRuntime`).
+
+- **`get identity: EconomicAgent`**
+
+  Operator-owned identity bound to this agent runtime.
+
+  Types: [`EconomicAgent`](#economicagent)
+
+- **`previewIntent(intent: EconomicIntent): Promise<KernelReceipt>`**
+
+  Preview one canonical economic intent through the governed kernel.
+
+  Supported atomic verbs (`buy`, `pay`, `return`, `refund`) validate
+  authority and return a durable preview receipt without mutating state.
+  Unsupported verbs fail closed.
+
+  Types: [`EconomicIntent`](#economicintent), [`KernelReceipt`](#kernelreceipt)
+
+- **`applyIntent(intent: EconomicIntent): Promise<KernelReceipt>`**
+
+  Apply one canonical economic intent through the governed kernel.
+
+  Applying the same intent after preview promotes the durable preview
+  under the kernel's idempotency and policy rules.
+
+  Types: [`EconomicIntent`](#economicintent), [`KernelReceipt`](#kernelreceipt)
 
 ### commerce.vector(apiKey)
 
@@ -5316,6 +7782,38 @@ Vector search operations for semantic similarity search
   Clear all embeddings for a specific entity type
 
   Types: [`VectorEntityType`](#vectorentitytype)
+
+- **`searchProductsByEmbedding(embedding: Array<number>, limit?: number | undefined | null): Promise<Array<ProductSearchResultOutput>>`**
+
+  Search products by a precomputed embedding vector
+
+  Types: [`ProductSearchResultOutput`](#productsearchresultoutput)
+
+- **`embed(text: string): Promise<Array<number>>`**
+
+  Generate an embedding vector for arbitrary text
+
+- **`isIndexed(entityType: VectorEntityType, entityId: string): Promise<boolean>`**
+
+  Check whether an entity is indexed for vector search
+
+  Types: [`VectorEntityType`](#vectorentitytype)
+
+- **`unindexProduct(productId: string): Promise<void>`**
+
+  Remove a product from the vector search index
+
+- **`unindexCustomer(customerId: string): Promise<void>`**
+
+  Remove a customer from the vector search index
+
+- **`unindexOrder(orderId: string): Promise<void>`**
+
+  Remove an order from the vector search index
+
+- **`unindexInventoryItem(itemId: string): Promise<void>`**
+
+  Remove an inventory item from the vector search index
 
 - **`clearAll(): Promise<number>`**
 
@@ -5497,6 +7995,130 @@ function merkleRoot(leaves: Array<Buffer>): Buffer
 ```
 
 Compute Merkle root from an array of 32-byte leaf hashes
+
+### vesAgileGenerateSigningKeypair
+
+```ts
+function vesAgileGenerateSigningKeypair(algorithm: string): AgileSigningKeypairOutput
+```
+
+Generate a crypto-agile signing keypair (`ed25519`, `mldsa65`, `ed25519+mldsa65`,
+`mldsa87`, `ed25519+mldsa87`, `slh-dsa-sha2-128s`, `ed25519+slh-dsa-sha2-128s`).
+
+Types: [`AgileSigningKeypairOutput`](#agilesigningkeypairoutput)
+
+### vesAgileSignEventHash
+
+```ts
+function vesAgileSignEventHash(algorithm: string, hash: Buffer, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+```
+
+Sign a 32-byte hash with a crypto-agile signing private key.
+
+Types: [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+
+### vesAgileVerifyEventSignature
+
+```ts
+function vesAgileVerifyEventSignature(algorithm: string, hash: Buffer, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+```
+
+Verify a 32-byte hash against a crypto-agile signature bundle and public key.
+
+### vesAgileGenerateSigningPop
+
+```ts
+function vesAgileGenerateSigningPop(algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): AgileSignatureBundleOutput
+```
+
+Generate a proof-of-possession signature bundle for an agile signing keypair.
+
+Types: [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+
+### vesAgileVerifySigningPop
+
+```ts
+function vesAgileVerifySigningPop(algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+```
+
+Verify a proof-of-possession signature bundle for an agile signing public key.
+
+### vesAgileGenerateRecipientKeypair
+
+```ts
+function vesAgileGenerateRecipientKeypair(kid: number, algorithm: string): AgileRecipientKeypairOutput
+```
+
+Generate a crypto-agile recipient KEM keypair (`mlkem768`, `x25519+mlkem768`,
+`mlkem1024`, `x25519+mlkem1024`).
+
+Types: [`AgileRecipientKeypairOutput`](#agilerecipientkeypairoutput)
+
+### vesAgileEncryptPayload
+
+```ts
+function vesAgileEncryptPayload(payloadJson: string, aadParams: HybridPayloadAadParamsInput, recipients: Array<AgileRecipientPublicKeyInput>): AgileEncryptionResultOutput
+```
+
+Encrypt a JSON payload using crypto-agile PQ or hybrid KEM recipient wrapping.
+
+Types: [`HybridPayloadAadParamsInput`](#hybridpayloadaadparamsinput), [`AgileRecipientPublicKeyInput`](#agilerecipientpublickeyinput), [`AgileEncryptionResultOutput`](#agileencryptionresultoutput)
+
+### vesAgileDecryptPayload
+
+```ts
+function vesAgileDecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer, recipientKid: number, recipientPrivateKey: AgileRecipientPrivateKeyInput, expectedPlainHash: Buffer): string
+```
+
+Decrypt a crypto-agile encrypted payload (`enc_version` 2, 3, or 4).
+
+Types: [`AgileRecipientPrivateKeyInput`](#agilerecipientprivatekeyinput)
+
+### vesSignBatchCommitmentRoot
+
+```ts
+function vesSignBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+```
+
+Sign a sequencer batch commitment Merkle root (supports hash-based `SLH-DSA-SHA2-128s`
+for PQ hard finality).
+
+Types: [`BatchRootSigningParamsInput`](#batchrootsigningparamsinput), [`AgileSignatureBundleOutput`](#agilesignaturebundleoutput)
+
+### vesVerifyBatchCommitmentRoot
+
+```ts
+function vesVerifyBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer, requireHashBased?: boolean | undefined | null): boolean
+```
+
+Verify a sequencer batch commitment Merkle root signature.
+Set `requireHashBased: true` to enforce FIPS 205 `SLH-DSA` (zero lattice assumptions).
+
+Types: [`BatchRootSigningParamsInput`](#batchrootsigningparamsinput)
+
+### vesTestVectorMlDsa87PublicKey
+
+```ts
+function vesTestVectorMlDsa87PublicKey(seed: Buffer): Buffer
+```
+
+Derive a deterministic ML-DSA-87 public key from a 32-byte seed (test vectors).
+
+### vesTestVectorMlKem1024PublicKey
+
+```ts
+function vesTestVectorMlKem1024PublicKey(seed: Buffer): Buffer
+```
+
+Derive a deterministic ML-KEM-1024 public key from a 64-byte seed (test vectors).
+
+### vesTestVectorSlhDsaSha2128SPublicKey
+
+```ts
+function vesTestVectorSlhDsaSha2128SPublicKey(seed: Buffer): Buffer
+```
+
+Derive a deterministic SLH-DSA-SHA2-128s public key from a 48-byte seed (test vectors).
 
 ### jcsCanonicalize
 
@@ -5699,6 +8321,49 @@ Exact-money cart item input. Monetary values are base-10 strings.
 | `weight?` | `number` |  |
 | `requiresShipping?` | `boolean` |  |
 
+### AddCartonInput
+
+| Field | Type | Description |
+|---|---|---|
+| `packTaskId` | `string` |  |
+| `packageType?` | `string` |  |
+| `weightKg?` | `string` |  |
+| `lengthCm?` | `string` |  |
+| `widthCm?` | `string` |  |
+| `heightCm?` | `string` |  |
+
+### AddCartonItemInput
+
+| Field | Type | Description |
+|---|---|---|
+| `cartonId` | `string` |  |
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `lotId?` | `string` |  |
+| `serialNumber?` | `string` |  |
+
+### AddLotCertificateInput
+
+| Field | Type | Description |
+|---|---|---|
+| `lotId` | `string` |  |
+| `certificateType` | `string` |  |
+| `certificateNumber?` | `string` |  |
+| `documentUrl?` | `string` |  |
+| `issuedBy?` | `string` |  |
+| `issuedAt?` | `string` |  |
+| `expiresAt?` | `string` |  |
+| `notes?` | `string` |  |
+
+### AddShipmentEventInput
+
+| Field | Type | Description |
+|---|---|---|
+| `eventType` | `string` |  |
+| `location?` | `string` |  |
+| `description?` | `string` |  |
+| `eventTime?` | `string` | Optional RFC 3339 timestamp; defaults to now. |
+
 ### AddWishlistItemInput
 
 | Field | Type | Description |
@@ -5709,6 +8374,15 @@ Exact-money cart item input. Monetary values are base-10 strings.
 | `quantity?` | `number` |  |
 | `priority?` | `number` |  |
 
+### AddWorkOrderMaterialInput
+
+| Field | Type | Description |
+|---|---|---|
+| `componentId?` | `string` |  |
+| `componentSku` | `string` |  |
+| `componentName` | `string` |  |
+| `quantity` | `string` |  |
+
 ### AddressType
 
 Which role(s) an address serves (`CustomerAddressOutput.addressType`, `CreateCustomerAddressInput.addressType`, `setDefaultAddress`).
@@ -5718,6 +8392,43 @@ type AddressType = 'shipping' | 'billing' | 'both'
 ```
 
 One of: `'shipping'`, `'billing'`, `'both'`.
+
+### AdjustBinLevelInput
+
+| Field | Type | Description |
+|---|---|---|
+| `binId` | `number` |  |
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `reason` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `performedBy?` | `string` |  |
+
+### AdjustLocationInventoryInput
+
+| Field | Type | Description |
+|---|---|---|
+| `locationId` | `number` |  |
+| `sku` | `string` |  |
+| `lotId?` | `string` |  |
+| `quantity` | `string` |  |
+| `reason` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `performedBy?` | `string` |  |
+
+### AdjustLotInput
+
+| Field | Type | Description |
+|---|---|---|
+| `lotId` | `string` |  |
+| `quantityChange` | `string` |  |
+| `reason` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `locationId?` | `number` |  |
+| `performedBy?` | `string` |  |
 
 ### AdjustPointsInput
 
@@ -5736,6 +8447,19 @@ One of: `'shipping'`, `'billing'`, `'both'`.
 | `amount` | `string` | Signed adjustment as an exact decimal string ("10.00" adds, "-10.00" subtracts). The balance may not be driven below zero. |
 | `note?` | `string` |  |
 | `referenceId?` | `string` |  |
+
+### AgentCredential
+
+Credential retained with an economic agent's operator-owned identity (`AgentCredential`).
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `credential_type` | `string` |  |
+| `issuer` | `string` |  |
+| `issued_at` | `string` |  |
+| `expires_at?` | `string \| null` |  |
+| `claims?` | `Record<string, string>` |  |
 
 ### AgentFeedbackFilterInput
 
@@ -5769,6 +8493,20 @@ One of: `'shipping'`, `'billing'`, `'both'`.
 | `isRevoked` | `boolean` |  |
 | `createdAt` | `string` |  |
 | `revokedAt?` | `string` |  |
+
+### AgentFeedbackResponseOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `agentRegistry` | `string` |  |
+| `agentId` | `string` |  |
+| `clientAddress` | `string` |  |
+| `feedbackIndex` | `string` | Feedback index as a decimal string |
+| `responderAddress` | `string` |  |
+| `responseUri` | `string` |  |
+| `responseHash?` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### AgentIdentityFilterInput
 
@@ -5872,6 +8610,62 @@ type AgentWalletProofTypeInput = 'eip712' | 'eip_712' | 'erc1271' | 'erc_1271'
 ```
 
 One of: `'eip712'`, `'eip_712'`, `'erc1271'`, `'erc_1271'`.
+
+### AgileEncryptionResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `payloadEncryptedJson` | `string` |  |
+| `salt` | `Buffer` |  |
+| `payloadPlainHash` | `Buffer` |  |
+| `payloadCipherHash` | `Buffer` |  |
+
+### AgileRecipientKeypairOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `kid` | `number` |  |
+| `algorithm` | `string` |  |
+| `x25519PublicKey?` | `Buffer` |  |
+| `x25519PrivateKey?` | `Buffer` |  |
+| `pqPublicKey` | `Buffer` |  |
+| `pqSeed` | `Buffer` |  |
+
+### AgileRecipientPrivateKeyInput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `x25519PrivateKey?` | `Buffer` |  |
+| `pqSeed` | `Buffer` |  |
+
+### AgileRecipientPublicKeyInput
+
+| Field | Type | Description |
+|---|---|---|
+| `kid` | `number` |  |
+| `algorithm` | `string` |  |
+| `x25519PublicKey?` | `Buffer` |  |
+| `pqPublicKey` | `Buffer` |  |
+
+### AgileSignatureBundleOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `ed25519Signature?` | `Buffer` |  |
+| `pqSignature` | `Buffer` |  |
+
+### AgileSigningKeypairOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `string` |  |
+| `ed25519PublicKey?` | `Buffer` |  |
+| `ed25519PrivateKey?` | `Buffer` |  |
+| `pqPublicKey` | `Buffer` |  |
+| `pqSeed` | `Buffer` |  |
 
 ### AllocateBackorderInput
 
@@ -6041,6 +8835,17 @@ Result of applying promotions
 | `targetId` | `string` |  |
 | `amount` | `string` | Exact decimal string |
 
+### ArAgingFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId?` | `string` |  |
+| `minBalance?` | `string` | Exact decimal string |
+| `overdueOnly?` | `boolean` |  |
+| `agingBucket?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
 ### ArAgingSummaryOutput
 
 | Field | Type | Description |
@@ -6126,6 +8931,16 @@ token id (`AssetAmountWire`). The asset id is case-sensitive.
 | `bookValueAtDisposal` | `string` | Exact decimal string |
 | `gainLoss` | `string` | Exact decimal string: proceeds - book value |
 | `notes?` | `string` |  |
+
+### AuthorityAmount
+
+Exact fiat or non-fiat threshold used in authority tiers (`AuthorityAmount`).
+
+```ts
+type AuthorityAmount = MoneyWire | AssetAmountWire
+```
+
+Types: [`MoneyWire`](#moneywire), [`AssetAmountWire`](#assetamountwire)
 
 ### AutoPostingConfigInput
 
@@ -6362,6 +9177,37 @@ Result of a database backup.
 | `totalEquity` | `string` | Exact decimal string. |
 | `totalEquityExact` | `string` | Exact base-10 total equity, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
+### BatchRootSigningParamsInput
+
+| Field | Type | Description |
+|---|---|---|
+| `tenantId` | `string` |  |
+| `storeId` | `string` |  |
+| `batchId` | `string` |  |
+| `merkleRoot` | `Buffer` |  |
+| `previousRoot?` | `Buffer` |  |
+| `startSequence` | `number` |  |
+| `endSequence` | `number` |  |
+| `eventCount` | `number` |  |
+
+### BillBatchErrorOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `index` | `number` |  |
+| `id?` | `string` |  |
+| `error` | `string` |  |
+
+### BillBatchResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `succeeded` | `Array<BillOutput>` | Types: [`BillOutput`](#billoutput) |
+| `failed` | `Array<BillBatchErrorOutput>` | Types: [`BillBatchErrorOutput`](#billbatcherroroutput) |
+| `totalAttempted` | `number` |  |
+| `successCount` | `number` |  |
+| `failureCount` | `number` |  |
+
 ### BillFilterInput
 
 Optional filters for `AccountsPayable.listBills`. No argument lists all.
@@ -6426,6 +9272,18 @@ A bill line as stored, with engine-derived `amount` and `taxAmount`.
 |---|---|---|
 | `billId` | `string` |  |
 | `amount` | `string` |  |
+
+### BillPaymentFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `supplierId?` | `string` |  |
+| `status?` | `string` |  |
+| `paymentMethod?` | `string` |  |
+| `fromDate?` | `string` | RFC 3339 timestamp |
+| `toDate?` | `string` | RFC 3339 timestamp |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
 
 ### BillPaymentOutput
 
@@ -6513,6 +9371,45 @@ type BillingCycleStatus = 'scheduled' | 'processing' | 'paid' | 'failed' | 'skip
 
 One of: `'scheduled'`, `'processing'`, `'paid'`, `'failed'`, `'skipped'`, `'refunded'`, `'voided'`.
 
+### BinLevelOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `binId` | `number` |  |
+| `warehouseId` | `number` |  |
+| `sku` | `string` |  |
+| `quantityOnHand` | `string` |  |
+| `quantityAllocated` | `string` |  |
+| `quantityAvailable` | `string` |  |
+| `updatedAt` | `string` |  |
+
+### BinMovementOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `movementType` | `string` |  |
+| `fromBinId?` | `number` |  |
+| `toBinId?` | `number` |  |
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `reason?` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `performedBy?` | `string` |  |
+| `createdAt` | `string` |  |
+
+### BinReconciliationOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `warehouseId` | `number` |  |
+| `sku` | `string` |  |
+| `binOnHand` | `string` |  |
+| `warehouseOnHand` | `string` |  |
+| `variance` | `string` |  |
+| `isBalanced` | `boolean` |  |
+
 ### BomComponentOutput
 
 | Field | Type | Description |
@@ -6595,6 +9492,12 @@ One of: `'draft'`, `'active'`, `'obsolete'`.
 | `qstRate?` | `number` |  |
 | `totalRate` | `number` |  |
 
+### CancelOrderInput
+
+| Field | Type | Description |
+|---|---|---|
+| `voidPayments?` | `boolean` |  |
+
 ### CancelSubscriptionInput
 
 | Field | Type | Description |
@@ -6630,6 +9533,21 @@ One of: `'draft'`, `'active'`, `'obsolete'`.
 | `productsTotal` | `string` |  |
 | `openOrders` | `string` |  |
 | `signals?` | `string` | JSON string |
+
+### CardProcessorAccount
+
+| Field | Type | Description |
+|---|---|---|
+| `account` | `string` |  |
+| `provider` | `'stripe' \| 'square'` |  |
+| `secret` | `string` |  |
+| `location?` | `string` |  |
+| `sandbox?` | `boolean` |  |
+| `currencies` | `Array<string>` |  |
+| `methods` | `Array<PaymentMethodType>` | Types: [`PaymentMethodType`](#paymentmethodtype) |
+| `available` | `boolean` |  |
+| `token?` | `string` |  |
+| `customer?` | `string` |  |
 
 ### CartAddressInput
 
@@ -6866,6 +9784,47 @@ x402 stablecoin payment attached to a cart (`CartX402Payment`).
 | `asset` | `'usdc' \| 'usdt' \| 'ssusd' \| 'wssusd' \| 'dai' \| 'eth'` |  |
 | `status` | `'created' \| 'signed' \| 'sequenced' \| 'batched' \| 'settled' \| 'expired' \| 'failed' \| 'cancelled'` |  |
 
+### CartonItemOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `cartonId` | `string` |  |
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `lotId?` | `string` |  |
+| `serialNumber?` | `string` |  |
+
+### CartonOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `packTaskId` | `string` |  |
+| `cartonNumber` | `string` |  |
+| `packageType` | `string` |  |
+| `weightKg?` | `string` |  |
+| `lengthCm?` | `string` |  |
+| `widthCm?` | `string` |  |
+| `heightCm?` | `string` |  |
+| `trackingNumber?` | `string` |  |
+| `labelPrinted` | `boolean` |  |
+| `createdAt` | `string` |  |
+
+### ChangeSerialStatusInput
+
+| Field | Type | Description |
+|---|---|---|
+| `serialId` | `string` |  |
+| `newStatus` | `SerialStatusInput` | Types: [`SerialStatusInput`](#serialstatusinput) |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `locationId?` | `number` |  |
+| `ownerId?` | `string` |  |
+| `ownerType?` | `string` |  |
+| `performedBy?` | `string` |  |
+| `notes?` | `string` |  |
+
 ### ChannelFilterInput
 
 | Field | Type | Description |
@@ -6957,6 +9916,16 @@ never recalculate it at acceptance.
 | `cart` | `CartSnapshot` | Types: [`CartSnapshot`](#cartsnapshot) |
 | `fingerprint` | `string` | `"sha256:<hex>"` over the canonical (JCS) cart snapshot, version-tagged. |
 
+### CloseBooksReportOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `zeroCostLines` | `Array<ZeroCostLineOutput>` | Types: [`ZeroCostLineOutput`](#zerocostlineoutput) |
+| `zeroValuationItems` | `Array<ZeroValuationItemOutput>` | Types: [`ZeroValuationItemOutput`](#zerovaluationitemoutput) |
+| `zeroCostCount` | `number` |  |
+| `zeroValuationCount` | `number` |  |
+| `isReady` | `boolean` |  |
+
 ### CloseMonthOptionsInput
 
 | Field | Type | Description |
@@ -7003,6 +9972,46 @@ type CloseMonthStepStatus = 'executed' | 'skipped' | 'dry_run'
 
 One of: `'executed'`, `'skipped'`, `'dry_run'`.
 
+### CogsRowOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `revenue` | `string` |  |
+| `cogs` | `string` |  |
+| `grossMargin` | `string` |  |
+
+### CollectionActivityFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `invoiceId?` | `string` |  |
+| `customerId?` | `string` |  |
+| `activityType?` | `string` |  |
+| `fromDate?` | `string` | RFC 3339 timestamp |
+| `toDate?` | `string` | RFC 3339 timestamp |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CollectionActivityOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `invoiceId` | `string` |  |
+| `customerId` | `string` |  |
+| `activityType` | `string` |  |
+| `activityDate` | `string` |  |
+| `dunningLetterType?` | `string` |  |
+| `notes?` | `string` |  |
+| `contactMethod?` | `string` |  |
+| `contactResult?` | `string` |  |
+| `promiseToPayDate?` | `string` |  |
+| `promiseToPayAmount?` | `string` |  |
+| `performedBy?` | `string` |  |
+| `createdAt` | `string` |  |
+
 ### CommerceEvent
 
 A commerce event as delivered to a subscriber: the serialised
@@ -7013,6 +10022,18 @@ A commerce event as delivered to a subscriber: the serialised
 | `event_type` | `string` |  |
 | `type?` | `string` |  |
 | `[key: string]` | `unknown` |  |
+
+### CommerceHealthOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `healthy` | `boolean` |  |
+| `backend` | `string` |  |
+| `databaseReachable` | `boolean` |  |
+| `databaseError?` | `string` |  |
+| `metrics` | `MetricsSnapshotOutput` | Types: [`MetricsSnapshotOutput`](#metricssnapshotoutput) |
+| `eventSubscribers` | `number` |  |
+| `checkedAt` | `string` |  |
 
 ### CompanyFilterInput
 
@@ -7079,6 +10100,18 @@ type CompanyStatus = 'active' | 'inactive'
 
 One of: `'active'`, `'inactive'`.
 
+### CompletePickInput
+
+| Field | Type | Description |
+|---|---|---|
+| `pickId` | `string` |  |
+| `quantityPicked` | `string` |  |
+| `quantityShort?` | `string` |  |
+| `shortReason?` | `string` |  |
+| `lotId?` | `string` |  |
+| `serialNumber?` | `string` |  |
+| `completedBy?` | `string` |  |
+
 ### CompletePutAwayInput
 
 | Field | Type | Description |
@@ -7087,6 +10120,26 @@ One of: `'active'`, `'inactive'`.
 | `actualLocationId?` | `number` |  |
 | `completedBy?` | `string` |  |
 | `notes?` | `string` |  |
+
+### CompleteShipInput
+
+| Field | Type | Description |
+|---|---|---|
+| `shipTaskId` | `string` |  |
+| `trackingNumber` | `string` |  |
+| `shippingCost?` | `string` |  |
+| `shippedBy?` | `string` |  |
+
+### ConsumeLotInput
+
+| Field | Type | Description |
+|---|---|---|
+| `lotId` | `string` |  |
+| `quantity` | `string` |  |
+| `referenceType` | `string` |  |
+| `referenceId` | `string` |  |
+| `locationId?` | `number` |  |
+| `performedBy?` | `string` |  |
 
 ### ContactOutput
 
@@ -7136,6 +10189,65 @@ One of: `'SYSTEM'`, `'SKU'`.
 | `to` | `string` | Target currency code |
 | `amount` | `number` | Amount to convert |
 
+### CostAdjustmentFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku?` | `string` |  |
+| `status?` | `string` |  |
+| `adjustmentType?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CostAdjustmentOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `adjustmentNumber` | `string` |  |
+| `sku` | `string` |  |
+| `adjustmentType` | `string` |  |
+| `previousCost` | `string` |  |
+| `newCost` | `string` |  |
+| `adjustmentAmount` | `string` |  |
+| `reason` | `string` |  |
+| `approvedBy?` | `string` |  |
+| `approvedAt?` | `string` |  |
+| `status` | `string` |  |
+| `createdBy?` | `string` |  |
+| `createdAt` | `string` |  |
+
+### CostLayerFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku?` | `string` |  |
+| `sourceType?` | `string` |  |
+| `hasRemaining?` | `boolean` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CostLayerOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `sku` | `string` |  |
+| `layerDate` | `string` |  |
+| `quantity` | `string` |  |
+| `remainingQuantity` | `string` |  |
+| `unitCost` | `string` |  |
+| `totalCost` | `string` |  |
+| `sourceType` | `string` |  |
+| `sourceId?` | `string` |  |
+| `lotId?` | `string` |  |
+| `locationId?` | `number` |  |
+| `createdAt` | `string` |  |
+
 ### CostMethod
 
 Inventory costing method as rendered on `ItemCostOutput.costMethod` (Rust `Debug` form).
@@ -7165,6 +10277,79 @@ type CostMethodInput = 'standard' | 'average' | 'fifo' | 'lifo'
 ```
 
 One of: `'standard'`, `'average'`, `'fifo'`, `'lifo'`.
+
+### CostRollupOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `sku` | `string` |  |
+| `bomId?` | `string` |  |
+| `rollupDate` | `string` |  |
+| `materialCost` | `string` |  |
+| `laborCost` | `string` |  |
+| `overheadCost` | `string` |  |
+| `totalCost` | `string` |  |
+| `previousCost` | `string` |  |
+| `costChange` | `string` |  |
+| `createdAt` | `string` |  |
+
+### CostTransactionFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku?` | `string` |  |
+| `transactionType?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CostTransactionOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `sku` | `string` |  |
+| `transactionType` | `string` |  |
+| `quantity` | `string` |  |
+| `unitCost` | `string` |  |
+| `totalCost` | `string` |  |
+| `layerId?` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
+
+### CostVarianceFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku?` | `string` |  |
+| `varianceType?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CostVarianceOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `sku` | `string` |  |
+| `varianceType` | `string` |  |
+| `varianceDate` | `string` |  |
+| `standardCost` | `string` |  |
+| `actualCost` | `string` |  |
+| `varianceAmount` | `string` |  |
+| `variancePercent` | `string` |  |
+| `quantity` | `string` |  |
+| `totalVariance` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### CouponFilterInput
 
@@ -7221,6 +10406,18 @@ One of: `'active'`, `'disabled'`, `'exhausted'`, `'expired'`.
 | `endpoint?` | `string` |  |
 | `feedbackUri?` | `string` |  |
 | `feedbackHash?` | `string` |  |
+
+### CreateAgentFeedbackResponseInput
+
+| Field | Type | Description |
+|---|---|---|
+| `agentRegistry` | `string` |  |
+| `agentId` | `string` |  |
+| `clientAddress` | `string` |  |
+| `feedbackIndex` | `string` | Feedback index as a decimal string |
+| `responderAddress` | `string` |  |
+| `responseUri` | `string` |  |
+| `responseHash?` | `string` |  |
 
 ### CreateAgentIdentityInput
 
@@ -7367,6 +10564,20 @@ base-10 string or its legacy Exact alias.
 | `tags?` | `Array<string>` |  |
 | `metadata?` | `string` | Metadata as JSON |
 
+### CreateCollectionActivityInput
+
+| Field | Type | Description |
+|---|---|---|
+| `invoiceId` | `string` |  |
+| `activityType` | `string` |  |
+| `dunningLetterType?` | `string` |  |
+| `notes?` | `string` |  |
+| `contactMethod?` | `string` |  |
+| `contactResult?` | `string` |  |
+| `promiseToPayDate?` | `string` | RFC 3339 timestamp |
+| `promiseToPayAmount?` | `string` | Exact decimal string |
+| `performedBy?` | `string` |  |
+
 ### CreateCompanyInput
 
 | Field | Type | Description |
@@ -7390,6 +10601,28 @@ base-10 string or its legacy Exact alias.
 | `phone?` | `string` |  |
 | `title?` | `string` |  |
 | `companyIds?` | `Array<string>` |  |
+
+### CreateCostAdjustmentInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `adjustmentType` | `string` |  |
+| `newCost` | `string` |  |
+| `reason` | `string` |  |
+| `createdBy?` | `string` |  |
+
+### CreateCostLayerInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `unitCost` | `string` |  |
+| `sourceType?` | `string` |  |
+| `sourceId?` | `string` |  |
+| `lotId?` | `string` |  |
+| `locationId?` | `number` |  |
 
 ### CreateCouponInput
 
@@ -7490,6 +10723,16 @@ Input for creating a coupon code
 | `sku` | `string` |  |
 | `lotId?` | `string` |  |
 | `expectedQuantity?` | `string` | Deprecated and ignored; expected stock is read from the ledger. |
+
+### CreateDefectCodeInput
+
+| Field | Type | Description |
+|---|---|---|
+| `code` | `string` |  |
+| `name` | `string` |  |
+| `description?` | `string` |  |
+| `category` | `string` |  |
+| `severity` | `string` |  |
 
 ### CreateEdiDocumentInput
 
@@ -7699,6 +10942,7 @@ A line to inspect.
 
 | Field | Type | Description |
 |---|---|---|
+| `externalEventId?` | `string` | Merchant event identifier for retry-safe journal posting. |
 | `entryDate` | `string` |  |
 | `entryType?` | `string` |  |
 | `description` | `string` |  |
@@ -7735,11 +10979,15 @@ A line to inspect.
 | Field | Type | Description |
 |---|---|---|
 | `warehouseId` | `number` |  |
+| `code?` | `string` |  |
 | `locationType` | `WarehouseLocationTypeInput` | Types: [`WarehouseLocationTypeInput`](#warehouselocationtypeinput) |
 | `zone?` | `string` |  |
 | `aisle?` | `string` |  |
 | `rack?` | `string` |  |
+| `level?` | `string` |  |
 | `bin?` | `string` |  |
+| `maxWeightKg?` | `string` |  |
+| `maxVolumeM3?` | `string` |  |
 | `isPickable?` | `boolean` |  |
 | `isReceivable?` | `boolean` |  |
 
@@ -7752,7 +11000,14 @@ A line to inspect.
 | `quantityProduced` | `number` |  |
 | `productionDate?` | `string` |  |
 | `expirationDate?` | `string` |  |
+| `bestBeforeDate?` | `string` |  |
 | `supplierLotNumber?` | `string` |  |
+| `supplierId?` | `string` |  |
+| `workOrderId?` | `string` |  |
+| `purchaseOrderId?` | `string` |  |
+| `costPerUnit?` | `string` |  |
+| `attributes?` | `string` | Optional JSON-encoded attributes object. |
+| `notes?` | `string` |  |
 | `initialLocationId?` | `number` | Warehouse receiving the initial stock into its unassigned location. |
 
 ### CreateLoyaltyProgramInput
@@ -7832,6 +11087,13 @@ Exact-money order item input. Monetary values are base-10 strings.
 | `productId?` | `string` |  |
 | `variantId?` | `string` |  |
 
+### CreatePackTaskInput
+
+| Field | Type | Description |
+|---|---|---|
+| `orderId` | `string` |  |
+| `notes?` | `string` |  |
+
 ### CreatePaymentExactInput
 
 Exact-money payment input for agent and financial integrations.
@@ -7842,6 +11104,7 @@ Exact-money payment input for agent and financial integrations.
 | `invoiceId?` | `string` |  |
 | `customerId?` | `string` |  |
 | `idempotencyKey?` | `string` |  |
+| `externalId?` | `string` |  |
 | `amount` | `string` |  |
 | `currency?` | `string` |  |
 | `paymentMethod?` | `PaymentMethodType` | Defaults to `credit_card`. Types: [`PaymentMethodType`](#paymentmethodtype) |
@@ -7854,10 +11117,31 @@ Exact-money payment input for agent and financial integrations.
 | `invoiceId?` | `string` |  |
 | `customerId?` | `string` |  |
 | `idempotencyKey?` | `string` |  |
+| `externalId?` | `string` |  |
 | `amount?` | `number` | Float amount. Optional: send `amount_exact` instead for exact money. |
 | `amountExact?` | `string` | Exact base-10 amount. Takes precedence over `amount` when present. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `currency?` | `string` |  |
 | `paymentMethod?` | `PaymentMethodType` | Defaults to `credit_card`. Types: [`PaymentMethodType`](#paymentmethodtype) |
+
+### CreatePaymentMethodInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `methodType?` | `PaymentMethodType` | Types: [`PaymentMethodType`](#paymentmethodtype) |
+| `isDefault?` | `boolean` |  |
+| `cardBrand?` | `string` |  |
+| `cardLast4?` | `string` |  |
+| `cardExpMonth?` | `number` |  |
+| `cardExpYear?` | `number` |  |
+| `cardholderName?` | `string` |  |
+| `bankName?` | `string` |  |
+| `accountLast4?` | `string` |  |
+| `walletAddress?` | `string` |  |
+| `blockchainNetwork?` | `string` |  |
+| `stablecoinType?` | `string` |  |
+| `externalId?` | `string` |  |
+| `billingAddress?` | `string` |  |
 
 ### CreatePaymentObligationInput
 
@@ -7880,6 +11164,23 @@ Exact-money payment input for agent and financial integrations.
 | `recognitionMethod` | `RecognitionMethod` | point_in_time, ratable_over_time, milestone Types: [`RecognitionMethod`](#recognitionmethod) |
 | `recognitionStart?` | `string` | ISO date (YYYY-MM-DD); required for ratable_over_time |
 | `recognitionEnd?` | `string` | ISO date (YYYY-MM-DD); required for ratable_over_time |
+
+### CreatePickTaskInput
+
+| Field | Type | Description |
+|---|---|---|
+| `waveId?` | `string` |  |
+| `orderId` | `string` |  |
+| `orderItemId` | `string` |  |
+| `warehouseId` | `number` |  |
+| `sku` | `string` |  |
+| `productName?` | `string` |  |
+| `sourceLocationId` | `number` |  |
+| `quantityRequested` | `string` |  |
+| `lotId?` | `string` |  |
+| `serialNumber?` | `string` |  |
+| `priority?` | `number` |  |
+| `notes?` | `string` |  |
 
 ### CreatePrepaymentInput
 
@@ -8167,8 +11468,35 @@ Exact-money refund input for agent and financial integrations.
 |---|---|---|
 | `serial?` | `string` |  |
 | `sku` | `string` |  |
+| `lotId?` | `string` |  |
 | `lotNumber?` | `string` |  |
+| `locationId?` | `number` |  |
 | `manufacturedAt?` | `string` |  |
+| `notes?` | `string` |  |
+| `attributes?` | `string` | Optional JSON-encoded attributes object. |
+
+### CreateSerialNumbersBulkInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `quantity` | `number` |  |
+| `prefix?` | `string` |  |
+| `lotId?` | `string` |  |
+| `lotNumber?` | `string` |  |
+| `locationId?` | `number` |  |
+| `manufacturedAt?` | `string` |  |
+
+### CreateShipTaskInput
+
+| Field | Type | Description |
+|---|---|---|
+| `orderId` | `string` |  |
+| `shipmentId` | `string` |  |
+| `packTaskId` | `string` |  |
+| `carrier?` | `string` |  |
+| `serviceLevel?` | `string` |  |
+| `notes?` | `string` |  |
 
 ### CreateShipmentInput
 
@@ -8366,6 +11694,20 @@ Exact-money refund input for agent and financial integrations.
 | `unitCost` | `string` | Exact decimal string |
 | `reason?` | `VendorReturnReason` | Snake-case reason: `defective`, `overage`, `wrong_item`, `other` Types: [`VendorReturnReason`](#vendorreturnreason) |
 
+### CreateWarehouseBinInput
+
+| Field | Type | Description |
+|---|---|---|
+| `warehouseId` | `number` |  |
+| `code` | `string` |  |
+| `zone?` | `string` |  |
+| `aisle?` | `string` |  |
+| `rack?` | `string` |  |
+| `shelf?` | `string` |  |
+| `position?` | `string` |  |
+| `binType?` | `string` |  |
+| `capacity?` | `string` |  |
+
 ### CreateWarehouseInput
 
 | Field | Type | Description |
@@ -8403,6 +11745,7 @@ Exact-money refund input for agent and financial integrations.
 | `orderIds` | `Array<string>` |  |
 | `priority?` | `number` |  |
 | `notes?` | `string` |  |
+| `createdBy?` | `string` |  |
 
 ### CreateWebhookInput
 
@@ -8433,6 +11776,16 @@ Exact-money refund input for agent and financial integrations.
 | `priority?` | `WorkOrderPriority` | Anything other than a recognised priority uses the engine default (`normal`). Types: [`WorkOrderPriority`](#workorderpriority) |
 | `notes?` | `string` |  |
 
+### CreateWorkOrderTaskInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sequence?` | `number` |  |
+| `taskName` | `string` |  |
+| `estimatedHours?` | `string` |  |
+| `assignedTo?` | `string` |  |
+| `notes?` | `string` |  |
+
 ### CreateWriteOffInput
 
 | Field | Type | Description |
@@ -8441,6 +11794,15 @@ Exact-money refund input for agent and financial integrations.
 | `amount` | `string` |  |
 | `reason` | `string` |  |
 | `notes?` | `string` |  |
+
+### CreateZoneInput
+
+| Field | Type | Description |
+|---|---|---|
+| `warehouseId` | `number` |  |
+| `code` | `string` |  |
+| `name` | `string` |  |
+| `description?` | `string` |  |
 
 ### CreateZoneShippingMethodInput
 
@@ -8503,6 +11865,52 @@ type CreditAccountStatusInput = CreditAccountStatus | 'active' | 'suspended' | '
 
 Types: [`CreditAccountStatus`](#creditaccountstatus)
 
+### CreditAgingReportEntryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `current` | `string` |  |
+| `days130` | `string` |  |
+| `days3160` | `string` |  |
+| `days6190` | `string` |  |
+| `daysOver90` | `string` |  |
+| `total` | `string` |  |
+
+### CreditApplicationFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId?` | `string` |  |
+| `status?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CreditApplicationOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `applicationNumber` | `string` |  |
+| `customerId` | `string` |  |
+| `requestedLimit` | `string` |  |
+| `approvedLimit?` | `string` |  |
+| `status` | `string` |  |
+| `businessName?` | `string` |  |
+| `taxId?` | `string` |  |
+| `yearsInBusiness?` | `number` |  |
+| `annualRevenue?` | `string` |  |
+| `bankReference?` | `string` |  |
+| `tradeReferences?` | `string` |  |
+| `submittedAt` | `string` |  |
+| `reviewedBy?` | `string` |  |
+| `reviewedAt?` | `string` |  |
+| `decisionNotes?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
 ### CreditCheckOutput
 
 | Field | Type | Description |
@@ -8512,6 +11920,35 @@ Types: [`CreditAccountStatus`](#creditaccountstatus)
 | `availableCredit` | `string` | Exact decimal string. |
 | `availableCreditExact` | `string` | Exact base-10 available credit, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `requiresApproval` | `boolean` |  |
+
+### CreditHoldFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId?` | `string` |  |
+| `orderId?` | `string` |  |
+| `holdType?` | `string` |  |
+| `status?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CreditHoldOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `customerId` | `string` |  |
+| `orderId?` | `string` |  |
+| `holdType` | `string` |  |
+| `holdAmount` | `string` |  |
+| `reason` | `string` |  |
+| `status` | `string` |  |
+| `placedBy?` | `string` |  |
+| `placedAt` | `string` |  |
+| `releasedBy?` | `string` |  |
+| `releasedAt?` | `string` |  |
+| `releaseNotes?` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### CreditMemoFilterInput
 
@@ -8590,6 +12027,31 @@ type CreditMemoStatusInput = CreditMemoStatus | 'open' | 'partially_applied' | '
 ```
 
 Types: [`CreditMemoStatus`](#creditmemostatus)
+
+### CreditTransactionFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId?` | `string` |  |
+| `transactionType?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### CreditTransactionOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `customerId` | `string` |  |
+| `transactionType` | `string` |  |
+| `amount` | `string` |  |
+| `runningBalance` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### CustomFieldDefinitionInput
 
@@ -8699,6 +12161,52 @@ Types: [`CustomFieldType`](#customfieldtype)
 | `createdAt` | `string` |  |
 | `updatedAt` | `string` |  |
 
+### CustomerArAgingOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `customerName?` | `string` |  |
+| `customerEmail?` | `string` |  |
+| `current` | `string` |  |
+| `days130` | `string` |  |
+| `days3160` | `string` |  |
+| `days6190` | `string` |  |
+| `daysOver90` | `string` |  |
+| `totalOutstanding` | `string` |  |
+| `invoiceCount` | `number` |  |
+| `oldestInvoiceDate?` | `string` |  |
+| `lastPaymentDate?` | `string` |  |
+
+### CustomerArSummaryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `customerName?` | `string` |  |
+| `totalOutstanding` | `string` |  |
+| `totalOverdue` | `string` |  |
+| `creditLimit?` | `string` |  |
+| `availableCredit?` | `string` |  |
+| `unappliedCredits` | `string` |  |
+| `unappliedPayments` | `string` |  |
+| `averageDaysToPay?` | `number` |  |
+| `oldestOpenInvoice?` | `string` |  |
+| `lastActivityDate?` | `string` |  |
+| `collectionStatus` | `string` |  |
+
+### CustomerCreditSummaryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `creditLimit` | `string` |  |
+| `currentBalance` | `string` |  |
+| `availableCredit` | `string` |  |
+| `oldestDueDate?` | `string` |  |
+| `daysPastDue` | `number` |  |
+| `holdCount` | `number` |  |
+
 ### CustomerFilterInput
 
 Filter for `customers.list()`
@@ -8757,6 +12265,26 @@ type CustomerMetadata = Record<string, unknown>
 | `distance` | `number` |  |
 | `score` | `number` |  |
 
+### CustomerStatementOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `currency` | `string` |  |
+| `customerId` | `string` |  |
+| `customerName` | `string` |  |
+| `customerEmail?` | `string` |  |
+| `billingAddress?` | `string` |  |
+| `statementDate` | `string` |  |
+| `periodStart` | `string` |  |
+| `periodEnd` | `string` |  |
+| `openingBalance` | `string` |  |
+| `totalInvoices` | `string` |  |
+| `totalPayments` | `string` |  |
+| `totalCredits` | `string` |  |
+| `closingBalance` | `string` |  |
+| `aging` | `CustomerArAgingOutput` | Types: [`CustomerArAgingOutput`](#customeraragingoutput) |
+| `lineItems` | `Array<StatementLineItemOutput>` | Types: [`StatementLineItemOutput`](#statementlineitemoutput) |
+
 ### CustomerStatus
 
 Customer account status (`CustomerOutput.status`, `UpdateCustomerInput.status`, `CustomerFilterInput.status`).
@@ -8813,6 +12341,19 @@ type CycleCountStatus = 'draft' | 'in_progress' | 'completed' | 'cancelled'
 ```
 
 One of: `'draft'`, `'in_progress'`, `'completed'`, `'cancelled'`.
+
+### DefectCodeOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `code` | `string` |  |
+| `name` | `string` |  |
+| `description?` | `string` |  |
+| `category` | `string` |  |
+| `severity` | `string` |  |
+| `isActive` | `boolean` |  |
+| `createdAt` | `string` |  |
 
 ### DemandForecastOutput
 
@@ -8897,6 +12438,47 @@ Per-domain record count.
 | `domain` | `string` |  |
 | `count` | `number` |  |
 
+### EconomicAgent
+
+Operator-owned autonomous agent identity (`EconomicAgent`).
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `principal_id` | `string` |  |
+| `role` | `string` |  |
+| `tenant_id` | `string` |  |
+| `store_id` | `string` |  |
+| `capabilities?` | `string[]` |  |
+| `budget_ids?` | `string[]` |  |
+| `credentials?` | `AgentCredential[]` | Types: [`AgentCredential`](#agentcredential) |
+| `public_key?` | `string \| null` | Hex-encoded 32-byte Ed25519 verifying key. |
+
+### EconomicAuthority
+
+Operator-owned authority document compiled into deny-by-default policy (`EconomicAuthority`).
+
+| Field | Type | Description |
+|---|---|---|
+| `version` | `string` |  |
+| `commands?` | `Record<string, EconomicAuthorityRule>` | Types: [`EconomicAuthorityRule`](#economicauthorityrule) |
+| `requires_mandate?` | `boolean` |  |
+| `requires_signed_authority?` | `boolean` |  |
+| `trusted_authority_keys?` | `Record<string, string>` |  |
+
+### EconomicAuthorityRule
+
+Bounded authority for one governed command (`EconomicAuthorityRule`).
+
+| Field | Type | Description |
+|---|---|---|
+| `capability` | `string` |  |
+| `autonomous_up_to` | `AuthorityAmount` | Types: [`AuthorityAmount`](#authorityamount) |
+| `approval_up_to` | `AuthorityAmount` | Types: [`AuthorityAmount`](#authorityamount) |
+| `requires_budget?` | `boolean` |  |
+| `allowed_counterparty_ids?` | `string[]` |  |
+| `max_quantity?` | `string \| null` | Optional exact decimal ceiling for units. |
+
 ### EconomicBudget
 
 Operator-provisioned monetary authority for one principal
@@ -8912,6 +12494,30 @@ definition is idempotent, changing it under the same id is rejected.
 | `limit` | `MoneyWire` | Total exact amount available over the budget lifetime. Types: [`MoneyWire`](#moneywire) |
 | `valid_from` | `string` |  |
 | `expires_at` | `string` |  |
+
+### EconomicBudgetCommitment
+
+Immutable debit recorded against an economic budget (`EconomicBudgetCommitment`).
+
+| Field | Type | Description |
+|---|---|---|
+| `command_id` | `string` |  |
+| `idempotency_key` | `string` |  |
+| `budget_id` | `string` |  |
+| `amount` | `MoneyWire` | Types: [`MoneyWire`](#moneywire) |
+| `created_at` | `string` |  |
+
+### EconomicBudgetFilter
+
+Filter for operator listing of provisioned economic budgets (`EconomicBudgetFilter`).
+
+| Field | Type | Description |
+|---|---|---|
+| `principal_id?` | `string \| null` |  |
+| `tenant_id?` | `string \| null` |  |
+| `store_id?` | `string \| null` |  |
+| `currency?` | `string \| null` |  |
+| `limit?` | `number \| null` |  |
 
 ### EconomicBudgetStatus
 
@@ -8936,6 +12542,23 @@ Resources an economic command proposes to commit (`EconomicCommitment`).
 | `quantity?` | `string \| null` | Exact unit commitment as a decimal string; units may be fractional. |
 | `evidence?` | `string[]` | Evidence identifiers (quotes, tickets, contracts) supporting the action. |
 
+### EconomicIntent
+
+Framework-neutral economic intent executed via `EconomicAgentRuntime` (`EconomicIntent`).
+
+| Field | Type | Description |
+|---|---|---|
+| `intent_id` | `string` |  |
+| `idempotency_key` | `string` |  |
+| `verb` | `EconomicVerb` | Types: [`EconomicVerb`](#economicverb) |
+| `agent_id` | `string` |  |
+| `principal_id` | `string` |  |
+| `tenant_id` | `string` |  |
+| `store_id` | `string` |  |
+| `commitment?` | `EconomicCommitment \| null` | Types: [`EconomicCommitment`](#economiccommitment) |
+| `payload` | `Record<string, unknown>` |  |
+| `created_at` | `string` |  |
+
 ### EconomicMandate
 
 A principal-issued objective an agent acts under (`EconomicMandate`).
@@ -8951,6 +12574,16 @@ A principal-issued objective an agent acts under (`EconomicMandate`).
 | `store_id?` | `string \| null` |  |
 | `issued_at` | `string` |  |
 | `expires_at` | `string` |  |
+
+### EconomicVerb
+
+Canonical economic action vocabulary (`EconomicVerb`).
+
+```ts
+type EconomicVerb = 'quote' | 'buy' | 'sell' | 'pay' | 'fulfill' | 'return' | 'refund' | 'subscribe'
+```
+
+One of: `'quote'`, `'buy'`, `'sell'`, `'pay'`, `'fulfill'`, `'return'`, `'refund'`, `'subscribe'`.
 
 ### EdiCountOutput
 
@@ -9081,6 +12714,16 @@ One of: `'pending'`, `'sent'`, `'acknowledged'`, `'processed'`, `'error'`.
 | `amountExemptExact` | `string` | Exact base-10 amount exempt, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `taxSaved` | `number` | **Deprecated.** Use the `taxSavedExact` twin; float money will be removed in 2.0. |
 | `taxSavedExact` | `string` | Exact base-10 tax saved, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+
+### ExportAllOutput
+
+Result of an in-memory structured export (JSON envelope string + counts).
+
+| Field | Type | Description |
+|---|---|---|
+| `data` | `string` |  |
+| `counts` | `Array<DomainCountOutput>` | Types: [`DomainCountOutput`](#domaincountoutput) |
+| `total` | `number` |  |
 
 ### ExportOptionsInput
 
@@ -9332,6 +12975,16 @@ type FulfillmentType = 'shipping' | 'pick-up' | 'digital'
 
 One of: `'shipping'`, `'pick-up'`, `'digital'`.
 
+### GenerateStatementInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `currency?` | `string` |  |
+| `periodStart?` | `string` | RFC 3339 timestamp |
+| `periodEnd?` | `string` | RFC 3339 timestamp |
+| `includePaidInvoices?` | `boolean` |  |
+
 ### GiftCardFilterInput
 
 | Field | Type | Description |
@@ -9389,6 +13042,24 @@ type GiftCardTransactionType = 'charge' | 'refund' | 'adjustment'
 ```
 
 One of: `'charge'`, `'refund'`, `'adjustment'`.
+
+### GlAccountBatchErrorOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `index` | `number` |  |
+| `id?` | `string` |  |
+| `error` | `string` |  |
+
+### GlAccountBatchResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `succeeded` | `Array<GlAccountOutput>` | Types: [`GlAccountOutput`](#glaccountoutput) |
+| `failed` | `Array<GlAccountBatchErrorOutput>` | Types: [`GlAccountBatchErrorOutput`](#glaccountbatcherroroutput) |
+| `totalAttempted` | `number` |  |
+| `successCount` | `number` |  |
+| `failureCount` | `number` |  |
 
 ### GlAccountFilterInput
 
@@ -9854,6 +13525,36 @@ One of: `'incoming'`, `'receiving'`, `'in_process'`, `'inprocess'`, `'final'`, `
 | `createdAt` | `string` |  |
 | `updatedAt` | `string` |  |
 
+### InventoryAgingBucketOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `label` | `string` |  |
+| `minDays` | `number` |  |
+| `maxDays?` | `number` |  |
+| `quantity` | `string` | Exact decimal string |
+| `value` | `string` | Exact decimal string |
+
+### InventoryAgingReportOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `asOf` | `string` | ISO YYYY-MM-DD date |
+| `buckets` | `Array<InventoryAgingBucketOutput>` | Types: [`InventoryAgingBucketOutput`](#inventoryagingbucketoutput) |
+| `totalQuantity` | `string` | Exact decimal string |
+| `totalValue` | `string` | Exact decimal string |
+
+### InventoryFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku?` | `string` |  |
+| `locationId?` | `number` |  |
+| `belowReorderPoint?` | `boolean` |  |
+| `isActive?` | `boolean` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
 ### InventoryHealthOutput
 
 | Field | Type | Description |
@@ -9896,6 +13597,31 @@ One of: `'incoming'`, `'receiving'`, `'in_process'`, `'inprocess'`, `'final'`, `
 | `distance` | `number` |  |
 | `score` | `number` |  |
 
+### InventoryTransactionOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `number` |  |
+| `itemId` | `number` |  |
+| `locationId` | `number` |  |
+| `transactionType` | `string` |  |
+| `quantity` | `string` | Exact base-10 quantity delta. |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `reason?` | `string` |  |
+| `createdBy?` | `string` |  |
+| `createdAt` | `string` |  |
+
+### InventoryValuationOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `totalQuantity` | `string` |  |
+| `totalValue` | `string` |  |
+| `averageUnitCost` | `string` |  |
+| `valuationMethod` | `CostMethod` | Types: [`CostMethod`](#costmethod) |
+| `asOfDate` | `string` |  |
+
 ### InvoiceFilterInput
 
 Filter for `invoices.list()`
@@ -9916,6 +13642,26 @@ Filter for `invoices.list()`
 | `invoiceNumber?` | `string` | Search by invoice number |
 | `limit?` | `number` | Page size |
 | `offset?` | `number` |  |
+
+### InvoiceItemOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `invoiceId` | `string` |  |
+| `orderItemId?` | `string` |  |
+| `productId?` | `string` |  |
+| `sku?` | `string` |  |
+| `description` | `string` |  |
+| `quantity` | `string` |  |
+| `unitOfMeasure?` | `string` |  |
+| `unitPrice` | `string` |  |
+| `discountAmount` | `string` |  |
+| `taxAmount` | `string` |  |
+| `lineTotal` | `string` |  |
+| `sortOrder` | `number` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
 
 ### InvoiceOutput
 
@@ -9949,6 +13695,16 @@ type InvoiceStatus = 'draft' | 'sent' | 'viewed' | 'partially_paid' | 'paid' | '
 ```
 
 One of: `'draft'`, `'sent'`, `'viewed'`, `'partially_paid'`, `'paid'`, `'overdue'`, `'voided'`, `'written_off'`, `'disputed'`.
+
+### IssueCostLayersInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
 
 ### ItemCostFilterInput
 
@@ -10102,10 +13858,10 @@ A governed command: the envelope discriminated by `command_type`, each
 variant carrying its own payload shape.
 
 ```ts
-type KernelCommand = KernelCommandEnvelope<'inventory.item.create', KernelCreateInventoryItemPayload> | KernelCommandEnvelope<'products.create', KernelCreateProductPayload> | KernelCommandEnvelope<'payments.create', KernelCreatePaymentPayload> | KernelCommandEnvelope<'payments.create_refund', KernelCreateRefundPayload> | KernelCommandEnvelope<'inventory.reserve', KernelReserveInventoryPayload> | KernelCommandEnvelope<'inventory.reservation.confirm', KernelConfirmInventoryReservationPayload> | KernelCommandEnvelope<'inventory.reservation.release', KernelReleaseInventoryReservationPayload> | KernelCommandEnvelope<'orders.transition', KernelTransitionOrderPayload> | KernelCommandEnvelope<'orders.ship', KernelShipOrderPayload> | KernelCommandEnvelope<'returns.transition', KernelTransitionReturnPayload> | KernelCommandEnvelope<'ledger.post', KernelPostJournalEntryPayload> | KernelCommandEnvelope<'x402.settle', KernelSettleX402IntentPayload> | KernelCommandEnvelope<'checkout.commit', KernelCommitCheckoutPayload> | KernelCommandEnvelope<'subscriptions.charge', KernelChargeSubscriptionPayload> | KernelCommandEnvelope<'a2a.escrow.create', KernelCreateA2AEscrowPayload> | KernelCommandEnvelope<'a2a.escrow.dispute', KernelDisputeA2AEscrowPayload> | KernelCommandEnvelope<'a2a.escrow.fund', KernelA2AEscrowRefPayload> | KernelCommandEnvelope<'a2a.escrow.release', KernelA2AEscrowRefPayload> | KernelCommandEnvelope<'a2a.escrow.refund', KernelRefundA2AEscrowPayload> | KernelCommandEnvelope<'a2a.dispute.file', KernelFileA2ADisputePayload> | KernelCommandEnvelope<'a2a.dispute.evidence.submit', KernelSubmitA2ADisputeEvidencePayload> | KernelCommandEnvelope<'a2a.dispute.resolve', KernelResolveA2ADisputePayload>
+type KernelCommand = KernelCommandEnvelope<'inventory.item.create', KernelCreateInventoryItemPayload> | KernelCommandEnvelope<'products.create', KernelCreateProductPayload> | KernelCommandEnvelope<'payments.create', KernelCreatePaymentPayload> | KernelCommandEnvelope<'payments.create_refund', KernelCreateRefundPayload> | KernelCommandEnvelope<'payments.complete_refund', KernelCompleteRefundPayload> | KernelCommandEnvelope<'inventory.reserve', KernelReserveInventoryPayload> | KernelCommandEnvelope<'inventory.reservation.confirm', KernelConfirmInventoryReservationPayload> | KernelCommandEnvelope<'inventory.reservation.release', KernelReleaseInventoryReservationPayload> | KernelCommandEnvelope<'orders.transition', KernelTransitionOrderPayload> | KernelCommandEnvelope<'orders.ship', KernelShipOrderPayload> | KernelCommandEnvelope<'returns.transition', KernelTransitionReturnPayload> | KernelCommandEnvelope<'ledger.post', KernelPostJournalEntryPayload> | KernelCommandEnvelope<'x402.settle', KernelSettleX402IntentPayload> | KernelCommandEnvelope<'checkout.commit', KernelCommitCheckoutPayload> | KernelCommandEnvelope<'subscriptions.charge', KernelChargeSubscriptionPayload> | KernelCommandEnvelope<'a2a.escrow.create', KernelCreateA2AEscrowPayload> | KernelCommandEnvelope<'a2a.escrow.dispute', KernelDisputeA2AEscrowPayload> | KernelCommandEnvelope<'a2a.escrow.fund', KernelA2AEscrowRefPayload> | KernelCommandEnvelope<'a2a.escrow.release', KernelA2AEscrowRefPayload> | KernelCommandEnvelope<'a2a.escrow.refund', KernelRefundA2AEscrowPayload> | KernelCommandEnvelope<'a2a.dispute.file', KernelFileA2ADisputePayload> | KernelCommandEnvelope<'a2a.dispute.evidence.submit', KernelSubmitA2ADisputeEvidencePayload> | KernelCommandEnvelope<'a2a.dispute.resolve', KernelResolveA2ADisputePayload>
 ```
 
-Types: [`KernelCommandEnvelope`](#kernelcommandenvelope), [`KernelCreateInventoryItemPayload`](#kernelcreateinventoryitempayload), [`KernelCreateProductPayload`](#kernelcreateproductpayload), [`KernelCreatePaymentPayload`](#kernelcreatepaymentpayload), [`KernelCreateRefundPayload`](#kernelcreaterefundpayload), [`KernelReserveInventoryPayload`](#kernelreserveinventorypayload), [`KernelConfirmInventoryReservationPayload`](#kernelconfirminventoryreservationpayload), [`KernelReleaseInventoryReservationPayload`](#kernelreleaseinventoryreservationpayload), [`KernelTransitionOrderPayload`](#kerneltransitionorderpayload), [`KernelShipOrderPayload`](#kernelshiporderpayload), [`KernelTransitionReturnPayload`](#kerneltransitionreturnpayload), [`KernelPostJournalEntryPayload`](#kernelpostjournalentrypayload), [`KernelSettleX402IntentPayload`](#kernelsettlex402intentpayload), [`KernelCommitCheckoutPayload`](#kernelcommitcheckoutpayload), [`KernelChargeSubscriptionPayload`](#kernelchargesubscriptionpayload), [`KernelCreateA2AEscrowPayload`](#kernelcreatea2aescrowpayload), [`KernelDisputeA2AEscrowPayload`](#kerneldisputea2aescrowpayload), [`KernelA2AEscrowRefPayload`](#kernela2aescrowrefpayload), [`KernelRefundA2AEscrowPayload`](#kernelrefunda2aescrowpayload), [`KernelFileA2ADisputePayload`](#kernelfilea2adisputepayload), [`KernelSubmitA2ADisputeEvidencePayload`](#kernelsubmita2adisputeevidencepayload), [`KernelResolveA2ADisputePayload`](#kernelresolvea2adisputepayload)
+Types: [`KernelCommandEnvelope`](#kernelcommandenvelope), [`KernelCreateInventoryItemPayload`](#kernelcreateinventoryitempayload), [`KernelCreateProductPayload`](#kernelcreateproductpayload), [`KernelCreatePaymentPayload`](#kernelcreatepaymentpayload), [`KernelCreateRefundPayload`](#kernelcreaterefundpayload), [`KernelCompleteRefundPayload`](#kernelcompleterefundpayload), [`KernelReserveInventoryPayload`](#kernelreserveinventorypayload), [`KernelConfirmInventoryReservationPayload`](#kernelconfirminventoryreservationpayload), [`KernelReleaseInventoryReservationPayload`](#kernelreleaseinventoryreservationpayload), [`KernelTransitionOrderPayload`](#kerneltransitionorderpayload), [`KernelShipOrderPayload`](#kernelshiporderpayload), [`KernelTransitionReturnPayload`](#kerneltransitionreturnpayload), [`KernelPostJournalEntryPayload`](#kernelpostjournalentrypayload), [`KernelSettleX402IntentPayload`](#kernelsettlex402intentpayload), [`KernelCommitCheckoutPayload`](#kernelcommitcheckoutpayload), [`KernelChargeSubscriptionPayload`](#kernelchargesubscriptionpayload), [`KernelCreateA2AEscrowPayload`](#kernelcreatea2aescrowpayload), [`KernelDisputeA2AEscrowPayload`](#kerneldisputea2aescrowpayload), [`KernelA2AEscrowRefPayload`](#kernela2aescrowrefpayload), [`KernelRefundA2AEscrowPayload`](#kernelrefunda2aescrowpayload), [`KernelFileA2ADisputePayload`](#kernelfilea2adisputepayload), [`KernelSubmitA2ADisputeEvidencePayload`](#kernelsubmita2adisputeevidencepayload), [`KernelResolveA2ADisputePayload`](#kernelresolvea2adisputepayload)
 
 ### KernelCommandEnvelope
 
@@ -10183,6 +13939,14 @@ Types: [`KernelCommand`](#kernelcommand)
 | `cart_id` | `string` |  |
 | `stock_policy?` | `KernelStockPolicy \| null` | Omission preserves historical backorder behaviour. Types: [`KernelStockPolicy`](#kernelstockpolicy) |
 | `expected_cart_fingerprint?` | `string \| null` | The `fingerprint` from `checkoutSnapshot`; checked under the checkout transaction. |
+
+### KernelCompleteRefundPayload
+
+`payments.complete_refund`: record an existing refund's verified settlement.
+
+| Field | Type | Description |
+|---|---|---|
+| `refund_id` | `string` |  |
 
 ### KernelConfirmInventoryReservationPayload
 
@@ -10637,6 +14401,80 @@ Variant option pair (`VariantOption`).
 | `exemptionReason?` | `string` |  |
 | `taxDetails` | `Array<TaxDetailOutput>` | Types: [`TaxDetailOutput`](#taxdetailoutput) |
 
+### LocationBatchErrorOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `index` | `number` |  |
+| `id?` | `string` |  |
+| `error` | `string` |  |
+
+### LocationBatchResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `succeeded` | `Array<LocationOutput>` | Types: [`LocationOutput`](#locationoutput) |
+| `failed` | `Array<LocationBatchErrorOutput>` | Types: [`LocationBatchErrorOutput`](#locationbatcherroroutput) |
+| `totalAttempted` | `number` |  |
+| `successCount` | `number` |  |
+| `failureCount` | `number` |  |
+
+### LocationFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `warehouseId?` | `number` |  |
+| `locationType?` | `string` |  |
+| `zone?` | `string` |  |
+| `aisle?` | `string` |  |
+| `isPickable?` | `boolean` |  |
+| `isReceivable?` | `boolean` |  |
+| `isActive?` | `boolean` |  |
+| `hasCapacity?` | `boolean` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### LocationInventoryFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `locationId?` | `number` |  |
+| `warehouseId?` | `number` |  |
+| `sku?` | `string` |  |
+| `lotId?` | `string` |  |
+| `hasQuantity?` | `boolean` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### LocationInventoryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `locationId` | `number` |  |
+| `sku` | `string` |  |
+| `lotId?` | `string` |  |
+| `quantityOnHand` | `string` |  |
+| `quantityReserved` | `string` |  |
+| `quantityAvailable` | `string` |  |
+| `updatedAt` | `string` |  |
+
+### LocationMovementOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `movementType` | `string` |  |
+| `fromLocationId?` | `number` |  |
+| `toLocationId?` | `number` |  |
+| `sku` | `string` |  |
+| `lotId?` | `string` |  |
+| `quantity` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `reason?` | `string` |  |
+| `performedBy?` | `string` |  |
+| `createdAt` | `string` |  |
+
 ### LocationOutput
 
 | Field | Type | Description |
@@ -10652,6 +14490,39 @@ Variant option pair (`VariantOption`).
 | `isActive` | `boolean` |  |
 | `isPickable` | `boolean` |  |
 | `isReceivable` | `boolean` |  |
+
+### LotBatchErrorOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `index` | `number` |  |
+| `id?` | `string` |  |
+| `error` | `string` |  |
+
+### LotBatchResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `succeeded` | `Array<LotOutput>` | Types: [`LotOutput`](#lotoutput) |
+| `failed` | `Array<LotBatchErrorOutput>` | Types: [`LotBatchErrorOutput`](#lotbatcherroroutput) |
+| `totalAttempted` | `number` |  |
+| `successCount` | `number` |  |
+| `failureCount` | `number` |  |
+
+### LotCertificateOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `lotId` | `string` |  |
+| `certificateType` | `string` |  |
+| `certificateNumber?` | `string` |  |
+| `documentUrl?` | `string` |  |
+| `issuedBy?` | `string` |  |
+| `issuedAt?` | `string` |  |
+| `expiresAt?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### LotFilterInput
 
@@ -10672,6 +14543,27 @@ Optional filters for `Lots.list`. Every field is optional; an empty object
 | `locationId?` | `number` |  |
 | `limit?` | `number` |  |
 | `offset?` | `number` |  |
+
+### LotGenealogyLinkOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `childLotId` | `string` |  |
+| `parentLotId` | `string` |  |
+| `parentLotNumber` | `string` |  |
+| `childLotNumber` | `string` |  |
+| `relationship` | `string` |  |
+| `quantity` | `string` |  |
+| `createdAt` | `string` |  |
+
+### LotLocationOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `lotId` | `string` |  |
+| `locationId` | `number` |  |
+| `quantity` | `string` |  |
+| `updatedAt` | `string` |  |
 
 ### LotOutput
 
@@ -10707,6 +14599,22 @@ type LotStatusInput = LotStatus | 'active' | 'quarantine' | 'expired' | 'consume
 ```
 
 Types: [`LotStatus`](#lotstatus)
+
+### LotTransactionOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `lotId` | `string` |  |
+| `transactionType` | `string` |  |
+| `quantity` | `string` |  |
+| `referenceType` | `string` |  |
+| `referenceId` | `string` |  |
+| `fromLocationId?` | `number` |  |
+| `toLocationId?` | `number` |  |
+| `reason?` | `string` |  |
+| `performedBy?` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### LowStockItemOutput
 
@@ -10834,6 +14742,44 @@ One of: `'earn'`, `'redeem'`, `'adjust'`, `'expire'`, `'bonus'`, `'refund'`.
 | `fieldName` | `string` |  |
 | `externalValue` | `string` |  |
 
+### MergeLotsInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sourceLotIds` | `Array<string>` |  |
+| `targetLotNumber?` | `string` |  |
+| `reason?` | `string` |  |
+
+### MetricsSnapshotOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `enabled` | `boolean` |  |
+| `ordersCreated` | `number` |  |
+| `customersCreated` | `number` |  |
+| `productsCreated` | `number` |  |
+| `returnsRequested` | `number` |  |
+| `cartsCreated` | `number` |  |
+| `cartCheckoutsCompleted` | `number` |  |
+| `shipmentsCreated` | `number` |  |
+| `shipmentsDelivered` | `number` |  |
+| `subscriptionsCreated` | `number` |  |
+| `paymentsCompleted` | `number` |  |
+| `inventoryAdjustments` | `number` |  |
+| `a2AQuotesCreated` | `number` |  |
+| `a2APurchasesCreated` | `number` |  |
+| `x402IntentsCreated` | `number` |  |
+| `x402IntentsSettled` | `number` |  |
+| `policyEvaluations` | `number` |  |
+| `policyDenials` | `number` |  |
+| `agentRegistrations` | `number` |  |
+| `webhookDeliveries` | `number` |  |
+| `webhookFailures` | `number` |  |
+| `orderAmountTotal` | `number` |  |
+| `paymentAmountTotal` | `number` |  |
+| `inventoryDeltaTotal` | `number` |  |
+| `redGlobal` | `RedSnapshotOutput` | Types: [`RedSnapshotOutput`](#redsnapshotoutput) |
+
 ### MoneyWire
 
 Exact money on the wire (`stateset_primitives::MoneyWire`).
@@ -10842,6 +14788,52 @@ Exact money on the wire (`stateset_primitives::MoneyWire`).
 |---|---|---|
 | `amount` | `string` | Base-10 decimal amount, for example `"29.99"`. |
 | `currency` | `string` | ISO 4217 code that fixes the permitted minor-unit scale, e.g. `"USD"`. |
+
+### MoveBetweenBinsInput
+
+| Field | Type | Description |
+|---|---|---|
+| `fromBinId` | `number` |  |
+| `toBinId` | `number` |  |
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+| `reason?` | `string` |  |
+| `performedBy?` | `string` |  |
+
+### MoveInventoryInput
+
+| Field | Type | Description |
+|---|---|---|
+| `fromLocationId` | `number` |  |
+| `toLocationId` | `number` |  |
+| `sku` | `string` |  |
+| `lotId?` | `string` |  |
+| `quantity` | `string` |  |
+| `reason?` | `string` |  |
+| `performedBy?` | `string` |  |
+
+### MoveSerialInput
+
+| Field | Type | Description |
+|---|---|---|
+| `serialId` | `string` |  |
+| `toLocationId` | `number` |  |
+| `performedBy?` | `string` |  |
+| `notes?` | `string` |  |
+
+### MovementFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `warehouseId?` | `number` |  |
+| `locationId?` | `number` |  |
+| `sku?` | `string` |  |
+| `lotId?` | `string` |  |
+| `movementType?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
 
 ### NcrDisposition
 
@@ -11092,6 +15084,34 @@ type OrderStatusUpdate = 'pending' | 'confirmed' | 'processing' | 'shipped' | 'd
 
 One of: `'pending'`, `'confirmed'`, `'processing'`, `'shipped'`, `'delivered'`, `'cancelled'`, `'refunded'`.
 
+### PackTaskFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `orderId?` | `string` |  |
+| `status?` | `string` |  |
+| `assignedTo?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### PackTaskOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `orderId` | `string` |  |
+| `shipmentId?` | `string` |  |
+| `status` | `string` |  |
+| `cartonCount` | `number` |  |
+| `totalWeightKg?` | `string` |  |
+| `assignedTo?` | `string` |  |
+| `packingStation?` | `string` |  |
+| `startedAt?` | `string` |  |
+| `completedAt?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
 ### PairStationResultOutput
 
 | Field | Type | Description |
@@ -11105,6 +15125,26 @@ One of: `'pending'`, `'confirmed'`, `'processing'`, `'shipped'`, `'delivered'`, 
 |---|---|---|
 | `reason?` | `string` |  |
 | `resumeAt?` | `string` |  |
+
+### PayBillInput
+
+| Field | Type | Description |
+|---|---|---|
+| `amount` | `string` | Exact decimal string |
+| `paymentMethod?` | `string` |  |
+| `referenceNumber?` | `string` |  |
+| `memo?` | `string` |  |
+| `paymentDate?` | `string` | RFC 3339 timestamp |
+
+### PaymentAllocationOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `paymentId` | `string` |  |
+| `billId` | `string` |  |
+| `amount` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### PaymentFilterInput
 
@@ -11124,6 +15164,29 @@ Filter for `payments.list()`
 | `toDate?` | `string` | RFC 3339 timestamp (inclusive upper bound on created_at) |
 | `limit?` | `number` | Page size |
 | `offset?` | `number` |  |
+
+### PaymentMethodOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `customerId` | `string` |  |
+| `methodType` | `PaymentMethodType` | Types: [`PaymentMethodType`](#paymentmethodtype) |
+| `isDefault` | `boolean` |  |
+| `cardBrand?` | `string` |  |
+| `cardLast4?` | `string` |  |
+| `cardExpMonth?` | `number` |  |
+| `cardExpYear?` | `number` |  |
+| `cardholderName?` | `string` |  |
+| `bankName?` | `string` |  |
+| `accountLast4?` | `string` |  |
+| `walletAddress?` | `string` |  |
+| `blockchainNetwork?` | `string` |  |
+| `stablecoinType?` | `string` |  |
+| `externalId?` | `string` |  |
+| `billingAddress?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
 
 ### PaymentMethodType
 
@@ -11193,6 +15256,7 @@ One of: `'pending'`, `'scheduled'`, `'partially_paid'`, `'paid'`, `'cancelled'`.
 | `invoiceId?` | `string` |  |
 | `customerId?` | `string` |  |
 | `idempotencyKey?` | `string` |  |
+| `externalId?` | `string` |  |
 | `amount` | `number` | **Deprecated.** Use the `amountExact` twin; float money will be removed in 2.0. |
 | `amountExact` | `string` | Exact base-10 amount. Prefer this field for all calculations. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `amountRefunded` | `number` | **Deprecated.** Use the `amountRefundedExact` twin; float money will be removed in 2.0. |
@@ -11286,6 +15350,17 @@ type PickTaskStatusInput = PickTaskStatus | 'pending' | 'assigned' | 'in_progres
 ```
 
 Types: [`PickTaskStatus`](#picktaskstatus)
+
+### PlaceCreditHoldInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `orderId?` | `string` |  |
+| `holdType` | `string` |  |
+| `holdAmount` | `string` |  |
+| `reason` | `string` |  |
+| `placedBy?` | `string` |  |
 
 ### PortableDomainsOutput
 
@@ -12047,6 +16122,24 @@ type QualityHoldTypeInput = 'quality_inspection' | 'qualityinspection' | 'damage
 
 One of: `'quality_inspection'`, `'qualityinspection'`, `'damage'`, `'damaged'`, `'regulatory'`, `'regulatory_hold'`, `'customer_return'`, `'customerreturn'`, `'recall'`, `'expired'`, `'quarantine'`, `'investigation'`, `'investigation_hold'`.
 
+### ReceiptBatchErrorOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `index` | `number` |  |
+| `id?` | `string` |  |
+| `error` | `string` |  |
+
+### ReceiptBatchResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `succeeded` | `Array<ReceiptOutput>` | Types: [`ReceiptOutput`](#receiptoutput) |
+| `failed` | `Array<ReceiptBatchErrorOutput>` | Types: [`ReceiptBatchErrorOutput`](#receiptbatcherroroutput) |
+| `totalAttempted` | `number` |  |
+| `successCount` | `number` |  |
+| `failureCount` | `number` |  |
+
 ### ReceiptFilterInput
 
 Optional filters for `Receiving.listReceipts`. No argument lists all.
@@ -12210,6 +16303,43 @@ Types: [`RecognitionMethod`](#recognitionmethod)
 | `actor?` | `string` |  |
 | `metadata?` | `string` | Metadata as JSON |
 
+### RecordCostTransactionInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `transactionType` | `string` |  |
+| `quantity` | `string` |  |
+| `unitCost` | `string` |  |
+| `layerId?` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+
+### RecordCostVarianceInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `varianceType` | `string` |  |
+| `standardCost` | `string` |  |
+| `actualCost` | `string` |  |
+| `quantity` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+
+### RecordCreditTransactionInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `transactionType` | `string` |  |
+| `amount` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+
 ### RecordCycleCountLineInput
 
 | Field | Type | Description |
@@ -12217,6 +16347,18 @@ Types: [`RecognitionMethod`](#recognitionmethod)
 | `sku` | `string` |  |
 | `lotId?` | `string` |  |
 | `countedQuantity` | `string` | Exact decimal string |
+
+### RecordInspectionResultInput
+
+| Field | Type | Description |
+|---|---|---|
+| `itemId` | `string` |  |
+| `quantityPassed` | `string` |  |
+| `quantityFailed` | `string` |  |
+| `result` | `string` |  |
+| `defectCodes?` | `Array<string>` |  |
+| `measurements?` | `string` | Optional JSON-encoded measurements object. |
+| `notes?` | `string` |  |
 
 ### RecordPaymentInput
 
@@ -12227,6 +16369,19 @@ Types: [`RecognitionMethod`](#recognitionmethod)
 | `paymentId?` | `string` | Stable nonzero UUID for retry-safe recording of this invoice payment. |
 | `paymentMethod?` | `string` |  |
 | `reference?` | `string` |  |
+
+### RedSnapshotOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `requests` | `number` |  |
+| `errors` | `number` |  |
+| `durationTotalMs` | `number` |  |
+| `errorRate` | `number` |  |
+| `avgDurationMs` | `number` |  |
+| `p50Ms` | `number` |  |
+| `p95Ms` | `number` |  |
+| `p99Ms` | `number` |  |
 
 ### RefundOutput
 
@@ -12268,6 +16423,20 @@ A promotion or coupon that was considered and refused.
 | `reason` | `string` | Human-readable reason. |
 | `reasonCode` | `PromotionRejectionReason` | Machine-readable reason. Types: [`PromotionRejectionReason`](#promotionrejectionreason) |
 
+### ReleaseCreditHoldInput
+
+| Field | Type | Description |
+|---|---|---|
+| `holdId` | `string` |  |
+| `releasedBy?` | `string` |  |
+| `releaseNotes?` | `string` |  |
+
+### RemoveOrderItemInput
+
+| Field | Type | Description |
+|---|---|---|
+| `allowOverpayment?` | `boolean` |  |
+
 ### ReservationOutput
 
 | Field | Type | Description |
@@ -12286,6 +16455,26 @@ type ReservationStatus = 'pending' | 'confirmed' | 'allocated' | 'cancelled' | '
 ```
 
 One of: `'pending'`, `'confirmed'`, `'allocated'`, `'cancelled'`, `'released'`, `'expired'`, `'fulfilled'`.
+
+### ReserveLotInput
+
+| Field | Type | Description |
+|---|---|---|
+| `lotId` | `string` |  |
+| `quantity` | `string` |  |
+| `referenceType` | `string` |  |
+| `referenceId` | `string` |  |
+| `expiresInSeconds?` | `number` |  |
+
+### ReserveSerialInput
+
+| Field | Type | Description |
+|---|---|---|
+| `serialId` | `string` |  |
+| `referenceType` | `string` |  |
+| `referenceId` | `string` |  |
+| `reservedBy?` | `string` |  |
+| `expiresInSeconds?` | `number` |  |
 
 ### RestoreOptionsInput
 
@@ -12325,6 +16514,24 @@ Filter for `returns.list()`
 | `offset?` | `number` |  |
 | `afterCursor?` | `Array<string>` | Keyset cursor: `[createdAt, id]` |
 
+### ReturnItemOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `returnId` | `string` |  |
+| `orderItemId` | `string` |  |
+| `sku` | `string` |  |
+| `name` | `string` |  |
+| `quantity` | `number` |  |
+| `condition` | `string` |  |
+| `refundAmount` | `string` | Exact base-10 refund amount string. |
+| `disposition?` | `string` |  |
+| `dispositionAt?` | `string` |  |
+| `dispositionBy?` | `string` |  |
+| `lotId?` | `string` |  |
+| `serialIds` | `Array<string>` |  |
+
 ### ReturnMetricsOutput
 
 | Field | Type | Description |
@@ -12342,6 +16549,11 @@ Filter for `returns.list()`
 | `orderId` | `string` |  |
 | `status` | `ReturnStatus` | Types: [`ReturnStatus`](#returnstatus) |
 | `reason` | `ReturnReason` | Types: [`ReturnReason`](#returnreason) |
+| `trackingNumber?` | `string` |  |
+| `refundAmount?` | `string` | Exact base-10 refund amount string when set. |
+| `refundMethod?` | `string` |  |
+| `notes?` | `string` |  |
+| `items` | `Array<ReturnItemOutput>` | Types: [`ReturnItemOutput`](#returnitemoutput) |
 | `version` | `number` |  |
 | `createdAt` | `string` |  |
 | `idempotencyKey?` | `string` |  |
@@ -12491,6 +16703,16 @@ One of: `'deferred'`, `'recognized'`.
 | `recognizedTotal` | `string` | Exact decimal string: sum of recognized entries |
 | `deferredTotal` | `string` | Exact decimal string: sum of deferred entries |
 
+### ReviewCreditApplicationInput
+
+| Field | Type | Description |
+|---|---|---|
+| `applicationId` | `string` |  |
+| `approvedLimit?` | `string` |  |
+| `status` | `string` |  |
+| `reviewedBy` | `string` |  |
+| `decisionNotes?` | `string` |  |
+
 ### ReviewFilterInput
 
 | Field | Type | Description |
@@ -12573,6 +16795,36 @@ type RoundingMode = 'half_up' | 'half_down' | 'up' | 'down' | 'half_even'
 ```
 
 One of: `'half_up'`, `'half_down'`, `'up'`, `'down'`, `'half_even'`.
+
+### RouteCardInput
+
+| Field | Type | Description |
+|---|---|---|
+| `paymentId` | `string` |  |
+| `action` | `'authorize' \| 'capture' \| 'refund' \| 'selected' \| 'reconcile' \| 'expire'` |  |
+| `accounts` | `Array<CardProcessorAccount>` | Types: [`CardProcessorAccount`](#cardprocessoraccount) |
+| `amount?` | `string` |  |
+| `requestKey?` | `string` |  |
+| `reason?` | `string` |  |
+| `account?` | `string` |  |
+| `reference?` | `string` |  |
+
+### RouteCardOutput
+
+Result of a server-side routed card operation.
+
+| Field | Type | Description |
+|---|---|---|
+| `state` | `string` |  |
+| `account?` | `string` |  |
+| `provider?` | `string` |  |
+| `reference?` | `string` |  |
+| `actionUrl?` | `string` |  |
+| `code?` | `string` |  |
+| `message?` | `string` |  |
+| `refundId?` | `string` |  |
+| `amount?` | `string` |  |
+| `currency?` | `string` |  |
 
 ### SalesSummaryOutput
 
@@ -12704,6 +16956,24 @@ type SegmentType = 'static' | 'dynamic'
 
 One of: `'static'`, `'dynamic'`.
 
+### SerialBatchErrorOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `index` | `number` |  |
+| `id?` | `string` |  |
+| `error` | `string` |  |
+
+### SerialBatchResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `succeeded` | `Array<SerialOutput>` | Types: [`SerialOutput`](#serialoutput) |
+| `failed` | `Array<SerialBatchErrorOutput>` | Types: [`SerialBatchErrorOutput`](#serialbatcherroroutput) |
+| `totalAttempted` | `number` |  |
+| `successCount` | `number` |  |
+| `failureCount` | `number` |  |
+
 ### SerialFilterInput
 
 Optional filters for `Serials.list`. Every field is optional; an empty
@@ -12727,6 +16997,47 @@ object (or no argument) lists everything, unpaginated, as before.
 | `limit?` | `number` |  |
 | `offset?` | `number` |  |
 
+### SerialHistoryFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `serialId?` | `string` |  |
+| `eventType?` | `string` |  |
+| `referenceType?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### SerialHistoryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `serialId` | `string` |  |
+| `eventType` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `fromStatus` | `SerialStatus` | Types: [`SerialStatus`](#serialstatus) |
+| `toStatus` | `SerialStatus` | Types: [`SerialStatus`](#serialstatus) |
+| `fromLocationId?` | `number` |  |
+| `toLocationId?` | `number` |  |
+| `fromOwnerId?` | `string` |  |
+| `toOwnerId?` | `string` |  |
+| `performedBy?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
+
+### SerialLookupResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `serial` | `SerialOutput` | Types: [`SerialOutput`](#serialoutput) |
+| `productName?` | `string` |  |
+| `lot?` | `LotOutput` | Types: [`LotOutput`](#lotoutput) |
+| `warrantyStatus?` | `WarrantyLookupStatusOutput` | Types: [`WarrantyLookupStatusOutput`](#warrantylookupstatusoutput) |
+| `recentHistory` | `Array<SerialHistoryOutput>` | Types: [`SerialHistoryOutput`](#serialhistoryoutput) |
+
 ### SerialOutput
 
 | Field | Type | Description |
@@ -12739,6 +17050,20 @@ object (or no argument) lists everything, unpaginated, as before.
 | `ownerId?` | `string` |  |
 | `locationId?` | `number` |  |
 | `createdAt` | `string` |  |
+
+### SerialReservationOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `serialId` | `string` |  |
+| `referenceType` | `string` |  |
+| `referenceId` | `string` |  |
+| `reservedBy?` | `string` |  |
+| `reservedAt` | `string` |  |
+| `expiresAt?` | `string` |  |
+| `confirmedAt?` | `string` |  |
+| `releasedAt?` | `string` |  |
 
 ### SerialStatus
 
@@ -12759,6 +17084,16 @@ type SerialStatusInput = SerialStatus | 'in_production' | 'available' | 'reserve
 ```
 
 Types: [`SerialStatus`](#serialstatus)
+
+### SerialValidationOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `isValid` | `boolean` |  |
+| `serialId?` | `string` |  |
+| `status?` | `SerialStatus` | Types: [`SerialStatus`](#serialstatus) |
+| `sku?` | `string` |  |
+| `errorMessage?` | `string` |  |
 
 ### SetCartPaymentInput
 
@@ -12797,6 +17132,59 @@ Types: [`SerialStatus`](#serialstatus)
 | `laborCost?` | `string` |  |
 | `overheadCost?` | `string` |  |
 
+### SetReturnDispositionInput
+
+| Field | Type | Description |
+|---|---|---|
+| `disposition` | `string` |  |
+| `warehouseId?` | `number` |  |
+| `binId?` | `number` |  |
+| `dispositionBy?` | `string` |  |
+| `lotId?` | `string` |  |
+| `serialIds?` | `Array<string>` |  |
+
+### ShipTaskFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `orderId?` | `string` |  |
+| `status?` | `string` |  |
+| `carrier?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### ShipTaskOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `orderId` | `string` |  |
+| `shipmentId` | `string` |  |
+| `packTaskId` | `string` |  |
+| `status` | `string` |  |
+| `carrier?` | `string` |  |
+| `serviceLevel?` | `string` |  |
+| `trackingNumber?` | `string` |  |
+| `labelUrl?` | `string` |  |
+| `shippingCost?` | `string` |  |
+| `assignedTo?` | `string` |  |
+| `shippedAt?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
+### ShipmentEventOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `shipmentId` | `string` |  |
+| `eventType` | `string` |  |
+| `location?` | `string` |  |
+| `description?` | `string` |  |
+| `eventTime` | `string` |  |
+| `createdAt` | `string` |  |
+
 ### ShipmentFilterInput
 
 Filter for `shipments.list()`
@@ -12820,6 +17208,13 @@ Filter for `shipments.list()`
 | `productId?` | `string` |  |
 | `sku` | `string` |  |
 | `name` | `string` |  |
+| `quantity` | `number` |  |
+
+### ShipmentLineInput
+
+| Field | Type | Description |
+|---|---|---|
+| `orderItemId` | `string` |  |
 | `quantity` | `number` |  |
 
 ### ShipmentMethod
@@ -12985,6 +17380,38 @@ One of: `'flat'`, `'weight_based'`, `'price_based'`, `'calculated'`, `'free'`.
 | `backorderCount` | `number` |  |
 | `oldestDate?` | `string` |  |
 | `earliestExpected?` | `string` |  |
+
+### SkuCostSummaryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `quantityOnHand` | `string` |  |
+| `standardCost` | `string` |  |
+| `averageCost` | `string` |  |
+| `totalValue` | `string` |  |
+| `varianceYtd` | `string` |  |
+
+### SplitLotInput
+
+| Field | Type | Description |
+|---|---|---|
+| `lotId` | `string` |  |
+| `quantity` | `string` |  |
+| `newLotNumber?` | `string` |  |
+| `reason?` | `string` |  |
+
+### StatementLineItemOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `date` | `string` |  |
+| `transactionType` | `string` |  |
+| `referenceNumber` | `string` |  |
+| `description` | `string` |  |
+| `debit?` | `string` |  |
+| `credit?` | `string` |  |
+| `balance` | `string` |  |
 
 ### StockLevelOutput
 
@@ -13160,6 +17587,19 @@ One of: `'issue'`, `'apply'`, `'adjust'`, `'void'`, `'expire'`.
 | `mlDsa65PublicKey` | `Buffer` |  |
 | `mlDsa65Seed` | `Buffer` |  |
 
+### SubmitCreditApplicationInput
+
+| Field | Type | Description |
+|---|---|---|
+| `customerId` | `string` |  |
+| `requestedLimit` | `string` |  |
+| `businessName?` | `string` |  |
+| `taxId?` | `string` |  |
+| `yearsInBusiness?` | `number` |  |
+| `annualRevenue?` | `string` |  |
+| `bankReference?` | `string` |  |
+| `tradeReferences?` | `string` |  |
+
 ### SubscriptionBillingInterval
 
 Billing interval as rendered on `SubscriptionPlanOutput` / `SubscriptionOutput` `.billingInterval`.
@@ -13221,6 +17661,7 @@ One of: `'created'`, `'activated'`, `'trialstarted'`, `'trialended'`, `'renewed'
 |---|---|---|
 | `id` | `string` |  |
 | `subscriptionNumber` | `string` |  |
+| `purchaseOrderId?` | `string` | Order backing this externally billed membership. |
 | `customerId` | `string` |  |
 | `planId` | `string` |  |
 | `planName` | `string` |  |
@@ -13304,6 +17745,16 @@ type SubscriptionStatus = 'pending' | 'trial' | 'active' | 'paused' | 'past_due'
 ```
 
 One of: `'pending'`, `'trial'`, `'active'`, `'paused'`, `'past_due'`, `'cancelled'`, `'expired'`.
+
+### SupplierApSummaryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `supplierId` | `string` |  |
+| `supplierName?` | `string` |  |
+| `totalOutstanding` | `string` |  |
+| `totalOverdue` | `string` |  |
+| `billCount` | `number` |  |
 
 ### SupplierFilterInput
 
@@ -13703,6 +18154,50 @@ One of: `'not_required'`, `'pending'`, `'matched'`, `'variance'`, `'unknown'`.
 | `signals` | `string` | JSON string |
 | `capturedAt` | `string` |  |
 
+### TraceNodeOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `nodeType` | `string` |  |
+| `nodeId` | `string` |  |
+| `referenceNumber?` | `string` |  |
+| `lotNumber?` | `string` |  |
+| `serialNumber?` | `string` |  |
+| `quantity` | `string` |  |
+| `timestamp` | `string` |  |
+| `entityName?` | `string` |  |
+
+### TraceabilityResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `lot` | `LotOutput` | Types: [`LotOutput`](#lotoutput) |
+| `upstream` | `Array<TraceNodeOutput>` | Types: [`TraceNodeOutput`](#tracenodeoutput) |
+| `downstream` | `Array<TraceNodeOutput>` | Types: [`TraceNodeOutput`](#tracenodeoutput) |
+
+### TransactionCogsReportOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `from` | `string` |  |
+| `to` | `string` |  |
+| `rows` | `Array<CogsRowOutput>` | Types: [`CogsRowOutput`](#cogsrowoutput) |
+| `totalRevenue` | `string` |  |
+| `totalCogs` | `string` |  |
+| `grossMargin` | `string` |  |
+| `grossMarginPct` | `string` |  |
+
+### TransferLotInput
+
+| Field | Type | Description |
+|---|---|---|
+| `lotId` | `string` |  |
+| `quantity` | `string` |  |
+| `fromLocationId` | `number` |  |
+| `toLocationId` | `number` |  |
+| `reason?` | `string` |  |
+| `performedBy?` | `string` |  |
+
 ### TransferOrderFilterInput
 
 | Field | Type | Description |
@@ -13755,6 +18250,17 @@ type TransferOrderStatus = 'draft' | 'pending' | 'in_transit' | 'partially_recei
 ```
 
 One of: `'draft'`, `'pending'`, `'in_transit'`, `'partially_received'`, `'received'`, `'cancelled'`.
+
+### TransferSerialOwnershipInput
+
+| Field | Type | Description |
+|---|---|---|
+| `serialId` | `string` |  |
+| `newOwnerId` | `string` |  |
+| `newOwnerType` | `string` |  |
+| `referenceType?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
 
 ### TrialBalanceOutput
 
@@ -13858,6 +18364,25 @@ Filter for `listRules()`; omit for every rule.
 | `sourceLocationId?` | `number` |  |
 | `notes?` | `string` |  |
 
+### UpdateBillInput
+
+| Field | Type | Description |
+|---|---|---|
+| `dueDate?` | `string` | RFC 3339 timestamp |
+| `paymentTerms?` | `string` |  |
+| `referenceNumber?` | `string` |  |
+| `memo?` | `string` |  |
+
+### UpdateBomInput
+
+| Field | Type | Description |
+|---|---|---|
+| `name?` | `string` |  |
+| `description?` | `string` |  |
+| `revision?` | `string` |  |
+| `status?` | `BomStatus` | Types: [`BomStatus`](#bomstatus) |
+| `updatedBy?` | `string` |  |
+
 ### UpdateCartInput
 
 | Field | Type | Description |
@@ -13901,6 +18426,16 @@ Filter for `listRules()`; omit for every rule.
 | `status?` | `CompanyStatus` | active, inactive Types: [`CompanyStatus`](#companystatus) |
 | `tags?` | `Array<string>` |  |
 | `metadata?` | `string` | Metadata as JSON |
+
+### UpdateCreditAccountInput
+
+| Field | Type | Description |
+|---|---|---|
+| `creditLimit?` | `string` |  |
+| `status?` | `CreditAccountStatusInput` | Types: [`CreditAccountStatusInput`](#creditaccountstatusinput) |
+| `paymentTerms?` | `string` |  |
+| `riskRating?` | `string` |  |
+| `notes?` | `string` |  |
 
 ### UpdateCustomObjectInput
 
@@ -13966,6 +18501,24 @@ Filter for `listRules()`; omit for every rule.
 | `status?` | `GiftCardStatus` | Types: [`GiftCardStatus`](#giftcardstatus) |
 | `recipientEmail?` | `string` |  |
 
+### UpdateGlAccountInput
+
+| Field | Type | Description |
+|---|---|---|
+| `name?` | `string` |  |
+| `description?` | `string` |  |
+| `parentAccountId?` | `string` |  |
+| `status?` | `GlAccountStatusInput` | Types: [`GlAccountStatusInput`](#glaccountstatusinput) |
+
+### UpdateInspectionInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `string` |  |
+| `inspectorId?` | `string` |  |
+| `scheduledAt?` | `string` | RFC 3339 timestamp. |
+| `notes?` | `string` |  |
+
 ### UpdateIntegrationFieldMappingInput
 
 | Field | Type | Description |
@@ -13982,6 +18535,56 @@ Filter for `listRules()`; omit for every rule.
 |---|---|---|
 | `internalValue?` | `string` |  |
 | `isActive?` | `boolean` |  |
+
+### UpdateInvoiceInput
+
+| Field | Type | Description |
+|---|---|---|
+| `dueDate?` | `string` |  |
+| `paymentTerms?` | `string` |  |
+| `billingName?` | `string` |  |
+| `billingEmail?` | `string` |  |
+| `billingAddress?` | `string` |  |
+| `billingCity?` | `string` |  |
+| `billingState?` | `string` |  |
+| `billingPostalCode?` | `string` |  |
+| `billingCountry?` | `string` |  |
+| `discountAmount?` | `string` |  |
+| `discountPercent?` | `string` |  |
+| `taxAmount?` | `string` |  |
+| `taxRate?` | `string` |  |
+| `shippingAmount?` | `string` |  |
+| `poNumber?` | `string` |  |
+| `notes?` | `string` |  |
+| `terms?` | `string` |  |
+| `footer?` | `string` |  |
+
+### UpdateLocationInput
+
+| Field | Type | Description |
+|---|---|---|
+| `locationType?` | `WarehouseLocationTypeInput` | Types: [`WarehouseLocationTypeInput`](#warehouselocationtypeinput) |
+| `zone?` | `string` |  |
+| `aisle?` | `string` |  |
+| `rack?` | `string` |  |
+| `level?` | `string` |  |
+| `bin?` | `string` |  |
+| `maxWeightKg?` | `string` |  |
+| `maxVolumeM3?` | `string` |  |
+| `isPickable?` | `boolean` |  |
+| `isReceivable?` | `boolean` |  |
+| `isActive?` | `boolean` |  |
+
+### UpdateLotInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `LotStatusInput` | Types: [`LotStatusInput`](#lotstatusinput) |
+| `expirationDate?` | `string` |  |
+| `bestBeforeDate?` | `string` |  |
+| `costPerUnit?` | `string` |  |
+| `attributes?` | `string` | Optional JSON-encoded attributes object. |
+| `notes?` | `string` |  |
 
 ### UpdateNcrInput
 
@@ -14014,6 +18617,16 @@ Patch supported fields through the native engine validation and audit path.
 | `notes?` | `string` |  |
 | `shippingAddress?` | `OrderAddressInput` | Types: [`OrderAddressInput`](#orderaddressinput) |
 | `billingAddress?` | `OrderAddressInput` | Types: [`OrderAddressInput`](#orderaddressinput) |
+
+### UpdatePaymentInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `PaymentTransactionStatus` | Types: [`PaymentTransactionStatus`](#paymenttransactionstatus) |
+| `externalId?` | `string` |  |
+| `failureReason?` | `string` |  |
+| `failureCode?` | `string` |  |
+| `metadata?` | `string` |  |
 
 ### UpdatePriceLevelInput
 
@@ -14075,6 +18688,44 @@ Input for updating a promotion
 | `perCustomerLimit?` | `number` |  |
 | `priority?` | `number` |  |
 
+### UpdatePurchaseOrderInput
+
+| Field | Type | Description |
+|---|---|---|
+| `expectedDate?` | `string` | RFC 3339 timestamp |
+| `shipToAddress?` | `string` |  |
+| `shipToCity?` | `string` |  |
+| `shipToState?` | `string` |  |
+| `shipToPostalCode?` | `string` |  |
+| `shipToCountry?` | `string` |  |
+| `paymentTerms?` | `string` |  |
+| `taxAmount?` | `string` | Exact decimal string |
+| `shippingCost?` | `string` | Exact decimal string |
+| `discountAmount?` | `string` | Exact decimal string |
+| `notes?` | `string` |  |
+| `supplierNotes?` | `string` |  |
+| `supplierReference?` | `string` |  |
+
+### UpdateReceiptInput
+
+| Field | Type | Description |
+|---|---|---|
+| `carrier?` | `string` |  |
+| `trackingNumber?` | `string` |  |
+| `expectedDate?` | `string` | RFC 3339 timestamp |
+| `notes?` | `string` |  |
+
+### UpdateReturnInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `ReturnStatus` | Types: [`ReturnStatus`](#returnstatus) |
+| `trackingNumber?` | `string` |  |
+| `refundAmount?` | `string` | Exact base-10 refund amount string. |
+| `refundMethod?` | `string` |  |
+| `notes?` | `string` |  |
+| `writeOffUndispositioned?` | `boolean` |  |
+
 ### UpdateRevenueContractInput
 
 | Field | Type | Description |
@@ -14112,6 +18763,17 @@ Input for updating a promotion
 | `name?` | `string` |  |
 | `description?` | `string` |  |
 | `rules?` | `Array<SegmentRuleInput>` | Types: [`SegmentRuleInput`](#segmentruleinput) |
+
+### UpdateSerialInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `SerialStatusInput` | Types: [`SerialStatusInput`](#serialstatusinput) |
+| `locationId?` | `number` |  |
+| `lotId?` | `string` |  |
+| `warrantyId?` | `string` |  |
+| `notes?` | `string` |  |
+| `attributes?` | `string` | Optional JSON-encoded attributes object. |
 
 ### UpdateShipmentInput
 
@@ -14167,6 +18829,28 @@ Patch supported shipment fields through the native repository.
 | `discountPercent?` | `number` |  |
 | `discountAmount?` | `number` |  |
 
+### UpdateSupplierInput
+
+| Field | Type | Description |
+|---|---|---|
+| `name?` | `string` |  |
+| `contactName?` | `string` |  |
+| `email?` | `string` |  |
+| `phone?` | `string` |  |
+| `website?` | `string` |  |
+| `address?` | `string` |  |
+| `city?` | `string` |  |
+| `state?` | `string` |  |
+| `postalCode?` | `string` |  |
+| `country?` | `string` |  |
+| `taxId?` | `string` |  |
+| `paymentTerms?` | `string` |  |
+| `currency?` | `string` |  |
+| `leadTimeDays?` | `number` |  |
+| `minimumOrder?` | `string` | Exact decimal string |
+| `isActive?` | `boolean` |  |
+| `notes?` | `string` |  |
+
 ### UpdateSupplierSkuInput
 
 | Field | Type | Description |
@@ -14178,12 +18862,82 @@ Patch supported shipment fields through the native repository.
 | `leadTimeDays?` | `number` |  |
 | `isPreferred?` | `boolean` |  |
 
+### UpdateWarehouseBinInput
+
+| Field | Type | Description |
+|---|---|---|
+| `zone?` | `string` |  |
+| `aisle?` | `string` |  |
+| `rack?` | `string` |  |
+| `shelf?` | `string` |  |
+| `position?` | `string` |  |
+| `binType?` | `string` |  |
+| `isActive?` | `boolean` |  |
+| `capacity?` | `string` |  |
+| `clearCapacity?` | `boolean` |  |
+
+### UpdateWarehouseInput
+
+| Field | Type | Description |
+|---|---|---|
+| `name?` | `string` |  |
+| `warehouseType?` | `WarehouseTypeInput` | Types: [`WarehouseTypeInput`](#warehousetypeinput) |
+| `address?` | `WarehouseAddressInput` | Types: [`WarehouseAddressInput`](#warehouseaddressinput) |
+| `timezone?` | `string` |  |
+| `isActive?` | `boolean` |  |
+
+### UpdateWarrantyClaimInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `string` |  |
+| `resolution?` | `string` |  |
+| `repairCost?` | `string` |  |
+| `replacementProductId?` | `string` |  |
+| `refundAmount?` | `string` |  |
+| `denialReason?` | `string` |  |
+| `internalNotes?` | `string` |  |
+| `customerNotes?` | `string` |  |
+
+### UpdateWarrantyInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `string` |  |
+| `serialNumber?` | `string` |  |
+| `endDate?` | `string` | RFC 3339 timestamp. |
+| `coverageDescription?` | `string` |  |
+| `terms?` | `string` |  |
+| `notes?` | `string` |  |
+
 ### UpdateWishlistInput
 
 | Field | Type | Description |
 |---|---|---|
 | `name?` | `string` |  |
 | `isPublic?` | `boolean` |  |
+
+### UpdateWorkOrderTaskInput
+
+| Field | Type | Description |
+|---|---|---|
+| `sequence?` | `number` |  |
+| `taskName?` | `string` |  |
+| `status?` | `string` |  |
+| `estimatedHours?` | `string` |  |
+| `actualHours?` | `string` |  |
+| `assignedTo?` | `string` |  |
+| `startedAt?` | `string` | RFC 3339 timestamp. |
+| `completedAt?` | `string` | RFC 3339 timestamp. |
+| `notes?` | `string` |  |
+
+### UpdateZoneInput
+
+| Field | Type | Description |
+|---|---|---|
+| `name?` | `string` |  |
+| `description?` | `string` |  |
+| `isActive?` | `boolean` |  |
 
 ### UsStateTaxInfoOutput
 
@@ -14357,6 +19111,47 @@ type VesHashDomain = 'PAYLOAD_PLAIN' | 'PAYLOAD_AAD' | 'PAYLOAD_CIPHER' | 'RECIP
 
 One of: `'PAYLOAD_PLAIN'`, `'PAYLOAD_AAD'`, `'PAYLOAD_CIPHER'`, `'RECIPIENTS'`, `'EVENTSIG'`, `'LEAF'`, `'NODE'`, `'PAD_LEAF'`, `'STREAM'`, `'RECEIPT'`.
 
+### WarehouseAddressInput
+
+| Field | Type | Description |
+|---|---|---|
+| `street1` | `string` |  |
+| `street2?` | `string` |  |
+| `city` | `string` |  |
+| `state` | `string` |  |
+| `postalCode` | `string` |  |
+| `country` | `string` |  |
+| `phone?` | `string` |  |
+
+### WarehouseBinFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `warehouseId?` | `number` |  |
+| `binType?` | `string` |  |
+| `zone?` | `string` |  |
+| `isActive?` | `boolean` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### WarehouseBinOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `number` |  |
+| `warehouseId` | `number` |  |
+| `code` | `string` |  |
+| `zone?` | `string` |  |
+| `aisle?` | `string` |  |
+| `rack?` | `string` |  |
+| `shelf?` | `string` |  |
+| `position?` | `string` |  |
+| `binType` | `string` |  |
+| `isActive` | `boolean` |  |
+| `capacity?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
 ### WarehouseFilterInput
 
 Optional filters for `Warehouse.listWarehouses`. No argument lists all.
@@ -14434,6 +19229,19 @@ type WarehouseTypeInput = 'distribution' | 'manufacturing' | 'retail' | 'thirdpa
 
 One of: `'distribution'`, `'manufacturing'`, `'retail'`, `'thirdparty'`, `'third_party'`.
 
+### WarrantyClaimFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `warrantyId?` | `string` |  |
+| `customerId?` | `string` |  |
+| `status?` | `string` |  |
+| `resolution?` | `string` |  |
+| `fromDate?` | `string` | RFC 3339 timestamp. |
+| `toDate?` | `string` | RFC 3339 timestamp. |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
 ### WarrantyClaimOutput
 
 | Field | Type | Description |
@@ -14494,6 +19302,15 @@ Filter for `warranties.list()`
 | `limit?` | `number` | Page size |
 | `offset?` | `number` |  |
 
+### WarrantyLookupStatusOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `warrantyId` | `string` |  |
+| `isActive` | `boolean` |  |
+| `expiresAt?` | `string` |  |
+| `coverageType?` | `string` |  |
+
 ### WarrantyOutput
 
 | Field | Type | Description |
@@ -14539,6 +19356,24 @@ type WarrantyTypeInput = 'standard' | 'extended' | 'limited' | 'lifetime'
 
 One of: `'standard'`, `'extended'`, `'limited'`, `'lifetime'`.
 
+### WaveBatchErrorOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `index` | `number` |  |
+| `id?` | `string` |  |
+| `error` | `string` |  |
+
+### WaveBatchResultOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `succeeded` | `Array<WaveOutput>` | Types: [`WaveOutput`](#waveoutput) |
+| `failed` | `Array<WaveBatchErrorOutput>` | Types: [`WaveBatchErrorOutput`](#wavebatcherroroutput) |
+| `totalAttempted` | `number` |  |
+| `successCount` | `number` |  |
+| `failureCount` | `number` |  |
+
 ### WaveFilterInput
 
 Optional filters for `Fulfillment.listWaves`. No argument lists all.
@@ -14582,6 +19417,22 @@ type WaveStatusInput = WaveStatus | 'draft' | 'released' | 'in_progress' | 'comp
 ```
 
 Types: [`WaveStatus`](#wavestatus)
+
+### WebhookDeliveryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `webhookId` | `string` |  |
+| `eventType` | `string` |  |
+| `eventId` | `string` |  |
+| `status` | `string` |  |
+| `attempts` | `number` |  |
+| `lastAttemptAt?` | `string` |  |
+| `responseStatus?` | `number` |  |
+| `responseBody?` | `string` |  |
+| `error?` | `string` |  |
+| `createdAt` | `string` |  |
 
 ### WebhookOutput
 
@@ -14644,6 +19495,21 @@ Filter for `workOrders.list()`
 | `offset?` | `number` |  |
 | `afterCursor?` | `Array<string>` | Keyset cursor: `[createdAt, id]` |
 
+### WorkOrderMaterialOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `workOrderId` | `string` |  |
+| `componentId?` | `string` |  |
+| `componentSku` | `string` |  |
+| `componentName` | `string` |  |
+| `reservedQuantity` | `string` |  |
+| `consumedQuantity` | `string` |  |
+| `inventoryReservationId?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
 ### WorkOrderOutput
 
 | Field | Type | Description |
@@ -14691,6 +19557,24 @@ One of: `'planned'`, `'in_progress'`, `'completed'`, `'partially_completed'`, `'
 | `outputLocationId` | `number` |  |
 | `outputSku` | `string` |  |
 
+### WorkOrderTaskOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `workOrderId` | `string` |  |
+| `sequence` | `number` |  |
+| `taskName` | `string` |  |
+| `status` | `string` |  |
+| `estimatedHours?` | `string` |  |
+| `actualHours?` | `string` |  |
+| `assignedTo?` | `string` |  |
+| `startedAt?` | `string` |  |
+| `completedAt?` | `string` |  |
+| `notes?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
 ### X402A2ASkill
 
 A2A commerce skill as rendered on `X402AgentCardOutput.a2ASkills`.
@@ -14710,6 +19594,19 @@ type X402A2ASkillInput = X402A2ASkill | 'sell' | 'buy' | 'quote' | 'request_quot
 ```
 
 Types: [`X402A2ASkill`](#x402a2askill)
+
+### X402AdjustCreditBalanceInput
+
+| Field | Type | Description |
+|---|---|---|
+| `payerAddress` | `string` |  |
+| `asset?` | `X402AssetInput` | Types: [`X402AssetInput`](#x402assetinput) |
+| `network?` | `X402NetworkInput` | Types: [`X402NetworkInput`](#x402networkinput) |
+| `direction` | `X402CreditDirectionInput` | Types: [`X402CreditDirectionInput`](#x402creditdirectioninput) |
+| `amount` | `number` |  |
+| `reason?` | `string` |  |
+| `referenceId?` | `string` |  |
+| `metadata?` | `string` |  |
 
 ### X402AgentCardFilterInput
 
@@ -14778,6 +19675,38 @@ Types: [`X402A2ASkill`](#x402a2askill)
 | `createdAt` | `string` |  |
 | `updatedAt` | `string` |  |
 
+### X402AgentMessageFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `tenantId` | `string` |  |
+| `conversationId?` | `string` |  |
+| `toAgentId?` | `string` |  |
+| `fromAgentId?` | `string` |  |
+| `status?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### X402AgentMessageOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `tenantId` | `string` |  |
+| `conversationId` | `string` |  |
+| `fromAgentId` | `string` |  |
+| `toAgentId` | `string` |  |
+| `messageType` | `string` |  |
+| `payload` | `string` | JSON-encoded payload. |
+| `status` | `string` |  |
+| `sequenceNumber` | `number` |  |
+| `attempts` | `number` |  |
+| `maxAttempts` | `number` |  |
+| `nextRetryAt?` | `string` |  |
+| `acknowledgedAt?` | `string` |  |
+| `error?` | `string` |  |
+| `createdAt` | `string` |  |
+
 ### X402Asset
 
 x402 asset as rendered on outputs (lower-cased).
@@ -14797,6 +19726,38 @@ type X402AssetInput = X402Asset | 'USDC' | 'USDT' | 'TETHER' | 'usdt' | 'ssUSD' 
 ```
 
 Types: [`X402Asset`](#x402asset)
+
+### X402BatchInclusionInput
+
+| Field | Type | Description |
+|---|---|---|
+| `merkleRoot` | `string` |  |
+| `inclusionProof` | `Array<string>` |  |
+| `leafIndex` | `number` |  |
+| `totalLeaves` | `number` |  |
+
+### X402CreateCartPaymentInput
+
+| Field | Type | Description |
+|---|---|---|
+| `cartId` | `string` |  |
+| `payerAddress` | `string` |  |
+| `payeeAddress` | `string` |  |
+| `amount` | `string` |  |
+| `network?` | `X402NetworkInput` | Types: [`X402NetworkInput`](#x402networkinput) |
+| `asset?` | `X402AssetInput` | Types: [`X402AssetInput`](#x402assetinput) |
+
+### X402CreateCreditTermsInput
+
+| Field | Type | Description |
+|---|---|---|
+| `tenantId` | `string` |  |
+| `creditorAgentId` | `string` |  |
+| `debtorAgentId` | `string` |  |
+| `creditLimit` | `string` |  |
+| `currency?` | `string` |  |
+| `paymentTerms?` | `string` |  |
+| `minTrustTier?` | `string` |  |
 
 ### X402CreateIntentInput
 
@@ -14818,6 +19779,41 @@ Types: [`X402Asset`](#x402asset)
 | `invoiceId?` | `string` |  |
 | `merchantId?` | `string` |  |
 | `idempotencyKey?` | `string` |  |
+| `metadata?` | `string` |  |
+
+### X402CreatePurchaseInput
+
+| Field | Type | Description |
+|---|---|---|
+| `buyerAgentId` | `string` |  |
+| `sellerAgentId` | `string` |  |
+| `quoteId?` | `string` |  |
+| `paymentIntentId?` | `string` |  |
+| `items` | `Array<X402QuotedItemInput>` | Types: [`X402QuotedItemInput`](#x402quotediteminput) |
+| `total` | `string` |  |
+| `currency?` | `string` |  |
+| `fulfillmentType?` | `string` |  |
+| `notes?` | `string` |  |
+| `metadata?` | `string` |  |
+
+### X402CreateQuoteInput
+
+| Field | Type | Description |
+|---|---|---|
+| `buyerAgentId` | `string` |  |
+| `sellerAgentId` | `string` |  |
+| `items` | `Array<X402QuotedItemInput>` | Types: [`X402QuotedItemInput`](#x402quotediteminput) |
+| `subtotal` | `string` |  |
+| `taxAmount?` | `string` |  |
+| `shippingAmount?` | `string` |  |
+| `discountAmount?` | `string` |  |
+| `total` | `string` |  |
+| `currency?` | `string` |  |
+| `paymentNetwork?` | `X402NetworkInput` | Types: [`X402NetworkInput`](#x402networkinput) |
+| `paymentAsset?` | `X402AssetInput` | Types: [`X402AssetInput`](#x402assetinput) |
+| `shippingAddress?` | `CartAddressInput` | Types: [`CartAddressInput`](#cartaddressinput) |
+| `validUntil` | `string` | RFC 3339 timestamp. |
+| `notes?` | `string` |  |
 | `metadata?` | `string` |  |
 
 ### X402CreditAccountOutput
@@ -14872,6 +19868,67 @@ type X402CreditDirectionInput = X402CreditDirection | 'cr' | 'dr'
 
 Types: [`X402CreditDirection`](#x402creditdirection)
 
+### X402CreditEntryOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `termsId` | `string` |  |
+| `tenantId` | `string` |  |
+| `entryType` | `string` |  |
+| `amount` | `string` |  |
+| `balanceAfter` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+| `dueDate?` | `string` |  |
+| `createdAt` | `string` |  |
+
+### X402CreditMovementInput
+
+| Field | Type | Description |
+|---|---|---|
+| `tenantId` | `string` |  |
+| `termsId` | `string` |  |
+| `amount` | `string` |  |
+| `referenceId?` | `string` |  |
+| `notes?` | `string` |  |
+
+### X402CreditTermsFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `tenantId` | `string` |  |
+| `creditorAgentId?` | `string` |  |
+| `debtorAgentId?` | `string` |  |
+| `status?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### X402CreditTermsMovementOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `terms` | `X402CreditTermsOutput` | Types: [`X402CreditTermsOutput`](#x402credittermsoutput) |
+| `entry` | `X402CreditEntryOutput` | Types: [`X402CreditEntryOutput`](#x402creditentryoutput) |
+
+### X402CreditTermsOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `tenantId` | `string` |  |
+| `creditorAgentId` | `string` |  |
+| `debtorAgentId` | `string` |  |
+| `creditLimit` | `string` |  |
+| `outstandingBalance` | `string` |  |
+| `availableCredit` | `string` |  |
+| `currency` | `string` |  |
+| `paymentTerms` | `string` |  |
+| `status` | `string` |  |
+| `minTrustTier` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
 ### X402CreditTransactionFilterInput
 
 | Field | Type | Description |
@@ -14911,6 +19968,8 @@ Types: [`X402CreditDirection`](#x402creditdirection)
 | `asset?` | `X402AssetInput` | Types: [`X402AssetInput`](#x402assetinput) |
 | `orderId?` | `string` |  |
 | `batchId?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
 | `limit?` | `number` |  |
 | `offset?` | `number` |  |
 
@@ -14937,6 +19996,7 @@ Types: [`X402CreditDirection`](#x402creditdirection)
 | `resourceUri?` | `string` |  |
 | `resourceMethod?` | `string` |  |
 | `description?` | `string` |  |
+| `cartId?` | `string` |  |
 | `orderId?` | `string` |  |
 | `invoiceId?` | `string` |  |
 | `merchantId?` | `string` |  |
@@ -15011,6 +20071,126 @@ Types: [`X402Network`](#x402network)
 |---|---|---|
 | `mlDsa65PublicKey` | `Buffer` |  |
 
+### X402PurchaseFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `buyerAgentId?` | `string` |  |
+| `sellerAgentId?` | `string` |  |
+| `status?` | `string` |  |
+| `orderId?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### X402PurchaseOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `purchaseNumber` | `string` |  |
+| `status` | `string` |  |
+| `buyerAgentId` | `string` |  |
+| `sellerAgentId` | `string` |  |
+| `quoteId?` | `string` |  |
+| `cartId?` | `string` |  |
+| `orderId?` | `string` |  |
+| `paymentIntentId?` | `string` |  |
+| `items` | `Array<X402QuotedItemOutput>` | Types: [`X402QuotedItemOutput`](#x402quoteditemoutput) |
+| `total` | `string` |  |
+| `currency` | `string` |  |
+| `fulfillmentType?` | `string` |  |
+| `trackingInfo?` | `string` |  |
+| `deliveredAt?` | `string` |  |
+| `deliveryConfirmedAt?` | `string` |  |
+| `deliveryConfirmationSignature?` | `string` |  |
+| `buyerRating?` | `number` |  |
+| `buyerFeedback?` | `string` |  |
+| `sellerRating?` | `number` |  |
+| `sellerFeedback?` | `string` |  |
+| `notes?` | `string` |  |
+| `metadata?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
+### X402QuoteFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `buyerAgentId?` | `string` |  |
+| `sellerAgentId?` | `string` |  |
+| `status?` | `string` |  |
+| `fromDate?` | `string` |  |
+| `toDate?` | `string` |  |
+| `limit?` | `number` |  |
+| `offset?` | `number` |  |
+
+### X402QuoteOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `quoteNumber` | `string` |  |
+| `status` | `string` |  |
+| `buyerAgentId` | `string` |  |
+| `sellerAgentId` | `string` |  |
+| `items` | `Array<X402QuotedItemOutput>` | Types: [`X402QuotedItemOutput`](#x402quoteditemoutput) |
+| `subtotal` | `string` |  |
+| `taxAmount` | `string` |  |
+| `shippingAmount` | `string` |  |
+| `discountAmount` | `string` |  |
+| `total` | `string` |  |
+| `currency` | `string` |  |
+| `paymentNetwork?` | `X402Network` | Types: [`X402Network`](#x402network) |
+| `paymentAsset?` | `X402Asset` | Types: [`X402Asset`](#x402asset) |
+| `shippingAddress?` | `CartAddressOutput` | Types: [`CartAddressOutput`](#cartaddressoutput) |
+| `validUntil` | `string` |  |
+| `purchaseId?` | `string` |  |
+| `paymentIntentId?` | `string` |  |
+| `notes?` | `string` |  |
+| `metadata?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
+### X402QuotedItemInput
+
+| Field | Type | Description |
+|---|---|---|
+| `lineNumber` | `number` |  |
+| `sku?` | `string` |  |
+| `name` | `string` |  |
+| `quantity` | `number` |  |
+| `unitPrice` | `string` |  |
+| `total` | `string` |  |
+| `availability?` | `string` |  |
+| `leadTimeDays?` | `number` |  |
+
+### X402QuotedItemOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `lineNumber` | `number` |  |
+| `sku?` | `string` |  |
+| `name` | `string` |  |
+| `quantity` | `number` |  |
+| `unitPrice` | `string` |  |
+| `total` | `string` |  |
+| `availability` | `string` |  |
+| `leadTimeDays?` | `number` |  |
+
+### X402SendAgentMessageInput
+
+| Field | Type | Description |
+|---|---|---|
+| `tenantId` | `string` |  |
+| `conversationId?` | `string` |  |
+| `fromAgentId` | `string` |  |
+| `toAgentId` | `string` |  |
+| `messageType` | `string` |  |
+| `payload` | `string` | JSON-encoded payload. |
+| `maxAttempts?` | `number` |  |
+
 ### X402SignIntentInput
 
 | Field | Type | Description |
@@ -15078,6 +20258,52 @@ type X402TrustLevelInput = X402TrustLevel | 'test' | 'default' | 'business'
 ```
 
 Types: [`X402TrustLevel`](#x402trustlevel)
+
+### X402UpdateAgentCardInput
+
+| Field | Type | Description |
+|---|---|---|
+| `name?` | `string` |  |
+| `description?` | `string` |  |
+| `supportedNetworks?` | `X402NetworkInput[]` | Types: [`X402NetworkInput`](#x402networkinput) |
+| `supportedAssets?` | `X402AssetInput[]` | Types: [`X402AssetInput`](#x402assetinput) |
+| `a2ASkills?` | `X402A2ASkillInput[]` | Types: [`X402A2ASkillInput`](#x402a2askillinput) |
+| `trustLevel?` | `X402TrustLevelInput` | Types: [`X402TrustLevelInput`](#x402trustlevelinput) |
+| `endpointUrl?` | `string` |  |
+| `endpointProtocol?` | `string` |  |
+| `merchantId?` | `string` |  |
+| `merchantName?` | `string` |  |
+| `businessCategory?` | `string` |  |
+| `maxTransactionAmount?` | `number` |  |
+| `dailyVolumeLimit?` | `number` |  |
+| `requiresKyc?` | `boolean` |  |
+| `active?` | `boolean` |  |
+| `metadata?` | `string` |  |
+
+### ZeroCostLineOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+
+### ZeroValuationItemOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `sku` | `string` |  |
+| `quantity` | `string` |  |
+
+### ZoneOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `number` |  |
+| `warehouseId` | `number` |  |
+| `code` | `string` |  |
+| `name` | `string` |  |
+| `description?` | `string` |  |
+| `isActive` | `boolean` |  |
+| `createdAt` | `string` |  |
 
 ### ZoneShippingMethodFilterInput
 

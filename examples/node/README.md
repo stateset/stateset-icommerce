@@ -29,6 +29,7 @@ npm install
 | 09 | [Full Workflow](09_full_workflow.js) | End-to-end e-commerce workflow demonstration |
 | 10 | [Fulfillment](10_payments_and_fulfillment.js) | Payments, refunds, shipments, returns, warranties |
 | 11 | [B2B Operations](11_b2b_operations.js) | Suppliers, purchase orders, invoices |
+| 12 | [Multi-Merchant Cart Plan](12_multi_merchant_cart_plan.js) | Split one parts list across five retailers by spec, stock, price and shipping; builds carts, no checkout |
 
 ## Running Examples
 

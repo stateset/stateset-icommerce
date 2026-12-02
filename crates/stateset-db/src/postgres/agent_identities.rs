@@ -201,9 +201,11 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
         block_on(async move {
             let now = Utc::now();
             let id = Uuid::new_v4();
+            let id_str = id.to_string();
             let active = input.active.unwrap_or(true);
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
 
-            sqlx::query(
+            let rows = sqlx::query(
                 r#"INSERT INTO agent_identities (
                         id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
                         agent_card_id, registration, registration_hash,
@@ -227,14 +229,53 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
             .bind(active)
             .bind(now)
             .bind(now)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::DatabaseError(
+                    "agent_identities insert affected unexpected row count".to_string(),
+                ));
+            }
 
-            let repo = Self::new(pool.clone());
-            repo.fetch_identity(&input.agent_registry, &input.agent_id)
-                .await?
-                .ok_or(CommerceError::NotFound)
+            let row: AgentIdentityRow = sqlx::query_as(
+                r#"SELECT id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
+                          agent_card_id, registration, registration_hash, wallet_proof_type,
+                          wallet_proof, wallet_proof_chain_id, wallet_proof_deadline,
+                          active, created_at, updated_at
+                   FROM agent_identities
+                   WHERE agent_registry = $1 AND agent_id = $2"#,
+            )
+            .bind(&input.agent_registry)
+            .bind(&input.agent_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+            let created = Self::row_to_identity(row)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_identity.registered",
+                    aggregate_type: "agent_identity",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": created.agent_registry,
+                        "agent_id": created.agent_id,
+                        "agent_wallet": created.agent_wallet,
+                        "owner_address": created.owner_address,
+                        "agent_card_id": created.agent_card_id.map(|v| v.to_string()),
+                        "registration_hash": created.registration_hash,
+                        "wallet_proof_type": created.wallet_proof_type.map(|t| t.to_string()),
+                        "active": created.active,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+            Ok(created)
         })
     }
 
@@ -267,9 +308,25 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
         let registry = agent_registry.to_string();
         let agent = agent_id.to_string();
         block_on(async move {
-            let repo = Self::new(pool.clone());
-            let existing =
-                repo.fetch_identity(&registry, &agent).await?.ok_or(CommerceError::NotFound)?;
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
+            let existing_row: Option<AgentIdentityRow> = sqlx::query_as(
+                r#"SELECT id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
+                          agent_card_id, registration, registration_hash, wallet_proof_type,
+                          wallet_proof, wallet_proof_chain_id, wallet_proof_deadline,
+                          active, created_at, updated_at
+                   FROM agent_identities
+                   WHERE agent_registry = $1 AND agent_id = $2
+                   FOR UPDATE"#,
+            )
+            .bind(&registry)
+            .bind(&agent)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            let existing = existing_row
+                .map(Self::row_to_identity)
+                .transpose()?
+                .ok_or(CommerceError::NotFound)?;
 
             let agent_uri = input.agent_uri.unwrap_or(existing.agent_uri);
             let agent_wallet = input.agent_wallet.or(existing.agent_wallet);
@@ -285,7 +342,7 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
                 input.wallet_proof_deadline.or(existing.wallet_proof_deadline);
             let active = input.active.unwrap_or(existing.active);
 
-            sqlx::query(
+            let rows = sqlx::query(
                 r#"UPDATE agent_identities SET
                         agent_uri = $1,
                         agent_wallet = $2,
@@ -315,11 +372,51 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
             .bind(Utc::now())
             .bind(&registry)
             .bind(&agent)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::NotFound);
+            }
 
-            repo.fetch_identity(&registry, &agent).await?.ok_or(CommerceError::NotFound)
+            let row: AgentIdentityRow = sqlx::query_as(
+                r#"SELECT id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
+                          agent_card_id, registration, registration_hash, wallet_proof_type,
+                          wallet_proof, wallet_proof_chain_id, wallet_proof_deadline,
+                          active, created_at, updated_at
+                   FROM agent_identities
+                   WHERE agent_registry = $1 AND agent_id = $2"#,
+            )
+            .bind(&registry)
+            .bind(&agent)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+            let updated = Self::row_to_identity(row)?;
+            let id_str = updated.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_identity.updated",
+                    aggregate_type: "agent_identity",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": updated.agent_registry,
+                        "agent_id": updated.agent_id,
+                        "agent_wallet": updated.agent_wallet,
+                        "owner_address": updated.owner_address,
+                        "agent_card_id": updated.agent_card_id.map(|v| v.to_string()),
+                        "registration_hash": updated.registration_hash,
+                        "active": updated.active,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+            Ok(updated)
         })
     }
 
@@ -339,7 +436,8 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
         let wallet = agent_wallet.to_string();
         let proof_string = proof.map(|p| p.to_string());
         block_on(async move {
-            sqlx::query(
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
+            let rows = sqlx::query(
                 r#"UPDATE agent_identities SET
                         agent_wallet = $1,
                         wallet_proof_type = $2,
@@ -357,12 +455,49 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
             .bind(Utc::now())
             .bind(&registry)
             .bind(&agent)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::NotFound);
+            }
 
-            let repo = Self::new(pool);
-            repo.fetch_identity(&registry, &agent).await?.ok_or(CommerceError::NotFound)
+            let row: AgentIdentityRow = sqlx::query_as(
+                r#"SELECT id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
+                          agent_card_id, registration, registration_hash, wallet_proof_type,
+                          wallet_proof, wallet_proof_chain_id, wallet_proof_deadline,
+                          active, created_at, updated_at
+                   FROM agent_identities
+                   WHERE agent_registry = $1 AND agent_id = $2"#,
+            )
+            .bind(&registry)
+            .bind(&agent)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+            let updated = Self::row_to_identity(row)?;
+            let id_str = updated.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_identity.wallet_set",
+                    aggregate_type: "agent_identity",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": updated.agent_registry,
+                        "agent_id": updated.agent_id,
+                        "agent_wallet": updated.agent_wallet,
+                        "wallet_proof_type": updated.wallet_proof_type.map(|t| t.to_string()),
+                        "wallet_proof_chain_id": updated.wallet_proof_chain_id,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+            Ok(updated)
         })
     }
 
@@ -371,7 +506,8 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
         let registry = agent_registry.to_string();
         let agent = agent_id.to_string();
         block_on(async move {
-            sqlx::query(
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
+            let rows = sqlx::query(
                 r#"UPDATE agent_identities SET
                         agent_wallet = NULL,
                         wallet_proof_type = NULL,
@@ -384,12 +520,46 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
             .bind(Utc::now())
             .bind(&registry)
             .bind(&agent)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::NotFound);
+            }
 
-            let repo = Self::new(pool);
-            repo.fetch_identity(&registry, &agent).await?.ok_or(CommerceError::NotFound)
+            let row: AgentIdentityRow = sqlx::query_as(
+                r#"SELECT id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
+                          agent_card_id, registration, registration_hash, wallet_proof_type,
+                          wallet_proof, wallet_proof_chain_id, wallet_proof_deadline,
+                          active, created_at, updated_at
+                   FROM agent_identities
+                   WHERE agent_registry = $1 AND agent_id = $2"#,
+            )
+            .bind(&registry)
+            .bind(&agent)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+            let updated = Self::row_to_identity(row)?;
+            let id_str = updated.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_identity.wallet_cleared",
+                    aggregate_type: "agent_identity",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": updated.agent_registry,
+                        "agent_id": updated.agent_id,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+            Ok(updated)
         })
     }
 
@@ -414,7 +584,9 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
         let agent = agent_id.to_string();
         block_on(async move {
             let now = Utc::now();
-            sqlx::query(
+            let value_bytes_len = entry.metadata_value.len();
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
+            let rows = sqlx::query(
                 r#"INSERT INTO agent_identity_metadata (
                         agent_registry, agent_id, metadata_key, metadata_value, created_at, updated_at
                     ) VALUES ($1, $2, $3, $4, $5, $6)
@@ -427,9 +599,32 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
             .bind(entry.metadata_value)
             .bind(now)
             .bind(now)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::DatabaseError(
+                    "agent_identity_metadata upsert affected unexpected row count".to_string(),
+                ));
+            }
+            let agg_id = format!("{registry}:{agent}");
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_identity.metadata_set",
+                    aggregate_type: "agent_identity",
+                    aggregate_id: &agg_id,
+                    payload: serde_json::json!({
+                        "agent_registry": registry,
+                        "agent_id": agent,
+                        "metadata_key": entry.metadata_key,
+                        "value_bytes_len": value_bytes_len,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
             Ok(())
         })
     }
@@ -469,15 +664,35 @@ impl AgentIdentityRepository for PgAgentIdentityRepository {
         let agent = agent_id.to_string();
         let key = metadata_key.to_string();
         block_on(async move {
-            sqlx::query(
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
+            let rows = sqlx::query(
                 "DELETE FROM agent_identity_metadata WHERE agent_registry = $1 AND agent_id = $2 AND metadata_key = $3",
             )
             .bind(&registry)
             .bind(&agent)
             .bind(&key)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows > 0 {
+                let agg_id = format!("{registry}:{agent}");
+                super::kernel_outbox::record_outbox_fact(
+                    tx.as_mut(),
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "agent_identity.metadata_deleted",
+                        aggregate_type: "agent_identity",
+                        aggregate_id: &agg_id,
+                        payload: serde_json::json!({
+                            "agent_registry": registry,
+                            "agent_id": agent,
+                            "metadata_key": key,
+                        }),
+                    },
+                )
+                .await?;
+            }
+            tx.commit().await.map_err(map_db_error)?;
             Ok(())
         })
     }

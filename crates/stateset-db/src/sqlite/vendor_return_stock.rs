@@ -148,7 +148,7 @@ pub(super) fn validate_credit_link(
     }
     Ok(())
 }
-pub(super) fn process(tx: &Connection, id: Uuid, now: &str) -> DbResult<()> {
+pub(super) fn process(tx: &rusqlite::Transaction<'_>, id: Uuid, now: &str) -> DbResult<()> {
     let (supplier, status, currency, warehouse) = tx.query_row("SELECT supplier_id, status, currency, COALESCE(warehouse_id, 0) FROM vendor_returns WHERE id = ?1", rusqlite::params![(id).to_string()], |r| Ok((super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i32>(3)?))).optional()?.ok_or_else(|| invalid("Unknown vendor return"))?;
     if status != "pending" {
         return Err(invalid("Only submitted vendor returns can be processed"));
@@ -235,10 +235,50 @@ pub(super) fn process(tx: &Connection, id: Uuid, now: &str) -> DbResult<()> {
     tx.execute("UPDATE vendor_returns SET status = 'processed', processed_at = ?1, updated_at = ?1 WHERE id = ?2", rusqlite::params![now, (id).to_string()])?;
     validate_credit_link(tx, supplier, id, total, currency, now)?;
     let credit = Uuid::new_v4();
-    tx.execute("INSERT INTO vendor_credits (id, number, supplier_id, vendor_return_id, amount, remaining, currency, status, memo, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, 'open', 'Credit for returned stock', ?7, ?7)", rusqlite::params![(credit).to_string(), format!("VC-{}", credit.simple()), (supplier).to_string(), (id).to_string(), (total).to_string(), currency.to_string(), now])?;
-    tx.execute(
+    let credit_number = format!("VC-{}", credit.simple());
+    tx.execute("INSERT INTO vendor_credits (id, number, supplier_id, vendor_return_id, amount, remaining, currency, status, memo, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, 'open', 'Credit for returned stock', ?7, ?7)", rusqlite::params![(credit).to_string(), &credit_number, (supplier).to_string(), (id).to_string(), (total).to_string(), currency.to_string(), now])?;
+    let rows = tx.execute(
         "UPDATE vendor_returns SET credit_generated = 1 WHERE id = ?1",
         rusqlite::params![(id).to_string()],
+    )?;
+    if rows != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let id_str = id.to_string();
+    let credit_str = credit.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "vendor_credit.created",
+            aggregate_type: "vendor_credit",
+            aggregate_id: &credit_str,
+            payload: serde_json::json!({
+                "id": credit_str,
+                "number": credit_number,
+                "supplier_id": supplier,
+                "vendor_return_id": id,
+                "amount": total.to_string(),
+                "currency": currency.to_string(),
+                "status": "open",
+            }),
+        },
+    )?;
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "vendor_return.processed",
+            aggregate_type: "vendor_return",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "id": id_str,
+                "supplier_id": supplier,
+                "vendor_credit_id": credit,
+                "total": total.to_string(),
+                "currency": currency.to_string(),
+                "credit_generated": true,
+                "status": "processed",
+            }),
+        },
     )?;
     Ok(())
 }

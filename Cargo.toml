@@ -128,10 +128,14 @@ result_large_err = "allow"
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 
-# Faster proptest / rand in dev builds.
+# Faster proptest / rand / PQC crypto in dev builds.
 [profile.dev.package]
 proptest.opt-level = 3
 rand_chacha.opt-level = 3
+ml-dsa.opt-level = 3
+ml-kem.opt-level = 3
+sha2.opt-level = 3
+slh-dsa.opt-level = 3
 
 [profile.release]
 opt-level = 3

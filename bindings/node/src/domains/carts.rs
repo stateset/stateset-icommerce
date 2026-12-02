@@ -1045,4 +1045,16 @@ impl Carts {
 
         Ok(count as u32)
     }
+
+    /// Complete checkout for a cart whose payment was already settled on an external rail.
+    #[napi]
+    pub async fn complete_settled_externally(&self, id: String) -> Result<CheckoutResultOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid cart UUID"))?;
+        let result = commerce.carts().complete_settled_externally(uuid.into()).map_err(|e| {
+            wrap(ErrCode::Internal, "Failed to complete externally settled cart", e)
+        })?;
+        convert_output(result)
+    }
 }

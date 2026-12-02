@@ -1,45 +1,108 @@
-# StateSet iCommerce Engine
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="StateSet iCommerce — The SQLite of Commerce" width="100%" />
+</p>
 
-**The SQLite of commerce.** A complete commerce runtime — orders, inventory,
-checkout, payments, returns, subscriptions, warehouse operations, finance —
-that runs inside your process against one database file. No hosted control
-plane, no service account, no rate limit.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85%2B-orange.svg" alt="Rust" /></a>
+  <a href="https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml"><img src="https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://crates.io/crates/stateset-sdk"><img src="https://img.shields.io/crates/v/stateset-sdk.svg?label=crates.io" alt="crates.io" /></a>
+  <a href="https://www.npmjs.com/package/@stateset/embedded"><img src="https://img.shields.io/npm/v/@stateset/embedded.svg?label=npm" alt="npm" /></a>
+  <a href="https://pypi.org/project/stateset-embedded/"><img src="https://img.shields.io/pypi/v/stateset-embedded.svg?label=PyPI" alt="PyPI" /></a>
+</p>
+
+<p align="center">
+  <a href="https://cursor.com/en/install-mcp?name=stateset-commerce&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi1wIiwiQHN0YXRlc2V0L2NsaSIsInN0YXRlc2V0LW1jcCIsIi0tZGIiLCIuL3N0b3JlLmRiIiwiLS1wcm9maWxlIiwiY29yZSJdfQ%3D%3D"><img src="https://img.shields.io/badge/Cursor-Install%20MCP-0f172a?style=for-the-badge&logo=cursor&logoColor=38bdf8" alt="Install in Cursor" /></a>
+  <a href="https://insiders.vscode.dev/redirect/mcp/install?name=stateset-commerce&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22-p%22%2C%22%40stateset%2Fcli%22%2C%22stateset-mcp%22%2C%22--db%22%2C%22.%2Fstore.db%22%2C%22--profile%22%2C%22core%22%5D%7D"><img src="https://img.shields.io/badge/VS%20Code-Install%20MCP-007acc?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="Install in VS Code" /></a>
+  <a href="https://stateset.github.io/stateset-icommerce/"><img src="https://img.shields.io/badge/Playground-Red--Team%20the%20Agent-10b981?style=for-the-badge" alt="Interactive Playground" /></a>
+  <a href="https://stateset.github.io/stateset-icommerce/atlas/"><img src="https://img.shields.io/badge/3D%20Atlas-WebGL2%20PBR-6366f1?style=for-the-badge" alt="3D Architecture Atlas" /></a>
+</p>
+
+**The SQLite of commerce.** A complete commerce & ERP runtime — orders, inventory,
+checkout, payments, refunds, returns, subscriptions, warehouse operations, and
+double-entry finance — that runs **inside your process against one database file**.
+No hosted control plane, no service account, no API keys, no rate limits.
 
 For autonomous execution it adds what an AI agent needs before it may spend
-money: delegated identity, deny-by-default authority, exact budgets, idempotent
-commands, and cryptographically verifiable receipts.
+money: **delegated identity**, **deny-by-default authority**, **exact 128-bit decimal
+budgets**, **idempotent commands**, and **offline-verifiable SHA-256 receipts**.
 
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
-[![CI](https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml/badge.svg)](https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/stateset-sdk.svg?label=crates.io)](https://crates.io/crates/stateset-sdk)
-[![npm](https://img.shields.io/npm/v/@stateset/embedded.svg?label=npm)](https://www.npmjs.com/package/@stateset/embedded)
-[![PyPI](https://img.shields.io/pypi/v/stateset-embedded.svg?label=PyPI)](https://pypi.org/project/stateset-embedded/)
+---
+
+## See it prove itself in 10 seconds (zero compile, zero API keys)
+
+Run one command — no account, no `.env`, no network required. It boots a fresh
+SQLite store, benchmarks your machine, throws 3 rogue AI agent attacks at a
+`$200.00` Trust Kernel budget, closes the database, verifies the SHA-256 audit
+chain offline, and catches a 1-cent tamper:
+
+```bash
+npx -y -p @stateset/cli stateset-demo
+```
+
+<p align="center">
+  <img src="docs/assets/terminal-demo.svg" alt="StateSet iCommerce 10-second terminal demo" width="100%" />
+</p>
+
+Or pick your 60-second path:
+
+| Goal | One command (zero API keys) |
+| --- | --- |
+| **10-second live proof + laptop benchmark** | `npx -y -p @stateset/cli stateset-demo` |
+| **Auto-install MCP (Cursor, Claude Desktop, VS Code, Windsurf, Codex)** | `npx -y -p @stateset/cli stateset-install-mcp --all` *(preview-only; add `--apply` to write)* |
+| **Boot MCP Streamable HTTP + Studio UI** | `npx -y -p @stateset/cli stateset-dev` |
+| **Wire into Claude Code** | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db` |
+| **Scaffold a Next.js storefront** | `npm create stateset-app@latest my-store` |
+| **Migrate a Shopify CSV export → 1 SQLite file** | `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db` |
+| **Verify an audit bundle offline (zero deps)** | `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json` |
+| **Audit any store for Meta Muse & Instinct (Poppy v1.0)** | `npx -y -p @stateset/cli stateset-poppy-check https://yourstore.com` |
+| **Run the Red-Team Trust Kernel CTF challenge** | `npm run challenge:redteam` *(try breaking 6 hard invariants)* |
+| **Launch Interactive Red-Team Playground** | `npm run playground` *(or open the [hosted playground](https://stateset.github.io/stateset-icommerce/))* |
+| **Launch 3D WebGL2 Architecture Atlas** | `npm run viz:3d` *(or open the [hosted 3D atlas](https://stateset.github.io/stateset-icommerce/atlas/))* |
+
+---
+
+## Measured performance
+
+Reproducible offline Criterion benchmarks on local SQLite (Intel i7-1195G7, Rust 1.90.0,
+see [Benchmarks & Performance Report](docs/src/guides/benchmarks.md) for full methodology,
+95% confidence intervals, and scope notes):
+
+<p align="center">
+  <img src="docs/assets/benchmarks-chart.svg" alt="StateSet iCommerce measured Criterion latency benchmarks" width="100%" />
+</p>
+
+| Operation | Measured Median | Approx. Throughput | Notes |
+| --- | ---: | ---: | --- |
+| **128-bit exact decimal `money_add`** | **12.52 ns** | ~80M ops/sec | Zero floating-point rounding |
+| **Policy eval (`policy_complex_conditions`)** | **3.32 µs** | ~301k evals/sec | Deny-by-default kernel rules |
+| **Inventory stock lookup (`inventory_get_stock`)** | **19.03 µs** | ~52,550 ops/sec | Local SQLite handle |
+| **Sales analytics summary** | **60.57 µs** | ~16,510 ops/sec | Full store aggregation |
+| **ML-DSA-65 post-quantum sign (FIPS 204)** | **345.88 µs** | ~2,891 sigs/sec | Hybrid verify: `92.7 µs` prepared |
+| **Full order creation (`create_order_single_item`)** | **462.98 µs** | ~2,160 orders/sec | Durable exact-decimal write |
+| **Event bus publish (1,000 events)** | **90.26 µs** | ~11.08M events/sec | In-process pub/sub |
+
+Benchmark your own laptop in 3 seconds: `npm run bench:laptop` (add `--share` for a copy-paste summary).
+
+---
+
+## Why iCommerce vs. hosted SaaS or roll-your-own?
+
+| Question | Hosted Commerce SaaS | Roll-Your-Own Postgres + Scripts | **StateSet iCommerce** |
+| --- | --- | --- | --- |
+| **Where does it run?** | Remote API (150–400 ms RTT, rate limits) | Separate DB + app cluster | **In-process against 1 SQLite file** *(or Postgres)* |
+| **Works offline / air-gapped?** | No | Only with local stack | **Yes — CI-verified with network unplugged** |
+| **AI agent safety model** | API keys + prompt prayers | Hand-rolled middleware | **Deny-by-default Trust Kernel + hard budgets** |
+| **Money math** | Often JSON floats in wrappers | Easy to mix float/numeric | **128-bit exact `Decimal` end-to-end** |
+| **Writes by default** | Mutates live store immediately | Mutates live DB immediately | **Preview-only until `--apply` + policy** |
+| **Tamper-evident audit proof** | Trust vendor logs | Build your own | **Offline-verifiable SHA-256 JCS chain (`stateset-verify`)** |
+| **Platform fees & lock-in** | Monthly SaaS + GMV surcharge | Zero license fee | **Dual-licensed MIT OR Apache-2.0** |
 
 ---
 
 ## Start here
 
-Scaffold a working storefront:
-
-```bash
-npm create stateset-app@latest my-store
-```
-
-Then run it:
-
-```bash
-cd my-store
-cp .env.example .env.local
-npm run seed          # 10 products, stock, a demo catalog in ./store.db
-npm run dev           # http://localhost:3000
-```
-
-That is a Next.js storefront with a real commerce engine behind it — the
-generator and the seed step are covered end to end by the
-[Storefront Golden Path](.github/workflows/storefront-golden-path.yml) CI job.
-
-### Give an AI agent a commerce sandbox
+### 1. Give an AI agent a commerce sandbox (MCP)
 
 For Claude Desktop, Cursor, Windsurf, or any MCP client:
 
@@ -55,11 +118,13 @@ For Claude Desktop, Cursor, Windsurf, or any MCP client:
 ```
 
 **Writes are preview-only by default.** The `core` profile — the default —
-exposes only the smoke-gated core tier (196 tools); `finance`, `operations`,
-`agents`, and `all` open it up, and `--domains a2a,x402` adds individual
-domains. Each tool's tier (`core`, `extended`, `experimental`) is listed in
-[`cli/docs/TOOLS.md`](cli/docs/TOOLS.md). Give an agent apply
-authority only through operator-owned files, never through tool arguments:
+exposes only the smoke-gated core tier; `checkout` is the smallest
+complete-sale surface for context-constrained sandbox agents, while
+`finance`, `operations`, `agents`, and `all` open it up, and
+`--domains a2a,x402` adds individual domains. Each tool's tier (`core`,
+`extended`, `experimental`) is listed in [`cli/docs/TOOLS.md`](cli/docs/TOOLS.md).
+Give an agent apply authority only through operator-owned files, never through
+tool arguments:
 
 ```json
 {
@@ -72,9 +137,10 @@ authority only through operator-owned files, never through tool arguments:
 }
 ```
 
-For hosted deployments, `stateset-mcp-http` serves the same tools over MCP
-Streamable HTTP (protocol revision 2026-07-28), stateless by construction — no
-session ids, a fresh server per request, so it scales across replicas:
+For hosted deployments or remote agents, `stateset-mcp-http` serves the same
+tools over MCP Streamable HTTP (protocol revision `2026-07-28`), stateless by
+construction — no session ids, a fresh server per request, so it scales across
+replicas:
 
 ```bash
 npx -y -p @stateset/cli stateset-mcp-http --db ./store.db --port 8090
@@ -82,6 +148,38 @@ npx -y -p @stateset/cli stateset-mcp-http --db ./store.db --port 8090
 
 Add `--host 0.0.0.0` to expose it, `--read-only` to disable writes at the
 transport boundary, or `--strict-protocol` to refuse pre-2026-07-28 clients.
+Or boot both MCP HTTP and the local Studio inspector together in one command:
+`npx -y -p @stateset/cli stateset-dev`.
+
+### 2. Scaffold a working Next.js storefront
+
+```bash
+npm create stateset-app@latest my-store
+cd my-store
+cp .env.example .env.local
+npm run seed          # 10 products, stock, a demo catalog in ./store.db
+npm run dev           # http://localhost:3000
+```
+
+The generator and seed step are covered end to end by the
+[Storefront Golden Path](.github/workflows/storefront-golden-path.yml) CI job.
+
+### 3. Run the airplane-mode embedded proof (from source)
+
+An agent carries the whole engine in-process and completes a purchase against
+one database file — no network, no hosted service, no API keys:
+
+```bash
+npm --prefix bindings/node ci
+npm --prefix bindings/node run build
+node examples/offline-agent/demo.mjs --self-test   # unplug the network; it still passes
+```
+
+That prints `OFFLINE AGENT PURCHASE: PASS`, proves the order survives a
+restart, and enforces binary-size and load-time budgets in CI inside a
+networkless namespace ([Offline Agent Purchase](.github/workflows/offline-agent.yml)).
+Details: [`examples/offline-agent/`](examples/offline-agent/README.md) ·
+[Shopify → SQLite 5-Minute Migration](examples/shopify-migration/README.md).
 
 ---
 
@@ -111,6 +209,17 @@ const customer = await commerce.customers.create({
   firstName: 'Ada',
   lastName: 'Lovelace',
 });
+```
+
+```python
+from stateset_embedded import Commerce
+
+commerce = Commerce("./store.db")
+customer = commerce.customers.create(
+    email="ada@example.com",
+    first_name="Ada",
+    last_name="Lovelace",
+)
 ```
 
 ```rust
@@ -302,11 +411,33 @@ Security: [SECURITY.md](SECURITY.md)
 
 ## Documentation
 
+- **[Interactive Playground](playground/README.md)** — 6-tab browser lab:
+  Red-Team Trust Kernel challenge, Web Crypto SHA-256 receipt verifier, Shopify
+  calculator, 1-click MCP/SDK config generator, 5-agent A2A auction arena, and
+  Instinct & Meta Muse Poppy v1.0 + Web Crypto OAuth PKCE/DPoP lab.
+- **[Personal Agent Live Proof](examples/personal-agent-commerce/README.md)** —
+  end-to-end Meta Muse (OAuth Consent + PKCE + DPoP) + Instinct (MCP 2026-07-28)
+  + `stateset-poppy-check` (`npm run demo:personal-agents`).
+- **[3D Architecture Atlas](examples/agentic-3d-atlas/README.md)** — zero-dependency
+  WebGL2 PBR architecture explorer with 6 live choreographed scenarios.
+- **[Single-File Storefront](examples/single-file-store/README.md)** — complete
+  storefront, atomic inventory, governed checkout, and offline audit API in 1 JS file.
+- **[Red-Team Trust Kernel CTF](examples/red-team-challenge/README.md)** — try
+  breaking 6 economic & cryptographic invariants (`npm run challenge:redteam`).
+- **[Portable Agent Skill](examples/agent-skill/README.md)** — drop-in `SKILL.md`
+  for Claude Code, Cursor, and Codex, plus a [CI Audit Verification workflow](examples/github-action-audit-verify/README.md).
+- **[Instinct & Meta Muse (Poppy v1.0)](docs/src/guides/instinct-and-muse.md)** —
+  native `/.well-known/poppy.json`, RFC 9728 OAuth, RFC 9449 DPoP, Stripe Link,
+  and remote Streamable HTTP MCP integration for personal AI agents.
+- **[How StateSet Compares](docs/src/comparisons.md)** — vs. Shopify, Stripe,
+  Medusa/Vendure, and roll-your-own PostgreSQL.
+- **[Benchmarks & Performance](docs/src/guides/benchmarks.md)** — reproducible
+  Criterion numbers and regression gate.
 - **[The book](docs/src/SUMMARY.md)** — concepts, every commerce domain, A2A,
   payments, security, policy, adapters, operations, and the API reference.
   Build it locally with `mdbook serve docs`.
 - **[Tool catalog](cli/docs/TOOLS.md)** — generated, authoritative list of the
-  MCP/CLI tool surface (988 domain tools across 89 domains today).
+  MCP/CLI tool surface (992 domain tools across 89 domains today).
 - **[API reference per binding](docs/src/api/)** — Rust, Node, Python, Go,
   Java, Kotlin, Swift, .NET, Ruby, PHP, WASM.
 - **[Examples](examples/README.md)** — runnable end-to-end programs.

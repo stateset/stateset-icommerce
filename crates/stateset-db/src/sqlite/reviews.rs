@@ -87,7 +87,27 @@ impl ReviewRepository for SqliteReviewRepository {
                 ],
             )?;
 
-            tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)
+            let review =
+                tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "review.created",
+                    aggregate_type: "review",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "review_id": &id_str,
+                        "product_id": review.product_id.to_string(),
+                        "customer_id": review.customer_id.to_string(),
+                        "rating": review.rating,
+                        "status": review.status.to_string(),
+                        "verified_purchase": review.verified_purchase,
+                    }),
+                },
+            )?;
+
+            Ok(review)
         })
     }
 
@@ -134,9 +154,30 @@ impl ReviewRepository for SqliteReviewRepository {
 
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)
+            let review =
+                tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "review.updated",
+                    aggregate_type: "review",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "review_id": &id_str,
+                        "product_id": review.product_id.to_string(),
+                        "rating": review.rating,
+                        "status": review.status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(review)
         })
     }
 
@@ -184,9 +225,24 @@ impl ReviewRepository for SqliteReviewRepository {
     }
 
     fn delete(&self, id: ReviewId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM reviews WHERE id = ?", [id.to_string()]).map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected = tx.execute("DELETE FROM reviews WHERE id = ?", [&id_str])?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "review.deleted",
+                        aggregate_type: "review",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "review_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn get_summary(&self, product_id: ProductId) -> Result<ReviewSummary> {
@@ -231,23 +287,53 @@ impl ReviewRepository for SqliteReviewRepository {
     }
 
     fn mark_helpful(&self, id: ReviewId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute(
-            "UPDATE reviews SET helpful_count = helpful_count + 1, updated_at = ? WHERE id = ?",
-            rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
-        )
-        .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected = tx.execute(
+                "UPDATE reviews SET helpful_count = helpful_count + 1, updated_at = ? WHERE id = ?",
+                rusqlite::params![&now_str, &id_str],
+            )?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "review.marked_helpful",
+                        aggregate_type: "review",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "review_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn mark_reported(&self, id: ReviewId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute(
-            "UPDATE reviews SET reported = reported + 1, updated_at = ? WHERE id = ?",
-            rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
-        )
-        .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected = tx.execute(
+                "UPDATE reviews SET reported = reported + 1, updated_at = ? WHERE id = ?",
+                rusqlite::params![&now_str, &id_str],
+            )?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "review.marked_reported",
+                        aggregate_type: "review",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "review_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 

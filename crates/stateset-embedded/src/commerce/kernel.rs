@@ -4,20 +4,24 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use stateset_core::{
     AddCartItemCommand, AddReturnTracking, ApplyCartCoupon, CalculateCartTax, CompletePayment,
-    CreateCart, CreateCustomer, CreateReturn, CreateShipment, SetCartPaymentMethod,
+    CompleteRefund, CreateCart, CreateCustomer, CreateReturn, CreateShipment, SetCartPaymentMethod,
     SetCartShippingAddress,
 };
 use stateset_core::{
     CanonicalTransactionApi, ChargeSubscription, CommandEnvelope, CommerceError, CommitCheckout,
     ConfirmInventoryReservation, CreateA2AEscrow, CreateInventoryItem, CreatePayment,
     CreateProduct, CreateRefund, DisputeA2AEscrow, EconomicAgent, EconomicAuthority,
-    EconomicBudget, EconomicBudgetStatus, FileA2ADispute, FundA2AEscrow, KernelPolicy,
+    EconomicBudget, EconomicBudgetCommitment, EconomicBudgetFilter, EconomicBudgetStatus,
+    EconomicIntent, EconomicVerb, ExecutionMode, FileA2ADispute, FundA2AEscrow, KernelPolicy,
     PostJournalEntry, RefundA2AEscrow, ReleaseA2AEscrow, ReleaseInventoryReservation,
     ReserveInventory, ResolveA2ADispute, SettleX402Intent, ShipOrderCommand,
     SubmitA2ADisputeEvidence, TransitionOrder, TransitionReturn,
 };
 use stateset_db::kernel::KernelAuditChain;
-use stateset_db::kernel_outbox::{KernelAuditCheckpoint, KernelAuditVerification};
+use stateset_db::kernel_outbox::{
+    KernelAuditBundle, KernelAuditCheckpoint, KernelAuditVerification, SignedKernelAuditCheckpoint,
+    sign_checkpoint, verify_audit_bundle,
+};
 use stateset_db::sqlite::SqliteKernelExecutor;
 
 /// An economic agent bound to its compiled authority and embedded executor.
@@ -53,6 +57,98 @@ impl EconomicAgentRuntime {
         payload: T,
     ) -> CommandEnvelope<T> {
         self.agent.command(command_type, idempotency_key, payload)
+    }
+
+    /// Preview one canonical economic intent through the governed kernel.
+    ///
+    /// Only verbs with one unambiguous governed command execute today:
+    /// `buy` maps to checkout commitment, `pay` to payment creation,
+    /// `return` to return creation, and `refund` to refund creation. The
+    /// remaining verbs fail closed instead of being approximated by an
+    /// unrelated domain operation.
+    pub fn preview_intent(&self, intent: &EconomicIntent) -> Result<Value, CommerceError> {
+        self.execute_intent(intent, ExecutionMode::Preview)
+    }
+
+    /// Apply one canonical economic intent through the governed kernel.
+    ///
+    /// Applying the same intent after preview uses the kernel's durable
+    /// preview-promotion and idempotency rules; it does not create a new
+    /// semantic request.
+    pub fn apply_intent(&self, intent: &EconomicIntent) -> Result<Value, CommerceError> {
+        self.execute_intent(intent, ExecutionMode::Apply)
+    }
+
+    fn intent_command<T: DeserializeOwned>(
+        &self,
+        intent: &EconomicIntent,
+        command_type: &'static str,
+        mode: ExecutionMode,
+    ) -> Result<CommandEnvelope<T>, CommerceError> {
+        if intent.agent_id != self.agent.id
+            || intent.principal_id != self.agent.principal_id
+            || intent.tenant_id != self.agent.tenant_id
+            || intent.store_id != self.agent.store_id
+        {
+            return Err(CommerceError::ValidationError(
+                "economic intent identity does not match this agent runtime".into(),
+            ));
+        }
+        if matches!(intent.verb, EconomicVerb::Buy | EconomicVerb::Pay | EconomicVerb::Refund)
+            && !intent.commitment.as_ref().is_some_and(|commitment| {
+                commitment.amount.is_some() || commitment.asset_amount.is_some()
+            })
+        {
+            return Err(CommerceError::ValidationError(format!(
+                "economic {} intent requires an exact money or asset commitment",
+                intent.verb.as_str()
+            )));
+        }
+        let payload = serde_json::from_value(intent.payload.clone()).map_err(|error| {
+            CommerceError::ValidationError(format!(
+                "invalid {} intent payload for {command_type}: {error}",
+                intent.verb.as_str()
+            ))
+        })?;
+        let mut command = self.agent.command(command_type, intent.idempotency_key.clone(), payload);
+        command.commitment = intent.commitment.clone();
+        if mode == ExecutionMode::Apply {
+            command = command.into_apply();
+        }
+        Ok(command)
+    }
+
+    fn execute_intent(
+        &self,
+        intent: &EconomicIntent,
+        mode: ExecutionMode,
+    ) -> Result<Value, CommerceError> {
+        macro_rules! execute {
+            ($payload:ty, $command_type:literal, $method:ident) => {{
+                let envelope = self.intent_command::<$payload>(intent, $command_type, mode)?;
+                encode_receipt(self.executor.$method(&envelope)?)
+            }};
+        }
+
+        match intent.verb {
+            EconomicVerb::Buy => {
+                execute!(CommitCheckout, "checkout.commit", execute_commit_checkout)
+            }
+            EconomicVerb::Pay => execute!(CreatePayment, "payments.create", execute_create_payment),
+            EconomicVerb::Return => {
+                execute!(CreateReturn, "returns.create", execute_create_return)
+            }
+            EconomicVerb::Refund => {
+                execute!(CreateRefund, "payments.create_refund", execute_create_refund)
+            }
+            EconomicVerb::Quote
+            | EconomicVerb::Sell
+            | EconomicVerb::Fulfill
+            | EconomicVerb::Subscribe => Err(CommerceError::ValidationError(format!(
+                "economic {} intent has no atomic governed execution mapping yet",
+                intent.verb.as_str()
+            ))),
+        }
     }
 }
 
@@ -91,6 +187,31 @@ impl KernelAudit {
         checkpoint: &KernelAuditCheckpoint,
     ) -> Result<bool, CommerceError> {
         self.chain.verify_checkpoint(checkpoint)
+    }
+
+    /// Export the full chain as a portable bundle for offline verification.
+    pub fn export_bundle(&self) -> Result<KernelAuditBundle, CommerceError> {
+        self.chain.export_bundle()
+    }
+
+    /// Verify an exported bundle without consulting this database again.
+    pub fn verify_bundle(
+        bundle: &KernelAuditBundle,
+    ) -> Result<KernelAuditVerification, CommerceError> {
+        verify_audit_bundle(bundle)
+    }
+
+    /// Mint a checkpoint and sign it with an operator-owned Ed25519 seed.
+    ///
+    /// The signing key is host configuration. It must never be accepted
+    /// from model or tool arguments.
+    pub fn signed_checkpoint(
+        &self,
+        signer_id: impl Into<String>,
+        key_id: impl Into<String>,
+        private_key: &[u8; 32],
+    ) -> Result<SignedKernelAuditCheckpoint, CommerceError> {
+        sign_checkpoint(self.checkpoint()?, signer_id, key_id, private_key)
     }
 }
 
@@ -154,6 +275,25 @@ impl Commerce {
     ) -> Result<Option<EconomicBudgetStatus>, CommerceError> {
         self.kernel_executor(KernelPolicy::new("operator:budget-status"))?
             .economic_budget_status(budget_id)
+    }
+
+    /// List operator-provisioned economic budgets matching an optional filter.
+    pub fn list_economic_budgets(
+        &self,
+        filter: &EconomicBudgetFilter,
+    ) -> Result<Vec<EconomicBudgetStatus>, CommerceError> {
+        self.kernel_executor(KernelPolicy::new("operator:budget-list"))?
+            .list_economic_budgets(filter)
+    }
+
+    /// List immutable debit commitments recorded against one economic budget.
+    pub fn list_economic_budget_commitments(
+        &self,
+        budget_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<EconomicBudgetCommitment>, CommerceError> {
+        self.kernel_executor(KernelPolicy::new("operator:budget-commitments"))?
+            .list_economic_budget_commitments(budget_id, limit)
     }
 
     /// Create a governed executor over this instance's SQLite database.
@@ -221,6 +361,7 @@ impl Commerce {
             "products.create" => execute!(CreateProduct, execute_create_product),
             "payments.create" => execute!(CreatePayment, execute_create_payment),
             "payments.create_refund" => execute!(CreateRefund, execute_create_refund),
+            "payments.complete_refund" => execute!(CompleteRefund, execute_complete_refund),
             "inventory.reserve" => execute!(ReserveInventory, execute_reserve_inventory),
             "inventory.reservation.confirm" => {
                 execute!(ConfirmInventoryReservation, execute_confirm_inventory_reservation)
@@ -348,6 +489,30 @@ mod tests {
         assert_eq!(checkpoint.entries, 1);
         assert_eq!(checkpoint.head_hash, verification.head_hash);
         assert!(audit.verify_checkpoint(&checkpoint).expect("verify checkpoint"));
+
+        let bundle = audit.export_bundle().expect("export bundle");
+        assert_eq!(bundle.entries.len(), 1);
+        assert_eq!(bundle.checkpoint.head_hash, verification.head_hash);
+        assert!(KernelAudit::verify_bundle(&bundle).expect("verify bundle").valid);
+
+        let (private_key, public_key) = stateset_crypto::sign::generate_keypair();
+        let signed = audit
+            .signed_checkpoint("operator:test", "operator-key-1", &private_key)
+            .expect("signed checkpoint");
+        let registry = stateset_db::CheckpointKeyRegistry {
+            version: "1.0".into(),
+            keys: std::collections::BTreeMap::from([(
+                "operator-key-1".into(),
+                stateset_db::CheckpointKeyRecord {
+                    signer_id: "operator:test".into(),
+                    public_key_hex: public_key.iter().map(|byte| format!("{byte:02x}")).collect(),
+                    valid_from: Utc::now() - chrono::Duration::hours(1),
+                    valid_until: Utc::now() + chrono::Duration::hours(1),
+                    revoked: false,
+                },
+            )]),
+        };
+        assert!(registry.verify(&signed, "operator:test", Utc::now()));
     }
 
     #[test]
@@ -561,6 +726,76 @@ mod tests {
                 .reason_codes
                 .contains(&"policy.approval_required".to_string())
         );
+    }
+
+    #[test]
+    fn canonical_pay_intent_previews_promotes_and_fails_closed() {
+        let commerce = Commerce::in_memory().expect("in-memory commerce");
+        let agent =
+            EconomicAgent::new("agent:test", "user:test", "payments", "tenant:test", "store:test")
+                .with_capabilities(["payments.create"]);
+        let authority = EconomicAuthority::new("canonical-intent-policy").allow(
+            "payments.create",
+            stateset_core::EconomicAuthorityRule::money(
+                "payments.create",
+                Money::new(Decimal::from_str("20.00").expect("decimal"), CurrencyCode::USD),
+                Money::new(Decimal::from_str("100.00").expect("decimal"), CurrencyCode::USD),
+            ),
+        );
+        let runtime = commerce.agent(agent, &authority).expect("agent runtime");
+        let amount = Money::new(Decimal::from_str("12.34").expect("decimal"), CurrencyCode::USD);
+        let intent = runtime.transactions().pay(
+            "canonical-pay-1",
+            EconomicCommitment {
+                budget_id: None,
+                amount: Some(amount.to_wire()),
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: None,
+                evidence: Vec::new(),
+            },
+            serde_json::to_value(CreatePayment {
+                amount: Decimal::from_str("12.34").expect("decimal"),
+                payment_method: PaymentMethodType::CreditCard,
+                ..Default::default()
+            })
+            .expect("payment payload"),
+        );
+
+        let preview: stateset_core::ExecutionReceipt<stateset_core::Payment> =
+            serde_json::from_value(runtime.preview_intent(&intent).expect("preview intent"))
+                .expect("preview receipt");
+        assert_eq!(preview.status, ExecutionStatus::Previewed, "preview receipt: {preview:?}");
+        assert_eq!(commerce.payments().count(Default::default()).expect("count payments"), 0);
+
+        let applied: stateset_core::ExecutionReceipt<stateset_core::Payment> =
+            serde_json::from_value(runtime.apply_intent(&intent).expect("apply intent"))
+                .expect("applied receipt");
+        assert_eq!(applied.status, ExecutionStatus::Succeeded);
+        assert!(applied.result.is_some());
+        assert_eq!(commerce.payments().count(Default::default()).expect("count payments"), 1);
+
+        let replay: stateset_core::ExecutionReceipt<stateset_core::Payment> =
+            serde_json::from_value(runtime.apply_intent(&intent).expect("replay intent"))
+                .expect("replay receipt");
+        assert_eq!(replay.receipt_id, applied.receipt_id);
+        assert_eq!(commerce.payments().count(Default::default()).expect("count payments"), 1);
+
+        let mut mismatched = intent.clone();
+        mismatched.agent_id = "agent:other".into();
+        let error = runtime.preview_intent(&mismatched).expect_err("identity mismatch must fail");
+        assert!(error.to_string().contains("identity does not match"));
+
+        let mut missing_commitment = intent;
+        missing_commitment.commitment = None;
+        missing_commitment.idempotency_key = "canonical-pay-missing-commitment".into();
+        let error =
+            runtime.preview_intent(&missing_commitment).expect_err("missing commitment must fail");
+        assert!(error.to_string().contains("requires an exact money or asset commitment"));
+
+        let unsupported = runtime.transactions().quote("canonical-quote-1", serde_json::json!({}));
+        let error = runtime.preview_intent(&unsupported).expect_err("unsupported verb must fail");
+        assert!(error.to_string().contains("no atomic governed execution mapping"));
     }
 
     #[test]
@@ -934,5 +1169,28 @@ mod tests {
                 .amount,
             "25.00"
         );
+
+        let listed = commerce
+            .list_economic_budgets(&EconomicBudgetFilter {
+                principal_id: Some("agent:test".into()),
+                tenant_id: Some("tenant:test".into()),
+                store_id: Some("store:test".into()),
+                currency: Some("usd".into()),
+                limit: Some(10),
+            })
+            .expect("list economic budgets");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].budget.budget_id, "budget:checkout");
+        assert_eq!(listed[0].committed.amount, "25.00");
+        assert_eq!(listed[0].available.amount, "5.00");
+
+        let commitments = commerce
+            .list_economic_budget_commitments("budget:checkout", Some(10))
+            .expect("list budget commitments");
+        assert_eq!(commitments.len(), 1);
+        assert_eq!(commitments[0].budget_id, "budget:checkout");
+        assert_eq!(commitments[0].idempotency_key, "checkout-commit-1");
+        assert_eq!(commitments[0].amount.amount, "25.00");
+        assert_eq!(commitments[0].amount.currency, stateset_core::CurrencyCode::USD);
     }
 }

@@ -1147,9 +1147,13 @@ impl Harness {
             }
             open += inv.balance_due;
         }
-        if ar != open {
+        let net_order_settlements: Decimal =
+            self.model.payments.iter().map(|p| p.amount - p.refunded).sum();
+        let expected_ar = open - net_order_settlements;
+        if ar != expected_ar {
             return Err(format!(
-                "AR CONTROL: GL 1100 balance {ar} != Σ open invoice balances {open} (model {})",
+                "AR CONTROL: GL 1100 balance {ar} != expected {expected_ar} \
+                 (open invoices {open} [model {}] - net order cash settlements {net_order_settlements})",
                 self.model.open_ar()
             ));
         }

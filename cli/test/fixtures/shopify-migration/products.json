@@ -1,0 +1,30 @@
+{
+  "products": [
+    {
+      "id": 201, "title": "Hex Bolt M8", "handle": "hex-bolt-m8", "status": "active", "body_html": "<p>Zinc plated.</p>",
+      "variants": [
+        { "id": 301, "sku": "BOLT-M8-30", "title": "30mm", "price": "0.42", "inventory_management": "shopify", "inventory_quantity": 500 },
+        { "id": 302, "sku": "BOLT-M8-50", "title": "50mm", "price": "0.55", "inventory_management": "shopify", "inventory_quantity": 120 }
+      ]
+    },
+    {
+      "id": 202, "title": "Washer Kit", "handle": "washer-kit", "status": "active",
+      "variants": [
+        { "id": 303, "sku": "", "title": "Default", "price": "12.00", "inventory_management": "shopify", "inventory_quantity": 40 }
+      ]
+    },
+    {
+      "id": 203, "title": "Thread Locker", "handle": "thread-locker", "status": "active",
+      "variants": [
+        { "id": 304, "sku": "TL 242/blue", "title": "Blue", "price": "9.99", "inventory_management": "shopify", "inventory_quantity": -3 },
+        { "id": 305, "sku": "BOLT-M8-30", "title": "Clashing SKU", "price": "8.00", "inventory_management": null, "inventory_quantity": 0 }
+      ]
+    },
+    {
+      "id": 204, "title": "Unreleased Anchor", "handle": "unreleased-anchor", "status": "draft",
+      "variants": [
+        { "id": 306, "sku": "ANCHOR-1", "title": "Default", "price": "3.25", "inventory_management": "shopify", "inventory_quantity": 0 }
+      ]
+    }
+  ]
+}

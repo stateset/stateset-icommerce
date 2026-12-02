@@ -221,8 +221,8 @@ describe('DynamicPricingStrategy — evaluateIncomingQuote', () => {
     // cost = 50*2 = 100, markup 1.3, standard rep = 0, no volume discount (qty 2)
     // effective markup = 1.3 + 0 = 1.3 (no peak adjustment in this test depending on time)
     assert.ok(result.total > 0, 'total should be positive');
-    assert.strictEqual(result.tax, 0);
-    assert.ok(typeof result.fees === 'number');
+    assert.strictEqual(result.tax, '0');
+    assert.ok(typeof result.fees === 'string');
     assert.ok(typeof result.terms === 'string');
     assert.ok(typeof result.message === 'string');
   });
@@ -302,7 +302,7 @@ describe('DynamicPricingStrategy — evaluateIncomingQuote', () => {
     const result = s.evaluateIncomingQuote(quote);
     const cost = 100; // 50 * 2
     const expectedFees = Math.round((result.total - cost) * 0.15 * 100) / 100;
-    assert.strictEqual(result.fees, expectedFees);
+    assert.strictEqual(result.fees, String(expectedFees));
   });
 
   it('includes effective markup percentage in terms', () => {
@@ -575,16 +575,14 @@ describe('DynamicPricingStrategy — edge cases', () => {
     assert.ok(result.total > 0, 'should produce a positive total from fallback cost');
   });
 
-  it('handles zero quantity items', () => {
+  it('rejects zero quantity items', () => {
     const s = createDynamicPricingStrategy({ demandSurgeThreshold: 9999 });
     const quote = makeQuote({
       items: [{ description: 'Zero', unit_price: 100, quantity: 0 }],
       _buyerTrustTier: 'standard',
       _buyerTransactionCount: 0,
     });
-    const result = s.evaluateIncomingQuote(quote);
-    // quantity 0 => itemTotal = 0 => cost = 50 (fallback)
-    assert.ok(result.total > 0, 'zero qty items fall back to default cost');
+    assert.throws(() => s.evaluateIncomingQuote(quote), /Invalid quote quantity/);
   });
 
   it('handles items with no unit_price', () => {

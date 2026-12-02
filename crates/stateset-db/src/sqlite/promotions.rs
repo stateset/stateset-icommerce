@@ -16,9 +16,8 @@ use stateset_core::{
 use uuid::Uuid;
 
 use super::{
-    map_db_error, parse_datetime_opt_row, parse_datetime_row, parse_decimal_opt_row,
-    parse_enum_row, parse_json_opt_row, parse_uuid_row, resolve_currency_with_conn,
-    with_immediate_transaction,
+    parse_datetime_opt_row, parse_datetime_row, parse_decimal_opt_row, parse_enum_row,
+    parse_json_opt_row, parse_uuid_row, resolve_currency_with_conn, with_immediate_transaction,
 };
 
 /// Parse the currency a usage is recorded in (case-insensitive ISO 4217).
@@ -51,118 +50,163 @@ impl SqlitePromotionRepository {
         input.validate()?;
         let conditions = input.conditions.clone();
 
-        let conn = self.pool.get().map_err(|e| {
-            stateset_core::CommerceError::DatabaseError(format!("Connection error: {e}"))
-        })?;
-
         let id = PromotionId::new();
+        let id_str = id.to_string();
         let code = input.code.unwrap_or_else(generate_promotion_code);
         let now = Utc::now();
         let starts_at = input.starts_at.unwrap_or(now);
-        let currency = resolve_currency_with_conn(input.currency, &conn)?;
 
-        conn.execute(
-            "INSERT INTO promotions (
-                id, code, name, description, internal_notes,
-                promotion_type, trigger, target, stacking, status,
-                percentage_off, fixed_amount_off, max_discount_amount,
-                buy_quantity, get_quantity, get_discount_percent,
-                tiers, bundle_product_ids, bundle_discount,
-                starts_at, ends_at,
-                total_usage_limit, per_customer_limit, usage_count,
-                applicable_product_ids, applicable_category_ids, applicable_skus,
-                excluded_product_ids, excluded_category_ids,
-                eligible_customer_ids, eligible_customer_groups,
-                currency, priority, metadata, created_at, updated_at
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13,
-                ?14, ?15, ?16,
-                ?17, ?18, ?19,
-                ?20, ?21,
-                ?22, ?23, 0,
-                ?24, ?25, ?26,
-                ?27, ?28,
-                ?29, ?30,
-                ?31, ?32, ?33, ?34, ?35
-            )",
-            rusqlite::params![
-                id.to_string(),
-                code,
-                input.name,
-                input.description,
-                input.internal_notes,
-                input.promotion_type.to_string(),
-                input.trigger.to_string(),
-                input.target.to_string(),
-                input.stacking.to_string(),
-                "draft",
-                input.percentage_off.map(|d| d.to_string()),
-                input.fixed_amount_off.map(|d| d.to_string()),
-                input.max_discount_amount.map(|d| d.to_string()),
-                input.buy_quantity,
-                input.get_quantity,
-                input.get_discount_percent.map(|d| d.to_string()),
-                input.tiers.as_ref().map(|t| serde_json::to_string(t).unwrap_or_default()),
-                input
-                    .bundle_product_ids
-                    .as_ref()
-                    .map(|ids| serde_json::to_string(ids).unwrap_or_default()),
-                input.bundle_discount.map(|d| d.to_string()),
-                starts_at.to_rfc3339(),
-                input.ends_at.map(|d| d.to_rfc3339()),
-                input.total_usage_limit,
-                input.per_customer_limit,
-                serde_json::to_string(&input.applicable_product_ids.unwrap_or_default())
-                    .unwrap_or_default(),
-                serde_json::to_string(&input.applicable_category_ids.unwrap_or_default())
-                    .unwrap_or_default(),
-                serde_json::to_string(&input.applicable_skus.unwrap_or_default())
-                    .unwrap_or_default(),
-                serde_json::to_string(&input.excluded_product_ids.unwrap_or_default())
-                    .unwrap_or_default(),
-                serde_json::to_string(&input.excluded_category_ids.unwrap_or_default())
-                    .unwrap_or_default(),
-                serde_json::to_string(&input.eligible_customer_ids.unwrap_or_default())
-                    .unwrap_or_default(),
-                serde_json::to_string(&input.eligible_customer_groups.unwrap_or_default())
-                    .unwrap_or_default(),
-                currency,
-                input.priority.unwrap_or(0),
-                input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(|e| stateset_core::CommerceError::DatabaseError(format!("Insert error: {e}")))?;
+        let applicable_product_ids_json =
+            serde_json::to_string(&input.applicable_product_ids.unwrap_or_default())
+                .unwrap_or_default();
+        let applicable_category_ids_json =
+            serde_json::to_string(&input.applicable_category_ids.unwrap_or_default())
+                .unwrap_or_default();
+        let applicable_skus_json =
+            serde_json::to_string(&input.applicable_skus.unwrap_or_default()).unwrap_or_default();
+        let excluded_product_ids_json =
+            serde_json::to_string(&input.excluded_product_ids.unwrap_or_default())
+                .unwrap_or_default();
+        let excluded_category_ids_json =
+            serde_json::to_string(&input.excluded_category_ids.unwrap_or_default())
+                .unwrap_or_default();
+        let eligible_customer_ids_json =
+            serde_json::to_string(&input.eligible_customer_ids.unwrap_or_default())
+                .unwrap_or_default();
+        let eligible_customer_groups_json =
+            serde_json::to_string(&input.eligible_customer_groups.unwrap_or_default())
+                .unwrap_or_default();
 
-        // Create conditions inline using the same connection
-        if let Some(conditions) = conditions {
-            for cond in conditions {
-                let cond_id = Uuid::new_v4();
-                conn.execute(
-                    "INSERT INTO promotion_conditions (id, promotion_id, condition_type, operator, value, is_required)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    rusqlite::params![
-                        cond_id.to_string(),
-                        id.to_string(),
-                        cond.condition_type.to_string(),
-                        cond.operator.to_string(),
-                        cond.value,
-                        i32::from(cond.is_required),
-                    ],
-                ).map_err(|e| stateset_core::CommerceError::DatabaseError(format!("Insert condition error: {e}")))?;
+        with_immediate_transaction(&self.pool, |tx| {
+            let currency = resolve_currency_with_conn(input.currency, tx)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+
+            let inserted = tx.execute(
+                "INSERT INTO promotions (
+                    id, code, name, description, internal_notes,
+                    promotion_type, trigger, target, stacking, status,
+                    percentage_off, fixed_amount_off, max_discount_amount,
+                    buy_quantity, get_quantity, get_discount_percent,
+                    tiers, bundle_product_ids, bundle_discount,
+                    starts_at, ends_at,
+                    total_usage_limit, per_customer_limit, usage_count,
+                    applicable_product_ids, applicable_category_ids, applicable_skus,
+                    excluded_product_ids, excluded_category_ids,
+                    eligible_customer_ids, eligible_customer_groups,
+                    currency, priority, metadata, created_at, updated_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13,
+                    ?14, ?15, ?16,
+                    ?17, ?18, ?19,
+                    ?20, ?21,
+                    ?22, ?23, 0,
+                    ?24, ?25, ?26,
+                    ?27, ?28,
+                    ?29, ?30,
+                    ?31, ?32, ?33, ?34, ?35
+                )",
+                rusqlite::params![
+                    &id_str,
+                    &code,
+                    &input.name,
+                    &input.description,
+                    &input.internal_notes,
+                    input.promotion_type.to_string(),
+                    input.trigger.to_string(),
+                    input.target.to_string(),
+                    input.stacking.to_string(),
+                    "draft",
+                    input.percentage_off.map(|d| d.to_string()),
+                    input.fixed_amount_off.map(|d| d.to_string()),
+                    input.max_discount_amount.map(|d| d.to_string()),
+                    input.buy_quantity,
+                    input.get_quantity,
+                    input.get_discount_percent.map(|d| d.to_string()),
+                    input.tiers.as_ref().map(|t| serde_json::to_string(t).unwrap_or_default()),
+                    input
+                        .bundle_product_ids
+                        .as_ref()
+                        .map(|ids| serde_json::to_string(ids).unwrap_or_default()),
+                    input.bundle_discount.map(|d| d.to_string()),
+                    starts_at.to_rfc3339(),
+                    input.ends_at.map(|d| d.to_rfc3339()),
+                    input.total_usage_limit,
+                    input.per_customer_limit,
+                    &applicable_product_ids_json,
+                    &applicable_category_ids_json,
+                    &applicable_skus_json,
+                    &excluded_product_ids_json,
+                    &excluded_category_ids_json,
+                    &eligible_customer_ids_json,
+                    &eligible_customer_groups_json,
+                    currency,
+                    input.priority.unwrap_or(0),
+                    input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )?;
+            if inserted != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 promotion row inserted, affected {inserted}"
+                    )),
+                )));
             }
-        }
 
-        // Drop the connection before calling get
-        drop(conn);
+            let condition_count = conditions.as_ref().map_or(0, Vec::len);
+            if let Some(conditions) = &conditions {
+                for cond in conditions {
+                    let cond_id = Uuid::new_v4();
+                    let cond_inserted = tx.execute(
+                        "INSERT INTO promotion_conditions (id, promotion_id, condition_type, operator, value, is_required)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        rusqlite::params![
+                            cond_id.to_string(),
+                            &id_str,
+                            cond.condition_type.to_string(),
+                            cond.operator.to_string(),
+                            &cond.value,
+                            i32::from(cond.is_required),
+                        ],
+                    )?;
+                    if cond_inserted != 1 {
+                        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                            CommerceError::DatabaseError(format!(
+                                "Expected 1 promotion condition inserted, affected {cond_inserted}"
+                            )),
+                        )));
+                    }
+                }
+            }
 
-        self.get(id)?.ok_or_else(|| {
-            stateset_core::CommerceError::DatabaseError(
-                "Failed to retrieve created promotion".into(),
-            )
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "promotion.created",
+                    aggregate_type: "promotion",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "promotion_id": id_str,
+                        "promotion_type": input.promotion_type.to_string(),
+                        "trigger": input.trigger.to_string(),
+                        "target": input.target.to_string(),
+                        "status": "draft",
+                        "currency": currency.to_string(),
+                        "condition_count": condition_count,
+                    }),
+                },
+            )?;
+
+            self.get_with_conn(tx, id)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+                .ok_or_else(|| {
+                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
+                        "Failed to retrieve created promotion".into(),
+                    )))
+                })
         })
     }
 
@@ -297,16 +341,11 @@ impl SqlitePromotionRepository {
     }
 
     pub fn update(&self, id: PromotionId, input: UpdatePromotion) -> Result<Promotion> {
-        // Scope the connection so we don't attempt to re-checkout from the pool while holding it.
-        {
-            let conn = self.pool.get().map_err(|e| {
-                stateset_core::CommerceError::DatabaseError(format!("Connection error: {e}"))
-            })?;
+        let id_str = id.to_string();
+        let now = Utc::now();
 
-            let now = Utc::now();
-
-            // Use a simple fixed update for common fields
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let updated = tx.execute(
                 "UPDATE promotions SET
                     name = COALESCE(?1, name),
                     description = COALESCE(?2, description),
@@ -336,27 +375,82 @@ impl SqlitePromotionRepository {
                     input.per_customer_limit,
                     input.priority,
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &id_str,
                 ],
-            )
-            .map_err(|e| {
-                stateset_core::CommerceError::DatabaseError(format!("Update error: {e}"))
-            })?;
-        }
+            )?;
+            if updated != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM promotions WHERE id = ?1)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 promotion row updated, affected {updated}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                })));
+            }
 
-        self.get(id)?.ok_or(stateset_core::CommerceError::NotFound)
+            let promo = self
+                .get_with_conn(tx, id)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+                .ok_or_else(|| {
+                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::NotFound))
+                })?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "promotion.updated",
+                    aggregate_type: "promotion",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "promotion_id": id_str,
+                        "status": promo.status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(promo)
+        })
     }
 
     pub fn delete(&self, id: PromotionId) -> Result<()> {
-        let conn = self.pool.get().map_err(|e| {
-            stateset_core::CommerceError::DatabaseError(format!("Connection error: {e}"))
-        })?;
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted = tx.execute("DELETE FROM promotions WHERE id = ?1", [&id_str])?;
+            if deleted == 0 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM promotions WHERE id = ?1)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                if exists {
+                    return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                        CommerceError::DatabaseError(
+                            "Expected 1 promotion row deleted, affected 0".into(),
+                        ),
+                    )));
+                }
+                return Ok(());
+            }
 
-        conn.execute("DELETE FROM promotions WHERE id = ?1", [id.to_string()]).map_err(|e| {
-            stateset_core::CommerceError::DatabaseError(format!("Delete error: {e}"))
-        })?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "promotion.deleted",
+                    aggregate_type: "promotion",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "promotion_id": id_str,
+                    }),
+                },
+            )?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn activate(&self, id: PromotionId) -> Result<Promotion> {
@@ -518,42 +612,61 @@ impl SqlitePromotionRepository {
     /// taken — the raw FOREIGN KEY / UNIQUE violations never leak out as
     /// `DatabaseError`. Mirrors the Postgres backend.
     pub fn create_coupon(&self, input: CreateCouponCode) -> Result<CouponCode> {
-        let conn = self.pool.get().map_err(|e| {
-            stateset_core::CommerceError::DatabaseError(format!("Connection error: {e}"))
-        })?;
-
-        if self.get_with_conn(&conn, input.promotion_id)?.is_none() {
-            return Err(CommerceError::NotFound);
-        }
-
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let promo_id_str = input.promotion_id.to_string();
         let now = Utc::now();
 
-        conn.execute(
-            "INSERT INTO coupon_codes (id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count, starts_at, ends_at, metadata, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 'active', ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10)",
-            rusqlite::params![
-                id.to_string(),
-                input.promotion_id.to_string(),
-                input.code.to_uppercase(),
-                input.usage_limit,
-                input.per_customer_limit,
-                input.starts_at.map(|d| d.to_rfc3339()),
-                input.ends_at.map(|d| d.to_rfc3339()),
-                input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        // A raced duplicate code trips `coupon_codes.code` UNIQUE → `Conflict`.
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            let promo_exists = self
+                .get_with_conn(tx, input.promotion_id)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+                .is_some();
+            if !promo_exists {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::NotFound,
+                )));
+            }
 
-        // Drop the connection before calling get_coupon to avoid nested pool checkouts
-        // (important for max_connections=1).
-        drop(conn);
+            let inserted = tx.execute(
+                "INSERT INTO coupon_codes (id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count, starts_at, ends_at, metadata, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'active', ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![
+                    &id_str,
+                    &promo_id_str,
+                    input.code.to_uppercase(),
+                    input.usage_limit,
+                    input.per_customer_limit,
+                    input.starts_at.map(|d| d.to_rfc3339()),
+                    input.ends_at.map(|d| d.to_rfc3339()),
+                    input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )?;
+            if inserted != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 coupon code row inserted, affected {inserted}"
+                    )),
+                )));
+            }
 
-        self.get_coupon(id)?.ok_or_else(|| {
-            stateset_core::CommerceError::DatabaseError("Failed to retrieve created coupon".into())
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "coupon_code.created",
+                    aggregate_type: "coupon_code",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "coupon_id": id_str,
+                        "promotion_id": promo_id_str,
+                        "status": "active",
+                    }),
+                },
+            )?;
+
+            tx.query_row("SELECT * FROM coupon_codes WHERE id = ?1", [&id_str], Self::row_to_coupon)
         })
     }
 
@@ -913,10 +1026,26 @@ impl SqlitePromotionRepository {
                 )
                 .optional()?;
             if let Some(usage_id) = existing {
-                tx.execute(
+                let linked = tx.execute(
                     "UPDATE promotion_usage SET order_id = ?1 WHERE id = ?2 AND order_id IS NULL",
-                    [order_id.to_string(), usage_id],
+                    [order_id.to_string(), usage_id.clone()],
                 )?;
+                if linked == 1 {
+                    super::kernel_outbox::record_outbox_fact(
+                        tx,
+                        crate::kernel_outbox::RecordedFact {
+                            event_type: "promotion.usage_linked",
+                            aggregate_type: "promotion",
+                            aggregate_id: &applied.promotion_id.to_string(),
+                            payload: serde_json::json!({
+                                "usage_id": usage_id,
+                                "promotion_id": applied.promotion_id.to_string(),
+                                "cart_id": cart.id.to_string(),
+                                "order_id": order_id.to_string(),
+                            }),
+                        },
+                    )?;
+                }
             } else {
                 Self::record_usage_in_tx(
                     tx,
@@ -1168,7 +1297,7 @@ impl SqlitePromotionRepository {
             }
         }
 
-        tx.execute(
+        let inserted = tx.execute(
             "INSERT INTO promotion_usage (id, promotion_id, coupon_id, customer_id, order_id, cart_id, discount_amount, currency, used_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
@@ -1182,6 +1311,33 @@ impl SqlitePromotionRepository {
                 currency,
                 now.to_rfc3339(),
             ],
+        )?;
+        if inserted != 1 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 promotion usage row inserted, affected {inserted}"
+                )),
+            )));
+        }
+
+        let promo_id_str = promotion_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.usage_recorded",
+                aggregate_type: "promotion",
+                aggregate_id: &promo_id_str,
+                payload: serde_json::json!({
+                    "usage_id": id.to_string(),
+                    "promotion_id": promo_id_str,
+                    "coupon_id": coupon_id.map(|i| i.to_string()),
+                    "customer_id": customer_id.map(|i| i.to_string()),
+                    "order_id": order_id.map(|i| i.to_string()),
+                    "cart_id": cart_id.map(|i| i.to_string()),
+                    "discount_amount": discount_amount.to_string(),
+                    "currency": currency,
+                }),
+            },
         )?;
 
         Ok(())
@@ -1228,10 +1384,27 @@ impl SqlitePromotionRepository {
             )
             .optional()?;
         if let Some(usage_id) = existing {
-            tx.execute(
+            let linked = tx.execute(
                 "UPDATE promotion_usage SET order_id = ?1 WHERE id = ?2 AND order_id IS NULL",
-                [order_id.to_string(), usage_id],
+                [order_id.to_string(), usage_id.clone()],
             )?;
+            if linked == 1 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "promotion.usage_linked",
+                        aggregate_type: "promotion",
+                        aggregate_id: &promotion_id.to_string(),
+                        payload: serde_json::json!({
+                            "usage_id": usage_id,
+                            "promotion_id": promotion_id.to_string(),
+                            "coupon_id": coupon_id.to_string(),
+                            "cart_id": cart.id.to_string(),
+                            "order_id": order_id.to_string(),
+                        }),
+                    },
+                )?;
+            }
             return Ok(());
         }
 
@@ -1320,25 +1493,49 @@ impl SqlitePromotionRepository {
 
     /// Set a coupon's status (disable / re-enable a single code).
     pub fn set_coupon_status(&self, coupon_id: Uuid, status: CouponStatus) -> Result<CouponCode> {
-        let conn = self
-            .pool
-            .get()
-            .map_err(|e| CommerceError::DatabaseError(format!("Connection error: {e}")))?;
-        let rows = conn
-            .execute(
+        let id_str = coupon_id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute(
                 "UPDATE coupon_codes SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                rusqlite::params![
-                    status.to_string(),
-                    Utc::now().to_rfc3339(),
-                    coupon_id.to_string()
-                ],
-            )
-            .map_err(|e| CommerceError::DatabaseError(format!("Query error: {e}")))?;
-        if rows == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        drop(conn);
-        self.get_coupon(coupon_id)?.ok_or(CommerceError::NotFound)
+                rusqlite::params![status.to_string(), Utc::now().to_rfc3339(), &id_str],
+            )?;
+            if rows != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coupon_codes WHERE id = ?1)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 coupon code row updated, affected {rows}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                })));
+            }
+
+            let coupon = tx.query_row(
+                "SELECT * FROM coupon_codes WHERE id = ?1",
+                [&id_str],
+                Self::row_to_coupon,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "coupon_code.status_changed",
+                    aggregate_type: "coupon_code",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "coupon_id": id_str,
+                        "promotion_id": coupon.promotion_id.to_string(),
+                        "status": coupon.status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(coupon)
+        })
     }
 
     /// Usage ledger rows recorded against a cart.

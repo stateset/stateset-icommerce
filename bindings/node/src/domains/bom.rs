@@ -59,6 +59,17 @@ pub struct CreateBomComponentInput {
 }
 
 #[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdateBomInput {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub revision: Option<String>,
+    #[napi(ts_type = "BomStatus")]
+    pub status: Option<String>,
+    pub updated_by: Option<String>,
+}
+
+#[napi(object)]
 #[derive(Serialize, Deserialize, Clone)]
 pub struct BomComponentOutput {
     pub id: String,
@@ -205,5 +216,94 @@ impl Bom {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count BOMs", e))?;
 
         Ok(count as u32)
+    }
+
+    #[napi]
+    pub async fn get_by_number(&self, bom_number: String) -> Result<Option<BomOutput>> {
+        let commerce = self.commerce.get()?;
+        let bom = commerce
+            .bom()
+            .get_by_number(&bom_number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get BOM by number", e))?;
+        Ok(bom.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn update(&self, id: String, input: UpdateBomInput) -> Result<BomOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid BOM UUID"))?;
+        let bom = commerce
+            .bom()
+            .update(
+                uuid,
+                stateset_core::UpdateBom {
+                    name: input.name,
+                    description: input.description,
+                    revision: input.revision,
+                    status: parse_optional_enum(input.status, "BOM status")?,
+                    updated_by: parse_optional_id(input.updated_by, "updated_by")?,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update BOM", e))?;
+        Ok(bom.into())
+    }
+
+    #[napi]
+    pub async fn delete(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid BOM UUID"))?;
+        commerce.bom().delete(uuid).map_err(|e| wrap(ErrCode::Internal, "Failed to delete BOM", e))
+    }
+
+    #[napi]
+    pub async fn update_component(
+        &self,
+        component_id: String,
+        input: CreateBomComponentInput,
+    ) -> Result<BomComponentOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid = component_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid BOM component UUID"))?;
+        let component = commerce
+            .bom()
+            .update_component(
+                uuid,
+                stateset_core::CreateBomComponent {
+                    component_sku: input.component_sku,
+                    name: input.name,
+                    quantity: decimal_from_f64(input.quantity, "bom component quantity")?,
+                    unit_of_measure: input.unit_of_measure,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update BOM component", e))?;
+        convert_output(component)
+    }
+
+    #[napi]
+    pub async fn remove_component(&self, component_id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid = component_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid BOM component UUID"))?;
+        commerce
+            .bom()
+            .remove_component(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to remove BOM component", e))
+    }
+
+    #[napi]
+    pub async fn for_product(&self, product_id: String) -> Result<Vec<BomOutput>> {
+        let commerce = self.commerce.get()?;
+        let prod_id: ProductId =
+            product_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid product UUID"))?;
+        let boms = commerce
+            .bom()
+            .for_product(prod_id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list BOMs for product", e))?;
+        Ok(boms.into_iter().map(Into::into).collect())
     }
 }

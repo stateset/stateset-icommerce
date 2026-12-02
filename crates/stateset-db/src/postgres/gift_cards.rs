@@ -140,7 +140,9 @@ impl PgGiftCardRepository {
         let now = Utc::now();
         let code = input.code.unwrap_or_else(Self::generate_code);
 
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+
+        let inserted = sqlx::query(
             "INSERT INTO gift_cards (id, code, initial_balance, current_balance, currency, status,
              recipient_email, sender_name, message, expires_at, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
@@ -157,9 +159,34 @@ impl PgGiftCardRepository {
         .bind(input.expires_at)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 gift card row inserted, affected {inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "gift_card.created",
+                aggregate_type: "gift_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "gift_card_id": id_str,
+                    "initial_balance": input.initial_balance.to_string(),
+                    "currency": input.currency.to_string(),
+                    "status": GiftCardStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(GiftCardId::from(id)).await?.ok_or(CommerceError::NotFound)
     }
@@ -222,6 +249,8 @@ impl PgGiftCardRepository {
 
         let sql = format!("UPDATE gift_cards SET {} WHERE id = ${param_idx}", sets.join(", "));
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+
         let mut query = sqlx::query(&sql).bind(now);
 
         if let Some(status) = input.status {
@@ -236,9 +265,53 @@ impl PgGiftCardRepository {
 
         query = query.bind(id.into_uuid());
 
-        query.execute(&self.pool).await.map_err(map_db_error)?;
+        let updated = query.execute(tx.as_mut()).await.map_err(map_db_error)?.rows_affected();
+        if updated != 1 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gift_cards WHERE id = $1)")
+                    .bind(id.into_uuid())
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 gift card row updated, affected {updated}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, GiftCardRow>(
+            "SELECT id, code, initial_balance, current_balance, currency, status,
+             recipient_email, sender_name, message, expires_at, created_at, updated_at
+             FROM gift_cards WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let card = Self::row_to_gift_card(row)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "gift_card.updated",
+                aggregate_type: "gift_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "gift_card_id": id_str,
+                    "status": card.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(card)
     }
 
     /// List gift cards with filter (async)
@@ -334,7 +407,7 @@ impl PgGiftCardRepository {
         let new_status =
             if new_balance.is_zero() { GiftCardStatus::Depleted } else { GiftCardStatus::Active };
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE gift_cards SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(new_balance)
@@ -343,9 +416,15 @@ impl PgGiftCardRepository {
         .bind(id.into_uuid())
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 gift card row updated on charge, affected {updated}"
+            )));
+        }
 
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO gift_card_transactions (id, gift_card_id, amount, balance_after,
              transaction_type, reference_id, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -359,7 +438,31 @@ impl PgGiftCardRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 gift card charge transaction inserted, affected {inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "gift_card.charged",
+                aggregate_type: "gift_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "gift_card_id": id_str,
+                    "transaction_id": txn_id.to_string(),
+                    "amount": amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -419,7 +522,7 @@ impl PgGiftCardRepository {
             GiftCardStatus::Active
         };
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE gift_cards SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(new_balance)
@@ -428,9 +531,15 @@ impl PgGiftCardRepository {
         .bind(id.into_uuid())
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 gift card row updated on refund, affected {updated}"
+            )));
+        }
 
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO gift_card_transactions (id, gift_card_id, amount, balance_after,
              transaction_type, reference_id, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -444,7 +553,31 @@ impl PgGiftCardRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 gift card refund transaction inserted, affected {inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "gift_card.refunded",
+                aggregate_type: "gift_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "gift_card_id": id_str,
+                    "transaction_id": txn_id.to_string(),
+                    "amount": amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -462,16 +595,63 @@ impl PgGiftCardRepository {
     /// Disable a gift card (async)
     pub async fn disable_async(&self, id: GiftCardId) -> Result<GiftCard> {
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query("UPDATE gift_cards SET status = $1, updated_at = $2 WHERE id = $3")
-            .bind(GiftCardStatus::Disabled.to_string())
-            .bind(now)
-            .bind(id.into_uuid())
-            .execute(&self.pool)
-            .await
-            .map_err(map_db_error)?;
+        let updated =
+            sqlx::query("UPDATE gift_cards SET status = $1, updated_at = $2 WHERE id = $3")
+                .bind(GiftCardStatus::Disabled.to_string())
+                .bind(now)
+                .bind(id.into_uuid())
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        if updated != 1 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gift_cards WHERE id = $1)")
+                    .bind(id.into_uuid())
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 gift card row disabled, affected {updated}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, GiftCardRow>(
+            "SELECT id, code, initial_balance, current_balance, currency, status,
+             recipient_email, sender_name, message, expires_at, created_at, updated_at
+             FROM gift_cards WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let card = Self::row_to_gift_card(row)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "gift_card.disabled",
+                aggregate_type: "gift_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "gift_card_id": id_str,
+                    "status": "disabled",
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(card)
     }
 
     /// Get transaction history for a gift card (async)

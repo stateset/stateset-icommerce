@@ -1,11 +1,40 @@
 # @stateset/cli
 
-AI-powered command-line interface for autonomous commerce operations.
+**The SQLite of commerce — CLI, MCP servers, local Studio UI, Shopify migrator, and offline receipt verifier.**
 
 **Version:** 1.40.1
 
 [![npm version](https://img.shields.io/npm/v/@stateset/cli.svg)](https://www.npmjs.com/package/@stateset/cli)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
+[![Interactive Playground](https://img.shields.io/badge/Playground-Red--Team%20the%20Agent-10b981)](https://stateset.github.io/stateset-icommerce/)
+
+## 10-Second Live Proof (Zero API Keys, Zero Network)
+
+Run one command to boot an embedded SQLite commerce store, benchmark your hardware, block 3 rogue AI agent attacks against a `$200.00` Trust Kernel budget, and catch a 1-cent audit tamper offline:
+
+```bash
+npx -y -p @stateset/cli stateset-demo
+```
+
+## Most-Used One-Command Flows
+
+| Goal | Command |
+| --- | --- |
+| **10-second live proof + benchmark** | `npx -y -p @stateset/cli stateset-demo` |
+| **Auto-install MCP into Cursor, Claude Desktop, VS Code, Windsurf, Codex** | `npx -y -p @stateset/cli stateset-install-mcp --all` *(preview-only; add `--apply` to write)* |
+| **Boot local MCP Streamable HTTP (2026-07-28) + Studio UI** | `npx -y -p @stateset/cli stateset-dev` |
+| **Wire directly into Claude Code** | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db` |
+| **Migrate a Shopify CSV export → 1 SQLite file** | `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db` |
+| **Verify a `KernelAudit` bundle offline (zero deps)** | `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json` |
+| **Inspect any local store in browser Studio UI** | `npx -y -p @stateset/cli stateset-studio --demo` |
+
+> **Preview-only by default:** Every mutating CLI and MCP tool previews what it would do until you pass `--apply` (and operator-owned kernel policy files for autonomous agents).
+
+- **Interactive Browser Lab:** [stateset.github.io/stateset-icommerce](https://stateset.github.io/stateset-icommerce/)
+- **3D WebGL2 Architecture Atlas:** [stateset.github.io/stateset-icommerce/atlas](https://stateset.github.io/stateset-icommerce/atlas/)
+- **Source & Benchmarks (`19 µs` stock lookup · `463 µs` order create):** [github.com/stateset/stateset-icommerce](https://github.com/stateset/stateset-icommerce)
+
+---
 
 ## Native commerce and inventory simulations
 

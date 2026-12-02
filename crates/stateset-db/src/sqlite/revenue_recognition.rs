@@ -279,7 +279,27 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
                     ],
                 )?;
             }
-            Self::load_full(tx, &id_str)
+            let saved = Self::load_full(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "revenue_contract.created",
+                    aggregate_type: "revenue_contract",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "contract_id": &id_str,
+                        "contract_number": &saved.contract_number,
+                        "customer_id": saved.customer_id.to_string(),
+                        "order_id": saved.order_id.map(|u| u.to_string()),
+                        "invoice_id": saved.invoice_id.map(|u| u.to_string()),
+                        "transaction_price": saved.transaction_price.to_string(),
+                        "currency": saved.currency.as_str(),
+                        "obligation_count": saved.obligations.len(),
+                        "status": saved.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(saved)
         })
     }
 
@@ -402,7 +422,24 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
                     &id_str,
                 ],
             )?;
-            Self::load_full(tx, &id_str)
+            let updated = Self::load_full(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "revenue_contract.updated",
+                    aggregate_type: "revenue_contract",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "contract_id": &id_str,
+                        "previous_status": contract.status.to_string(),
+                        "status": updated.status.to_string(),
+                        "order_id": updated.order_id.map(|u| u.to_string()),
+                        "invoice_id": updated.invoice_id.map(|u| u.to_string()),
+                        "effective_date": updated.effective_date.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -484,6 +521,20 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
                     ],
                 )?;
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "revenue_schedule.generated",
+                    aggregate_type: "revenue_obligation",
+                    aggregate_id: &ob_str,
+                    payload: serde_json::json!({
+                        "obligation_id": &ob_str,
+                        "contract_id": obligation.contract_id.to_string(),
+                        "total_amount": obligation.allocated_amount.to_string(),
+                        "period_count": entries.len(),
+                    }),
+                },
+            )?;
             Ok(RevenueSchedule {
                 obligation_id,
                 method: obligation.recognition_method,
@@ -545,7 +596,7 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
                 .filter(|e| e.status == RevenueEntryStatus::Deferred && e.period_start <= through)
                 .map(|e| e.amount)
                 .sum();
-            tx.execute(
+            let entries_recognized = tx.execute(
                 "UPDATE revenue_schedule_entries SET status = 'recognized'
                  WHERE obligation_id = ? AND status = 'deferred' AND period_start <= ?",
                 rusqlite::params![&ob_str, &through_str],
@@ -558,12 +609,16 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
             // Complete the contract when every obligation is fully recognized.
             let contract_str = obligation.contract_id.to_string();
             let contract = Self::load_full(tx, &contract_str)?;
-            if contract.status == RevenueContractStatus::Active && contract.is_fully_recognized() {
+            let contract_completed = if contract.status == RevenueContractStatus::Active
+                && contract.is_fully_recognized()
+            {
                 tx.execute(
                     "UPDATE revenue_contracts SET status = 'completed', updated_at = ? WHERE id = ?",
                     rusqlite::params![&now, &contract_str],
-                )?;
-            }
+                )? > 0
+            } else {
+                false
+            };
             // The GL entry posts on THIS transaction: the subledger
             // recognition and its journal entry are one atomic fact — a
             // GL failure rolls back the recognition, so a retry
@@ -573,6 +628,23 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
                 obligation_id,
                 newly_recognized,
                 through,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "revenue_period.recognized",
+                    aggregate_type: "revenue_obligation",
+                    aggregate_id: &ob_str,
+                    payload: serde_json::json!({
+                        "obligation_id": &ob_str,
+                        "contract_id": &contract_str,
+                        "through": &through_str,
+                        "newly_recognized": newly_recognized.to_string(),
+                        "total_recognized": recognized_amount.to_string(),
+                        "entries_recognized": entries_recognized,
+                        "contract_completed": contract_completed,
+                    }),
+                },
             )?;
             let entries = Self::load_entries(tx, &ob_str)?;
             Ok(RevenueSchedule {

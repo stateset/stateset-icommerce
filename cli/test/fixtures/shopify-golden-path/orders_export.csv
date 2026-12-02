@@ -1,0 +1,6 @@
+﻿Name,Email,Financial Status,Fulfillment Status,Currency,Total,Created at,Cancelled at,Customer Id,Shipping Address1,Shipping City,Shipping Province,Shipping Zip,Shipping Country,Lineitem name,Lineitem sku,Lineitem quantity,Lineitem price,Lineitem fulfillment status
+#2001,ada@golden-shop.example,paid,unfulfilled,USD,129.95,2026-11-28T10:00:00Z,,101,42 Engine Ln,London,LN,SW1A1AA,GB,Merino Travel Hoodie - Medium / Charcoal,HOODIE-M-CHAR,1,129.95,pending
+#2002,grace@golden-shop.example,paid,partial,USD,164.45,2026-11-29T12:30:00Z,,102,10 Compiler Way,Arlington,VA,22201,US,Merino Travel Hoodie - Large / Charcoal,HOODIE-L-CHAR,1,129.95,fulfilled
+#2002,grace@golden-shop.example,paid,partial,USD,164.45,2026-11-29T12:30:00Z,,102,10 Compiler Way,Arlington,VA,22201,US,Insulated Field Bottle - Slate,BOTTLE-SLATE,1,34.50,pending
+#2000,alan@golden-shop.example,paid,fulfilled,USD,34.50,2026-11-01T08:00:00Z,,103,7 Bletchley Rd,Milton Keynes,BK,MK36EB,GB,Insulated Field Bottle - Slate,BOTTLE-SLATE,1,34.50,fulfilled
+#1999,alan@golden-shop.example,voided,,USD,129.95,2026-10-15T09:00:00Z,2026-10-15T10:00:00Z,103,7 Bletchley Rd,Milton Keynes,BK,MK36EB,GB,Merino Travel Hoodie - Medium / Charcoal,HOODIE-M-CHAR,1,129.95,pending

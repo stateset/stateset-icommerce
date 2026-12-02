@@ -146,7 +146,8 @@ impl PgPrepaymentRepository {
         let id_str = id.to_string();
         let number = format!("PRE-{}", &id_str[..8]);
         let now = Utc::now();
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
 
         sqlx::query(
             "INSERT INTO prepayments (id, number, supplier_id, amount, remaining, currency, status, method, reference, memo, created_at, updated_at)
@@ -161,10 +162,30 @@ impl PgPrepaymentRepository {
         .bind(&input.reference)
         .bind(&input.memo)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.created",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": number,
+                    "supplier_id": input.supplier_id,
+                    "amount": input.amount.to_string(),
+                    "currency": currency.to_string(),
+                    "method": input.method,
+                    "status": PrepaymentStatus::Open.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -235,14 +256,16 @@ impl PgPrepaymentRepository {
             input.amount,
         )
         .await?;
+        let id_str = id.to_string();
         let new_remaining = prepayment.remaining - input.amount;
         let new_status = Self::status_for(new_remaining, prepayment.status);
+        let app_id = PrepaymentApplicationId::new();
         let now = Utc::now();
         sqlx::query(
             "INSERT INTO prepayment_applications (id, prepayment_id, target_type, target_id, amount, reversed, created_at)
              VALUES ($1, $2, $3, $4, $5, FALSE, $6)",
         )
-        .bind(Uuid::from(PrepaymentApplicationId::new()))
+        .bind(Uuid::from(app_id))
         .bind(Uuid::from(id))
         .bind(input.target_type.to_string())
         .bind(input.target_id)
@@ -251,7 +274,7 @@ impl PgPrepaymentRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE prepayments SET remaining = $1, status = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(new_remaining)
@@ -261,6 +284,27 @@ impl PgPrepaymentRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.applied",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_id.to_string(),
+                    "target_type": input.target_type.to_string(),
+                    "target_id": input.target_id,
+                    "amount": input.amount.to_string(),
+                    "remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
     }
@@ -321,15 +365,18 @@ impl PgPrepaymentRepository {
             -amount,
         )
         .await?;
+        let id_str = id.to_string();
+        let app_str = application_id.to_string();
         let new_remaining = prepayment.remaining + amount;
         let new_status = Self::status_for(new_remaining, prepayment.status);
         let now = Utc::now();
-        sqlx::query("UPDATE prepayment_applications SET reversed = TRUE WHERE id = $1")
-            .bind(Uuid::from(application_id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        sqlx::query(
+        let app_res =
+            sqlx::query("UPDATE prepayment_applications SET reversed = TRUE WHERE id = $1")
+                .bind(Uuid::from(application_id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let prep_res = sqlx::query(
             "UPDATE prepayments SET remaining = $1, status = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(new_remaining)
@@ -339,12 +386,34 @@ impl PgPrepaymentRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if app_res.rows_affected() != 1 || prep_res.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.application_reversed",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_str,
+                    "target_type": target_kind,
+                    "target_id": target_id,
+                    "amount": amount.to_string(),
+                    "remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
     }
 
     /// Refund the remaining balance, closing the prepayment (async)
     pub async fn refund_async(&self, id: PrepaymentId) -> Result<Prepayment> {
+        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let prepayment = Self::fetch_in_tx(&mut tx, id.into()).await?;
         if prepayment.status == PrepaymentStatus::Cancelled {
@@ -360,7 +429,7 @@ impl PgPrepaymentRepository {
         }
         // Refund zeroes the remaining balance and closes the prepayment.
         let now = Utc::now();
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE prepayments SET refunded_amount=remaining,refunded_at=$1,remaining = 0, status = 'refunded', updated_at = $1 WHERE id = $2",
         )
         .bind(now)
@@ -368,6 +437,24 @@ impl PgPrepaymentRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.refunded",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "refunded_amount": prepayment.remaining.to_string(),
+                    "currency": prepayment.currency.to_string(),
+                    "status": PrepaymentStatus::Refunded.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
     }

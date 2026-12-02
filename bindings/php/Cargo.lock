@@ -2601,6 +2601,8 @@ name = "stateset-db"
 version = "1.40.1"
 dependencies = [
  "chrono",
+ "ed25519-dalek",
+ "hex",
  "r2d2",
  "r2d2_sqlite",
  "rusqlite",

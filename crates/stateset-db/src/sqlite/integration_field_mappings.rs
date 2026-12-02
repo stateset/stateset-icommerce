@@ -56,11 +56,12 @@ impl SqliteIntegrationFieldMappingRepository {
     }
 
     fn insert(
-        tx: &rusqlite::Connection,
+        tx: &rusqlite::Transaction<'_>,
         input: &CreateIntegrationFieldMapping,
         now: &str,
     ) -> rusqlite::Result<String> {
         let id_str = IntegrationFieldMappingId::new().to_string();
+        let transform_str = input.transform.to_string();
         tx.execute(
             "INSERT INTO integration_field_mappings (id, integration_account, mapping_group, source_field, destination_field, template, transform, fallback, is_active, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
@@ -71,11 +72,27 @@ impl SqliteIntegrationFieldMappingRepository {
                 &input.source_field,
                 &input.destination_field,
                 &input.template,
-                input.transform.to_string(),
+                &transform_str,
                 &input.fallback,
                 now,
                 now,
             ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "integration_field_mapping.created",
+                aggregate_type: "integration_field_mapping",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "mapping_id": &id_str,
+                    "mapping_group": &input.mapping_group,
+                    "source_field": &input.source_field,
+                    "destination_field": &input.destination_field,
+                    "transform": &transform_str,
+                    "is_active": true,
+                }),
+            },
         )?;
         Ok(id_str)
     }
@@ -142,12 +159,31 @@ impl IntegrationFieldMappingRepository for SqliteIntegrationFieldMappingReposito
             params.push(Box::new(id_str.clone()));
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
-            tx.query_row(
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let row = tx.query_row(
                 "SELECT * FROM integration_field_mappings WHERE id = ?",
                 [&id_str],
                 Self::row_to_mapping,
-            )
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_field_mapping.updated",
+                    aggregate_type: "integration_field_mapping",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "mapping_id": &id_str,
+                        "mapping_group": &row.mapping_group,
+                        "destination_field": &row.destination_field,
+                        "transform": row.transform.to_string(),
+                        "is_active": row.is_active,
+                    }),
+                },
+            )?;
+            Ok(row)
         })
     }
 
@@ -185,10 +221,25 @@ impl IntegrationFieldMappingRepository for SqliteIntegrationFieldMappingReposito
     }
 
     fn delete(&self, id: IntegrationFieldMappingId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM integration_field_mappings WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted =
+                tx.execute("DELETE FROM integration_field_mappings WHERE id = ?", [&id_str])?;
+            if deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "integration_field_mapping.deleted",
+                        aggregate_type: "integration_field_mapping",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "mapping_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn bulk_create(&self, items: Vec<CreateIntegrationFieldMapping>) -> Result<u64> {
@@ -211,6 +262,22 @@ impl IntegrationFieldMappingRepository for SqliteIntegrationFieldMappingReposito
                     "DELETE FROM integration_field_mappings WHERE id = ?",
                     [id.to_string()],
                 )? as u64;
+            }
+            if count > 0 {
+                let agg_id =
+                    ids.first().map(ToString::to_string).unwrap_or_else(|| "bulk".to_string());
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "integration_field_mapping.bulk_deleted",
+                        aggregate_type: "integration_field_mapping",
+                        aggregate_id: &agg_id,
+                        payload: serde_json::json!({
+                            "requested_count": ids.len(),
+                            "deleted_count": count,
+                        }),
+                    },
+                )?;
             }
             Ok(count)
         })

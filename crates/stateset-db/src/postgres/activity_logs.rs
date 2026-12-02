@@ -66,8 +66,11 @@ impl PgActivityLogRepository {
     /// Record a new activity log entry (async)
     pub async fn record_async(&self, input: RecordActivity) -> Result<ActivityLogEntry> {
         let id = ActivityLogId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let actor_kind_str = input.actor_kind.to_string();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO activity_logs (id, subject_type, subject_id, action, summary, actor_kind, actor, metadata, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
@@ -77,15 +80,39 @@ impl PgActivityLogRepository {
         .bind(input.subject_id)
         .bind(&input.action)
         .bind(&input.summary)
-        .bind(input.actor_kind.to_string())
+        .bind(&actor_kind_str)
         .bind(&input.actor)
         .bind(&input.metadata)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "activity_log.recorded",
+                aggregate_type: "activity_log",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "activity_log_id": &id_str,
+                    "subject_type": &input.subject_type,
+                    "subject_id": input.subject_id.to_string(),
+                    "action": &input.action,
+                    "actor_kind": &actor_kind_str,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, ActivityLogRow>("SELECT * FROM activity_logs WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_entry(row)
     }
 
     /// Get an entry by ID (async)

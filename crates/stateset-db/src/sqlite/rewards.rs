@@ -83,7 +83,27 @@ impl RewardRepository for SqliteRewardRepository {
                 ],
             )?;
 
-            tx.query_row("SELECT * FROM rewards WHERE id = ?", [&id_str], Self::row_to_reward)
+            let reward =
+                tx.query_row("SELECT * FROM rewards WHERE id = ?", [&id_str], Self::row_to_reward)?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "reward.created",
+                    aggregate_type: "reward",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "reward_id": &id_str,
+                        "program_id": reward.program_id.to_string(),
+                        "points_cost": reward.points_cost,
+                        "reward_type": reward.reward_type.to_string(),
+                        "value": reward.value.map(|v| v.to_string()),
+                        "is_active": reward.is_active,
+                    }),
+                },
+            )?;
+
+            Ok(reward)
         })
     }
 
@@ -134,9 +154,24 @@ impl RewardRepository for SqliteRewardRepository {
     }
 
     fn delete(&self, id: RewardId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM rewards WHERE id = ?", [id.to_string()]).map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected = tx.execute("DELETE FROM rewards WHERE id = ?", [&id_str])?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "reward.deleted",
+                        aggregate_type: "reward",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "reward_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 

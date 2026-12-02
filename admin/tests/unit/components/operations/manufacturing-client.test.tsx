@@ -1,7 +1,7 @@
 // Component test for the Operations > Manufacturing page client: work order
 // table, inspection summary, NCR table, and the status filter.
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const useEmbeddedDataMock = vi.fn();
@@ -10,9 +10,18 @@ vi.mock('@/hooks/use-embedded-data', () => ({
     useEmbeddedDataMock(fetcher, options),
 }));
 
+const previewOrCreateWorkOrderMock = vi.fn();
+const transitionWorkOrderMock = vi.fn();
+const previewOrCreateNcrMock = vi.fn();
+const transitionNcrMock = vi.fn();
+
 // Enumerate named exports explicitly (Proxy mocks hang vitest imports).
 vi.mock('@/app/actions/operations', () => ({
   getManufacturingPageData: vi.fn(),
+  previewOrCreateWorkOrder: (...args: unknown[]) => previewOrCreateWorkOrderMock(...args),
+  transitionWorkOrder: (...args: unknown[]) => transitionWorkOrderMock(...args),
+  previewOrCreateNcr: (...args: unknown[]) => previewOrCreateNcrMock(...args),
+  transitionNcr: (...args: unknown[]) => transitionNcrMock(...args),
 }));
 
 import ManufacturingClient from '@/components/operations/manufacturing-client';
@@ -131,5 +140,50 @@ describe('ManufacturingClient', () => {
     render(<ManufacturingClient />);
 
     expect(screen.getByText('Failed to load manufacturing data')).toBeInTheDocument();
+  });
+
+  it('previews and commits closing an open NCR with a selected disposition', async () => {
+    const refetch = vi.fn().mockResolvedValue(undefined);
+    useEmbeddedDataMock.mockReturnValue({ data, isLoading: false, error: null, refetch });
+    transitionNcrMock
+      .mockResolvedValueOnce({
+        preview: true,
+        action: 'close',
+        ncrId: 'ncr_1',
+        ncrNumber: 'NCR-9700',
+        currentStatus: 'open',
+        targetStatus: 'closed',
+        disposition: 'scrap',
+      })
+      .mockResolvedValueOnce({
+        preview: false,
+        action: 'close',
+        ncrId: 'ncr_1',
+        ncrNumber: 'NCR-9700',
+        currentStatus: 'open',
+        targetStatus: 'closed',
+        disposition: 'scrap',
+        actor: 'admin_ops_1',
+      });
+
+    render(<ManufacturingClient />);
+    fireEvent.change(screen.getByLabelText('Disposition for NCR-9700'), {
+      target: { value: 'scrap' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    });
+    expect(screen.getByText(/Preview: close NCR-9700/)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm close' }));
+    });
+    expect(transitionNcrMock).toHaveBeenLastCalledWith({
+      ncrId: 'ncr_1',
+      action: 'close',
+      disposition: 'scrap',
+      apply: true,
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

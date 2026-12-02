@@ -42,12 +42,22 @@ import { createWorkflowService } from './workflows.js';
 import {
   DEFAULT_ASSET,
   DEFAULT_NETWORK,
-  fromSmallestUnit,
+  fromSmallestUnitExact,
   getAssetDecimals,
   getDefaultAssetForNetwork,
-  toSmallestUnit,
+  toSmallestUnitExact,
 } from './assets.js';
+import {
+  addDecimals,
+  subtractDecimals,
+  multiplyDecimals,
+  compareDecimals,
+  clampAtZero,
+} from '../utils/exact-decimal.js';
 import { adaptCommerceApis } from '../commerce.js';
+import { verifySettlementBinding } from './payment-money.js';
+import { addSubscriptionBillingExact } from './subscription-money.js';
+import { payDocument } from './document-payments.js';
 
 // ---------------------------------------------------------------------------
 // Commerce Proxy Helper — shared across all demos and tests
@@ -65,6 +75,10 @@ export function makeCommerceProxy(a2aStore) {
     a2a: () => ({
       // Payments
       createPayment: (p) => a2aStore.createPayment(p),
+      claimPayment: (id) => a2aStore.claimPayment(id),
+      getPaymentExecutionContext: (id) => a2aStore.getPaymentExecutionContext(id),
+      getPaymentBudgetStatus: () => a2aStore.getPaymentBudgetStatus(),
+      getPaymentByIdempotencyKey: (key) => a2aStore.getPaymentByIdempotencyKey(key),
       getPayment: (id) => a2aStore.getPayment(id),
       updatePayment: (id, u) => a2aStore.updatePayment(id, u),
       listPayments: (f) => a2aStore.listPayments(f),
@@ -114,7 +128,10 @@ export function makeCommerceProxy(a2aStore) {
       getExpiredTrials: (now) => a2aStore.getExpiredTrials(now),
       // Splits
       createSplitPayment: (s) => a2aStore.createSplitPayment(s),
+      createSplitPaymentWithRecipients: (s, r) => a2aStore.createSplitPaymentWithRecipients(s, r),
       getSplitPayment: (id) => a2aStore.getSplitPayment(id),
+      claimSplitPayment: (id) => a2aStore.claimSplitPayment(id),
+      reconcileSplitPayment: (id) => a2aStore.reconcileSplitPayment(id),
       updateSplitPayment: (id, u) => a2aStore.updateSplitPayment(id, u),
       listSplitPayments: (f) => a2aStore.listSplitPayments(f),
       createSplitRecipient: (r) => a2aStore.createSplitRecipient(r),
@@ -448,9 +465,18 @@ export function createAgentRuntime(params) {
       from: payment.sender_address,
       to: payment.recipient_address,
       amount:
-        typeof payment.amount_decimal === 'number'
-          ? payment.amount_decimal
-          : fromSmallestUnit(payment.amount, decimals),
+        payment.amount_decimal !== null && payment.amount_decimal !== undefined
+          ? String(payment.amount_decimal)
+          : fromSmallestUnitExact(payment.amount, decimals),
+      amountSmallest: String(payment.amount),
+      assetDecimals: payment.asset_decimals ?? decimals,
+      moneyStatus: payment.money_status || 'legacy',
+      reconciliationRequired:
+        payment.money_status === 'reconciliation_required' ||
+        ['processing', 'unknown'].includes(payment.status),
+      intentId: payment.intent_id || null,
+      settlementError: metadata?.settlement_error || metadata?.error || null,
+      statusLookupError: metadata?.status_lookup_error || null,
       asset: payment.asset,
       network: payment.network,
       memo: payment.memo,
@@ -466,22 +492,6 @@ export function createAgentRuntime(params) {
       createdAt: payment.created_at,
       completedAt: payment.completed_at,
     };
-  }
-
-  async function triggerCallback(url, payload) {
-    if (typeof fetch !== 'function') {
-      return;
-    }
-
-    try {
-      await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-    } catch (error) {
-      logger(`[${name}] Callback failed: ${error.message}`);
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -504,11 +514,24 @@ export function createAgentRuntime(params) {
   // -------------------------------------------------------------------------
   // Budget state
   // -------------------------------------------------------------------------
+  function budgetMoney(value) {
+    if (compareDecimals(value, '0') < 0) throw new RangeError('Budget amounts must be nonnegative');
+    return fromSmallestUnitExact(toSmallestUnitExact(value, 18), 18);
+  }
+  const budgetLimit = (value) =>
+    value === undefined || value === null || value === Infinity ? Infinity : budgetMoney(value);
+  const exceedsBudget = (amount, limit) => limit !== Infinity && compareDecimals(amount, limit) > 0;
+  const budgetRemaining = (limit, spent) =>
+    limit === Infinity ? Infinity : budgetMoney(clampAtZero(subtractDecimals(limit, spent)));
   const budgetLimits = {
-    perTransaction: budgetConfig.perTransaction ?? Infinity,
-    daily: budgetConfig.daily ?? Infinity,
-    monthly: budgetConfig.monthly ?? Infinity,
+    perTransaction: budgetLimit(budgetConfig.perTransaction),
+    daily: budgetLimit(budgetConfig.daily),
+    monthly: budgetLimit(budgetConfig.monthly),
   };
+  const startingBalance =
+    budgetConfig.startingBalance === undefined || budgetConfig.startingBalance === null
+      ? null
+      : budgetMoney(budgetConfig.startingBalance);
 
   const budgetState = {
     byRail: new Map(),
@@ -547,9 +570,9 @@ export function createAgentRuntime(params) {
     return {
       asset: scope.asset,
       network: scope.network,
-      spentToday: 0,
-      spentThisMonth: 0,
-      balance: budgetConfig.startingBalance ?? null,
+      spentToday: '0',
+      spentThisMonth: '0',
+      balance: startingBalance,
     };
   }
 
@@ -564,6 +587,7 @@ export function createAgentRuntime(params) {
   }
 
   function evaluateBudget(amount, options = {}) {
+    amount = budgetMoney(amount);
     rolloverBudget();
     const scope = getBudgetRailScope(options);
     const railState =
@@ -577,15 +601,15 @@ export function createAgentRuntime(params) {
       spentToday: railState.spentToday,
       spentThisMonth: railState.spentThisMonth,
       balance: railState.balance,
-      remainingDaily: budgetLimits.daily - railState.spentToday,
-      remainingMonthly: budgetLimits.monthly - railState.spentThisMonth,
+      remainingDaily: budgetRemaining(budgetLimits.daily, railState.spentToday),
+      remainingMonthly: budgetRemaining(budgetLimits.monthly, railState.spentThisMonth),
       remainingBalance: railState.balance,
       limit: null,
       remaining: null,
       type: null,
     };
 
-    if (amount > budgetLimits.perTransaction) {
+    if (exceedsBudget(amount, budgetLimits.perTransaction)) {
       return {
         ...evaluation,
         allowed: false,
@@ -595,33 +619,33 @@ export function createAgentRuntime(params) {
       };
     }
 
-    if (railState.spentToday + amount > budgetLimits.daily) {
+    if (exceedsBudget(addDecimals(railState.spentToday, amount), budgetLimits.daily)) {
       return {
         ...evaluation,
         allowed: false,
         type: 'daily',
         limit: budgetLimits.daily,
-        remaining: Math.max(0, budgetLimits.daily - railState.spentToday),
+        remaining: budgetRemaining(budgetLimits.daily, railState.spentToday),
       };
     }
 
-    if (railState.spentThisMonth + amount > budgetLimits.monthly) {
+    if (exceedsBudget(addDecimals(railState.spentThisMonth, amount), budgetLimits.monthly)) {
       return {
         ...evaluation,
         allowed: false,
         type: 'monthly',
         limit: budgetLimits.monthly,
-        remaining: Math.max(0, budgetLimits.monthly - railState.spentThisMonth),
+        remaining: budgetRemaining(budgetLimits.monthly, railState.spentThisMonth),
       };
     }
 
-    if (railState.balance !== null && amount > railState.balance) {
+    if (railState.balance !== null && compareDecimals(amount, railState.balance) > 0) {
       return {
         ...evaluation,
         allowed: false,
         type: 'balance',
         limit: railState.balance,
-        remaining: Math.max(0, railState.balance),
+        remaining: railState.balance,
       };
     }
 
@@ -654,8 +678,8 @@ export function createAgentRuntime(params) {
       spentToday: railState.spentToday,
       spentThisMonth: railState.spentThisMonth,
       balance: railState.balance,
-      remainingDaily: budgetLimits.daily - railState.spentToday,
-      remainingMonthly: budgetLimits.monthly - railState.spentThisMonth,
+      remainingDaily: budgetRemaining(budgetLimits.daily, railState.spentToday),
+      remainingMonthly: budgetRemaining(budgetLimits.monthly, railState.spentThisMonth),
     };
   }
 
@@ -707,13 +731,13 @@ export function createAgentRuntime(params) {
     const month = monthKey();
     if (budgetState.lastDayReset !== today) {
       for (const railState of budgetState.byRail.values()) {
-        railState.spentToday = 0;
+        railState.spentToday = '0';
       }
       budgetState.lastDayReset = today;
     }
     if (budgetState.lastMonthReset !== month) {
       for (const railState of budgetState.byRail.values()) {
-        railState.spentThisMonth = 0;
+        railState.spentThisMonth = '0';
       }
       budgetState.lastMonthReset = month;
     }
@@ -724,12 +748,16 @@ export function createAgentRuntime(params) {
   }
 
   function recordSpend(amount, metadata = {}) {
+    amount = budgetMoney(amount);
     rolloverBudget();
     const railState = getBudgetRailState(metadata);
-    railState.spentToday += amount;
-    railState.spentThisMonth += amount;
+    railState.spentToday = budgetMoney(addDecimals(railState.spentToday, amount));
+    railState.spentThisMonth = budgetMoney(addDecimals(railState.spentThisMonth, amount));
     if (railState.balance !== null) {
-      railState.balance -= amount;
+      railState.balance = fromSmallestUnitExact(
+        toSmallestUnitExact(subtractDecimals(railState.balance, amount), 18),
+        18,
+      );
     }
     const scope = getBudgetRailScope(metadata);
     budgetState.history.push({
@@ -741,7 +769,10 @@ export function createAgentRuntime(params) {
     });
 
     // Budget warning at 80%
-    if (budgetLimits.daily !== Infinity && railState.spentToday > budgetLimits.daily * 0.8) {
+    if (
+      budgetLimits.daily !== Infinity &&
+      compareDecimals(railState.spentToday, multiplyDecimals(budgetLimits.daily, '0.8')) > 0
+    ) {
       emitter.emit('budget:warning', {
         type: 'daily',
         asset: scope.asset,
@@ -767,7 +798,9 @@ export function createAgentRuntime(params) {
       matchingRails.length > 0 ? matchingRails : [createBudgetRailState(filter)];
     const breakdown = buildBudgetBreakdown(effectiveRails);
     const singleRail = effectiveRails.length === 1 ? toBudgetLeaf(effectiveRails[0]) : null;
+    const durable = commerce.a2a().getPaymentBudgetStatus?.();
     return {
+      ...(durable ? { durable } : {}),
       ...budgetLimits,
       asset: singleRail?.asset || null,
       network: singleRail?.network || null,
@@ -875,6 +908,7 @@ export function createAgentRuntime(params) {
       memo,
       referenceType,
       referenceId,
+      referenceFingerprint,
       idempotencyKey,
       eventContext = {},
     } = params;
@@ -889,9 +923,39 @@ export function createAgentRuntime(params) {
       throw new Error('Amount must be positive');
     }
 
-    const network = requestedNetwork || getRuntimeDefaultNetwork();
-    const asset = requestedAsset || getDefaultAssetForNetwork(network) || getRuntimeDefaultAsset();
+    const network = String(requestedNetwork || getRuntimeDefaultNetwork())
+      .trim()
+      .toLowerCase();
+    const asset = String(
+      requestedAsset || getDefaultAssetForNetwork(network) || getRuntimeDefaultAsset(),
+    )
+      .trim()
+      .toUpperCase();
     const settlementService = getSettlementService(network);
+
+    // Returning a durable prior attempt must not depend on the remaining
+    // advisory budget or a live balance RPC. The service still validates the
+    // request fingerprint and the current operator authority before replay.
+    const existingPayment = idempotencyKey
+      ? await commerce.a2a().getPaymentByIdempotencyKey?.(idempotencyKey)
+      : null;
+    if (existingPayment && existingPayment.status !== 'pending') {
+      const replay = await a2a.pay({
+        to,
+        amount,
+        asset,
+        network,
+        memo,
+        referenceType,
+        referenceId,
+        referenceFingerprint,
+        idempotencyKey,
+      });
+      if (!replay?.replayed) throw new Error('Expected the existing durable payment');
+      if (replay.success === false || !replay.payment)
+        throw new Error(replay.error || 'Payment returned unsuccessful');
+      return { ...replay, viaRuntime: true };
+    }
 
     const budgetCheck = evaluateBudget(amount, { asset, network });
     if (!budgetCheck.allowed) {
@@ -918,6 +982,7 @@ export function createAgentRuntime(params) {
     if (settlementService) {
       await ensureSettlementFunds(settlementService, amount, {
         ...eventContext,
+        asset,
         referenceType: referenceType || null,
         referenceId: referenceId || null,
       });
@@ -931,11 +996,16 @@ export function createAgentRuntime(params) {
       memo,
       referenceType,
       referenceId,
+      referenceFingerprint,
       idempotencyKey,
     });
 
     if (!payResult || payResult.success === false || !payResult.payment) {
       throw new Error(payResult?.error || 'Payment returned unsuccessful');
+    }
+
+    if (payResult.replayed && payResult.payment.status !== 'pending') {
+      return { ...payResult, viaRuntime: true };
     }
 
     let storedPayment = await commerce.a2a().getPayment(payResult.payment.id);
@@ -988,153 +1058,18 @@ export function createAgentRuntime(params) {
   }
 
   async function payRequest(requestId, options = {}) {
-    const request = await commerce.a2a().getPaymentRequest(requestId);
-    if (!request) {
-      throw new Error('Payment request not found');
-    }
-
-    if (request.status === 'paid') {
-      throw new Error('Payment request already paid');
-    }
-    if (request.status === 'expired' || new Date(request.expires_at) < new Date()) {
-      throw new Error('Payment request has expired');
-    }
-    if (request.status === 'cancelled') {
-      throw new Error('Payment request was cancelled');
-    }
-
-    const decimals = getAssetDecimals(request.asset);
-    const amountToPay = options.amount
-      ? toSmallestUnit(options.amount, decimals)
-      : request.amount - request.amount_paid;
-
-    if (amountToPay <= 0) {
-      throw new Error('Invalid payment amount');
-    }
-
-    if (!request.allow_partial && amountToPay < request.amount - request.amount_paid) {
-      throw new Error('Partial payments not allowed for this request');
-    }
-
-    const requestMetadata = parseMetadata(request.metadata);
-    const paymentTarget = request.requester_agent_id
-      ? {
-          id: request.requester_agent_id,
-          wallet_address: request.requester_address,
-          paymentAddress: requestMetadata?.requester_payment_address,
-        }
-      : requestMetadata?.requester_payment_address || request.requester_address;
-
-    const amountDecimal = fromSmallestUnit(amountToPay, decimals);
-    const paymentResult = await pay({
-      to: paymentTarget,
-      amount: amountDecimal,
-      asset: request.asset,
-      network: normalizeAcceptedNetworks(request.accepted_networks)[0],
-      memo: `Payment for: ${request.description}`,
-      referenceType: 'payment_request',
-      referenceId: requestId,
-      eventContext: { requestId },
+    return payDocument({
+      commerce,
+      walletAddress,
+      pay,
+      type: 'payment_request',
+      id: requestId,
+      options,
     });
-
-    const newAmountPaid = request.amount_paid + amountToPay;
-    const isFullyPaid = newAmountPaid >= request.amount;
-
-    await commerce.a2a().updatePaymentRequest(requestId, {
-      status: isFullyPaid ? 'paid' : 'processing',
-      amount_paid: newAmountPaid,
-      payment_ids: [...(request.payment_ids || []), paymentResult.payment.id],
-      paid_at: isFullyPaid ? new Date().toISOString() : null,
-    });
-
-    if (request.callback_url && isFullyPaid) {
-      triggerCallback(request.callback_url, {
-        event: 'payment_request.paid',
-        request_id: requestId,
-        payment_id: paymentResult.payment.id,
-        amount: amountToPay,
-        total_paid: newAmountPaid,
-      }).catch(() => {}); // Fire and forget.
-    }
-
-    return {
-      success: true,
-      payment: paymentResult.payment,
-      request: {
-        id: requestId,
-        status: isFullyPaid ? 'paid' : 'processing',
-        amountPaid: fromSmallestUnit(newAmountPaid, decimals),
-        amountRemaining: fromSmallestUnit(request.amount - newAmountPaid, decimals),
-        fullyPaid: isFullyPaid,
-      },
-      settlement: paymentResult.settlement || null,
-      viaRuntime: true,
-    };
   }
 
   async function acceptQuote(quoteId) {
-    const quote = await commerce.a2a().getQuote(quoteId);
-    if (!quote) {
-      throw new Error('Quote not found');
-    }
-
-    if (quote.status !== 'quoted') {
-      throw new Error(`Cannot accept quote in status: ${quote.status}`);
-    }
-
-    if (new Date(quote.expires_at) < new Date()) {
-      throw new Error('Quote has expired');
-    }
-
-    if (quote.buyer_address !== walletAddress) {
-      throw new Error('Only the buyer can accept a quote');
-    }
-
-    const decimals = getAssetDecimals(quote.asset);
-    const quoteMetadata = parseMetadata(quote.metadata);
-    const paymentTarget = quote.seller_agent_id
-      ? {
-          id: quote.seller_agent_id,
-          wallet_address: quote.seller_address,
-          paymentAddress: quoteMetadata?.seller_payment_address,
-        }
-      : quoteMetadata?.seller_payment_address || quote.seller_address;
-    const amount =
-      typeof quote.total_decimal === 'number'
-        ? quote.total_decimal
-        : fromSmallestUnit(quote.total, decimals);
-
-    const paymentResult = await pay({
-      to: paymentTarget,
-      amount,
-      asset: quote.asset,
-      network: normalizeAcceptedNetworks(quote.accepted_networks)[0],
-      memo: `Payment for quote ${quoteId}`,
-      referenceType: 'quote',
-      referenceId: quoteId,
-      eventContext: { quoteId },
-    });
-
-    await commerce.a2a().updateQuote(quoteId, {
-      status: 'accepted',
-      payment_id: paymentResult.payment.id,
-      accepted_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-
-    return {
-      success: true,
-      payment: paymentResult.payment,
-      quote: {
-        id: quoteId,
-        status: 'accepted',
-        total: amount,
-        asset: quote.asset,
-        network: normalizeAcceptedNetworks(quote.accepted_networks)[0],
-      },
-      settlement: paymentResult.settlement || null,
-      viaRuntime: true,
-    };
+    return payDocument({ commerce, walletAddress, pay, type: 'quote', id: quoteId });
   }
 
   async function getPayment(paymentId) {
@@ -1332,7 +1267,7 @@ export function createAgentRuntime(params) {
     let failed = 0;
     let cancelled = 0;
     let trialsActivated = 0;
-    let totalBilled = 0;
+    let totalBilledDecimal = '0';
 
     const dueSubscriptions = (await store.getDueSubscriptions(nowIso)).filter(
       (sub) => sub.subscriber_address === walletAddress,
@@ -1425,14 +1360,13 @@ export function createAgentRuntime(params) {
           eventContext: { subscriptionId: sub.id },
         });
 
-        const newTotalBilled = (sub.total_billed || 0) + sub.amount;
-        const newTotalBilledDecimal = (sub.total_billed_decimal || 0) + amount;
+        const exact = addSubscriptionBillingExact(sub);
         const newBillingCount = (sub.billing_count || 0) + 1;
         const nextBilling = computeNextBillingDate(now, sub.billing_interval);
 
         await store.updateSubscription(sub.id, {
-          total_billed: newTotalBilled,
-          total_billed_decimal: newTotalBilledDecimal,
+          total_billed: exact.total_billed,
+          total_billed_decimal: exact.total_billed_decimal,
           billing_count: newBillingCount,
           last_payment_id: payResult.payment.id,
           current_period_start: nowIso,
@@ -1442,7 +1376,7 @@ export function createAgentRuntime(params) {
         });
 
         billed++;
-        totalBilled += amount;
+        totalBilledDecimal = addDecimals(totalBilledDecimal, amount);
       } catch (err) {
         failed++;
         await markPastDue(sub, err.message);
@@ -1465,10 +1399,13 @@ export function createAgentRuntime(params) {
       }
     }
 
+    const totalBilled = Number(totalBilledDecimal);
+
     if (billed > 0) {
       emitter.emit('subscription:billed', {
         count: billed,
         total: totalBilled,
+        totalDecimal: totalBilledDecimal,
       });
     }
 
@@ -1480,6 +1417,7 @@ export function createAgentRuntime(params) {
       billed,
       billingCount: billed,
       totalBilled,
+      totalBilledDecimal,
       trialsActivated,
     };
   }
@@ -1545,13 +1483,14 @@ export function createAgentRuntime(params) {
 
     const result = await getSplitsSvc().executeSplitPayment(
       splitId,
-      async (to, amount, asset, network, splitMemo) => {
+      async (to, amount, asset, network, splitMemo, { idempotencyKey }) => {
         const payResult = await pay({
           to,
           amount,
           asset,
           network,
           memo: splitMemo,
+          idempotencyKey,
           referenceType: 'split',
           referenceId: splitId,
           eventContext: {
@@ -1705,7 +1644,7 @@ export function createAgentRuntime(params) {
     }
 
     try {
-      const fundCheck = await settlementService.hasSufficientFunds(amount);
+      const fundCheck = await settlementService.hasSufficientFunds(amount, eventContext.asset);
       if (!fundCheck.sufficient) {
         emitter.emit('settlement:insufficient_funds', {
           ...eventContext,
@@ -1734,7 +1673,7 @@ export function createAgentRuntime(params) {
   async function settleRecordedPayment(params) {
     const {
       payment,
-      amount,
+      amount: requestedAmount,
       asset,
       settlementService,
       memo,
@@ -1748,8 +1687,32 @@ export function createAgentRuntime(params) {
     if (!payment || !settlementService) {
       return { success: true, settled: false };
     }
+    const amount =
+      payment.amount_decimal !== null && payment.amount_decimal !== undefined
+        ? String(payment.amount_decimal)
+        : String(requestedAmount);
 
+    if (typeof commerce.a2a().claimPayment !== 'function') {
+      throw new Error('Payment store must support durable payment claims');
+    }
+    if (!(await commerce.a2a().claimPayment(payment.id))) {
+      throw new Error('Payment is already claimed; reconcile its existing attempt');
+    }
+
+    let settlementStarted = false;
+    let settlementEvidence = null;
+    let committedSettlement = null;
     try {
+      const authority = await commerce.a2a().getPaymentExecutionContext?.(payment.id);
+      if (authority) {
+        if (typeof settlementService.getAssetIdentity !== 'function')
+          throw new Error('Settlement adapter must verify its asset identity');
+        verifySettlementBinding(
+          authority.binding,
+          await settlementService.getAssetIdentity(payment.asset),
+          settlementService.chainId,
+        );
+      }
       const payoutAddress =
         (await resolveCounterpartyPaymentAddress({
           agentId: counterpartyAgentId,
@@ -1761,6 +1724,9 @@ export function createAgentRuntime(params) {
         payment.recipient_address ||
         identityAddress;
 
+      if (authority && payoutAddress !== payment.recipient_address)
+        throw new Error('Settlement recipient changed after authorization');
+
       emitter.emit('settlement:pending', {
         ...eventContext,
         paymentId: payment.id,
@@ -1769,19 +1735,24 @@ export function createAgentRuntime(params) {
         chainId: settlementService.chainId,
       });
 
+      settlementStarted = true;
       const sResult = await settlementService.settle({
         toAddress: payoutAddress,
         amount,
         asset: asset || payment.asset || getDefaultAssetForNetwork(settlementService.chainId),
         memo: memo || null,
         paymentId: payment.id,
+        assetBinding: authority?.binding,
       });
+      settlementEvidence = sResult;
 
-      if (!sResult.success) {
-        throw new Error(sResult.error || 'Settlement failed');
+      if (sResult?.success !== true || (!sResult.simulated && !sResult.txHash)) {
+        throw new Error(
+          sResult?.error || 'Settlement did not provide confirmed transaction evidence',
+        );
       }
 
-      commerce.a2a().updatePayment(payment.id, {
+      await commerce.a2a().updatePayment(payment.id, {
         status: 'completed',
         tx_hash: sResult.txHash || null,
         block_number: sResult.blockNumber || null,
@@ -1791,8 +1762,10 @@ export function createAgentRuntime(params) {
           confirmations: sResult.confirmations,
           chain_id: settlementService.chainId,
           simulated: sResult.simulated || false,
+          asset_evidence: sResult.assetEvidence || null,
         }),
       });
+      committedSettlement = sResult;
 
       if (!sResult.simulated && sResult.txHash) {
         syncTrackedSettlement({
@@ -1816,11 +1789,35 @@ export function createAgentRuntime(params) {
 
       return { success: true, settled: true, settlement: sResult };
     } catch (settleErr) {
-      commerce.a2a().updatePayment(payment.id, {
-        status: 'failed',
-        metadata: JSON.stringify({ settlement_error: settleErr.message }),
+      if (committedSettlement) {
+        return {
+          success: true,
+          settled: true,
+          settlement: committedSettlement,
+          notificationError: settleErr.message,
+        };
+      }
+      await commerce.a2a().updatePayment(payment.id, {
+        status: settlementStarted ? 'unknown' : 'failed',
+        ...(settlementEvidence?.txHash ? { tx_hash: settlementEvidence.txHash } : {}),
+        metadata: JSON.stringify({
+          settlement_error: settleErr.message,
+          ...(settlementEvidence
+            ? {
+                settlement_evidence: {
+                  txHash: settlementEvidence.txHash || null,
+                  blockNumber:
+                    settlementEvidence.blockNumber === null ||
+                    settlementEvidence.blockNumber === undefined
+                      ? null
+                      : String(settlementEvidence.blockNumber),
+                  simulated: settlementEvidence.simulated === true,
+                },
+              }
+            : {}),
+        }),
       });
-      markTrackedSettlementFailed(payment.id, settleErr.message);
+      if (!settlementStarted) markTrackedSettlementFailed(payment.id, settleErr.message);
 
       emitter.emit('settlement:failed', {
         ...eventContext,
@@ -2002,7 +1999,7 @@ export function createAgentRuntime(params) {
 
             if (quoteSettlement) {
               try {
-                const fundCheck = await quoteSettlement.hasSufficientFunds(total);
+                const fundCheck = await quoteSettlement.hasSufficientFunds(total, quoteAsset);
                 if (!fundCheck.sufficient) {
                   emitter.emit('settlement:insufficient_funds', {
                     quoteId: quote.id,
@@ -2029,8 +2026,14 @@ export function createAgentRuntime(params) {
 
             const result = await acceptQuote(quote.id);
             if (circuitBreakerSvc) circuitBreakerSvc.recordSuccess(name, total);
-            emitter.emit('quote:accepted', { quote, payment: result.payment });
-            emitter.emit('payment:sent', { payment: result.payment });
+            if (result.success === false) {
+              emitter.emit('payment:failed', { quote, payment: result.payment });
+            } else if (result.paymentPending) {
+              emitter.emit('payment:pending', { quote, payment: result.payment });
+            } else {
+              emitter.emit('quote:accepted', { quote, payment: result.payment });
+              emitter.emit('payment:sent', { payment: result.payment });
+            }
 
             processed++;
           } else if (decision.action === 'counter') {

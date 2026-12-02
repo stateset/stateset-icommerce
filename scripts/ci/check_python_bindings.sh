@@ -58,7 +58,7 @@ STATESET_TOOLKIT_QUIET=1 "$PYTHON_BIN" "$ROOT_DIR/examples/python/framework_adap
 
 (
   cd "$PYTHON_BINDINGS_DIR"
-  "$PYTHON_BIN" -m pytest tests/test_commerce.py tests/test_sync_runtime.py tests/test_agent_toolkit.py -q
+  "$PYTHON_BIN" -m pytest tests/test_commerce.py tests/test_core_parity.py tests/test_full_parity.py tests/test_sync_runtime.py tests/test_agent_toolkit.py tests/test_kernel_audit.py tests/test_kernel_refund_completion.py tests/test_paid_memberships_and_coupons.py tests/test_kernel_budgets.py -q
 )
 
 "$PYTHON_BIN" "$ROOT_DIR/scripts/ci/check_python_binding_package.py" "$PYTHON_BINDINGS_DIR" "$PYTHON_BIN"

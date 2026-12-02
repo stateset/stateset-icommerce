@@ -1,9 +1,10 @@
 //! PostgreSQL implementation of payment repository
 
-use super::kernel_outbox::append_kernel_event_tx;
+use super::kernel_outbox::{append_kernel_event_tx, record_outbox_fact};
 use super::map_db_error;
 use super::resolve_currency_with_executor;
 use crate::KernelOutboxEvent;
+use crate::kernel_outbox::RecordedFact;
 use crate::rules::payments::{
     ensure_not_refund_by_status_flip, payment_transition_allowed, transition_conflict,
 };
@@ -285,19 +286,55 @@ pub(crate) async fn void_in_flight_payments_for_order_pg(
     now: DateTime<Utc>,
 ) -> Result<Vec<Uuid>> {
     let in_flight: Vec<String> = IN_FLIGHT_STATUSES.iter().map(ToString::to_string).collect();
-    let rows: Vec<(Uuid,)> = sqlx::query_as(
-        "UPDATE payments SET status = $1, updated_at = $2
-         WHERE order_id = $3 AND status = ANY($4)
-         RETURNING id",
+    let targets: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, status FROM payments
+         WHERE order_id = $1 AND status = ANY($2)
+         ORDER BY created_at
+         FOR UPDATE",
     )
-    .bind(PaymentTransactionStatus::Cancelled.to_string())
-    .bind(now)
     .bind(order_id)
     .bind(&in_flight)
     .fetch_all(&mut *conn)
     .await
     .map_err(map_db_error)?;
-    Ok(rows.into_iter().map(|(id,)| id).collect())
+    let mut voided = Vec::with_capacity(targets.len());
+    for (id, previous_status) in targets {
+        let rows = sqlx::query(
+            "UPDATE payments SET status = $1, updated_at = $2
+             WHERE id = $3 AND status = ANY($4)",
+        )
+        .bind(PaymentTransactionStatus::Cancelled.to_string())
+        .bind(now)
+        .bind(id)
+        .bind(&in_flight)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "payment {id} void affected {rows} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            conn,
+            RecordedFact {
+                event_type: "payment.voided",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "order_id": order_id.to_string(),
+                    "previous_status": previous_status,
+                    "status": PaymentTransactionStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
+        voided.push(id);
+    }
+    Ok(voided)
 }
 
 /// The order's payment ledger (every payment row against `order_id`), summed
@@ -646,6 +683,77 @@ pub(crate) async fn mark_completed_pg(
     }
     super::ledger_payment::payment(tx, id).await?;
     Ok(())
+}
+
+/// Shared repository/kernel settlement step. Lock the payment before its
+/// refund, matching capture/chargeback lock order and serializing sibling refunds.
+pub(crate) async fn complete_refund_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(Refund, Option<RefundStatus>)> {
+    let payment_id: Uuid = sqlx::query_scalar("SELECT payment_id FROM refunds WHERE id = $1")
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+    let row = sqlx::query_as::<_, PaymentRow>("SELECT * FROM payments WHERE id = $1 FOR UPDATE")
+        .bind(payment_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+    let payment = PgPaymentRepository::row_to_payment(row)?;
+    let row = sqlx::query_as::<_, RefundRow>("SELECT * FROM refunds WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+    let refund = PgPaymentRepository::row_to_refund(row)?;
+    if refund.payment_id != payment.id {
+        return Err(CommerceError::Conflict("Refund payment changed".into()));
+    }
+    let previous = refund.status;
+    if previous == RefundStatus::Completed {
+        return Ok((refund, None));
+    }
+    if previous.is_terminal() {
+        return Err(CommerceError::ValidationError(format!("Cannot complete a {previous} refund")));
+    }
+    let (new_refunded, new_status) =
+        crate::rules::payments::refund_completion_balance(&payment, &refund)?;
+    super::ar_settlement::require_unallocated(tx, payment_id, payment.amount - new_refunded)
+        .await?;
+    let rows = sqlx::query(
+        "UPDATE refunds SET status = 'completed', refunded_at = $1, updated_at = $1 WHERE id = $2",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(tx.as_mut())
+    .await
+    .map_err(map_db_error)?
+    .rows_affected();
+    if rows != 1 {
+        return Err(CommerceError::DatabaseError(
+            "refund completion did not persist its status transition".into(),
+        ));
+    }
+    let rows = sqlx::query("UPDATE payments SET amount_refunded = $1, status = $2, updated_at = $3 WHERE id = $4 AND status = ANY($5)")
+        .bind(new_refunded).bind(new_status.to_string()).bind(now).bind(payment_id).bind(statuses_allowing_transition_to(new_status))
+        .execute(tx.as_mut()).await.map_err(map_db_error)?.rows_affected();
+    if rows != 1 {
+        return Err(transition_conflict(payment.status, new_status));
+    }
+    super::ledger_payment::refund(tx, id).await?;
+    sync_order_payment_status_for_payment_pg(tx.as_mut(), payment_id, now).await?;
+    let row = sqlx::query_as::<_, RefundRow>("SELECT * FROM refunds WHERE id = $1")
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+    Ok((PgPaymentRepository::row_to_refund(row)?, Some(previous)))
 }
 
 impl PgPaymentRepository {
@@ -1112,6 +1220,24 @@ impl PgPaymentRepository {
                 sync_order_payment_status_pg(tx.as_mut(), order_id.into_uuid(), now).await?;
             }
         }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payment.updated",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "order_id": payment.order_id.map(|oid| oid.to_string()),
+                    "previous_status": current.to_string(),
+                    "status": target.to_string(),
+                    "amount": payment.amount.to_string(),
+                    "currency": payment.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -1216,9 +1342,38 @@ impl PgPaymentRepository {
     pub async fn mark_completed_async(&self, id: Uuid) -> Result<Payment> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         mark_completed_pg(&mut tx, id, Utc::now()).await?;
+        let row = sqlx::query_as::<_, PaymentRow>(
+            "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
+             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
+             description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
+             FROM payments WHERE id = $1"
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let payment = Self::row_to_payment(row)?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payments.completed.v1",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "order_id": payment.order_id.map(|oid| oid.to_string()),
+                    "amount": payment.amount.to_string(),
+                    "currency": payment.currency.as_str(),
+                    "status": payment.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(payment)
     }
 
     /// Mark payment as failed (async)
@@ -1267,6 +1422,22 @@ impl PgPaymentRepository {
             return Err(transition_conflict(current, target));
         }
         sync_order_payment_status_for_payment_pg(tx.as_mut(), id, now).await?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payment.failed",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "previous_status": current.to_string(),
+                    "status": target.to_string(),
+                    "failure_code": code,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -1470,141 +1641,29 @@ impl PgPaymentRepository {
     /// `amount_refunded` / status in a single transaction. Both writes must
     /// succeed or fail together: a partial failure would otherwise leave the
     /// refund flagged complete while the payment balance lagged behind (or vice
-    /// versa). `amount_refunded` is a `DECIMAL` column in Postgres, so the
-    /// `+`/`>=` arithmetic is exact NUMERIC arithmetic (unlike the SQLite TEXT
-    /// columns, which require Rust-side `Decimal` math).
+    /// versa). Both backends recheck captured capacity using the same exact
+    /// Rust decimal rule under the payment lock before recording settlement.
     pub async fn complete_refund_async(&self, id: Uuid) -> Result<Refund> {
-        let refund = self.get_refund_async(id).await?.ok_or(CommerceError::NotFound)?;
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // Lock the refund row and read its CURRENT status so concurrent
-        // completions serialize and only one folds the refund into the payment.
-        let (current_status,): (String,) =
-            sqlx::query_as("SELECT status FROM refunds WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        let current_status: RefundStatus = current_status.parse().map_err(|_| {
-            CommerceError::DatabaseError(format!("Invalid refund status '{current_status}'"))
-        })?;
-
-        // Idempotent: completing an already-completed refund is a no-op (a
-        // duplicated payment-processor webhook or a retry must NOT re-add the
-        // amount to the payment's `amount_refunded`).
-        if current_status == RefundStatus::Completed {
-            // Read on the held connection: acquiring a second connection here
-            // would time out for a single-connection pool while this row lock
-            // and transaction still own its only connection.
-            let row = sqlx::query_as::<_, RefundRow>("SELECT * FROM refunds WHERE id = $1")
-                .bind(id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-            let refund = Self::row_to_refund(row)?;
-            tx.commit().await.map_err(map_db_error)?;
-            return Ok(refund);
-        }
-        // A failed/cancelled refund is terminal and cannot be completed.
-        if current_status.is_terminal() {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot complete a {current_status} refund"
-            )));
-        }
-
-        let rows = sqlx::query(
-            "UPDATE refunds SET status = $1, refunded_at = $2, updated_at = $3 WHERE id = $4",
-        )
-        .bind(RefundStatus::Completed.to_string())
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if rows.rows_affected() != 1 {
-            return Err(CommerceError::DatabaseError(
-                "refund completion did not persist its status transition".into(),
-            ));
-        }
-
-        // Update payment amount_refunded.
-        //
-        // The payment row is locked and its new status computed in Rust (rather
-        // than with an inline SQL `CASE`) so that the write can carry the same
-        // state-machine guard as every other status write, and so that the shape
-        // matches the SQLite backend: a refund may only fold itself into a
-        // payment that can legally reach `Refunded`/`PartiallyRefunded`.
-        let payment_id = refund.payment_id.into_uuid();
-        let (raw_payment_status, current_refunded, payment_amount): (String, Decimal, Decimal) =
-            sqlx::query_as(
-                "SELECT status, amount_refunded, amount FROM payments WHERE id = $1 FOR UPDATE",
+        let (refund, previous) = complete_refund_pg(&mut tx, id, Utc::now()).await?;
+        if let Some(previous_status) = previous {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "payments.refund_completed.v1",
+                    aggregate_type: "refund",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "refund_id": id, "payment_id": refund.payment_id,
+                        "amount": refund.amount.to_string(), "currency": refund.currency,
+                        "previous_status": previous_status, "status": RefundStatus::Completed,
+                    }),
+                },
             )
-            .bind(payment_id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::NotFound)?;
-        let payment_status: PaymentTransactionStatus =
-            raw_payment_status.parse().map_err(|_| {
-                CommerceError::DatabaseError(format!(
-                    "Invalid payment status '{raw_payment_status}'"
-                ))
-            })?;
-
-        let new_refunded = current_refunded + refund.amount;
-        super::ar_settlement::require_unallocated(
-            &mut tx,
-            payment_id,
-            payment_amount - new_refunded,
-        )
-        .await?;
-        let new_status = if new_refunded >= payment_amount {
-            PaymentTransactionStatus::Refunded
-        } else {
-            PaymentTransactionStatus::PartiallyRefunded
-        };
-
-        let rows = sqlx::query(
-            "UPDATE payments SET amount_refunded = $1, status = $2, updated_at = $3
-             WHERE id = $4 AND status = ANY($5)",
-        )
-        .bind(new_refunded)
-        .bind(new_status.to_string())
-        .bind(now)
-        .bind(payment_id)
-        .bind(statuses_allowing_transition_to(new_status))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if rows == 0 {
-            return Err(transition_conflict(payment_status, new_status));
+            .await?;
         }
-        super::ledger_payment::refund(&mut tx, id).await?;
-        sync_order_payment_status_for_payment_pg(tx.as_mut(), payment_id, now).await?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "payments.refund_completed.v1",
-                aggregate_type: "refund",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "refund_id": id, "payment_id": refund.payment_id,
-                    "amount": refund.amount.to_string(), "currency": refund.currency,
-                    "previous_status": current_status, "status": RefundStatus::Completed,
-                }),
-            },
-        )
-        .await?;
-
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_refund_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(refund)
     }
 
     /// Fail refund (async)
@@ -1696,7 +1755,7 @@ impl PgPaymentRepository {
                 .map_err(map_db_error)?;
         }
 
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO payment_methods (id, customer_id, method_type, is_default, card_brand,
              card_last4, card_exp_month, card_exp_year, cardholder_name, bank_name, account_last4,
              external_id, billing_address, created_at, updated_at)
@@ -1719,7 +1778,29 @@ impl PgPaymentRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "payment method {id} insert affected {inserted} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payment_method.created",
+                aggregate_type: "payment_method",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_method_id": id_str,
+                    "customer_id": input.customer_id.to_string(),
+                    "method_type": input.method_type.to_string(),
+                    "is_default": input.is_default.unwrap_or(false),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -1758,11 +1839,42 @@ impl PgPaymentRepository {
 
     /// Delete payment method (async)
     pub async fn delete_payment_method_async(&self, id: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM payment_methods WHERE id = $1")
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let customer_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT customer_id FROM payment_methods WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let Some(customer_id) = customer_id else {
+            return Ok(());
+        };
+        let deleted = sqlx::query("DELETE FROM payment_methods WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "payment method {id} delete affected {deleted} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payment_method.deleted",
+                aggregate_type: "payment_method",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_method_id": id_str,
+                    "customer_id": customer_id.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(())
     }
@@ -1777,20 +1889,51 @@ impl PgPaymentRepository {
         // a failure between them would leave the customer with no default.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM payment_methods WHERE id = $1 AND customer_id = $2)",
+        )
+        .bind(method_id)
+        .bind(customer_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
         sqlx::query("UPDATE payment_methods SET is_default = false WHERE customer_id = $1")
             .bind(customer_id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE payment_methods SET is_default = true WHERE id = $1 AND customer_id = $2",
         )
         .bind(method_id)
         .bind(customer_id)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if exists && updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "payment method {method_id} default update affected {updated} rows, expected 1"
+            )));
+        }
+        if updated == 1 {
+            let method_id_str = method_id.to_string();
+            record_outbox_fact(
+                tx.as_mut(),
+                RecordedFact {
+                    event_type: "payment_method.default_changed",
+                    aggregate_type: "payment_method",
+                    aggregate_id: &method_id_str,
+                    payload: serde_json::json!({
+                        "payment_method_id": method_id_str,
+                        "customer_id": customer_id.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
@@ -1842,6 +1985,16 @@ impl PgPaymentRepository {
         // `delete_batch_atomic_async` and in SQLite): a failure between them
         // would orphan the refund rows from their payment.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existing: Option<(Option<Uuid>, String, Decimal, String)> = sqlx::query_as(
+            "SELECT order_id, status, amount, currency FROM payments WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let Some((order_id, previous_status, amount, currency)) = existing else {
+            return Err(CommerceError::NotFound);
+        };
 
         // Delete associated refunds first
         sqlx::query("DELETE FROM refunds WHERE payment_id = $1")
@@ -1850,11 +2003,34 @@ impl PgPaymentRepository {
             .await
             .map_err(map_db_error)?;
 
-        sqlx::query("DELETE FROM payments WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM payments WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "payment {id} delete affected {deleted} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payment.deleted",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "order_id": order_id.map(|oid| oid.to_string()),
+                    "previous_status": previous_status,
+                    "amount": amount.to_string(),
+                    "currency": currency,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
@@ -2139,7 +2315,27 @@ impl PgPaymentRepository {
             .await
             .map_err(map_db_error)?;
 
-            payments.push(Self::row_to_payment(updated_row)?);
+            let updated = Self::row_to_payment(updated_row)?;
+            let id_str = raw_id.to_string();
+            record_outbox_fact(
+                tx.as_mut(),
+                RecordedFact {
+                    event_type: "payment.updated",
+                    aggregate_type: "payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_id": id_str,
+                        "order_id": payment.order_id.map(|oid| oid.to_string()),
+                        "previous_status": current.to_string(),
+                        "status": target.to_string(),
+                        "amount": payment.amount.to_string(),
+                        "currency": payment.currency.as_str(),
+                    }),
+                },
+            )
+            .await?;
+
+            payments.push(updated);
         }
 
         tx.commit().await.map_err(map_db_error)?;
@@ -2175,6 +2371,17 @@ impl PgPaymentRepository {
 
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
+        let existing_rows: Vec<(Uuid, Option<Uuid>, String, Decimal, String)> = sqlx::query_as(
+            "SELECT id, order_id, status, amount, currency FROM payments
+             WHERE id = ANY($1)
+             ORDER BY id
+             FOR UPDATE",
+        )
+        .bind(&raw_ids)
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
         // Delete associated refunds first (foreign key constraint)
         sqlx::query("DELETE FROM refunds WHERE payment_id = ANY($1)")
             .bind(&raw_ids)
@@ -2183,11 +2390,38 @@ impl PgPaymentRepository {
             .map_err(map_db_error)?;
 
         // Delete payments
-        sqlx::query("DELETE FROM payments WHERE id = ANY($1)")
+        let deleted = sqlx::query("DELETE FROM payments WHERE id = ANY($1)")
             .bind(&raw_ids)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted != existing_rows.len() as u64 {
+            return Err(CommerceError::DatabaseError(format!(
+                "payment atomic batch delete affected {deleted} rows, expected {}",
+                existing_rows.len()
+            )));
+        }
+
+        for (id, order_id, previous_status, amount, currency) in existing_rows {
+            let id_str = id.to_string();
+            record_outbox_fact(
+                tx.as_mut(),
+                RecordedFact {
+                    event_type: "payment.deleted",
+                    aggregate_type: "payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_id": id_str,
+                        "order_id": order_id.map(|oid| oid.to_string()),
+                        "previous_status": previous_status,
+                        "amount": amount.to_string(),
+                        "currency": currency,
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())

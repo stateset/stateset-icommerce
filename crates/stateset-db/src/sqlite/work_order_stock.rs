@@ -199,6 +199,20 @@ pub(super) fn transition(tx: &Transaction<'_>, id: Uuid, next: WorkOrderStatus) 
     }
     let now = Utc::now().to_rfc3339();
     tx.execute("UPDATE manufacturing_work_orders SET status = ?1, actual_start = CASE WHEN ?1 = 'in_progress' THEN COALESCE(actual_start, ?2) ELSE actual_start END, updated_at = ?2, version = version + 1 WHERE id = ?3", params![next.to_string(), now, id.to_string()])?;
+    let id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "work_order.status_changed",
+            aggregate_type: "work_order",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "work_order_id": id_str,
+                "previous_status": current.status.to_string(),
+                "status": next.to_string(),
+            }),
+        },
+    )?;
     Ok(())
 }
 
@@ -264,6 +278,22 @@ pub(super) fn complete(tx: &Transaction<'_>, id: Uuid, quantity: Decimal) -> DbR
     )?;
     let status = if completed == current.target { "completed" } else { "partially_completed" };
     tx.execute("UPDATE manufacturing_work_orders SET quantity_completed = ?1, status = ?2, actual_end = CASE WHEN ?2 = 'completed' THEN ?3 ELSE actual_end END, updated_at = ?3, version = version + 1 WHERE id = ?4", params![completed.to_string(), status, now, id.to_string()])?;
+    let id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "work_order.completed",
+            aggregate_type: "work_order",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "work_order_id": id_str,
+                "quantity_added": quantity.to_string(),
+                "quantity_completed": completed.to_string(),
+                "quantity_to_build": current.target.to_string(),
+                "status": status,
+            }),
+        },
+    )?;
     Ok(())
 }
 
@@ -289,7 +319,23 @@ pub(super) fn consume_material(
         .into_iter()
         .find(|m| m.id == material_id)
         .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-    consume(tx, id, &routing, &material, quantity)
+    consume(tx, id, &routing, &material, quantity)?;
+    let id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "work_order_material.consumed",
+            aggregate_type: "work_order",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "material_id": material_id.to_string(),
+                "work_order_id": id_str,
+                "component_sku": material.sku,
+                "quantity": quantity.to_string(),
+            }),
+        },
+    )?;
+    Ok(())
 }
 
 pub(super) fn add_material(
@@ -306,6 +352,22 @@ pub(super) fn add_material(
     let material_id = Uuid::new_v4();
     let now = Utc::now().to_rfc3339();
     tx.execute("INSERT INTO manufacturing_work_order_materials (id, work_order_id, component_id, component_sku, component_name, reserved_quantity, consumed_quantity, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '0', ?7, ?7)", params![material_id.to_string(), id.to_string(), material.component_id.map(|v| v.to_string()), material.component_sku, material.component_name, material.quantity.to_string(), now])?;
+    let id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "work_order_material.added",
+            aggregate_type: "work_order",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "material_id": material_id.to_string(),
+                "work_order_id": id_str,
+                "component_id": material.component_id.map(|v| v.to_string()),
+                "component_sku": material.component_sku,
+                "quantity": material.quantity.to_string(),
+            }),
+        },
+    )?;
     Ok(material_id)
 }
 
@@ -328,7 +390,9 @@ pub(super) fn create(tx: &Transaction<'_>, id: Uuid, input: &CreateWorkOrder) ->
         }
     }
     let now = Utc::now().to_rfc3339();
-    tx.execute("INSERT INTO manufacturing_work_orders (id, work_order_number, product_id, bom_id, work_center_id, assigned_to, status, priority, quantity_to_build, quantity_completed, scheduled_start, scheduled_end, notes, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'planned', ?7, ?8, '0', ?9, ?10, ?11, ?12, ?12)", params![id.to_string(), WorkOrder::generate_work_order_number(), input.product_id.to_string(), input.bom_id.map(|v| v.to_string()), input.work_center_id, input.assigned_to.map(|v| v.to_string()), input.priority.unwrap_or_default().to_string(), input.quantity_to_build.to_string(), input.scheduled_start.map(|v| v.to_rfc3339()), input.scheduled_end.map(|v| v.to_rfc3339()), input.notes, now])?;
+    let work_order_number = WorkOrder::generate_work_order_number();
+    let priority = input.priority.unwrap_or_default();
+    tx.execute("INSERT INTO manufacturing_work_orders (id, work_order_number, product_id, bom_id, work_center_id, assigned_to, status, priority, quantity_to_build, quantity_completed, scheduled_start, scheduled_end, notes, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'planned', ?7, ?8, '0', ?9, ?10, ?11, ?12, ?12)", params![id.to_string(), &work_order_number, input.product_id.to_string(), input.bom_id.map(|v| v.to_string()), input.work_center_id, input.assigned_to.map(|v| v.to_string()), priority.to_string(), input.quantity_to_build.to_string(), input.scheduled_start.map(|v| v.to_rfc3339()), input.scheduled_end.map(|v| v.to_rfc3339()), input.notes, now])?;
     if let Some(routing) = &input.stock {
         save_stock(tx, id, input.product_id, routing)?;
     }
@@ -406,6 +470,25 @@ pub(super) fn create(tx: &Transaction<'_>, id: Uuid, input: &CreateWorkOrder) ->
         }
         tx.execute("INSERT INTO manufacturing_work_order_tasks (id, work_order_id, sequence, task_name, status, estimated_hours, assigned_to, notes, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8, ?8)", params![Uuid::new_v4().to_string(), id.to_string(), task.sequence.unwrap_or(1), task.task_name, task.estimated_hours.map(|v| v.to_string()), task.assigned_to.map(|v| v.to_string()), task.notes, now])?;
     }
+    let id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "work_order.created",
+            aggregate_type: "work_order",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "work_order_id": id_str,
+                "work_order_number": work_order_number,
+                "product_id": input.product_id.to_string(),
+                "bom_id": input.bom_id.map(|v| v.to_string()),
+                "priority": priority.to_string(),
+                "quantity_to_build": input.quantity_to_build.to_string(),
+                "status": "planned",
+                "task_count": input.tasks.as_deref().map_or(0, <[CreateWorkOrderTask]>::len),
+            }),
+        },
+    )?;
     Ok(())
 }
 
@@ -447,5 +530,20 @@ pub(super) fn update(tx: &Transaction<'_>, id: Uuid, input: &UpdateWorkOrder) ->
     // COALESCE applies only supplied fields. No status or completed-quantity
     // snapshot is written back over a concurrent lifecycle operation.
     tx.execute("UPDATE manufacturing_work_orders SET work_center_id = COALESCE(?1, work_center_id), assigned_to = COALESCE(?2, assigned_to), priority = COALESCE(?3, priority), scheduled_start = COALESCE(?4, scheduled_start), scheduled_end = COALESCE(?5, scheduled_end), notes = COALESCE(?6, notes), quantity_to_build = COALESCE(?7, quantity_to_build), updated_at = ?8, version = version + 1 WHERE id = ?9", params![input.work_center_id, input.assigned_to.map(|v| v.to_string()), input.priority.map(|v| v.to_string()), input.scheduled_start.map(|v| v.to_rfc3339()), input.scheduled_end.map(|v| v.to_rfc3339()), input.notes, input.quantity_to_build.map(|v| v.to_string()), Utc::now().to_rfc3339(), id.to_string()])?;
+    let id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "work_order.updated",
+            aggregate_type: "work_order",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "work_order_id": id_str,
+                "priority": input.priority.map(|v| v.to_string()),
+                "quantity_to_build": input.quantity_to_build.map(|v| v.to_string()),
+                "has_stock_routing": input.stock.is_some(),
+            }),
+        },
+    )?;
     Ok(())
 }

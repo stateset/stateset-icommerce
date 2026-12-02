@@ -272,6 +272,23 @@ impl PgSerialRepository {
         if serial.status == SerialStatus::Reserved {
             Self::close_open_reservations(tx, serial.id, now).await?;
         }
+        let id_str = serial.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.status_changed",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "from_status": serial.status.to_string(),
+                    "to_status": to.to_string(),
+                }),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -338,7 +355,8 @@ impl PgSerialRepository {
         let now = Utc::now();
         let serial = input.serial.unwrap_or_else(|| Self::generate_serial(None));
         let attributes = input.attributes.unwrap_or(serde_json::Value::Null);
-        let lot_id = resolve_lot_id(&self.pool, input.lot_id, input.lot_number.as_deref()).await?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let lot_id = resolve_lot_id(tx.as_mut(), input.lot_id, input.lot_number.as_deref()).await?;
 
         sqlx::query(
             r#"
@@ -359,9 +377,28 @@ impl PgSerialRepository {
         .bind(&input.notes)
         .bind(attributes)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.created",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial,
+                    "sku": input.sku,
+                    "status": "available",
+                    "lot_id": lot_id.map(|v| v.to_string()),
+                    "location_id": input.location_id,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -402,6 +439,24 @@ impl PgSerialRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial.created",
+                    aggregate_type: "serial",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "serial_id": id_str,
+                        "serial": serial_number,
+                        "sku": input.sku,
+                        "status": "available",
+                        "lot_id": lot_id.map(|v| v.to_string()),
+                        "location_id": input.location_id,
+                    }),
+                },
+            )
+            .await?;
 
             serials.push(SerialNumber {
                 id,
@@ -520,6 +575,28 @@ impl PgSerialRepository {
             )
             .await?;
         }
+
+        let id_str = id.to_string();
+        let final_status = status_change.unwrap_or(serial.status);
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.updated",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "previous_status": serial.status.to_string(),
+                    "status": final_status.to_string(),
+                    "location_id": input.location_id.or(serial.current_location_id),
+                    "lot_id": input.lot_id.or(serial.lot_id).map(|v| v.to_string()),
+                    "warranty_id": input.warranty_id.or(serial.warranty_id).map(|v| v.to_string()),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -653,11 +730,28 @@ impl PgSerialRepository {
             .await
             .map_err(map_db_error)?;
 
-        sqlx::query("DELETE FROM serial_numbers WHERE id = $1")
+        let res = sqlx::query("DELETE FROM serial_numbers WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial.deleted",
+                    aggregate_type: "serial",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "serial_id": id_str,
+                        "serial": serial.serial,
+                        "sku": serial.sku,
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
@@ -817,6 +911,25 @@ impl PgSerialRepository {
             None,
         )
         .await?;
+        let res_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.created",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": serial.id.to_string(),
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "expires_at": expires_at.map(|dt| dt.to_rfc3339()),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -888,6 +1001,22 @@ impl PgSerialRepository {
             None,
         )
         .await?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.released",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": reservation.serial_id.to_string(),
+                    "reference_type": reservation.reference_type,
+                    "reference_id": reservation.reference_id.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -936,6 +1065,22 @@ impl PgSerialRepository {
                 "Reservation {reservation_id} changed concurrently"
             )));
         }
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.confirmed",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": reservation.serial_id.to_string(),
+                    "reference_type": reservation.reference_type,
+                    "reference_id": reservation.reference_id.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
@@ -988,7 +1133,25 @@ impl PgSerialRepository {
             .map_err(map_db_error)?;
 
             let serial = Self::load_for_update(&mut tx, reservation.serial_id).await?;
-            if serial.status != SerialStatus::Reserved {
+            let was_reserved = serial.status == SerialStatus::Reserved;
+            let res_id_str = reservation.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial_reservation.expired",
+                    aggregate_type: "serial_reservation",
+                    aggregate_id: &res_id_str,
+                    payload: serde_json::json!({
+                        "reservation_id": res_id_str,
+                        "serial_id": reservation.serial_id.to_string(),
+                        "reference_type": reservation.reference_type,
+                        "reference_id": reservation.reference_id.to_string(),
+                        "returned_to_stock": was_reserved,
+                    }),
+                },
+            )
+            .await?;
+            if !was_reserved {
                 continue; // The unit already moved on; only the stale row needed closing.
             }
             Self::write_transition(&mut tx, &serial, SerialStatus::Available, now).await?;
@@ -1051,6 +1214,23 @@ impl PgSerialRepository {
             None,
             input.performed_by.as_deref(),
             input.notes.as_deref(),
+        )
+        .await?;
+        let id_str = input.serial_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.moved",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "from_location_id": serial.current_location_id,
+                    "to_location_id": input.to_location_id,
+                }),
+            },
         )
         .await?;
 
@@ -1277,6 +1457,22 @@ impl PgSerialRepository {
             None,
             None,
             None,
+        )
+        .await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.activated",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "status": serial.status.to_string(),
+                }),
+            },
         )
         .await?;
         tx.commit().await.map_err(map_db_error)?;

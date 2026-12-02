@@ -38,8 +38,10 @@ settlement. No other public protocol covers this layer.
 | Settler interface | Normative spec | `icp-spec/SETTLERS.md` |
 | First reference Settler binding | USDC on Base | `icp-spec/settlers/usdc-base.md` |
 | On-chain custody contract | Audit-ready Solidity, **15/15 Foundry tests PASS** | `icp-spec/contracts/usdc-base/` |
-| Conformance suite | 2 vectors, both pass, CI-gated | `icp-conformance/` |
-| Two independent IUTs (JS + Rust) | Byte-identical wire bytes, CI-enforced | `icp-conformance/iut-adapters/` |
+| Conformance suite | 10 vector families, released as `icp-conformance 1.0.0`, CI-gated | `icp-conformance/` |
+| Four IUTs (JS · Rust · Go · Python) | Byte-identical wire bytes, CI-enforced | `icp-conformance/iut-adapters/` |
+| Embedded engine, offline proof | Full purchase with no network, CI-gated in a network namespace | `examples/offline-agent/`, `.github/workflows/offline-agent.yml` |
+| Verifiable receipt history | Portable audit bundles + Ed25519 signed checkpoints, byte-level vectors | `docs/src/trust-kernel.md`, `bindings/test-vectors/audit-bundle-v1.json` |
 | HTTP handler reference | **6/6 roundtrip tests PASS** | `icp-handler/` |
 | MCP server reference | **6/6 roundtrip tests PASS** | `icp-mcp/` |
 | End-to-end demo + transcript | ~5 second run, runnable now | `icp-spec/examples/02-end-to-end-flow/` |
@@ -61,7 +63,16 @@ cd icp-handler && PORT=0 node --test test/roundtrip.test.mjs && cd ..
 cd icp-mcp && node --test test/mcp.test.mjs && cd ..
 # Flagship demo (~5 sec)
 cd icp-spec/examples/02-end-to-end-flow && node demo.mjs && cd ../../..
+# Offline embedded purchase (build once, then disconnect the network)
+npm --prefix bindings/node ci && npm --prefix bindings/node run build
+node examples/offline-agent/demo.mjs --self-test
 ```
+
+**The ask for second implementers:** run `icp-conformance` and
+`bindings/test-vectors/audit-bundle-v1.json` against your own
+implementation, in your own CI, and publish the run. That external pass —
+not our test suite — is the moment this stops being one team's library.
+Conformance support offers are in `icp-spec/outreach/`.
 
 Every line green. Every signature real Ed25519. Every state transition
 verifiable. Zero mocks at the protocol layer.

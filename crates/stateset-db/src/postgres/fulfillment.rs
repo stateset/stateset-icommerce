@@ -137,6 +137,7 @@ impl PgFulfillmentRepository {
     /// naming the status). Otherwise the row is read back inside the same
     /// transaction, which is then committed. `table` and `entity` are always
     /// in-crate literals, never caller input.
+    #[allow(clippy::too_many_arguments)]
     async fn finish_transition<T, R>(
         mut tx: sqlx::Transaction<'_, Postgres>,
         changed: u64,
@@ -145,6 +146,7 @@ impl PgFulfillmentRepository {
         id: Uuid,
         action: &str,
         map: impl FnOnce(R) -> Result<T>,
+        build_fact: impl FnOnce(&T) -> (&'static str, &'static str, serde_json::Value),
     ) -> Result<T>
     where
         R: for<'r> FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
@@ -169,8 +171,21 @@ impl PgFulfillmentRepository {
             .await
             .map_err(map_db_error)?
             .ok_or(CommerceError::NotFound)?;
+        let value = map(row)?;
+        let (event_type, aggregate_type, payload) = build_fact(&value);
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type,
+                aggregate_type,
+                aggregate_id: &id_str,
+                payload,
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        map(row)
+        Ok(value)
     }
 
     /// Guard that a pack task is still open for carton changes.
@@ -395,11 +410,35 @@ impl PgFulfillmentRepository {
                 .map_err(map_db_error)?;
         }
 
+        let row = sqlx::query_as::<_, WaveRow>("SELECT * FROM waves WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(|| CommerceError::DatabaseError("Failed to create wave".into()))?;
+        let wave = Self::row_to_wave(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wave.created",
+                aggregate_type: "wave",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wave_id": &id_str,
+                    "wave_number": &wave.wave_number,
+                    "warehouse_id": wave.warehouse_id,
+                    "status": wave.status.to_string(),
+                    "order_count": wave.order_count,
+                    "priority": wave.priority,
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_wave_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create wave".into()))
+        Ok(wave)
     }
 
     pub async fn get_wave_async(&self, id: Uuid) -> Result<Option<Wave>> {
@@ -474,8 +513,28 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(tx, changed, "waves", "wave", id, "release", Self::row_to_wave)
-            .await
+        Self::finish_transition(
+            tx,
+            changed,
+            "waves",
+            "wave",
+            id,
+            "release",
+            Self::row_to_wave,
+            |wave| {
+                (
+                    "wave.released",
+                    "wave",
+                    serde_json::json!({
+                        "wave_id": wave.id.to_string(),
+                        "wave_number": &wave.wave_number,
+                        "warehouse_id": wave.warehouse_id,
+                        "status": wave.status.to_string(),
+                    }),
+                )
+            },
+        )
+        .await
     }
 
     /// Complete a wave.
@@ -531,8 +590,30 @@ impl PgFulfillmentRepository {
             }
         }
 
-        Self::finish_transition(tx, changed, "waves", "wave", id, "complete", Self::row_to_wave)
-            .await
+        Self::finish_transition(
+            tx,
+            changed,
+            "waves",
+            "wave",
+            id,
+            "complete",
+            Self::row_to_wave,
+            |wave| {
+                (
+                    "wave.completed",
+                    "wave",
+                    serde_json::json!({
+                        "wave_id": wave.id.to_string(),
+                        "wave_number": &wave.wave_number,
+                        "warehouse_id": wave.warehouse_id,
+                        "status": wave.status.to_string(),
+                        "pick_count": wave.pick_count,
+                        "completed_pick_count": wave.completed_pick_count,
+                    }),
+                )
+            },
+        )
+        .await
     }
 
     /// Cancel a wave.
@@ -554,7 +635,28 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(tx, changed, "waves", "wave", id, "cancel", Self::row_to_wave).await
+        Self::finish_transition(
+            tx,
+            changed,
+            "waves",
+            "wave",
+            id,
+            "cancel",
+            Self::row_to_wave,
+            |wave| {
+                (
+                    "wave.cancelled",
+                    "wave",
+                    serde_json::json!({
+                        "wave_id": wave.id.to_string(),
+                        "wave_number": &wave.wave_number,
+                        "warehouse_id": wave.warehouse_id,
+                        "status": wave.status.to_string(),
+                    }),
+                )
+            },
+        )
+        .await
     }
 
     pub async fn get_wave_orders_async(&self, wave_id: Uuid) -> Result<Vec<Uuid>> {
@@ -674,12 +776,34 @@ impl PgFulfillmentRepository {
 
         let row = sqlx::query_as::<_, PickRow>("SELECT * FROM pick_tasks WHERE id = $1")
             .bind(id)
-            .fetch_optional(conn)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(map_db_error)?
             .ok_or_else(|| CommerceError::DatabaseError("Failed to create pick".into()))?;
 
-        Self::row_to_pick(row)
+        let pick = Self::row_to_pick(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            conn,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.created",
+                aggregate_type: "pick_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": &id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "order_item_id": pick.order_item_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "sku": &pick.sku,
+                    "source_location_id": pick.source_location_id,
+                    "quantity_requested": pick.quantity_requested.to_string(),
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(pick)
     }
 
     /// Create a pick task. The insert and the wave counter bump are one
@@ -766,6 +890,19 @@ impl PgFulfillmentRepository {
             id,
             "assign",
             Self::row_to_pick,
+            |pick| {
+                (
+                    "pick_task.assigned",
+                    "pick_task",
+                    serde_json::json!({
+                        "pick_task_id": pick.id.to_string(),
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "status": pick.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -799,6 +936,19 @@ impl PgFulfillmentRepository {
             id,
             "start",
             Self::row_to_pick,
+            |pick| {
+                (
+                    "pick_task.started",
+                    "pick_task",
+                    serde_json::json!({
+                        "pick_task_id": pick.id.to_string(),
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "status": pick.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -916,13 +1066,34 @@ impl PgFulfillmentRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        super::stock_custody::pick(&mut tx, &Self::row_to_pick(picked)?, now).await?;
+        let pick = Self::row_to_pick(picked)?;
+        super::stock_custody::pick(&mut tx, &pick, now).await?;
+        let pick_id_str = pick.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.completed",
+                aggregate_type: "pick_task",
+                aggregate_id: &pick_id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": &pick_id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "sku": &pick.sku,
+                    "source_location_id": pick.source_location_id,
+                    "quantity_requested": pick.quantity_requested.to_string(),
+                    "quantity_picked": pick.quantity_picked.to_string(),
+                    "quantity_short": pick.quantity_short.to_string(),
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_pick_async(input.pick_id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to complete pick".into()))
+        Ok(pick)
     }
 
     /// Report a shortage against a pick task, finalizing it as
@@ -962,6 +1133,7 @@ impl PgFulfillmentRepository {
                 id,
                 "report a shortage on",
                 Self::row_to_pick,
+                |_| ("pick_task.short_reported", "pick_task", serde_json::Value::Null),
             )
             .await;
         }
@@ -1015,6 +1187,21 @@ impl PgFulfillmentRepository {
             id,
             "report a shortage on",
             Self::row_to_pick,
+            |pick| {
+                (
+                    "pick_task.short_reported",
+                    "pick_task",
+                    serde_json::json!({
+                        "pick_task_id": pick.id.to_string(),
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "sku": &pick.sku,
+                        "quantity_short": pick.quantity_short.to_string(),
+                        "status": pick.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1059,6 +1246,19 @@ impl PgFulfillmentRepository {
             id,
             "cancel",
             Self::row_to_pick,
+            |pick| {
+                (
+                    "pick_task.cancelled",
+                    "pick_task",
+                    serde_json::json!({
+                        "pick_task_id": pick.id.to_string(),
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "status": pick.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1109,6 +1309,7 @@ impl PgFulfillmentRepository {
     pub async fn create_pack_async(&self, input: CreatePackTask) -> Result<PackTask> {
         let now = Utc::now();
         let id = Uuid::new_v4();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             "INSERT INTO pack_tasks (id, order_id, status, notes, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$5)",
@@ -1118,13 +1319,35 @@ impl PgFulfillmentRepository {
         .bind(PackStatus::Pending.to_string())
         .bind(&input.notes)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.get_pack_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create pack".into()))
+        let row = sqlx::query_as::<_, PackRow>("SELECT * FROM pack_tasks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(|| CommerceError::DatabaseError("Failed to create pack".into()))?;
+        let pack = Self::row_to_pack(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pack_task.created",
+                aggregate_type: "pack_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pack_task_id": &id_str,
+                    "order_id": pack.order_id.to_string(),
+                    "status": pack.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pack)
     }
 
     pub async fn get_pack_async(&self, id: Uuid) -> Result<Option<PackTask>> {
@@ -1192,6 +1415,17 @@ impl PgFulfillmentRepository {
             id,
             "assign",
             Self::row_to_pack,
+            |pack| {
+                (
+                    "pack_task.assigned",
+                    "pack_task",
+                    serde_json::json!({
+                        "pack_task_id": pack.id.to_string(),
+                        "order_id": pack.order_id.to_string(),
+                        "status": pack.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1225,6 +1459,17 @@ impl PgFulfillmentRepository {
             id,
             "start",
             Self::row_to_pack,
+            |pack| {
+                (
+                    "pack_task.started",
+                    "pack_task",
+                    serde_json::json!({
+                        "pack_task_id": pack.id.to_string(),
+                        "order_id": pack.order_id.to_string(),
+                        "status": pack.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1260,6 +1505,18 @@ impl PgFulfillmentRepository {
             id,
             "complete",
             Self::row_to_pack,
+            |pack| {
+                (
+                    "pack_task.completed",
+                    "pack_task",
+                    serde_json::json!({
+                        "pack_task_id": pack.id.to_string(),
+                        "order_id": pack.order_id.to_string(),
+                        "carton_count": pack.carton_count,
+                        "status": pack.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1310,20 +1567,27 @@ impl PgFulfillmentRepository {
             .await
             .map_err(map_db_error)?
             .ok_or_else(|| CommerceError::DatabaseError("Failed to create carton".into()))?;
+        let carton = Self::row_to_carton(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carton.added",
+                aggregate_type: "carton",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "carton_id": &id_str,
+                    "pack_task_id": carton.pack_task_id.to_string(),
+                    "carton_number": &carton.carton_number,
+                    "package_type": carton.package_type.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
-        Self::row_to_carton(row)
-    }
-
-    async fn get_carton_async(&self, id: Uuid) -> Result<Option<Carton>> {
-        let row = sqlx::query_as::<_, CartonRow>("SELECT * FROM cartons WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-
-        row.map(Self::row_to_carton).transpose()
+        Ok(carton)
     }
 
     /// Add an item to a carton.
@@ -1363,10 +1627,29 @@ impl PgFulfillmentRepository {
             .await
             .map_err(map_db_error)?
             .ok_or_else(|| CommerceError::DatabaseError("Failed to create carton item".into()))?;
+        let item = Self::row_to_carton_item(row);
+        let carton_id_str = input.carton_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carton.item_added",
+                aggregate_type: "carton",
+                aggregate_id: &carton_id_str,
+                payload: serde_json::json!({
+                    "carton_item_id": item.id.to_string(),
+                    "carton_id": &carton_id_str,
+                    "pack_task_id": pack_task_id.to_string(),
+                    "sku": &item.sku,
+                    "quantity": item.quantity.to_string(),
+                    "lot_id": item.lot_id.map(|id| id.to_string()),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
-        Ok(Self::row_to_carton_item(row))
+        Ok(item)
     }
 
     pub async fn get_cartons_async(&self, pack_task_id: Uuid) -> Result<Vec<Carton>> {
@@ -1391,9 +1674,10 @@ impl PgFulfillmentRepository {
     }
 
     pub async fn mark_label_printed_async(&self, carton_id: Uuid) -> Result<Carton> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let changed = sqlx::query("UPDATE cartons SET label_printed = true WHERE id = $1")
             .bind(carton_id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?
             .rows_affected();
@@ -1403,7 +1687,31 @@ impl PgFulfillmentRepository {
             return Err(CommerceError::NotFound);
         }
 
-        self.get_carton_async(carton_id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, CartonRow>("SELECT * FROM cartons WHERE id = $1")
+            .bind(carton_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let carton = Self::row_to_carton(row)?;
+        let id_str = carton_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carton.label_printed",
+                aggregate_type: "carton",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "carton_id": &id_str,
+                    "pack_task_id": carton.pack_task_id.to_string(),
+                    "carton_number": &carton.carton_number,
+                    "label_printed": carton.label_printed,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(carton)
     }
 
     /// Cancel a pack task.
@@ -1433,6 +1741,17 @@ impl PgFulfillmentRepository {
             id,
             "cancel",
             Self::row_to_pack,
+            |pack| {
+                (
+                    "pack_task.cancelled",
+                    "pack_task",
+                    serde_json::json!({
+                        "pack_task_id": pack.id.to_string(),
+                        "order_id": pack.order_id.to_string(),
+                        "status": pack.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1460,6 +1779,7 @@ impl PgFulfillmentRepository {
     pub async fn create_ship_async(&self, input: CreateShipTask) -> Result<ShipTask> {
         let now = Utc::now();
         let id = Uuid::new_v4();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             "INSERT INTO ship_tasks (id, order_id, shipment_id, pack_task_id, status, carrier, service_level, notes, created_at, updated_at)
@@ -1474,13 +1794,39 @@ impl PgFulfillmentRepository {
         .bind(&input.service_level)
         .bind(&input.notes)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.get_ship_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create ship task".into()))
+        let row = sqlx::query_as::<_, ShipRow>("SELECT * FROM ship_tasks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(|| CommerceError::DatabaseError("Failed to create ship task".into()))?;
+        let ship = Self::row_to_ship(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ship_task.created",
+                aggregate_type: "ship_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ship_task_id": &id_str,
+                    "order_id": ship.order_id.to_string(),
+                    "shipment_id": ship.shipment_id.to_string(),
+                    "pack_task_id": ship.pack_task_id.to_string(),
+                    "carrier": &ship.carrier,
+                    "service_level": &ship.service_level,
+                    "status": ship.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(ship)
     }
 
     pub async fn get_ship_async(&self, id: Uuid) -> Result<Option<ShipTask>> {
@@ -1548,6 +1894,19 @@ impl PgFulfillmentRepository {
             id,
             "assign",
             Self::row_to_ship,
+            |ship| {
+                (
+                    "ship_task.assigned",
+                    "ship_task",
+                    serde_json::json!({
+                        "ship_task_id": ship.id.to_string(),
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "status": ship.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1580,6 +1939,19 @@ impl PgFulfillmentRepository {
             id,
             "print a label for",
             Self::row_to_ship,
+            |ship| {
+                (
+                    "ship_task.label_printed",
+                    "ship_task",
+                    serde_json::json!({
+                        "ship_task_id": ship.id.to_string(),
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "status": ship.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1639,6 +2011,21 @@ impl PgFulfillmentRepository {
             id,
             "complete",
             Self::row_to_ship,
+            |ship| {
+                (
+                    "ship_task.completed",
+                    "ship_task",
+                    serde_json::json!({
+                        "ship_task_id": ship.id.to_string(),
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "carrier": &ship.carrier,
+                        "shipping_cost": ship.shipping_cost.map(|d| d.to_string()),
+                        "status": ship.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }
@@ -1669,6 +2056,19 @@ impl PgFulfillmentRepository {
             id,
             "cancel",
             Self::row_to_ship,
+            |ship| {
+                (
+                    "ship_task.cancelled",
+                    "ship_task",
+                    serde_json::json!({
+                        "ship_task_id": ship.id.to_string(),
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "status": ship.status.to_string(),
+                    }),
+                )
+            },
         )
         .await
     }

@@ -14,7 +14,7 @@ use stateset_core::{
 use stateset_embedded::Commerce;
 use uuid::Uuid;
 
-const STOREFRONT: [&str; 17] = [
+const STOREFRONT: [&str; 18] = [
     "customers.create",
     "carts.create",
     "carts.item.add",
@@ -32,6 +32,7 @@ const STOREFRONT: [&str; 17] = [
     "returns.transition",
     "returns.tracking.add",
     "payments.create_refund",
+    "payments.complete_refund",
 ];
 
 fn policy() -> KernelPolicy {
@@ -255,6 +256,19 @@ fn governed_storefront_runs_a_complete_checkout_through_the_json_dispatcher() {
     assert_eq!(tracked["status"], "in_transit");
     agent.apply("returns.transition", json!({"return_id": return_id, "status": "received"}));
     agent.apply("returns.transition", json!({"return_id": return_id, "status": "completed"}));
+
+    let refund = agent.apply(
+        "payments.create_refund",
+        json!({
+            "payment_id": payment_id, "amount": "0.10", "reason": "verified return"
+        }),
+    );
+    let settled = agent.apply("payments.complete_refund", json!({"refund_id": refund["id"]}));
+    assert_eq!(settled["status"], "completed");
+    assert_eq!(
+        agent.rejected("payments.complete_refund", json!({"refund_id": refund["id"]})),
+        "commerce.refund.rejected"
+    );
 
     let chain = agent.commerce.kernel_audit().expect("audit").verify_chain().expect("verify");
     assert!(chain.valid, "{chain:?}");

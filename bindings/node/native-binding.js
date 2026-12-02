@@ -310,12 +310,13 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { Commerce, AccountsPayable, AccountsReceivable, ActivityLogs, Analytics, Backorders, Bom, Carts, Channels, Companies, CostAccounting, Credit, CurrencyOperations, CustomObjects, Customers, CycleCounts, EdiDocuments, Erc8004, Maintenance, Events, CommerceEventSubscription, FixedAssets, Fraud, Fulfillment, GeneralLedger, GiftCards, InboundShipments, IntegrationFieldMappings, IntegrationMappings, Inventory, Invoices, Lots, Loyalty, Orders, PaymentObligations, Payments, vesStrictGenerateSigningKeypair, vesStrictSignEventHash, vesStrictVerifyEventSignature, vesStrictGenerateRecipientKeypair, vesStrictEncryptPayload, vesStrictDecryptPayload, vesHybridGenerateSigningPop, vesHybridVerifySigningPop, vesStrictGenerateSigningPop, vesStrictVerifySigningPop, aesGcmEncrypt, aesGcmDecrypt, merkleRoot, Prepayments, PriceLevels, PriceSchedules, PrintStations, ProductionBatches, Products, Promotions, PurchaseOrders, Purgatory, Quality, Receiving, Returns, RevenueRecognition, Reviews, SearchConfigs, Segments, Serials, Shipments, ShippingZones, StockSnapshots, StoreCredits, Subscriptions, SupplierSkus, Tax, __testPanic, __testPanicAsync, __testPanicAsyncUnguarded, __testMoneyNotRepresentable, TopologySnapshots, TransferOrders, UnitsOfMeasure, VectorSearch, VendorCredits, VendorReturns, jcsCanonicalize, domainHash, ed25519Sign, ed25519Verify, vesHybridGenerateSigningKeypair, vesHybridSignEventHash, vesHybridVerifyEventSignature, vesTestVectorMlDsaPublicKey, vesHybridGenerateRecipientKeypair, vesTestVectorMlKemPublicKey, vesHybridEncryptPayload, vesHybridDecryptPayload, Warehouse, Warranties, Wishlists, WorkOrders, vesX402ComputeSigningHash, X402 } = nativeBinding
+const { Commerce, AccountsPayable, AccountsReceivable, ActivityLogs, EconomicAgentRuntime, Analytics, Backorders, Bom, Carts, Channels, Companies, CostAccounting, Credit, CurrencyOperations, CustomObjects, Customers, CycleCounts, EdiDocuments, Erc8004, Maintenance, Events, CommerceEventSubscription, FixedAssets, Fraud, Fulfillment, GeneralLedger, GiftCards, InboundShipments, IntegrationFieldMappings, IntegrationMappings, Inventory, Invoices, KernelAudit, Lots, Loyalty, Orders, PaymentObligations, Payments, vesStrictGenerateSigningKeypair, vesStrictSignEventHash, vesStrictVerifyEventSignature, vesStrictGenerateRecipientKeypair, vesStrictEncryptPayload, vesStrictDecryptPayload, vesHybridGenerateSigningPop, vesHybridVerifySigningPop, vesStrictGenerateSigningPop, vesStrictVerifySigningPop, aesGcmEncrypt, aesGcmDecrypt, merkleRoot, vesAgileGenerateSigningKeypair, vesAgileSignEventHash, vesAgileVerifyEventSignature, vesAgileGenerateSigningPop, vesAgileVerifySigningPop, vesAgileGenerateRecipientKeypair, vesAgileEncryptPayload, vesAgileDecryptPayload, vesSignBatchCommitmentRoot, vesVerifyBatchCommitmentRoot, vesTestVectorMlDsa87PublicKey, vesTestVectorMlKem1024PublicKey, vesTestVectorSlhDsaSha2128SPublicKey, Prepayments, PriceLevels, PriceSchedules, PrintStations, ProductionBatches, Products, Promotions, PurchaseOrders, Purgatory, Quality, Receiving, Returns, RevenueRecognition, Reviews, SearchConfigs, Segments, Serials, Shipments, ShippingZones, StockSnapshots, StoreCredits, Subscriptions, SupplierSkus, Tax, __testPanic, __testPanicAsync, __testPanicAsyncUnguarded, __testMoneyNotRepresentable, TopologySnapshots, TransferOrders, UnitsOfMeasure, VectorSearch, VendorCredits, VendorReturns, jcsCanonicalize, domainHash, ed25519Sign, ed25519Verify, vesHybridGenerateSigningKeypair, vesHybridSignEventHash, vesHybridVerifyEventSignature, vesTestVectorMlDsaPublicKey, vesHybridGenerateRecipientKeypair, vesTestVectorMlKemPublicKey, vesHybridEncryptPayload, vesHybridDecryptPayload, Warehouse, Warranties, Wishlists, WorkOrders, vesX402ComputeSigningHash, X402 } = nativeBinding
 
 module.exports.Commerce = Commerce
 module.exports.AccountsPayable = AccountsPayable
 module.exports.AccountsReceivable = AccountsReceivable
 module.exports.ActivityLogs = ActivityLogs
+module.exports.EconomicAgentRuntime = EconomicAgentRuntime
 module.exports.Analytics = Analytics
 module.exports.Backorders = Backorders
 module.exports.Bom = Bom
@@ -343,6 +344,7 @@ module.exports.IntegrationFieldMappings = IntegrationFieldMappings
 module.exports.IntegrationMappings = IntegrationMappings
 module.exports.Inventory = Inventory
 module.exports.Invoices = Invoices
+module.exports.KernelAudit = KernelAudit
 module.exports.Lots = Lots
 module.exports.Loyalty = Loyalty
 module.exports.Orders = Orders
@@ -361,6 +363,19 @@ module.exports.vesStrictVerifySigningPop = vesStrictVerifySigningPop
 module.exports.aesGcmEncrypt = aesGcmEncrypt
 module.exports.aesGcmDecrypt = aesGcmDecrypt
 module.exports.merkleRoot = merkleRoot
+module.exports.vesAgileGenerateSigningKeypair = vesAgileGenerateSigningKeypair
+module.exports.vesAgileSignEventHash = vesAgileSignEventHash
+module.exports.vesAgileVerifyEventSignature = vesAgileVerifyEventSignature
+module.exports.vesAgileGenerateSigningPop = vesAgileGenerateSigningPop
+module.exports.vesAgileVerifySigningPop = vesAgileVerifySigningPop
+module.exports.vesAgileGenerateRecipientKeypair = vesAgileGenerateRecipientKeypair
+module.exports.vesAgileEncryptPayload = vesAgileEncryptPayload
+module.exports.vesAgileDecryptPayload = vesAgileDecryptPayload
+module.exports.vesSignBatchCommitmentRoot = vesSignBatchCommitmentRoot
+module.exports.vesVerifyBatchCommitmentRoot = vesVerifyBatchCommitmentRoot
+module.exports.vesTestVectorMlDsa87PublicKey = vesTestVectorMlDsa87PublicKey
+module.exports.vesTestVectorMlKem1024PublicKey = vesTestVectorMlKem1024PublicKey
+module.exports.vesTestVectorSlhDsaSha2128SPublicKey = vesTestVectorSlhDsaSha2128SPublicKey
 module.exports.Prepayments = Prepayments
 module.exports.PriceLevels = PriceLevels
 module.exports.PriceSchedules = PriceSchedules

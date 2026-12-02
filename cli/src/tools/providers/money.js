@@ -78,3 +78,21 @@ export function fromMinorUnits(value, currency = 'USD') {
     throw new Error('Minor units must be a non-negative integer');
   return units.shiftedBy(-currencyScale(currency)).toFixed(currencyScale(currency));
 }
+
+export function fromSignedMinorUnits(value, currency = 'USD') {
+  const units = decimal(value);
+  if (!units.isInteger()) throw new Error('Minor units must be an integer');
+  const scale = currencyScale(currency);
+  return units.shiftedBy(-scale).toFixed(scale);
+}
+
+export function toMinorUnits(value, currency = 'USD', { allowZero = false } = {}) {
+  const normalized = paymentAmount(value, currency, { allowZero });
+  const scale = currencyScale(currency);
+  const minorStr = decimal(normalized).shiftedBy(scale).toFixed(0);
+  const minorNum = Number(minorStr);
+  if (!Number.isSafeInteger(minorNum)) {
+    throw new Error(`Minor unit amount exceeds safe integer range: ${minorStr}`);
+  }
+  return minorNum;
+}

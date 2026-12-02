@@ -100,6 +100,7 @@
       "reorderPoint"
     ],
     "LoyaltyTierOutput": ["multiplier"],
+    "MetricsSnapshotOutput": ["inventoryDeltaTotal", "orderAmountTotal", "paymentAmountTotal"],
     "NcrOutput": ["dispositionQuantity", "quantityAffected"],
     "OrderSearchResultOutput": ["distance", "score"],
     "PickTaskOutput": ["quantityPicked", "quantityRequested"],
@@ -107,6 +108,14 @@
     "ProductSearchResultOutput": ["distance", "score"],
     "PromotionOutput": ["getDiscountPercent", "percentageOff"],
     "QualityHoldOutput": ["quantityHeld"],
+    "RedSnapshotOutput": [
+      "avgDurationMs",
+      "durationTotalMs",
+      "errorRate",
+      "p50Ms",
+      "p95Ms",
+      "p99Ms"
+    ],
     "ReturnMetricsOutput": ["returnRatePercent"],
     "RevenueForecastOutput": ["confidenceLevel"],
     "ReviewSummaryOutput": ["averageRating"],

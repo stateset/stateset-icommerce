@@ -573,7 +573,8 @@ impl PgA2ARepository {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         Self::ensure_participants(tx.as_mut(), input.buyer_agent_id, input.seller_agent_id).await?;
 
-        sqlx::query(
+        let item_count = input.items.len();
+        let rows = sqlx::query(
             r#"
             INSERT INTO a2a_quotes (
                 id, quote_number, status, buyer_agent_id, seller_agent_id, items,
@@ -589,7 +590,7 @@ impl PgA2ARepository {
             "#,
         )
         .bind(id)
-        .bind(quote_number)
+        .bind(&quote_number)
         .bind(status.to_string())
         .bind(input.buyer_agent_id)
         .bind(input.seller_agent_id)
@@ -610,11 +611,43 @@ impl PgA2ARepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_quotes insert affected unexpected row count".to_string(),
+            ));
+        }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_quote.created",
+                aggregate_type: "a2a_quote",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "quote_number": quote_number,
+                    "status": status.to_string(),
+                    "buyer_agent_id": input.buyer_agent_id.to_string(),
+                    "seller_agent_id": input.seller_agent_id.to_string(),
+                    "item_count": item_count,
+                    "total": input.total.to_string(),
+                    "currency": currency.as_str(),
+                }),
+            },
+        )
+        .await?;
+        let created_row = sqlx::query_as::<_, QuoteRow>("SELECT * FROM a2a_quotes WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_quote_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::row_to_quote(created_row)
     }
 
     pub async fn get_quote_async(&self, id: Uuid) -> Result<Option<SkillQuote>> {
@@ -682,8 +715,29 @@ impl PgA2ARepository {
             )));
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_quote.status_changed",
+                aggregate_type: "a2a_quote",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        let updated_row = sqlx::query_as::<_, QuoteRow>("SELECT * FROM a2a_quotes WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_quote_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::row_to_quote(updated_row)
     }
 
     pub async fn list_quotes_async(&self, filter: SkillQuoteFilter) -> Result<Vec<SkillQuote>> {
@@ -809,7 +863,8 @@ impl PgA2ARepository {
             None => None,
         };
 
-        sqlx::query(
+        let item_count = input.items.len();
+        let rows = sqlx::query(
             r#"
             INSERT INTO a2a_purchases (
                 id, purchase_number, status, buyer_agent_id, seller_agent_id, quote_id,
@@ -823,7 +878,7 @@ impl PgA2ARepository {
             "#,
         )
         .bind(id)
-        .bind(purchase_number)
+        .bind(&purchase_number)
         .bind(PurchaseStatus::Initiated.to_string())
         .bind(input.buyer_agent_id)
         .bind(input.seller_agent_id)
@@ -841,7 +896,13 @@ impl PgA2ARepository {
         .bind(now_str)
         .execute(&mut *tx)
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_purchases insert affected unexpected row count".to_string(),
+            ));
+        }
 
         if let (Some(quote_id), Some(quote_status)) = (quote_id, quote_status) {
             // Conditional consume; with the row locked above this cannot lose,
@@ -866,9 +927,38 @@ impl PgA2ARepository {
             }
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.created",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "purchase_number": purchase_number,
+                    "status": PurchaseStatus::Initiated.to_string(),
+                    "buyer_agent_id": input.buyer_agent_id.to_string(),
+                    "seller_agent_id": input.seller_agent_id.to_string(),
+                    "quote_id": quote_id.map(|v| v.to_string()),
+                    "payment_intent_id": input.payment_intent_id.map(|v| v.to_string()),
+                    "item_count": item_count,
+                    "total": input.total.to_string(),
+                    "currency": currency.as_str(),
+                }),
+            },
+        )
+        .await?;
+        let created_row =
+            sqlx::query_as::<_, PurchaseRow>("SELECT * FROM a2a_purchases WHERE id = $1")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_purchase_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::row_to_purchase(created_row)
     }
 
     pub async fn get_purchase_async(&self, id: Uuid) -> Result<Option<A2APurchase>> {
@@ -936,8 +1026,30 @@ impl PgA2ARepository {
             )));
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.status_changed",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        let updated_row =
+            sqlx::query_as::<_, PurchaseRow>("SELECT * FROM a2a_purchases WHERE id = $1")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_purchase_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::row_to_purchase(updated_row)
     }
 
     pub async fn link_purchase_to_order_async(
@@ -966,6 +1078,7 @@ impl PgA2ARepository {
                 existing.status
             )));
         }
+        let already_linked = existing.order_id == Some(order_id);
         let affected = sqlx::query(
             "UPDATE a2a_purchases SET order_id = $1, updated_at = $2
              WHERE id = $3 AND status NOT IN ('cancelled', 'completed')
@@ -983,9 +1096,32 @@ impl PgA2ARepository {
                 "purchase {purchase_id} changed concurrently; cannot link order"
             )));
         }
+        if !already_linked {
+            let id_str = purchase_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "a2a_purchase.order_linked",
+                    aggregate_type: "a2a_purchase",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "purchase_id": id_str,
+                        "order_id": order_id.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
+        let updated_row =
+            sqlx::query_as::<_, PurchaseRow>("SELECT * FROM a2a_purchases WHERE id = $1")
+                .bind(purchase_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_purchase_async(purchase_id).await?.ok_or(CommerceError::NotFound)
+        Self::row_to_purchase(updated_row)
     }
 
     pub async fn confirm_delivery_async(
@@ -1060,8 +1196,32 @@ impl PgA2ARepository {
             )));
         }
 
+        let updated_row =
+            sqlx::query_as::<_, PurchaseRow>("SELECT * FROM a2a_purchases WHERE id = $1")
+                .bind(purchase_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let updated = Self::row_to_purchase(updated_row)?;
+        let id_str = purchase_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.delivery_confirmed",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purchase_id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "buyer_rating": updated.buyer_rating,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_purchase_async(purchase_id).await?.ok_or(CommerceError::NotFound)
+        Ok(updated)
     }
 
     pub async fn list_purchases_async(

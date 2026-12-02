@@ -13,9 +13,28 @@ function makeStore() {
   /** @type {Map<string, object>} */
   const recipients = new Map();
 
-  return {
+  const store = {
+    createSplitPaymentWithRecipients: mock.fn(async (parent, rows) => {
+      await store.createSplitPayment(parent);
+      for (const row of rows) await store.createSplitRecipient(row);
+      return store.getSplitPayment(parent.id);
+    }),
     createSplitPayment: mock.fn(async (record) => {
       payments.set(record.id, { ...record, recipients: [] });
+    }),
+    claimSplitPayment: mock.fn((id) => {
+      const p = payments.get(id);
+      if (!p) throw new Error('Split payment not found');
+      if (p.status !== 'pending') {
+        throw new Error(`Cannot execute split payment in status: ${p.status}. Expected: pending`);
+      }
+      p.status = 'processing';
+      return {
+        ...p,
+        recipients: [...recipients.values()]
+          .filter((r) => r.split_payment_id === id)
+          .map((r) => ({ ...r })),
+      };
     }),
     getSplitPayment: mock.fn(async (id) => {
       const p = payments.get(id);
@@ -51,6 +70,7 @@ function makeStore() {
     _payments: payments,
     _recipients: recipients,
   };
+  return store;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -81,8 +101,8 @@ describe('createSplitPayment', () => {
     assert.equal(result.success, true);
     assert.ok(result.splitPayment);
     assert.equal(result.splitPayment.senderAddress, '0xSender');
-    assert.equal(result.splitPayment.totalAmountDecimal, 100);
-    assert.equal(result.splitPayment.totalAmount, 100_000_000);
+    assert.equal(result.splitPayment.totalAmountDecimal, '100');
+    assert.equal(result.splitPayment.totalAmount, '100000000');
     assert.equal(result.splitPayment.splitType, 'percentage');
     assert.equal(result.splitPayment.asset, 'USDC');
     assert.equal(result.splitPayment.network, 'set_chain');
@@ -92,12 +112,12 @@ describe('createSplitPayment', () => {
     // Verify amounts (60% and 40% of 100 USDC)
     const alice = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xAlice');
     const bob = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xBob');
-    assert.equal(alice.shareAmount, 60_000_000);
-    assert.equal(alice.shareAmountDecimal, 60);
-    assert.equal(alice.sharePercent, 60);
-    assert.equal(bob.shareAmount, 40_000_000);
-    assert.equal(bob.shareAmountDecimal, 40);
-    assert.equal(bob.sharePercent, 40);
+    assert.equal(alice.shareAmount, '60000000');
+    assert.equal(alice.shareAmountDecimal, '60');
+    assert.equal(alice.sharePercent, '60');
+    assert.equal(bob.shareAmount, '40000000');
+    assert.equal(bob.shareAmountDecimal, '40');
+    assert.equal(bob.sharePercent, '40');
   });
 
   it('should create a percentage split with three recipients and handle remainder correctly', async () => {
@@ -117,8 +137,8 @@ describe('createSplitPayment', () => {
     assert.equal(recs.length, 3);
 
     // The last recipient (Charlie) gets the remainder to avoid rounding drift
-    const totalShares = recs.reduce((s, r) => s + r.shareAmount, 0);
-    assert.equal(totalShares, 100_000_000);
+    const totalShares = recs.reduce((s, r) => s + BigInt(r.shareAmount), 0n);
+    assert.equal(totalShares, 100_000_000n);
   });
 
   it('should create a fixed split with two recipients', async () => {
@@ -138,8 +158,8 @@ describe('createSplitPayment', () => {
 
     const alice = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xAlice');
     const bob = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xBob');
-    assert.equal(alice.shareAmount, 60_000_000);
-    assert.equal(bob.shareAmount, 40_000_000);
+    assert.equal(alice.shareAmount, '60000000');
+    assert.equal(bob.shareAmount, '40000000');
     // Fixed splits should not have percent
     assert.equal(alice.sharePercent, null);
     assert.equal(bob.sharePercent, null);
@@ -158,9 +178,9 @@ describe('createSplitPayment', () => {
     });
 
     assert.equal(result.success, true);
-    assert.equal(result.splitPayment.platformFeePercent, 10);
+    assert.equal(result.splitPayment.platformFeePercent, '10');
     // Platform fee: 10% of 100 = 10 USDC
-    assert.equal(result.splitPayment.platformFeeAmount, 10_000_000);
+    assert.equal(result.splitPayment.platformFeeAmount, '10000000');
     assert.equal(result.splitPayment.platformFeeAddress, '0xPlatform');
 
     // Remaining: 90 USDC split 50/50 = 45 each
@@ -169,8 +189,8 @@ describe('createSplitPayment', () => {
 
     const alice = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xAlice');
     const bob = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xBob');
-    assert.equal(alice.shareAmount, 45_000_000);
-    assert.equal(bob.shareAmount, 45_000_000);
+    assert.equal(alice.shareAmount, '45000000');
+    assert.equal(bob.shareAmount, '45000000');
   });
 
   it('should deduct platform fee before splitting (fixed)', async () => {
@@ -191,8 +211,8 @@ describe('createSplitPayment', () => {
     // 55 + 40 = 95 -- matches
     const alice = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xAlice');
     const bob = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xBob');
-    assert.equal(alice.shareAmount, 55_000_000);
-    assert.equal(bob.shareAmount, 40_000_000);
+    assert.equal(alice.shareAmount, '55000000');
+    assert.equal(bob.shareAmount, '40000000');
   });
 
   it('should include optional metadata, memo, reference fields', async () => {
@@ -241,8 +261,8 @@ describe('createSplitPayment', () => {
 
     assert.equal(result.splitPayment.asset, 'ZEC');
     assert.equal(result.splitPayment.network, 'zcash');
-    assert.equal(result.splitPayment.totalAmount, 200_000_000);
-    assert.equal(result.splitPayment.recipients[0].shareAmountDecimal, 1);
+    assert.equal(result.splitPayment.totalAmount, '200000000');
+    assert.equal(result.splitPayment.recipients[0].shareAmountDecimal, '1');
   });
 
   it('should call store.createSplitPayment and store.createSplitRecipient correctly', async () => {
@@ -280,20 +300,20 @@ describe('createSplitPayment', () => {
     assert.equal(store.createSplitRecipient.mock.calls.length, 2);
   });
 
-  it('should not create platform fee recipient when platformFeeAddress is missing', async () => {
-    await service.createSplitPayment({
-      senderAddress: '0xSender',
-      totalAmount: 100,
-      platformFeePercent: 5,
-      // platformFeeAddress omitted
-      recipients: [
-        { address: '0xAlice', percent: 50 },
-        { address: '0xBob', percent: 50 },
-      ],
-    });
-
-    // Only 2 recipients, no platform fee recipient
-    assert.equal(store.createSplitRecipient.mock.calls.length, 2);
+  it('rejects a platform fee without its recipient before persistence', async () => {
+    await assert.rejects(
+      service.createSplitPayment({
+        senderAddress: '0xSender',
+        totalAmount: 100,
+        platformFeePercent: 5,
+        recipients: [
+          { address: '0xAlice', percent: 50 },
+          { address: '0xBob', percent: 50 },
+        ],
+      }),
+      /platformFeeAddress is required/,
+    );
+    assert.equal(store.createSplitPayment.mock.calls.length, 0);
   });
 
   // ── Validation errors ──
@@ -559,7 +579,7 @@ describe('executeSplitPayment', () => {
   it('should execute all payments successfully and set status to completed', async () => {
     const splitId = await createTestSplit();
 
-    const payFn = mock.fn(async () => ({ id: 'pay-123' }));
+    const payFn = mock.fn(async () => ({ id: 'pay-123', status: 'completed' }));
 
     const result = await service.executeSplitPayment(splitId, payFn);
 
@@ -573,7 +593,7 @@ describe('executeSplitPayment', () => {
     // Verify payFn called with correct arguments
     const firstCall = payFn.mock.calls[0].arguments;
     assert.equal(typeof firstCall[0], 'string'); // recipient address
-    assert.equal(typeof firstCall[1], 'number'); // decimal amount
+    assert.equal(typeof firstCall[1], 'string'); // exact decimal amount
     assert.equal(firstCall[2], 'USDC'); // asset
     assert.equal(firstCall[3], 'set_chain'); // network
     assert.equal(firstCall[4], 'test memo'); // memo
@@ -589,7 +609,7 @@ describe('executeSplitPayment', () => {
       ],
     });
 
-    const payFn = mock.fn(async () => ({ id: 'pay-btc' }));
+    const payFn = mock.fn(async () => ({ id: 'pay-btc', status: 'completed' }));
     await service.executeSplitPayment(splitId, payFn);
 
     const firstCall = payFn.mock.calls[0].arguments;
@@ -598,7 +618,7 @@ describe('executeSplitPayment', () => {
     assert.equal(firstCall[4], 'test memo');
   });
 
-  it('should set status to failed when all payments fail', async () => {
+  it('should retain unresolved status when all callbacks throw', async () => {
     const splitId = await createTestSplit();
 
     const payFn = mock.fn(async () => {
@@ -608,22 +628,22 @@ describe('executeSplitPayment', () => {
     const result = await service.executeSplitPayment(splitId, payFn);
 
     assert.equal(result.success, false);
-    assert.equal(result.splitPayment.status, 'failed');
+    assert.equal(result.splitPayment.status, 'processing');
     // completedAt is not set for failed splits (undefined maps to undefined via formatSplitPayment)
     assert.ok(!result.splitPayment.completedAt);
     assert.equal(payFn.mock.calls.length, 2);
   });
 
-  it('should set status to partial when some payments fail', async () => {
+  it('should set status to partial when some payments are confirmed failed', async () => {
     const splitId = await createTestSplit();
 
     let callCount = 0;
     const payFn = mock.fn(async () => {
       callCount++;
       if (callCount === 1) {
-        return { id: 'pay-ok' };
+        return { id: 'pay-ok', status: 'completed' };
       }
-      throw new Error('Second payment failed');
+      return { id: 'pay-failed', status: 'failed' };
     });
 
     const result = await service.executeSplitPayment(splitId, payFn);
@@ -636,7 +656,7 @@ describe('executeSplitPayment', () => {
   });
 
   it('should throw when split payment is not found', async () => {
-    const payFn = mock.fn(async () => ({ id: 'pay-123' }));
+    const payFn = mock.fn(async () => ({ id: 'pay-123', status: 'completed' }));
 
     await assert.rejects(() => service.executeSplitPayment('nonexistent-id', payFn), {
       message: 'Split payment not found',
@@ -649,7 +669,7 @@ describe('executeSplitPayment', () => {
     const splitId = await createTestSplit();
 
     // Execute once to move to completed
-    const payFn = mock.fn(async () => ({ id: 'pay-123' }));
+    const payFn = mock.fn(async () => ({ id: 'pay-123', status: 'completed' }));
     await service.executeSplitPayment(splitId, payFn);
 
     // Try executing again — should fail since status is now completed
@@ -666,21 +686,29 @@ describe('executeSplitPayment', () => {
   it('should update status to processing before executing payments', async () => {
     const splitId = await createTestSplit();
 
-    const payFn = mock.fn(async () => ({ id: 'pay-123' }));
+    const payFn = mock.fn(async () => {
+      assert.equal(store._payments.get(splitId).status, 'processing');
+      return { id: 'pay-123', status: 'completed' };
+    });
     await service.executeSplitPayment(splitId, payFn);
 
-    // Find the updateSplitPayment call that set status to 'processing'
-    const processingCall = store.updateSplitPayment.mock.calls.find(
-      (c) => c.arguments[1].status === 'processing',
-    );
-    assert.ok(processingCall, 'should have set status to processing');
-    assert.equal(processingCall.arguments[0], splitId);
+    assert.equal(store.claimSplitPayment.mock.calls.length, 1);
+    assert.equal(store.claimSplitPayment.mock.calls[0].arguments[0], splitId);
+  });
+
+  it('refuses execution when the store cannot claim atomically', async () => {
+    const splitId = await createTestSplit();
+    delete store.claimSplitPayment;
+    const payFn = mock.fn();
+    await assert.rejects(service.executeSplitPayment(splitId, payFn), /atomic claimSplitPayment/);
+    assert.equal(payFn.mock.calls.length, 0);
+    assert.equal(store._payments.get(splitId).status, 'pending');
   });
 
   it('should update each recipient status to completed on success', async () => {
     const splitId = await createTestSplit();
 
-    const payFn = mock.fn(async () => ({ id: 'pay-xyz' }));
+    const payFn = mock.fn(async () => ({ id: 'pay-xyz', status: 'completed' }));
     await service.executeSplitPayment(splitId, payFn);
 
     // Check updateSplitRecipient calls
@@ -693,7 +721,7 @@ describe('executeSplitPayment', () => {
     }
   });
 
-  it('should update each recipient status to failed on error', async () => {
+  it('should update each recipient status to unknown on error', async () => {
     const splitId = await createTestSplit();
 
     const payFn = mock.fn(async () => {
@@ -705,14 +733,14 @@ describe('executeSplitPayment', () => {
     assert.equal(recipientUpdates.length, 2);
 
     for (const call of recipientUpdates) {
-      assert.equal(call.arguments[1].status, 'failed');
+      assert.equal(call.arguments[1].status, 'unknown');
     }
   });
 
   it('should extract paymentId from result when result.id is missing', async () => {
     const splitId = await createTestSplit();
 
-    const payFn = mock.fn(async () => ({ paymentId: 'alt-pay-id' }));
+    const payFn = mock.fn(async () => ({ paymentId: 'alt-pay-id', status: 'completed' }));
     await service.executeSplitPayment(splitId, payFn);
 
     const recipientUpdates = store.updateSplitRecipient.mock.calls;
@@ -727,8 +755,8 @@ describe('executeSplitPayment', () => {
     const payFn = mock.fn(async () => null);
     const result = await service.executeSplitPayment(splitId, payFn);
 
-    assert.equal(result.success, true);
-    assert.equal(result.splitPayment.status, 'completed');
+    assert.equal(result.success, false);
+    assert.equal(result.splitPayment.status, 'processing');
 
     // payment_id should be null
     const recipientUpdates = store.updateSplitRecipient.mock.calls;
@@ -743,7 +771,7 @@ describe('executeSplitPayment', () => {
       platformFeeAddress: '0xPlatform',
     });
 
-    const payFn = mock.fn(async () => ({ id: 'pay-ok' }));
+    const payFn = mock.fn(async () => ({ id: 'pay-ok', status: 'completed' }));
     const result = await service.executeSplitPayment(splitId, payFn);
 
     assert.equal(result.success, true);
@@ -781,7 +809,7 @@ describe('getSplitPayment', () => {
     assert.ok(fetched);
     assert.equal(fetched.id, id);
     assert.equal(fetched.senderAddress, '0xSender');
-    assert.equal(fetched.totalAmountDecimal, 50);
+    assert.equal(fetched.totalAmountDecimal, '50');
     assert.equal(fetched.recipients.length, 2);
     // Verify camelCase formatting
     assert.ok('splitType' in fetched);
@@ -951,13 +979,13 @@ describe('USDC decimal precision', () => {
     });
 
     assert.equal(result.success, true);
-    assert.equal(result.splitPayment.totalAmount, Math.round(99.99 * 1_000_000));
+    assert.equal(result.splitPayment.totalAmount, '99990000');
 
     const alice = result.splitPayment.recipients.find((r) => r.recipientAddress === '0xAlice');
-    assert.equal(alice.shareAmount, Math.round(49.995 * 1_000_000));
+    assert.equal(alice.shareAmount, '49995000');
   });
 
-  it('should distribute remainder to last recipient in percentage split', async () => {
+  it('should preserve exact proportions when the base units divide evenly', async () => {
     // 100 / 3 = 33.333... — impossible to divide evenly
     const result = await service.createSplitPayment({
       senderAddress: '0xSender',
@@ -970,16 +998,16 @@ describe('USDC decimal precision', () => {
     });
 
     const recs = result.splitPayment.recipients;
-    const total = recs.reduce((s, r) => s + r.shareAmount, 0);
-    assert.equal(total, 1_000_000, 'total shares must equal total amount in smallest units');
+    const total = recs.reduce((s, r) => s + BigInt(r.shareAmount), 0n);
+    assert.equal(total, 1_000_000n, 'total shares must equal total amount in smallest units');
 
     // Alice and Bob get Math.round(1_000_000 * 33.33 / 100) = 333_300
     // Charlie gets remainder = 1_000_000 - 333_300 - 333_300 = 333_400
     const charlie = recs.find((r) => r.recipientAddress === '0xCharlie');
     const alice = recs.find((r) => r.recipientAddress === '0xAlice');
     const bob = recs.find((r) => r.recipientAddress === '0xBob');
-    assert.equal(alice.shareAmount, 333300);
-    assert.equal(bob.shareAmount, 333300);
-    assert.equal(charlie.shareAmount, 333400);
+    assert.equal(alice.shareAmount, '333300');
+    assert.equal(bob.shareAmount, '333300');
+    assert.equal(charlie.shareAmount, '333400');
   });
 });

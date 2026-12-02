@@ -1,5 +1,8 @@
 # @stateset/embedded-wasm
 
+> [!WARNING]
+> **Tier 3 Experimental (In-Memory Browser Prototype)**: `@stateset/embedded-wasm` is an in-memory WebAssembly prototype (`0%` native SQLite/`stateset-embedded` engine parity). It is intended for browser demos and client-side sandboxes only — **not** persistent production ledgers or governed kernel execution. For production workloads, see the [Binding Support Matrix](../../docs/src/api/binding-support-matrix.md) (Rust, Go, Python, and Node.js are Tier 1 Production-Gated).
+
 StateSet Embedded Commerce for browsers using WebAssembly.
 
 ## Installation

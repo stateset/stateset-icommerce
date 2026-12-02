@@ -90,8 +90,12 @@ impl PgPriceScheduleRepository {
     /// Create a price schedule (async)
     pub async fn create_async(&self, input: CreatePriceSchedule) -> Result<PriceSchedule> {
         let id = PriceScheduleId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+        let currency_str = currency.to_string();
 
         sqlx::query(
             "INSERT INTO price_schedules (id, name, code, currency, starts_at, ends_at, is_active, priority, created_at, updated_at)
@@ -100,16 +104,43 @@ impl PgPriceScheduleRepository {
         .bind(Uuid::from(id))
         .bind(&input.name)
         .bind(&input.code)
-        .bind(currency.to_string())
+        .bind(&currency_str)
         .bind(input.starts_at)
         .bind(input.ends_at)
         .bind(input.priority)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_schedule.created",
+                aggregate_type: "price_schedule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_schedule_id": &id_str,
+                    "code": &input.code,
+                    "currency": &currency_str,
+                    "starts_at": input.starts_at.map(|d| d.to_rfc3339()),
+                    "ends_at": input.ends_at.map(|d| d.to_rfc3339()),
+                    "priority": input.priority,
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        let row =
+            sqlx::query_as::<_, PriceScheduleRow>("SELECT * FROM price_schedules WHERE id = $1")
+                .bind(Uuid::from(id))
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_schedule(row)
     }
 
     /// Get a price schedule by ID (async)
@@ -123,8 +154,19 @@ impl PgPriceScheduleRepository {
         id: PriceScheduleId,
         input: UpdatePriceSchedule,
     ) -> Result<PriceSchedule> {
-        let existing = self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
         let now = Utc::now();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existing_row = sqlx::query_as::<_, PriceScheduleRow>(
+            "SELECT * FROM price_schedules WHERE id = $1 FOR UPDATE",
+        )
+        .bind(Uuid::from(id))
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_schedule(existing_row)?;
 
         // Matches SQLite semantics: only `Some` fields overwrite; `None`
         // leaves the stored value untouched (fields cannot be cleared).
@@ -146,11 +188,37 @@ impl PgPriceScheduleRepository {
         .bind(priority)
         .bind(now)
         .bind(Uuid::from(id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_schedule.updated",
+                aggregate_type: "price_schedule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_schedule_id": &id_str,
+                    "code": &code,
+                    "starts_at": starts_at.map(|d| d.to_rfc3339()),
+                    "ends_at": ends_at.map(|d| d.to_rfc3339()),
+                    "priority": priority,
+                    "is_active": is_active,
+                }),
+            },
+        )
+        .await?;
+
+        let row =
+            sqlx::query_as::<_, PriceScheduleRow>("SELECT * FROM price_schedules WHERE id = $1")
+                .bind(Uuid::from(id))
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_schedule(row)
     }
 
     /// List price schedules (async)
@@ -180,17 +248,36 @@ impl PgPriceScheduleRepository {
 
     /// Delete a price schedule and its entries (async)
     pub async fn delete_async(&self, id: PriceScheduleId) -> Result<()> {
+        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query("DELETE FROM price_schedule_entries WHERE price_schedule_id = $1")
+        let entries_deleted =
+            sqlx::query("DELETE FROM price_schedule_entries WHERE price_schedule_id = $1")
+                .bind(Uuid::from(id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        let schedules_deleted = sqlx::query("DELETE FROM price_schedules WHERE id = $1")
             .bind(Uuid::from(id))
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
-        sqlx::query("DELETE FROM price_schedules WHERE id = $1")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if schedules_deleted > 0 || entries_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_schedule.deleted",
+                    aggregate_type: "price_schedule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_schedule_id": &id_str,
+                        "entries_deleted": entries_deleted,
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -202,7 +289,10 @@ impl PgPriceScheduleRepository {
         product_id: ProductId,
         price: Decimal,
     ) -> Result<PriceScheduleEntry> {
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO price_schedule_entries (price_schedule_id, product_id, price, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $4)
@@ -214,19 +304,35 @@ impl PgPriceScheduleRepository {
         .bind(Uuid::from(product_id))
         .bind(price)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_schedule.entry_set",
+                aggregate_type: "price_schedule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_schedule_id": &id_str,
+                    "product_id": &product_str,
+                    "price": price.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         let row = sqlx::query_as::<_, PriceScheduleEntryRow>(
             "SELECT * FROM price_schedule_entries WHERE price_schedule_id = $1 AND product_id = $2",
         )
         .bind(Uuid::from(id))
         .bind(Uuid::from(product_id))
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_entry(row))
     }
 
@@ -236,14 +342,34 @@ impl PgPriceScheduleRepository {
         id: PriceScheduleId,
         product_id: ProductId,
     ) -> Result<()> {
-        sqlx::query(
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query(
             "DELETE FROM price_schedule_entries WHERE price_schedule_id = $1 AND product_id = $2",
         )
         .bind(Uuid::from(id))
         .bind(Uuid::from(product_id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_schedule.entry_deleted",
+                    aggregate_type: "price_schedule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_schedule_id": &id_str,
+                        "product_id": &product_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 

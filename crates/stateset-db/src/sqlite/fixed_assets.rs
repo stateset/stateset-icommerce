@@ -250,7 +250,25 @@ impl SqliteFixedAssetRepository {
             } else {
                 super::asset_posting::revise(tx, &asset, &after)?;
             }
-            Self::load_asset(tx, &id_str)
+            let final_asset = Self::load_asset(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fixed_asset.status_changed",
+                    aggregate_type: "fixed_asset",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "asset_number": final_asset.asset_number,
+                        "previous_status": asset.status.to_string(),
+                        "status": final_asset.status.to_string(),
+                        "date": date.to_string(),
+                        "proceeds": proceeds.map(|p| p.to_string()),
+                        "gain_loss": final_asset.disposal.as_ref().map(|d| d.gain_loss.to_string()),
+                    }),
+                },
+            )?;
+            Ok(final_asset)
         })
     }
 }
@@ -299,6 +317,24 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
             tx.execute("UPDATE fixed_assets SET acquisition_offset_account_id = ?1,disposal_gain_loss_account_id = ?2 WHERE id = ?3", rusqlite::params![(input.acquisition_offset_account_id).map(|id| id.to_string()), (input.disposal_gain_loss_account_id).map(|id| id.to_string()), (id).to_string()])?;
             let asset = Self::load_asset(tx, &id_str)?;
             super::asset_posting::acquire(tx, &asset)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fixed_asset.created",
+                    aggregate_type: "fixed_asset",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "asset_number": asset.asset_number,
+                        "category": asset.category.to_string(),
+                        "acquisition_cost": asset.acquisition_cost.to_string(),
+                        "salvage_value": asset.salvage_value.to_string(),
+                        "useful_life_months": asset.useful_life_months,
+                        "currency": asset.currency.to_string(),
+                        "status": asset.status.to_string(),
+                    }),
+                },
+            )?;
             Ok(asset)
         })
     }
@@ -404,7 +440,24 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
             tx.execute("UPDATE fixed_assets SET acquisition_offset_account_id = ?1,disposal_gain_loss_account_id = ?2 WHERE id = ?3", rusqlite::params![(input.acquisition_offset_account_id.or(asset.acquisition_offset_account_id)).map(|id| id.to_string()), (input.disposal_gain_loss_account_id.or(asset.disposal_gain_loss_account_id)).map(|id| id.to_string()), (id).to_string()])?;
             let after = Self::load_asset(tx, &id_str)?;
             super::asset_posting::revise(tx, &asset, &after)?;
-            Self::load_asset(tx, &id_str)
+            let updated = Self::load_asset(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fixed_asset.updated",
+                    aggregate_type: "fixed_asset",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "asset_number": updated.asset_number,
+                        "category": updated.category.to_string(),
+                        "salvage_value": updated.salvage_value.to_string(),
+                        "useful_life_months": updated.useful_life_months,
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -474,10 +527,24 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
                     ],
                 )?;
             }
+            let total_depreciation = asset.depreciable_base();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fixed_asset.schedule_generated",
+                    aggregate_type: "fixed_asset",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "asset_id": id_str,
+                        "entry_count": entries.len(),
+                        "total_depreciation": total_depreciation.to_string(),
+                    }),
+                },
+            )?;
             Ok(DepreciationSchedule {
                 asset_id: id,
                 method: asset.depreciation_method,
-                total_depreciation: asset.depreciable_base(),
+                total_depreciation,
                 entries,
             })
         })
@@ -568,6 +635,20 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
                 )?;
             }
             let asset = Self::load_asset(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fixed_asset.depreciation_posted",
+                    aggregate_type: "fixed_asset",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "asset_id": id_str,
+                        "periods_posted": pending.len(),
+                        "accumulated_depreciation": asset.accumulated_depreciation.to_string(),
+                        "status": asset.status.to_string(),
+                    }),
+                },
+            )?;
             Ok(asset)
         })
     }

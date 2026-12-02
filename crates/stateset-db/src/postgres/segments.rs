@@ -75,11 +75,13 @@ impl PgSegmentRepository {
 
     async fn create_async(&self, input: CreateSegment) -> Result<Segment> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
         let rules_json = serde_json::to_value(&input.rules)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO segments (id, name, description, segment_type, rules, member_count, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, 0, $6, $7)",
@@ -91,10 +93,26 @@ impl PgSegmentRepository {
         .bind(&rules_json)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "segment.created",
+                aggregate_type: "segment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "segment_id": &id_str,
+                    "segment_type": input.segment_type.to_string(),
+                    "rule_count": input.rules.len(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -157,9 +175,40 @@ impl PgSegmentRepository {
 
         q = q.bind(id);
 
-        q.execute(&self.pool).await.map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = q.execute(tx.as_mut()).await.map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, SegmentRow>(
+            "SELECT id, name, description, segment_type, rules, member_count, created_at, updated_at
+             FROM segments WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let segment = Self::row_to_segment(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "segment.updated",
+                aggregate_type: "segment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "segment_id": &id_str,
+                    "segment_type": segment.segment_type.to_string(),
+                    "rule_count": segment.rules.len(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(segment)
     }
 
     async fn list_async(&self, filter: SegmentFilter) -> Result<Vec<Segment>> {
@@ -202,12 +251,29 @@ impl PgSegmentRepository {
     }
 
     async fn delete_async(&self, id: Uuid) -> Result<()> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // segment_memberships cascade via ON DELETE CASCADE
-        sqlx::query("DELETE FROM segments WHERE id = $1")
+        let res = sqlx::query("DELETE FROM segments WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "segment.deleted",
+                    aggregate_type: "segment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "segment_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -217,8 +283,11 @@ impl PgSegmentRepository {
         customer_id: Uuid,
     ) -> Result<SegmentMembership> {
         let now = Utc::now();
+        let seg_str = segment_id.to_string();
+        let cust_str = customer_id.to_string();
 
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let inserted = sqlx::query(
             "INSERT INTO segment_memberships (segment_id, customer_id, joined_at)
              VALUES ($1, $2, $3)
              ON CONFLICT (segment_id, customer_id) DO NOTHING",
@@ -226,9 +295,10 @@ impl PgSegmentRepository {
         .bind(segment_id)
         .bind(customer_id)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
 
         // Update cached member count
         sqlx::query(
@@ -236,7 +306,7 @@ impl PgSegmentRepository {
         )
         .bind(segment_id)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
@@ -245,32 +315,70 @@ impl PgSegmentRepository {
         )
         .bind(segment_id)
         .bind(customer_id)
-        .fetch_one(&self.pool)
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "segment.member_added",
+                aggregate_type: "segment",
+                aggregate_id: &seg_str,
+                payload: serde_json::json!({
+                    "segment_id": &seg_str,
+                    "customer_id": &cust_str,
+                    "inserted": inserted > 0,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_membership(row))
     }
 
     async fn remove_member_async(&self, segment_id: Uuid, customer_id: Uuid) -> Result<()> {
         let now = Utc::now();
+        let seg_str = segment_id.to_string();
+        let cust_str = customer_id.to_string();
 
-        sqlx::query("DELETE FROM segment_memberships WHERE segment_id = $1 AND customer_id = $2")
-            .bind(segment_id)
-            .bind(customer_id)
-            .execute(&self.pool)
-            .await
-            .map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query(
+            "DELETE FROM segment_memberships WHERE segment_id = $1 AND customer_id = $2",
+        )
+        .bind(segment_id)
+        .bind(customer_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
 
         sqlx::query(
             "UPDATE segments SET member_count = (SELECT COUNT(*) FROM segment_memberships WHERE segment_id = $1), updated_at = $2 WHERE id = $1",
         )
         .bind(segment_id)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "segment.member_removed",
+                    aggregate_type: "segment",
+                    aggregate_id: &seg_str,
+                    payload: serde_json::json!({
+                        "segment_id": &seg_str,
+                        "customer_id": &cust_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 

@@ -1,0 +1,9 @@
+{
+  "customers": [
+    { "id": 101, "email": "ada@example.com", "first_name": "Ada", "last_name": "Lovelace", "state": "enabled", "accepts_marketing": true, "tags": "vip, wholesale" },
+    { "id": 102, "email": "grace@example.com", "first_name": "Grace", "last_name": "Hopper", "state": "enabled" },
+    { "id": 103, "email": "noname@example.com", "first_name": "", "last_name": "", "state": "enabled" },
+    { "id": 104, "email": "", "first_name": "Phone", "last_name": "Only", "phone": "+15550100", "state": "enabled" },
+    { "id": 105, "email": "ADA@example.com", "first_name": "Ada", "last_name": "Duplicate", "state": "enabled" }
+  ]
+}

@@ -85,6 +85,11 @@ async function main() {
   });
   console.log(`    Created: ${mug.name} (ID: ${mug.id})`);
 
+  // Products start as drafts; activate them so their SKUs can be sold
+  await commerce.products.activate(tshirt.id);
+  await commerce.products.activate(mug.id);
+  console.log('    Activated both products (new products start as draft)');
+
   // Get variant by SKU
   const variant = await commerce.products.getVariantBySku('TSHIRT-M');
   console.log(`    Variant lookup: ${variant.sku} = $${variant.price}`);

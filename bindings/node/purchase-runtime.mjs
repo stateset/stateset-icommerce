@@ -4,6 +4,13 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { canonicalJson } from './canonical-json.mjs';
+import {
+  SqliteBudgetStore,
+  budgetUnits as units,
+  budgetDecimal as decimal,
+  requireBudgetText as text,
+  budgetScope,
+} from './economic-budget.mjs';
 
 // Re-exported so every signer and verifier of commerce data (including the CLI
 // marketplace bridge) canonicalizes identically.
@@ -11,24 +18,6 @@ export { canonicalJson };
 export { createSetPaymentAdapter } from './set-payment.mjs';
 export { createDurableSetSubmission } from './set-submission.mjs';
 
-const SCALE = 10n ** 18n;
-function units(value) {
-  if (typeof value !== 'string' || !/^(0|[1-9]\d{0,19})(\.\d{1,18})?$/.test(value)) {
-    throw new Error('amount must be an exact nonnegative decimal string (up to 18 places)');
-  }
-  const [whole, fraction = ''] = value.split('.');
-  return BigInt(whole) * SCALE + BigInt(fraction.padEnd(18, '0'));
-}
-function decimal(value) {
-  const fraction = (value % SCALE).toString().padStart(18, '0').replace(/0+$/, '');
-  return `${value / SCALE}${fraction ? `.${fraction}` : ''}`;
-}
-function text(value, name) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 512) {
-    throw new Error(`${name} must be a nonempty string of at most 512 characters`);
-  }
-  return value;
-}
 const canonical = canonicalJson;
 const digest = (value) => createHash('sha256').update(canonical(value)).digest('hex');
 const TERMINAL = new Set(['completed', 'cancelled']);
@@ -176,44 +165,15 @@ export class SqlitePurchaseStore {
         ON _stateset_purchases(scope, agent, id)
         WHERE json_extract(data, '$.status') NOT IN ('completed', 'cancelled');
     `);
+    this.budgets = new SqliteBudgetStore(db);
   }
 
   provisionBudget(scope, definition) {
-    text(scope, 'scope');
-    const { id, asset, limit, expiresAt } = definition;
-    text(id, 'budget id');
-    text(asset, 'asset');
-    units(limit);
-    if (!Number.isFinite(Date.parse(expiresAt))) throw new Error('invalid budget expiry');
-    const encoded = canonical({ id, asset, limit: decimal(units(limit)), expiresAt });
-    this.db
-      .transaction(() => {
-        const old = this.db
-          .prepare('SELECT definition FROM _stateset_purchase_budgets WHERE scope=? AND id=?')
-          .get(scope, id);
-        if (old && old.definition !== encoded) throw new Error('budget definition is immutable');
-        this.db
-          .prepare(
-            'INSERT OR IGNORE INTO _stateset_purchase_budgets(scope,id,definition) VALUES(?,?,?)',
-          )
-          .run(scope, id, encoded);
-      })
-      .immediate();
-    return this.budget(scope, id);
+    return this.budgets.provisionBudget(scope, definition);
   }
 
   budget(scope, id) {
-    const row = this.db
-      .prepare('SELECT * FROM _stateset_purchase_budgets WHERE scope=? AND id=?')
-      .get(scope, id);
-    if (!row) throw new Error('budget not found');
-    const definition = JSON.parse(row.definition);
-    return {
-      ...definition,
-      reserved: row.reserved,
-      spent: row.spent,
-      available: decimal(units(definition.limit) - units(row.reserved) - units(row.spent)),
-    };
+    return this.budgets.budget(scope, id);
   }
 
   get(id) {
@@ -261,19 +221,18 @@ export class SqlitePurchaseStore {
             throw new Error('idempotency conflict');
           return existing;
         }
-        const budget = this.budget(operation.scope, operation.request.budgetId);
-        if (budget.asset !== operation.quote.asset || Date.parse(budget.expiresAt) <= now) {
-          throw new Error('budget asset mismatch or expired budget');
-        }
-        if (units(budget.available) < units(operation.quote.amount))
-          throw new Error('budget exceeded');
-        this.db
-          .prepare('UPDATE _stateset_purchase_budgets SET reserved=? WHERE scope=? AND id=?')
-          .run(
-            decimal(units(budget.reserved) + units(operation.quote.amount)),
-            operation.scope,
-            budget.id,
-          );
+        this.budgets.reserve(
+          {
+            scope: operation.scope,
+            operationId: `purchase:${operation.id}`,
+            budgetId: operation.request.budgetId,
+            agentId: operation.agent,
+            fingerprint: operation.fingerprint,
+            amount: operation.quote.amount,
+            asset: operation.quote.asset,
+          },
+          now,
+        );
         this.db
           .prepare(
             'INSERT INTO _stateset_purchases(id,scope,agent,request_key,fingerprint,data) VALUES(?,?,?,?,?,?)',
@@ -310,20 +269,27 @@ export class SqlitePurchaseStore {
           .get(operation.id);
         if (row?.lease_owner !== owner) throw new Error('purchase lease lost');
         const prior = JSON.parse(row.data);
+        for (const field of [
+          'scope',
+          'agent',
+          'principal',
+          'policyVersion',
+          'request',
+          'quote',
+          'fingerprint',
+          'budgetState',
+        ]) {
+          if (canonical(operation[field]) !== canonical(prior[field]))
+            throw new Error('purchase immutable request changed');
+        }
         if (budgetAction && prior.budgetState === 'reserved') {
-          const budget = this.budget(operation.scope, operation.request.budgetId);
-          const amount = units(operation.quote.amount);
-          if (units(budget.reserved) < amount) throw new Error('corrupt purchase budget balance');
-          this.db
-            .prepare(
-              'UPDATE _stateset_purchase_budgets SET reserved=?,spent=? WHERE scope=? AND id=?',
-            )
-            .run(
-              decimal(units(budget.reserved) - amount),
-              decimal(units(budget.spent) + (budgetAction === 'capture' ? amount : 0n)),
-              operation.scope,
-              budget.id,
-            );
+          this.budgets.finalize(
+            operation.scope,
+            `purchase:${operation.id}`,
+            operation.request.budgetId,
+            budgetAction,
+            { steps: operation.steps, status: operation.status },
+          );
           operation.budgetState = budgetAction === 'capture' ? 'spent' : 'released';
         }
         this.db
@@ -361,7 +327,7 @@ export class PurchaseRuntime {
     this.identity = structuredClone(identity);
     for (const field of ['agentId', 'principalId', 'tenantId', 'storeId'])
       text(identity[field], field);
-    this.scope = digest([identity.principalId, identity.tenantId, identity.storeId]);
+    this.scope = budgetScope(identity);
     this.policyVersion = text(policyVersion, 'policyVersion');
     if (typeof resolveQuote !== 'function' || typeof authorize !== 'function') {
       throw new Error('trusted quote resolver and authorizer are required');

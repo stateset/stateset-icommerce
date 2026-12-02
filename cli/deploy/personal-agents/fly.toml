@@ -1,0 +1,44 @@
+# Fly.io 1-Click Deploy for StateSet Personal Agent Commerce Sandbox
+#
+# Deploy from `cli/deploy/personal-agents/`:
+#   fly launch --copy-config --no-deploy
+#   fly secrets set SANDBOX_API_KEY="$(openssl rand -hex 24)"
+#   fly deploy
+#   npx -y -p @stateset/cli stateset-poppy-check https://<your-app>.fly.dev --share
+
+app = "stateset-personal-agent-sandbox"
+primary_region = "sjc"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  DB_PATH = "/data/store.db"
+  MCP_PROFILE = "core"
+  STORE_NAME = "StateSet iCommerce Personal Agent Sandbox"
+  # Replace with your real https://<your-app>.fly.dev URL after `fly launch`:
+  PUBLIC_URL = "https://stateset-personal-agent-sandbox.fly.dev"
+
+[mounts]
+  source = "stateset_store_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

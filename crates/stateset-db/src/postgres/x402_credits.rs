@@ -156,24 +156,56 @@ impl PgX402CreditRepository {
     ) -> Result<X402CreditAccount> {
         let now = Utc::now();
         let account_id = Uuid::new_v4();
+        let account_id_str = account_id.to_string();
         let asset_str = asset.to_string().to_lowercase();
         let network_str = network.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query(
+        let rows = sqlx::query(
             "INSERT INTO x402_credit_accounts\n                (id, payer_address, asset, network, balance, created_at, updated_at)\n             VALUES ($1, $2, $3, $4, $5, $6, $7)\n             ON CONFLICT (payer_address, asset, network) DO NOTHING",
         )
         .bind(account_id)
         .bind(payer_address)
-        .bind(asset_str)
-        .bind(network_str)
+        .bind(&asset_str)
+        .bind(&network_str)
         .bind(0i64)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows == 1 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "x402_credit.account_created",
+                    aggregate_type: "x402_credit_account",
+                    aggregate_id: &account_id_str,
+                    payload: serde_json::json!({
+                        "account_id": account_id_str,
+                        "payer_address": payer_address,
+                        "asset": asset_str,
+                        "network": network_str,
+                    }),
+                },
+            )
+            .await?;
+        }
 
-        self.get_account_async(payer_address, asset, network).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, CreditAccountRow>(
+            "SELECT id, payer_address, asset, network, balance, created_at, updated_at\n             FROM x402_credit_accounts\n             WHERE payer_address = $1 AND asset = $2 AND network = $3",
+        )
+        .bind(payer_address)
+        .bind(&asset_str)
+        .bind(&network_str)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_account(row)
     }
 
     pub async fn get_balance_async(
@@ -294,9 +326,11 @@ impl PgX402CreditRepository {
         }
 
         let tx_id = Uuid::new_v4();
+        let tx_id_str = tx_id.to_string();
+        let account_id_str = account.id.to_string();
         let direction_str = input.direction.to_string();
 
-        sqlx::query(
+        let tx_rows = sqlx::query(
             "INSERT INTO x402_credit_transactions\n                (id, account_id, payer_address, asset, network, direction,\n                 amount, balance_after, reason, reference_id, metadata, created_at)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(tx_id)
@@ -304,7 +338,7 @@ impl PgX402CreditRepository {
         .bind(&input.payer_address)
         .bind(&asset_str)
         .bind(&network_str)
-        .bind(direction_str)
+        .bind(&direction_str)
         .bind(amount_i64)
         .bind(new_balance)
         .bind(&input.reason)
@@ -313,7 +347,34 @@ impl PgX402CreditRepository {
         .bind(now)
         .execute(&mut *tx)
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if tx_rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "x402_credit_transactions insert affected unexpected row count".to_string(),
+            ));
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_credit.adjusted",
+                aggregate_type: "x402_credit_account",
+                aggregate_id: &account_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": tx_id_str,
+                    "account_id": account_id_str,
+                    "payer_address": input.payer_address,
+                    "asset": asset_str,
+                    "network": network_str,
+                    "direction": direction_str,
+                    "amount": input.amount,
+                    "balance_after": new_balance as u64,
+                    "reference_id": input.reference_id,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 

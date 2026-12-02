@@ -914,7 +914,8 @@ fn payment_and_refund_reject_excess_currency_scale_without_writes() {
         conn.query_row("SELECT COUNT(*) FROM refunds", [], |row| row.get(0)).unwrap();
     let events: i64 =
         conn.query_row("SELECT COUNT(*) FROM kernel_outbox", [], |row| row.get(0)).unwrap();
-    assert_eq!((payments, refunds, events), (1, 0, 1));
+    // 1 payment created + 1 payment completed; the rejected payment and refund write nothing.
+    assert_eq!((payments, refunds, events), (1, 0, 2));
 }
 
 fn inventory_command(
@@ -2095,6 +2096,44 @@ fn audit_checkpoints_are_portable_append_stable_and_tamper_evident() {
     let mut forged = checkpoint;
     forged.head_hash = Some("00".repeat(32));
     assert!(!db.kernel_outbox().verify_audit_checkpoint(&forged).expect("reject forged anchor"));
+}
+
+#[test]
+fn audit_bundle_exports_and_verifies_without_the_database() {
+    let db = SqliteDatabase::in_memory().expect("create database");
+    let mut first = payment_command("audit-bundle-payment-1", dec!(12.34));
+    first.mode = ExecutionMode::Apply;
+    db.kernel_executor(payment_policy())
+        .execute_create_payment(&first)
+        .expect("execute first payment");
+    let mut second = payment_command("audit-bundle-payment-2", dec!(56.78));
+    second.mode = ExecutionMode::Apply;
+    db.kernel_executor(payment_policy())
+        .execute_create_payment(&second)
+        .expect("execute second payment");
+
+    let bundle = db.kernel_outbox().export_audit_bundle().expect("export bundle");
+    assert_eq!(bundle.contract_version, "1.0");
+    assert_eq!(bundle.entries.len(), 2);
+    assert_eq!(bundle.checkpoint.entries, 2);
+
+    // Round-trip through JSON as an external auditor would receive it.
+    let wire = serde_json::to_string(&bundle).expect("serialize bundle");
+    let received: stateset_db::KernelAuditBundle =
+        serde_json::from_str(&wire).expect("deserialize bundle");
+    drop(db);
+    let verified = stateset_db::verify_audit_bundle(&received).expect("verify offline");
+    assert!(verified.valid);
+    assert_eq!(verified.entries, 2);
+    assert_eq!(verified.head_hash, received.checkpoint.head_hash);
+
+    let mut tampered = received.clone();
+    tampered.entries[0].receipt["status"] = serde_json::Value::String("rejected".into());
+    assert!(!stateset_db::verify_audit_bundle(&tampered).expect("tampered bundle").valid);
+
+    let mut truncated = received;
+    truncated.entries.pop();
+    assert!(!stateset_db::verify_audit_bundle(&truncated).expect("truncated bundle").valid);
 }
 
 fn settle_x402_command(key: &str, intent_id: Uuid) -> CommandEnvelope<SettleX402Intent> {

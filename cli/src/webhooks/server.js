@@ -35,6 +35,7 @@ export class WebhookSource {
     maxRetries = 3,
     metadata = {},
     customVerifier = null, // Optional: (rawBody, signatureHeader, secret) => { valid: boolean, error?: string }
+    requireSignature = false, // When true, fail closed if secret is absent
   }) {
     this.id = id;
     this.name = name;
@@ -51,13 +52,22 @@ export class WebhookSource {
     this.maxRetries = maxRetries;
     this.metadata = metadata;
     this.customVerifier = customVerifier;
+    this.requireSignature = requireSignature;
   }
 
   /**
    * Verify webhook signature
    */
   verifySignature(payload, signature) {
-    if (!this.secret) return true; // No secret = no verification
+    if (!this.secret) {
+      if (this.requireSignature) {
+        console.warn(
+          `[webhook] ${this.name} rejected: requireSignature is enabled but no secret is configured`,
+        );
+        return false;
+      }
+      return true; // No secret = no verification (legacy opt-out)
+    }
 
     // Use platform-specific verifier if available (e.g., Stripe v1 scheme)
     if (typeof this.customVerifier === 'function') {
@@ -560,7 +570,10 @@ export class WebhookServer extends EventEmitter {
 
     // Verify signature
     const signature = req.headers[source.signatureHeader.toLowerCase()];
-    if (source.secret && !source.verifySignature(body, signature || '')) {
+    if (
+      (source.secret || source.requireSignature) &&
+      !source.verifySignature(body, signature || '')
+    ) {
       this.emit('event:rejected', { reason: 'Invalid signature', source: source.name });
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Invalid signature' }));
@@ -717,6 +730,7 @@ export async function getStripeSourceTemplate(opts = {}) {
   }
   return {
     ...WebhookSourceTemplates.stripe,
+    requireSignature: true,
     customVerifier: (rawBody, signatureHeader, secret) =>
       verifyFn(rawBody, signatureHeader, secret),
   };
@@ -732,6 +746,7 @@ export const WebhookSourceTemplates = {
     signaturePrefix: '',
     eventTypeField: 'type',
     payloadField: 'data.object',
+    requireSignature: true,
     // Note: For proper Stripe verification, use getStripeSourceTemplate() which
     // sets a customVerifier using the v1 timestamp+HMAC scheme.
   },

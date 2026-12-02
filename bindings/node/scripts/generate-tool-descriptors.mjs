@@ -87,12 +87,44 @@ const READ_ONLY_OVERRIDES = {
   'carts.forCustomer': true,
   // "verify" here upgrades the agent's trust level: an admin write.
   'x402.verifyAgent': false,
+  // "getOrCreate" inserts a credit account when missing.
+  'x402.getOrCreateCreditAccount': false,
   // Dequeues the job for the station.
   'printStations.nextJob': false,
+  // Tranche 5 read-only queries whose verb does not match READ_ONLY_PREFIXES.
+  'lots.trace': true,
+  'serials.canShip': true,
+  'events.webhookDeliveries': true,
+  'erc8004.feedbackResponseCount': true,
+  'erc8004.feedbackClients': true,
+  'erc8004.lastFeedbackIndex': true,
+  'erc8004.agentValidations': true,
+  'erc8004.validatorRequests': true,
+  'x402.intentsForCart': true,
+  'x402.intentsForOrder': true,
+  'x402.intentsByStatus': true,
+  'x402.pendingIntents': true,
+  'x402.signedIntents': true,
+  'x402.settledIntents': true,
+  'x402.activeAgents': true,
+  'x402.agentsByTrustLevel': true,
+  'x402.verifiedAgents': true,
+  'x402.activeIntentForCart': true,
 };
 
 /** Tools excluded by name even though the parser could describe them. */
-const SKIPPED_TOOLS = new Set([]);
+// Full-store audit artifacts and operator-owned processor-secret routing are
+// operator APIs, not automatically generated model tools. Applications must
+// explicitly scope any receipt access they expose and never accept processor
+// credentials from model arguments.
+const SKIPPED_TOOLS = new Set([
+  'kernelAudit.verifyChain',
+  'kernelAudit.checkpoint',
+  'kernelAudit.signedCheckpoint',
+  'kernelAudit.verifyCheckpoint',
+  'kernelAudit.exportBundle',
+  'payments.routeCard',
+]);
 
 // TypeScript `number` cannot express the integer bounds validated before N-API
 // conversion in domains/shipments.rs. Preserve that contract in tool schemas.

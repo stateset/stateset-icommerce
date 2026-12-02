@@ -22,8 +22,8 @@ use crate::kernel::envelope::GuardRejection;
 use serde::Serialize;
 use stateset_core::{
     AddCartItemCommand, AddReturnTracking, ApplyCartCoupon, CalculateCartTax, Cart, CartId,
-    CommerceError, CompletePayment, CreateCart, CreateCustomer, CreateReturn, CreateShipment,
-    ProductTaxCategory, SetCartPaymentMethod, SetCartShippingAddress, TaxAddress,
+    CommerceError, CompletePayment, CompleteRefund, CreateCart, CreateCustomer, CreateReturn,
+    CreateShipment, ProductTaxCategory, SetCartPaymentMethod, SetCartShippingAddress, TaxAddress,
     TaxCalculationRequest, TaxLineItem, Validate,
 };
 
@@ -31,6 +31,8 @@ const VALIDATION: &str = "commerce.validation_failed";
 
 /// Message used with [`crate::kernel::EnvelopeGuard::unversioned`] for payments.
 pub const PAYMENT_UNVERSIONED: &str = "payment completion does not take an aggregate version";
+/// Refund completion uses its refund/payment locks, not an aggregate version.
+pub const REFUND_UNVERSIONED: &str = "refund completion does not take an aggregate version";
 /// Message used with [`crate::kernel::EnvelopeGuard::unversioned`] for return tracking.
 pub const RETURN_TRACKING_UNVERSIONED: &str =
     "return tracking is guarded by the return state machine, not an expected version";
@@ -41,6 +43,7 @@ pub enum StorefrontAggregate {
     Customer,
     Cart,
     Payment,
+    Refund,
     Shipment,
     Return,
 }
@@ -53,6 +56,7 @@ impl StorefrontAggregate {
             Self::Customer => "customer",
             Self::Cart => "cart",
             Self::Payment => "payment",
+            Self::Refund => "refund",
             Self::Shipment => "shipment",
             Self::Return => "return",
         }
@@ -63,6 +67,7 @@ impl StorefrontAggregate {
             Self::Customer => "commerce.customer_not_found",
             Self::Cart => "commerce.cart_not_found",
             Self::Payment => "commerce.payment_not_found",
+            Self::Refund => "commerce.refund_not_found",
             // A shipment is created against an order; the missing thing is the order.
             Self::Shipment => "commerce.order_not_found",
             Self::Return => "commerce.return_not_found",
@@ -74,6 +79,7 @@ impl StorefrontAggregate {
             Self::Customer => "commerce.customer.rejected",
             Self::Cart => "commerce.cart.rejected",
             Self::Payment => "commerce.payment.rejected",
+            Self::Refund => "commerce.refund.rejected",
             Self::Shipment => "commerce.shipment.rejected",
             Self::Return => "commerce.return.rejected",
         }
@@ -248,6 +254,12 @@ pub fn complete_payment_guard(input: &CompletePayment) -> Option<GuardRejection>
         .into_uuid()
         .is_nil()
         .then(|| GuardRejection::never(VALIDATION, "payment_id is required"))
+}
+
+/// Static payload checks for `payments.complete_refund`.
+#[must_use]
+pub fn complete_refund_guard(input: &CompleteRefund) -> Option<GuardRejection> {
+    input.refund_id.is_nil().then(|| GuardRejection::never(VALIDATION, "refund_id is required"))
 }
 
 /// Static payload checks for `shipments.create`.

@@ -7,7 +7,9 @@
 - [CLI Quickstart](standalone-quickstart.md)
 - [AI Agent Quickstart](ai-agents.md)
 - [Meta Muse Connector](guides/meta-muse-connector.md)
+- [Instinct & Meta Muse (Poppy v1.0)](guides/instinct-and-muse.md)
 - [Product Tiers](tiers.md)
+- [How StateSet Compares](comparisons.md)
 - [Trust Foundation](trust-foundation.md)
 
 # Concepts & Architecture
@@ -16,6 +18,7 @@
 - [Design Principles](concepts/design-principles.md)
 - [Architecture](architecture.md)
 - [AI Commerce Kernel Execution](kernel-execution.md)
+- [Trust Kernel — Portable Audit Bundle](trust-kernel.md)
 - [Durable Agent Purchases](durable-purchases.md)
 - [Durable Reference Merchant](durable-merchant.md)
 - [Economic Kernel Release Gates](kernel-release-gates.md)
@@ -121,12 +124,14 @@
 - [Autonomous Engine](guides/autonomous-engine.md)
 - [Semantic Search](guides/semantic-search.md)
 - [Data Migration & Import](guides/data-migration.md)
+- [Production Workflows (Studio, Canonical MCP, Tax & Accounting)](guides/production-workflows.md)
 - [Embedded Agent Toolkit](guides/agent-toolkit.md)
 
 # Performance & Advanced
 
 - [Async vs Sync](guides/async-vs-sync.md)
 - [Performance Tuning](guides/performance.md)
+- [Benchmarks & Performance Report](guides/benchmarks.md)
 - [Logging & Debugging](guides/logging.md)
 - [Testing Strategy](advanced/testing.md)
 - [Database Schema](advanced/database-schema.md)
@@ -141,6 +146,7 @@
 # API Reference
 
 - [Overview](api/index.md)
+  - [Binding Support Matrix](api/binding-support-matrix.md)
   - [Rust](api/rust.md)
   - [Node.js](api/node.md)
     - [Node.js API Reference (generated)](api/node-reference.md)

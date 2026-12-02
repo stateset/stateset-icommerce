@@ -22,6 +22,7 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { DEFAULT_NETWORK, getDefaultAssetForNetwork } from './assets.js';
+import { addSubscriptionBillingExact } from './subscription-money.js';
 
 const INTERVAL_DAYS = {
   weekly: 7,
@@ -204,6 +205,16 @@ export function createBillingExecutor(store, a2aService, notificationService, op
           }
         }
 
+        // 2b-bis. Refuse billing quarantined legacy money records until reconciled
+        if (sub.money_status && sub.money_status !== 'exact') {
+          failed++;
+          emitter.emit('billing_failed', {
+            subscriptionId: sub.id,
+            error: 'Subscription money requires reconciliation',
+          });
+          continue;
+        }
+
         // 2c. Execute the actual payment
         let paymentSucceeded = false;
         let paymentId = null;
@@ -237,9 +248,18 @@ export function createBillingExecutor(store, a2aService, notificationService, op
         }
 
         if (paymentSucceeded) {
-          // Success — advance billing window
-          const newTotalBilled = (sub.total_billed || 0) + sub.amount;
-          const newTotalBilledDecimal = (sub.total_billed_decimal || 0) + (sub.amount_decimal || 0);
+          // Success — advance billing window using exact BigInt base-unit arithmetic
+          const exact = addSubscriptionBillingExact(sub);
+          const preserveNumeric =
+            typeof sub.amount === 'number' &&
+            typeof sub.amount_decimal === 'number' &&
+            exact.totalBilledUnits <= BigInt(Number.MAX_SAFE_INTEGER);
+          const newTotalBilled = preserveNumeric
+            ? Number(exact.totalBilledUnits)
+            : exact.total_billed;
+          const newTotalBilledDecimal = preserveNumeric
+            ? Number(exact.total_billed_decimal)
+            : exact.total_billed_decimal;
           const newBillingCount = (sub.billing_count || 0) + 1;
           const nextBilling = computeNextBillingDate(now, sub.billing_interval);
 

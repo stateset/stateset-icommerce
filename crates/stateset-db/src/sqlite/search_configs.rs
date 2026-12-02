@@ -84,6 +84,11 @@ impl SearchConfigRepository for SqliteSearchConfigRepository {
         let boost_rules_json = serde_json::to_string(&input.boost_rules)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let field_count = input.searchable_fields.len();
+        let facet_count = input.facets.len();
+        let synonym_count = input.synonyms.len();
+        let boost_rule_count = input.boost_rules.len();
+
         with_immediate_transaction(&self.pool, |tx| {
             tx.execute(
                 "INSERT INTO search_configs (id, name, description, searchable_fields, facets, synonyms, boost_rules, is_active, created_at, updated_at)
@@ -99,6 +104,22 @@ impl SearchConfigRepository for SqliteSearchConfigRepository {
                     &now_str,
                     &now_str,
                 ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "search_config.created",
+                    aggregate_type: "search_config",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "config_id": &id_str,
+                        "field_count": field_count,
+                        "facet_count": facet_count,
+                        "synonym_count": synonym_count,
+                        "boost_rule_count": boost_rule_count,
+                        "is_active": false,
+                    }),
+                },
             )?;
 
             tx.query_row(
@@ -184,13 +205,33 @@ impl SearchConfigRepository for SqliteSearchConfigRepository {
 
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row(
+            let config = tx.query_row(
                 "SELECT * FROM search_configs WHERE id = ?",
                 [&id_str],
                 Self::row_to_config,
-            )
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "search_config.updated",
+                    aggregate_type: "search_config",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "config_id": &id_str,
+                        "field_count": config.searchable_fields.len(),
+                        "facet_count": config.facets.len(),
+                        "synonym_count": config.synonyms.len(),
+                        "boost_rule_count": config.boost_rules.len(),
+                        "is_active": config.is_active,
+                    }),
+                },
+            )?;
+            Ok(config)
         })
     }
 
@@ -224,10 +265,24 @@ impl SearchConfigRepository for SqliteSearchConfigRepository {
     }
 
     fn delete(&self, id: SearchConfigId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM search_configs WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted = tx.execute("DELETE FROM search_configs WHERE id = ?", [&id_str])?;
+            if deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "search_config.deleted",
+                        aggregate_type: "search_config",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "config_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn get_active(&self) -> Result<Option<SearchConfig>> {
@@ -252,9 +307,24 @@ impl SearchConfigRepository for SqliteSearchConfigRepository {
             tx.execute("UPDATE search_configs SET is_active = 0, updated_at = ?", [&now_str])?;
 
             // Activate the requested config
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE search_configs SET is_active = 1, updated_at = ? WHERE id = ?",
                 rusqlite::params![&now_str, &id_str],
+            )?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "search_config.activated",
+                    aggregate_type: "search_config",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "config_id": &id_str,
+                    }),
+                },
             )?;
 
             tx.query_row(

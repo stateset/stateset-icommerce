@@ -141,7 +141,7 @@ impl PgStoreCreditRepository {
 
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO store_credits
                 (id, customer_id, original_balance, current_balance, currency, status, reason,
                  reference_id, note, expires_at, created_at, updated_at)
@@ -161,11 +161,17 @@ impl PgStoreCreditRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit row inserted, affected {inserted}"
+            )));
+        }
 
         // Record the initial issue transaction
         let txn_id = Uuid::new_v4();
-        sqlx::query(
+        let txn_inserted = sqlx::query(
             "INSERT INTO store_credit_transactions
                 (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -179,7 +185,33 @@ impl PgStoreCreditRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if txn_inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit issue transaction inserted, affected {txn_inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.created",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "customer_id": input.customer_id.to_string(),
+                    "transaction_id": txn_id.to_string(),
+                    "original_balance": input.amount.to_string(),
+                    "currency": input.currency.to_string(),
+                    "reason": input.reason.to_string(),
+                    "status": StoreCreditStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -270,7 +302,7 @@ impl PgStoreCreditRepository {
             StoreCreditStatus::Active
         };
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE store_credits SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(new_balance)
@@ -279,10 +311,16 @@ impl PgStoreCreditRepository {
         .bind(id)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit row updated on adjust, affected {updated}"
+            )));
+        }
 
         let txn_id = Uuid::new_v4();
-        sqlx::query(
+        let txn_inserted = sqlx::query(
             "INSERT INTO store_credit_transactions
                 (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -296,7 +334,31 @@ impl PgStoreCreditRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if txn_inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit adjust transaction inserted, affected {txn_inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.adjusted",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "transaction_id": txn_id.to_string(),
+                    "amount": input.amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -352,7 +414,7 @@ impl PgStoreCreditRepository {
             StoreCreditStatus::Active
         };
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE store_credits SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(new_balance)
@@ -361,12 +423,18 @@ impl PgStoreCreditRepository {
         .bind(id)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit row updated on apply, affected {updated}"
+            )));
+        }
 
         let txn_id = Uuid::new_v4();
         let debit_amount = -amount;
 
-        sqlx::query(
+        let txn_inserted = sqlx::query(
             "INSERT INTO store_credit_transactions
                 (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -380,7 +448,31 @@ impl PgStoreCreditRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if txn_inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit apply transaction inserted, affected {txn_inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.applied",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "transaction_id": txn_id.to_string(),
+                    "amount": debit_amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 

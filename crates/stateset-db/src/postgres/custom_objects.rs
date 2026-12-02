@@ -106,10 +106,11 @@ impl PgCustomObjectRepository {
     ) -> Result<CustomObjectType> {
         validate_custom_object_type_input(&input)?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let exists: (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM custom_object_types WHERE handle = $1")
                 .bind(&input.handle)
-                .fetch_one(&self.pool)
+                .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
         if exists.0 > 0 {
@@ -120,6 +121,7 @@ impl PgCustomObjectRepository {
         }
 
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
         let description = input.description.clone().unwrap_or_default();
         let fields = serde_json::to_value(&input.fields).map_err(|e| {
@@ -140,9 +142,26 @@ impl PgCustomObjectRepository {
         .bind(fields)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object_type.created",
+                aggregate_type: "custom_object_type",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "type_id": &id_str,
+                    "handle": &input.handle,
+                    "field_count": input.fields.len(),
+                    "version": 1,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CustomObjectType {
             id,
@@ -195,13 +214,15 @@ impl PgCustomObjectRepository {
         id: Uuid,
         input: UpdateCustomObjectType,
     ) -> Result<CustomObjectType> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing: TypeRow = sqlx::query_as(
             "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
              FROM custom_object_types
-             WHERE id = $1",
+             WHERE id = $1
+             FOR UPDATE",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
@@ -253,7 +274,7 @@ impl PgCustomObjectRepository {
         .bind(now)
         .bind(id)
         .bind(current_version)
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or_else(|| CommerceError::VersionConflict {
@@ -263,6 +284,22 @@ impl PgCustomObjectRepository {
         })?;
 
         let _ = updated;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object_type.updated",
+                aggregate_type: "custom_object_type",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "type_id": &id_str,
+                    "handle": &handle,
+                    "version": current_version + 1,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         // Return fresh state
         self.get_type_async(id).await?.ok_or(CommerceError::NotFound).map(|mut ty| {
             // Keep handle stable if DB row was returned without change.
@@ -300,14 +337,29 @@ impl PgCustomObjectRepository {
     }
 
     pub async fn delete_type_async(&self, id: Uuid) -> Result<()> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let res = sqlx::query("DELETE FROM custom_object_types WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
         if res.rows_affected() == 0 {
             return Err(CommerceError::NotFound);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object_type.deleted",
+                aggregate_type: "custom_object_type",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "type_id": &id_str,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -322,13 +374,14 @@ impl PgCustomObjectRepository {
         }
         Self::validate_owner_pair(&input.owner_type, &input.owner_id)?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let type_row: TypeRow = sqlx::query_as(
             "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
              FROM custom_object_types
              WHERE handle = $1",
         )
         .bind(&input.type_handle)
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
@@ -345,7 +398,7 @@ impl PgCustomObjectRepository {
             )
             .bind(&ty.handle)
             .bind(handle)
-            .fetch_one(&self.pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
             if exists.0 > 0 {
@@ -357,6 +410,7 @@ impl PgCustomObjectRepository {
         }
 
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
         sqlx::query(
@@ -371,9 +425,29 @@ impl PgCustomObjectRepository {
         .bind(&input.values)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object.created",
+                aggregate_type: "custom_object",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "object_id": &id_str,
+                    "type_id": ty.id.to_string(),
+                    "type_handle": &ty.handle,
+                    "handle": &input.handle,
+                    "owner_type": &input.owner_type,
+                    "owner_id": &input.owner_id,
+                    "version": 1,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CustomObject {
             id,
@@ -462,6 +536,7 @@ impl PgCustomObjectRepository {
             type_version: i32,
         }
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing: ExistingRow = sqlx::query_as(
             "SELECT r.type_id,
                     t.handle AS type_handle,
@@ -478,10 +553,11 @@ impl PgCustomObjectRepository {
                     t.version AS type_version
              FROM custom_object_records r
              JOIN custom_object_types t ON t.id = r.type_id
-             WHERE r.id = $1",
+             WHERE r.id = $1
+             FOR UPDATE OF r",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
@@ -509,7 +585,7 @@ impl PgCustomObjectRepository {
                 .bind(&existing.type_handle)
                 .bind(h)
                 .bind(id)
-                .fetch_one(&self.pool)
+                .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
                 if dup.0 > 0 {
@@ -545,7 +621,7 @@ impl PgCustomObjectRepository {
         .bind(now)
         .bind(id)
         .bind(existing.version)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
@@ -556,6 +632,27 @@ impl PgCustomObjectRepository {
                 expected_version: existing.version,
             });
         }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object.updated",
+                aggregate_type: "custom_object",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "object_id": &id_str,
+                    "type_id": ty.id.to_string(),
+                    "type_handle": &existing.type_handle,
+                    "handle": &next_handle,
+                    "owner_type": &next_owner_type,
+                    "owner_id": &next_owner_id,
+                    "version": existing.version + 1,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_object_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -614,14 +711,29 @@ impl PgCustomObjectRepository {
     }
 
     pub async fn delete_object_async(&self, id: Uuid) -> Result<()> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let res = sqlx::query("DELETE FROM custom_object_records WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
         if res.rows_affected() == 0 {
             return Err(CommerceError::NotFound);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object.deleted",
+                aggregate_type: "custom_object",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "object_id": &id_str,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 }

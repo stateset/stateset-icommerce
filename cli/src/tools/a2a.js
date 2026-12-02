@@ -7,6 +7,37 @@
 
 import { z } from 'zod';
 import { resolveCommerceApi } from '../commerce.js';
+import { compareDecimals } from '../utils/exact-decimal.js';
+
+const exactAmount = z.union([
+  z
+    .string()
+    .max(100)
+    .regex(/^\d+(?:\.\d+)?$/)
+    .refine(
+      (value) => /^\d+(?:\.\d+)?$/.test(value) && compareDecimals(value, '0') > 0,
+      'Amount must be positive',
+    ),
+  z.number().positive().max(Number.MAX_SAFE_INTEGER),
+]);
+const exactPercent = z.union([
+  z
+    .string()
+    .max(100)
+    .regex(/^\d+(?:\.\d+)?$/)
+    .refine(
+      (value) => /^\d+(?:\.\d+)?$/.test(value) && compareDecimals(value, '100') <= 0,
+      'Percentage must be at most 100',
+    ),
+  z.number().min(0).max(100),
+]);
+const exactNonnegativeAmount = z.union([
+  z
+    .string()
+    .max(100)
+    .regex(/^\d+(?:\.\d+)?$/),
+  z.number().min(0).max(Number.MAX_SAFE_INTEGER),
+]);
 
 function parseJsonObject(value) {
   if (!value) return null;
@@ -24,7 +55,11 @@ async function getA2AContext(commerce, agentConfig) {
   const walletAddress = agentConfig?.walletAddress;
   let runtime = null;
 
-  if (walletAddress) {
+  // A process-wide runtime registry is a convenience for local demos. An
+  // operator-configured endpoint must use its own store and authority even
+  // if another runtime in the process advertises the same wallet address.
+  const budgets = await resolveCommerceApi(commerce, 'a2a')?.getPaymentBudgetStatus?.();
+  if (walletAddress && !budgets) {
     const { findRuntimeByWalletAddress } = await import('./agent-runtime.js');
     runtime = findRuntimeByWalletAddress(walletAddress);
   }
@@ -59,10 +94,9 @@ export const a2aTools = [
         .string()
         .min(1)
         .describe('Recipient: identity wallet, native chain address, or agent ID (UUID)'),
-      amount: z
-        .number()
-        .positive()
-        .describe('Amount to pay in the selected asset (e.g., 10.00 USDC or 0.001 BTC)'),
+      amount: exactAmount.describe(
+        'Exact decimal amount in the selected asset (e.g., "10.00" USDC or "0.001" BTC)',
+      ),
       asset: z.string().optional().describe('Asset to pay with: USDC, USDT, ssUSD, DAI, BTC, ZEC'),
       network: z
         .string()
@@ -116,9 +150,11 @@ export const a2aTools = [
             });
 
       return {
-        success: true,
-        message: `Paid ${result.payment.amount} ${result.payment.asset} to ${result.payment.to}`,
+        success: result.success !== false,
+        message: `Payment ${result.payment.status}: ${result.payment.amount} ${result.payment.asset} to ${result.payment.to}`,
         payment: result.payment,
+        replayed: Boolean(result.replayed),
+        reconciliationRequired: Boolean(result.reconciliationRequired),
         viaRuntime: Boolean(runtime),
         settlementChains: runtime?.listSettlementChains?.() || [],
       };
@@ -130,10 +166,9 @@ export const a2aTools = [
     description:
       'Request payment from another agent. Creates a payment request that the other agent can pay.',
     inputSchema: {
-      amount: z
-        .number()
-        .positive()
-        .describe('Amount to request in the selected asset (e.g., 25.00 or 0.001)'),
+      amount: exactAmount.describe(
+        'Amount to request in the selected asset (e.g., 25.00 or 0.001)',
+      ),
       description: z
         .string()
         .min(1)
@@ -161,6 +196,9 @@ export const a2aTools = [
         .optional()
         .describe('Hours until request expires (default: 24)'),
       allowPartial: z.boolean().optional().describe('Allow partial payments'),
+      minimumAmount: exactAmount
+        .optional()
+        .describe('Minimum partial payment in the selected asset'),
       callbackUrl: z.string().url().optional().describe('Webhook URL to notify when paid'),
     },
     permission: 'write',
@@ -194,6 +232,7 @@ export const a2aTools = [
               network: params.network,
               expiresInHours: params.expiresInHours,
               allowPartial: params.allowPartial,
+              minimumAmount: params.minimumAmount,
               callbackUrl: params.callbackUrl,
             })
           : await a2a.requestPayment({
@@ -204,6 +243,7 @@ export const a2aTools = [
               network: params.network,
               expiresInHours: params.expiresInHours,
               allowPartial: params.allowPartial,
+              minimumAmount: params.minimumAmount,
               callbackUrl: params.callbackUrl,
             });
 
@@ -223,10 +263,14 @@ export const a2aTools = [
     description: 'Pay an existing payment request from another agent.',
     inputSchema: {
       requestId: z.string().min(1).describe('Payment request ID (UUID)'),
-      amount: z
-        .number()
+      amount: exactAmount
         .optional()
         .describe('Amount to pay (optional - pays full amount if not specified)'),
+      idempotencyKey: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Stable payment key; required for partial payments'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply, agentConfig }) => {
@@ -250,18 +294,27 @@ export const a2aTools = [
         runtime && typeof runtime.payRequest === 'function'
           ? await runtime.payRequest(params.requestId, {
               amount: params.amount,
+              idempotencyKey: params.idempotencyKey,
             })
           : await a2a.payRequest(params.requestId, {
               amount: params.amount,
+              idempotencyKey: params.idempotencyKey,
             });
 
       return {
-        success: true,
-        message: result.request.fullyPaid
-          ? 'Payment request fully paid'
-          : `Partial payment made. Remaining: ${result.request.amountRemaining}`,
+        success: result.success !== false,
+        message:
+          result.success === false
+            ? 'Payment attempt failed; request remains unpaid'
+            : result.paymentPending
+              ? 'Payment attempt recorded; settlement is pending'
+              : result.request.fullyPaid
+                ? 'Payment request fully paid'
+                : `Partial payment made. Remaining: ${result.request.amountRemaining}`,
         payment: result.payment,
         request: result.request,
+        paymentPending: Boolean(result.paymentPending),
+        reconciliationRequired: Boolean(result.reconciliationRequired),
         viaRuntime: Boolean(runtime),
         settlementChains: runtime?.listSettlementChains?.() || [],
       };
@@ -345,9 +398,9 @@ export const a2aTools = [
     description: 'Respond to a quote request with pricing (for sellers).',
     inputSchema: {
       quoteId: z.string().min(1).describe('Quote ID to respond to'),
-      total: z.number().positive().describe('Total price'),
-      fees: z.number().min(0).optional().describe('Processing/platform fees'),
-      tax: z.number().min(0).optional().describe('Tax amount'),
+      total: exactAmount.describe('Total price'),
+      fees: exactNonnegativeAmount.optional().describe('Processing/platform fees'),
+      tax: exactNonnegativeAmount.optional().describe('Tax amount'),
       expiresInHours: z
         .number()
         .int()
@@ -431,10 +484,17 @@ export const a2aTools = [
           : await a2a.acceptQuote(params.quoteId);
 
       return {
-        success: true,
-        message: `Quote accepted and paid: ${result.quote.total} ${result.quote.asset}`,
+        success: result.success !== false,
+        message:
+          result.success === false
+            ? 'Quote payment failed; quote remains unpaid'
+            : result.paymentPending
+              ? 'Quote payment attempt recorded; settlement is pending'
+              : `Quote accepted and paid: ${result.quote.total} ${result.quote.asset}`,
         payment: result.payment,
         quote: result.quote,
+        paymentPending: Boolean(result.paymentPending),
+        reconciliationRequired: Boolean(result.reconciliationRequired),
         viaRuntime: Boolean(runtime),
         settlementChains: runtime?.listSettlementChains?.() || [],
       };
@@ -814,7 +874,7 @@ export const a2aTools = [
       'Counter a quote with a different price (for buyers). Initiates or continues price negotiation with the seller.',
     inputSchema: {
       quoteId: z.string().min(1).describe('Quote ID to counter'),
-      total: z.number().positive().describe('Proposed counter-offer total price'),
+      total: exactAmount.describe('Proposed counter-offer total price'),
       message: z.string().optional().describe('Message to seller explaining the counter-offer'),
     },
     permission: 'write',
@@ -860,9 +920,9 @@ export const a2aTools = [
       'Revise a quote after a buyer counter-offer (for sellers). Adjusts pricing in response to negotiation.',
     inputSchema: {
       quoteId: z.string().min(1).describe('Quote ID to revise'),
-      total: z.number().positive().describe('Revised total price'),
-      fees: z.number().min(0).optional().describe('Revised processing/platform fees'),
-      tax: z.number().min(0).optional().describe('Revised tax amount'),
+      total: exactAmount.describe('Revised total price'),
+      fees: exactNonnegativeAmount.optional().describe('Revised processing/platform fees'),
+      tax: exactNonnegativeAmount.optional().describe('Revised tax amount'),
       message: z.string().optional().describe('Message to buyer explaining the revision'),
     },
     permission: 'write',
@@ -2257,6 +2317,9 @@ export const a2aTools = [
         };
       }
 
+      if (await resolveCommerceApi(commerce, 'a2a')?.getPaymentBudgetStatus?.()) {
+        throw new Error('Governed subscription billing requires a durable payment adapter');
+      }
       const { findRuntimeByWalletAddress } = await import('./agent-runtime.js');
       const runtime = findRuntimeByWalletAddress(agentConfig?.walletAddress);
       if (runtime && typeof runtime.processSubscriptionBilling === 'function') {
@@ -2293,7 +2356,9 @@ export const a2aTools = [
       'Create a multi-party split payment. Splits a payment across 2+ recipients by percentage or fixed amounts, with optional platform fee.',
     inputSchema: {
       senderAddress: z.string().min(1).describe('Sender wallet address'),
-      totalAmount: z.number().positive().describe('Total amount to split (e.g., 100.00)'),
+      totalAmount: exactAmount.describe(
+        'Exact decimal amount to split; use a string (e.g., "100.00")',
+      ),
       asset: z
         .string()
         .optional()
@@ -2312,22 +2377,14 @@ export const a2aTools = [
         .array(
           z.object({
             address: z.string().min(1).describe('Recipient wallet address'),
-            percent: z
-              .number()
-              .min(0)
-              .max(100)
-              .optional()
-              .describe('Share percentage (for percentage splits)'),
-            amount: z.number().positive().optional().describe('Fixed amount (for fixed splits)'),
+            percent: exactPercent.optional().describe('Share percentage (for percentage splits)'),
+            amount: exactAmount.optional().describe('Exact fixed amount (for fixed splits)'),
           }),
         )
         .min(2)
         .max(20)
         .describe('Recipients (min 2). For percentage: percents must sum to 100'),
-      platformFeePercent: z
-        .number()
-        .min(0)
-        .max(100)
+      platformFeePercent: exactPercent
         .optional()
         .describe('Platform fee percentage (0-100, deducted before split)'),
       platformFeeAddress: z.string().optional().describe('Platform fee recipient address'),
@@ -2384,8 +2441,7 @@ export const a2aTools = [
         return { success: false, error: 'Agent wallet not configured.' };
       }
 
-      const { findRuntimeByWalletAddress } = await import('./agent-runtime.js');
-      const runtime = findRuntimeByWalletAddress(agentConfig.walletAddress);
+      const { runtime, a2a } = await getA2AContext(commerce, agentConfig);
 
       let result;
       if (runtime && typeof runtime.executeSplitDeal === 'function') {
@@ -2394,13 +2450,10 @@ export const a2aTools = [
         const { createSplitPaymentService } = await import('../a2a/splits.js');
         const splitSvc = createSplitPaymentService(commerce.a2a());
 
-        const { createA2AService } = await import('../a2a/index.js');
-        const a2a = createA2AService(commerce, agentConfig);
-
         result = await splitSvc.executeSplitPayment(
           params.splitPaymentId,
-          async (to, amount, asset, network, memo) => {
-            const payResult = await a2a.pay({ to, amount, asset, network, memo });
+          async (to, amount, asset, network, memo, { idempotencyKey }) => {
+            const payResult = await a2a.pay({ to, amount, asset, network, memo, idempotencyKey });
             return payResult.payment;
           },
         );
@@ -2410,8 +2463,11 @@ export const a2aTools = [
         success: result.success,
         message: result.success
           ? 'Split payment completed successfully'
-          : 'Split payment partially completed',
+          : result.splitPayment.status === 'processing'
+            ? 'Split payment has unresolved transfers; reconcile before retrying'
+            : 'Split payment did not complete all transfers',
         splitPayment: result.splitPayment,
+        reconciliationRequired: Boolean(result.reconciliationRequired),
         viaRuntime: Boolean(runtime),
         settlementChains: runtime?.listSettlementChains?.() || [],
       };

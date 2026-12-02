@@ -110,6 +110,26 @@ impl Tax {
         self.db.tax().calculate_tax(request)
     }
 
+    /// Calculate tax using an upstream [`crate::TaxProvider`] (such as Stripe Tax,
+    /// Avalara `AvaTax`, or [`crate::MockTaxProvider`]).
+    pub fn calculate_with_provider(
+        &self,
+        provider: &dyn crate::TaxProvider,
+        request: &crate::TaxQuoteRequest,
+    ) -> Result<crate::TaxQuoteResult> {
+        provider.calculate(request)
+    }
+
+    /// Commit a previously calculated upstream tax quote for filing/reporting.
+    pub fn commit_with_provider(
+        &self,
+        provider: &dyn crate::TaxProvider,
+        calculation_id: &str,
+        reference_id: &str,
+    ) -> Result<crate::TaxCommitResult> {
+        provider.commit(calculation_id, reference_id)
+    }
+
     /// Calculate tax for a single item (convenience method).
     ///
     /// # Example

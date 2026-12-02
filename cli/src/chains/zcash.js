@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { getChain, getExplorerTxUrl } from './config.js';
-import { toSmallestUnit } from './config.js';
+import { fromSmallestUnit, getChain, getExplorerTxUrl, toSmallestUnit } from './config.js';
+import { compareDecimals } from '../utils/exact-decimal.js';
 
 const DEFAULT_OPERATION_POLL_MS = 5_000;
 const DEFAULT_OPERATION_ATTEMPTS = 120;
@@ -377,7 +377,17 @@ export async function executeZcashShieldedPayment(params, options = {}) {
   }
 
   const intentId = `zcash:${randomUUID()}`;
-  const amountNumber = typeof amount === 'number' ? amount : Number(amount);
+  const amountSmallest = toSmallestUnit(amount, 8);
+  if (amountSmallest <= 0n) {
+    throw new Error(`Shielded Zcash payment amount must be positive, received ${amount}`);
+  }
+  const exactAmount = fromSmallestUnit(amountSmallest, 8);
+  const amountNumber = Number(exactAmount);
+  if (!Number.isFinite(amountNumber) || compareDecimals(exactAmount, amountNumber) !== 0) {
+    throw new Error(
+      `Shielded Zcash payment amount ${exactAmount} cannot be represented losslessly for z_sendmany JSON-RPC`,
+    );
+  }
   const memoHex = metadata.memo ? encodeMemoHex(metadata.memo) : null;
   const recipients = [
     {
@@ -398,7 +408,8 @@ export async function executeZcashShieldedPayment(params, options = {}) {
         tokenSymbol: 'ZEC',
         fromAddress,
         toAddress,
-        amount: amountNumber.toString(),
+        amount: exactAmount,
+        amountSmallest,
         createdAt: new Date().toISOString(),
         status: 'preview',
         metadata,

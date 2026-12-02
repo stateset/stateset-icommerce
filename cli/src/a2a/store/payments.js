@@ -5,6 +5,33 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { normalizePaymentMoney, paymentRequestFingerprint } from '../payment-money.js';
+import { fromSmallestUnitExact } from '../assets.js';
+import { normalizeRequestMoney, documentFingerprint } from '../document-money.js';
+
+function summarizeExactPayments(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const payment = normalizePaymentMoney(row);
+    const key = JSON.stringify([payment.asset, payment.network, payment.asset_decimals]);
+    const group = groups.get(key) || {
+      asset: payment.asset,
+      network: payment.network,
+      asset_decimals: payment.asset_decimals,
+      payment_count: 0,
+      units: 0n,
+    };
+    group.units += BigInt(payment.amount);
+    group.payment_count++;
+    groups.set(key, group);
+  }
+  return [...groups.values()]
+    .map(({ units, ...group }) => ({
+      ...group,
+      total_amount: fromSmallestUnitExact(units, group.asset_decimals),
+    }))
+    .sort((a, b) => a.asset.localeCompare(b.asset) || a.network.localeCompare(b.network));
+}
 
 /**
  * A2A Store — payments and payment requests.
@@ -23,39 +50,94 @@ export class A2APaymentsMethods {
 
   createPayment(payment) {
     this.init();
-    const stmt = this.db.prepare(`
+    payment = normalizePaymentMoney({ ...payment, id: payment.id || randomUUID() });
+    const fingerprint = paymentRequestFingerprint(payment);
+    return this.db
+      .transaction(() => {
+        const authority = this._paymentGuard();
+        const existing = payment.idempotency_key
+          ? this.getPaymentByIdempotencyKey(payment.idempotency_key)
+          : this.getPayment(payment.id);
+        if (existing) {
+          normalizePaymentMoney(existing);
+          if (
+            existing.request_fingerprint !== fingerprint ||
+            paymentRequestFingerprint(existing) !== fingerprint
+          ) {
+            throw new Error('Payment idempotency key is bound to a different request');
+          }
+          if (authority) authority.verify(existing);
+          this._verifyDocumentPayment(existing.id);
+          return existing;
+        }
+        const document = this._prepareDocumentPayment(payment);
+        if (authority) authority.reserve(payment);
+        const stmt = this.db.prepare(`
       INSERT INTO a2a_payments (
         id, status, sender_agent_id, sender_address, recipient_agent_id, recipient_address,
         amount, amount_decimal, asset, network, memo, reference_type, reference_id,
-        idempotency_key, intent_id, tx_hash, block_number, metadata, created_at, updated_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        idempotency_key, intent_id, tx_hash, block_number, metadata, created_at, updated_at, completed_at,
+        asset_decimals, money_status, request_fingerprint
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    stmt.run(
-      payment.id || randomUUID(),
-      payment.status || 'pending',
-      payment.sender_agent_id || null,
-      payment.sender_address,
-      payment.recipient_agent_id || null,
-      payment.recipient_address,
-      payment.amount,
-      payment.amount_decimal,
-      payment.asset || 'USDC',
-      payment.network || 'set_chain',
-      payment.memo || null,
-      payment.reference_type || null,
-      payment.reference_id || null,
-      payment.idempotency_key || null,
-      payment.intent_id || null,
-      payment.tx_hash || null,
-      payment.block_number || null,
-      payment.metadata || null,
-      payment.created_at || new Date().toISOString(),
-      payment.updated_at || new Date().toISOString(),
-      payment.completed_at || null,
-    );
+        stmt.run(
+          payment.id || randomUUID(),
+          payment.status || 'pending',
+          payment.sender_agent_id || null,
+          payment.sender_address,
+          payment.recipient_agent_id || null,
+          payment.recipient_address,
+          payment.amount,
+          payment.amount_decimal,
+          payment.asset || 'USDC',
+          payment.network || 'set_chain',
+          payment.memo || null,
+          payment.reference_type || null,
+          payment.reference_id || null,
+          payment.idempotency_key || null,
+          payment.intent_id || null,
+          payment.tx_hash || null,
+          payment.block_number || null,
+          payment.metadata || null,
+          payment.created_at || new Date().toISOString(),
+          payment.updated_at || new Date().toISOString(),
+          payment.completed_at || null,
+          payment.asset_decimals,
+          payment.money_status,
+          fingerprint,
+        );
 
-    return this.getPayment(payment.id);
+        this._attachDocumentPayment(payment, document);
+        return this.getPayment(payment.id);
+      })
+      .immediate();
+  }
+
+  /** A claim survives process death. It must be reconciled before another external attempt. */
+  claimPayment(id) {
+    this.init();
+    return this.db
+      .transaction(() => {
+        const payment = this.getPayment(id);
+        if (!payment) throw new Error('Payment not found');
+        normalizePaymentMoney(payment);
+        if (paymentRequestFingerprint(payment) !== payment.request_fingerprint) {
+          throw new Error('Payment request fingerprint mismatch');
+        }
+        this._verifyDocumentPayment(id, { dispatch: payment.status === 'pending' });
+        if (payment.status !== 'pending') return null;
+        const authority = this._paymentGuard();
+        if (authority) authority.verify(payment, { dispatch: true });
+        const claimed = this.db
+          .prepare(
+            "UPDATE a2a_payments SET status='processing', updated_at=? WHERE id=? AND status='pending'",
+          )
+          .run(new Date().toISOString(), id);
+        if (claimed.changes === 1 && authority) authority.dispatched(payment);
+        return claimed.changes === 1 ? this.getPayment(id) : null;
+      })
+      .immediate();
   }
 
   getPayment(id) {
@@ -71,24 +153,61 @@ export class A2APaymentsMethods {
   updatePayment(id, updates) {
     this.init();
     this._validateUpdateKeys('a2a_payments', Object.keys(updates));
-    const fields = [];
-    const values = [];
+    return this.db
+      .transaction(() => {
+        const existing = this.getPayment(id);
+        const authority = this._paymentGuard();
+        if (existing) {
+          this._verifyDocumentPayment(id);
+          if (
+            ['completed', 'failed'].includes(existing.status) &&
+            updates.status !== undefined &&
+            updates.status !== existing.status
+          )
+            throw new Error('A finalized payment outcome is immutable');
+        }
+        for (const field of ['intent_id', 'tx_hash']) {
+          if (
+            existing?.[field] &&
+            updates[field] !== undefined &&
+            updates[field] !== existing[field]
+          ) {
+            throw new Error(`Payment ${field} is immutable once recorded`);
+          }
+        }
+        if (authority && existing) authority.outcome(existing, { ...existing, ...updates });
+        const fields = [];
+        const values = [];
 
-    for (const [key, value] of Object.entries(updates)) {
-      if (value !== undefined) {
-        fields.push(`${key} = ?`);
-        values.push(value);
-      }
-    }
+        for (const [key, value] of Object.entries(updates)) {
+          if (value !== undefined) {
+            fields.push(`${key} = ?`);
+            values.push(value);
+          }
+        }
 
-    if (fields.length === 0) return this.getPayment(id);
+        if (fields.length === 0) {
+          this._reconcileDocumentPayment(id);
+          return this.getPayment(id);
+        }
 
-    fields.push('updated_at = ?');
-    values.push(new Date().toISOString());
-    values.push(id);
+        fields.push('updated_at = ?');
+        values.push(new Date().toISOString());
+        values.push(id);
 
-    this.db.prepare(`UPDATE a2a_payments SET ${fields.join(', ')} WHERE id = ?`).run(...values);
-    return this.getPayment(id);
+        // Resetting an attempted payment would make the durable claim reusable.
+        // Keep this predicate in the write so another connection cannot race it.
+        const pendingGuard = updates.status === 'pending' ? " AND status = 'pending'" : '';
+        const result = this.db
+          .prepare(`UPDATE a2a_payments SET ${fields.join(', ')} WHERE id = ?${pendingGuard}`)
+          .run(...values);
+        if (pendingGuard && result.changes === 0 && this.getPayment(id)) {
+          throw new Error('An attempted payment cannot be reset to pending');
+        }
+        this._reconcileDocumentPayment(id);
+        return this.getPayment(id);
+      })
+      .immediate();
   }
 
   listPayments(filter = {}) {
@@ -169,11 +288,10 @@ export class A2APaymentsMethods {
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const result = this.db
-      .prepare(`SELECT COALESCE(SUM(amount_decimal), 0) as total FROM a2a_payments ${where}`)
-      .get(...params);
-
-    return result?.total || 0;
+    const rows = this.db.prepare(`SELECT * FROM a2a_payments ${where}`).all(...params);
+    const totals = summarizeExactPayments(rows);
+    if (totals.length > 1) throw new Error('Payment totals require one asset and network');
+    return totals[0]?.total_amount || '0';
   }
 
   summarizePayments(filter = {}) {
@@ -211,21 +329,9 @@ export class A2APaymentsMethods {
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    return this.db
-      .prepare(
-        `
-        SELECT
-          asset,
-          network,
-          COUNT(*) AS payment_count,
-          COALESCE(SUM(amount_decimal), 0) AS total_amount
-        FROM a2a_payments
-        ${where}
-        GROUP BY asset, network
-        ORDER BY asset ASC, network ASC
-      `,
-      )
-      .all(...params);
+    return summarizeExactPayments(
+      this.db.prepare(`SELECT * FROM a2a_payments ${where}`).all(...params),
+    );
   }
 
   // ===========================================================================
@@ -234,13 +340,20 @@ export class A2APaymentsMethods {
 
   createPaymentRequest(request) {
     this.init();
+    request = normalizeRequestMoney({ ...request, id: request.id || randomUUID() });
+    if (
+      request.amount_paid !== '0' ||
+      request.payment_ids.length ||
+      (request.status && request.status !== 'pending')
+    )
+      throw new Error('New payment requests must start unpaid');
     const stmt = this.db.prepare(`
       INSERT INTO a2a_payment_requests (
         id, status, requester_agent_id, requester_address, payer_agent_id, payer_address,
         amount, amount_decimal, asset, accepted_networks, description, line_items,
         reference_type, reference_id, expires_at, allow_partial, minimum_amount,
-        amount_paid, payment_ids, callback_url, metadata, created_at, updated_at, paid_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        amount_paid, payment_ids, callback_url, metadata, created_at, updated_at, paid_at, asset_decimals, money_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const acceptedNetworks = Array.isArray(request.accepted_networks)
@@ -276,6 +389,8 @@ export class A2APaymentsMethods {
       request.created_at || new Date().toISOString(),
       request.updated_at || new Date().toISOString(),
       request.paid_at || null,
+      request.asset_decimals,
+      request.money_status,
     );
 
     return this.getPaymentRequest(request.id);
@@ -290,34 +405,57 @@ export class A2APaymentsMethods {
   updatePaymentRequest(id, updates) {
     this.init();
     this._validateUpdateKeys('a2a_payment_requests', Object.keys(updates));
-    const fields = [];
-    const values = [];
+    return this.db
+      .transaction(() => {
+        const existing = this.getPaymentRequest(id);
+        if (!existing) return null;
+        const next = normalizeRequestMoney({ ...existing, ...updates });
+        if (existing.status === 'paid' && next.status !== 'paid')
+          throw new Error('A paid request cannot be reopened');
+        if (
+          existing.payment_ids.length &&
+          documentFingerprint('payment_request', existing) !==
+            documentFingerprint('payment_request', next)
+        )
+          throw new Error('Payment request terms are immutable after a payment is attached');
+        if (
+          updates.amount_paid !== undefined ||
+          updates.payment_ids !== undefined ||
+          updates.paid_at !== undefined ||
+          updates.status === 'paid'
+        )
+          throw new Error('Request accounting requires completed payment evidence');
+        updates = Object.fromEntries(Object.keys(updates).map((key) => [key, next[key]]));
+        const fields = [];
+        const values = [];
 
-    for (const [key, value] of Object.entries(updates)) {
-      if (value !== undefined) {
-        if (key === 'payment_ids' && Array.isArray(value)) {
-          fields.push(`${key} = ?`);
-          values.push(JSON.stringify(value));
-        } else if (key === 'allow_partial') {
-          fields.push(`${key} = ?`);
-          values.push(value ? 1 : 0);
-        } else {
-          fields.push(`${key} = ?`);
-          values.push(value);
+        for (const [key, value] of Object.entries(updates)) {
+          if (value !== undefined) {
+            if (key === 'payment_ids' && Array.isArray(value)) {
+              fields.push(`${key} = ?`);
+              values.push(JSON.stringify(value));
+            } else if (key === 'allow_partial') {
+              fields.push(`${key} = ?`);
+              values.push(value ? 1 : 0);
+            } else {
+              fields.push(`${key} = ?`);
+              values.push(value);
+            }
+          }
         }
-      }
-    }
 
-    if (fields.length === 0) return this.getPaymentRequest(id);
+        if (fields.length === 0) return this.getPaymentRequest(id);
 
-    fields.push('updated_at = ?');
-    values.push(new Date().toISOString());
-    values.push(id);
+        fields.push('updated_at = ?');
+        values.push(new Date().toISOString());
+        values.push(id);
 
-    this.db
-      .prepare(`UPDATE a2a_payment_requests SET ${fields.join(', ')} WHERE id = ?`)
-      .run(...values);
-    return this.getPaymentRequest(id);
+        this.db
+          .prepare(`UPDATE a2a_payment_requests SET ${fields.join(', ')} WHERE id = ?`)
+          .run(...values);
+        return this.getPaymentRequest(id);
+      })
+      .immediate();
   }
 
   listPaymentRequests(filter = {}) {

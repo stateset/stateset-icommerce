@@ -69,7 +69,7 @@ export function createExecuteAgenticPlan({
       const toolName = typeof step?.tool === 'string' ? step.tool : '';
       const resolvedToolName = normalizeToolName(toolName);
       const params = step?.params && typeof step?.params === 'object' ? step.params : {};
-      const resolvedPolicyDomain = step?.policyDomain || inferPolicyDomain(resolvedToolName);
+      const resolvedPolicyDomain = inferPolicyDomain(resolvedToolName);
       return {
         index,
         tool: resolvedToolName,
@@ -83,6 +83,9 @@ export function createExecuteAgenticPlan({
 
     if (normalizedSteps.length > MAX_PLAN_STEPS) {
       return {
+        success: false,
+        errorCode: 'INVALID_INPUT',
+        error: `agentic_execute_plan currently supports at most ${MAX_PLAN_STEPS} steps.`,
         generatedAt: new Date().toISOString(),
         engine: 'stateset-icommerce',
         tool: 'agentic_execute_plan',
@@ -420,19 +423,17 @@ export function createExecuteAgenticPlan({
     );
     const executionSignature = replayEventHash(stableStringify(stepResults));
 
-    const finalStatus =
-      stepResults.some((entry) => entry.status === 'error') ||
-      stepResults.some((entry) => entry.status === 'dry_run_blocked') ||
-      stepResults.some((entry) => entry.status === 'preview') ||
-      stepResults.some((entry) => entry.status === 'treasury_block') ||
-      stepResults.some((entry) => entry.status === 'permission_block') ||
-      stepResults.some((entry) => entry.status === 'policy_block') ||
-      stepResults.some((entry) => entry.status === 'blocked') ||
-      stepResults.some((entry) => entry.status === 'rollback_failed')
-        ? 'failed'
-        : stepResults.some((entry) => entry.status === 'dry_run_success')
-          ? 'dry_run'
-          : 'success';
+    const isSuccessfulStep = (entry) =>
+      ['success', 'dry_run_success', 'rollback_success'].includes(entry.status);
+    const failedStep = stepResults.find((entry) => !isSuccessfulStep(entry));
+    const failureMessage = failedStep
+      ? `Plan step ${failedStep.index} (${failedStep.tool}) failed: ${failedStep.error || failedStep.status}`
+      : null;
+    const finalStatus = failedStep
+      ? 'failed'
+      : stepResults.some((entry) => entry.status === 'dry_run_success')
+        ? 'dry_run'
+        : 'success';
 
     const rollback = await runPlanRollback({
       dryRun,
@@ -446,12 +447,8 @@ export function createExecuteAgenticPlan({
       normalizedSlaLevel,
     });
 
-    const completedSteps = stepResults.filter((entry) =>
-      ['success', 'dry_run_success', 'rollback_success'].includes(entry.status),
-    ).length;
-    const failedSteps = stepResults.filter(
-      (entry) => !['success', 'dry_run_success', 'rollback_success'].includes(entry.status),
-    ).length;
+    const completedSteps = stepResults.filter(isSuccessfulStep).length;
+    const failedSteps = stepResults.length - completedSteps;
 
     await addAgenticReplayEvent({
       eventId: randomUUID(),
@@ -517,7 +514,7 @@ export function createExecuteAgenticPlan({
       policy: null,
       permission: null,
       charge: null,
-      error: null,
+      error: failureMessage,
       notes: {
         final: true,
         planSignature,
@@ -540,6 +537,8 @@ export function createExecuteAgenticPlan({
     });
 
     return {
+      success: finalStatus !== 'failed',
+      ...(failureMessage ? { errorCode: 'PLAN_FAILED', error: failureMessage } : {}),
       generatedAt: new Date().toISOString(),
       engine: 'stateset-icommerce',
       tool: 'agentic_execute_plan',

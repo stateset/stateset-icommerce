@@ -389,16 +389,20 @@ export function createDisputeService(store) {
           to: dispute.filed_by,
         };
 
-      case 'partial_refund':
+      case 'partial_refund': {
+        const releaseDecimal = subtractDecimalStrings(dispute.amount_decimal, amount);
         return {
           action: 'partial_refund',
           escrowId: dispute.escrow_id,
           refundAmount: amount,
-          releaseAmount: Number(subtractDecimalStrings(dispute.amount_decimal, amount)),
+          refundAmountDecimal: String(amount),
+          releaseAmount: Number(releaseDecimal),
+          releaseAmountDecimal: releaseDecimal,
           asset: dispute.asset,
           refundTo: dispute.filed_by,
           releaseTo: dispute.filed_against,
         };
+      }
 
       case 'release_to_seller':
         return {
@@ -409,16 +413,20 @@ export function createDisputeService(store) {
           to: dispute.filed_against,
         };
 
-      case 'split':
+      case 'split': {
+        const sellerDecimal = subtractDecimalStrings(dispute.amount_decimal, amount);
         return {
           action: 'split',
           escrowId: dispute.escrow_id,
           buyerAmount: amount,
-          sellerAmount: Number(subtractDecimalStrings(dispute.amount_decimal, amount)),
+          buyerAmountDecimal: String(amount),
+          sellerAmount: Number(sellerDecimal),
+          sellerAmountDecimal: sellerDecimal,
           asset: dispute.asset,
           buyer: dispute.filed_by,
           seller: dispute.filed_against,
         };
+      }
 
       case 'escalated':
         return {

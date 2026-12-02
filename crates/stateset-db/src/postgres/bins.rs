@@ -283,9 +283,10 @@ impl PgBinRepository {
         if input.capacity.is_some_and(|c| c <= Decimal::ZERO) {
             return Err(CommerceError::ValidationError("Bin capacity must be positive".into()));
         }
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let exists: Option<i32> = sqlx::query_scalar("SELECT id FROM warehouses WHERE id = $1")
             .bind(input.warehouse_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(tx.as_mut())
             .await
             .map_err(map_db_error)?;
         if exists.is_none() {
@@ -295,13 +296,13 @@ impl PgBinRepository {
             )));
         }
         let now = Utc::now();
-        sqlx::query_as::<_, BinRow>(
+        let bin: WarehouseBin = sqlx::query_as::<_, BinRow>(
             "INSERT INTO warehouse_bins (warehouse_id, code, zone, aisle, rack, shelf, position,
              bin_type, is_active, capacity, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10, $10) RETURNING *",
         )
         .bind(input.warehouse_id)
-        .bind(code)
+        .bind(&code)
         .bind(input.zone)
         .bind(input.aisle)
         .bind(input.rack)
@@ -310,10 +311,27 @@ impl PgBinRepository {
         .bind(input.bin_type.to_string())
         .bind(input.capacity)
         .bind(now)
-        .fetch_one(&self.pool)
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?
-        .try_into()
+        .try_into()?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_bin.created",
+                aggregate_type: "warehouse_bin",
+                aggregate_id: &bin.id.to_string(),
+                payload: serde_json::json!({
+                    "id": bin.id,
+                    "warehouse_id": bin.warehouse_id,
+                    "code": bin.code,
+                    "bin_type": bin.bin_type.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(bin)
     }
 
     pub async fn get_bin_async(&self, id: i32) -> Result<Option<WarehouseBin>> {
@@ -380,13 +398,32 @@ impl PgBinRepository {
             builder.push(", capacity = ").push_bind(cap);
         }
         builder.push(" WHERE id = ").push_bind(id).push(" RETURNING *");
-        builder
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let bin: WarehouseBin = builder
             .build_query_as::<BinRow>()
-            .fetch_optional(&self.pool)
+            .fetch_optional(tx.as_mut())
             .await
             .map_err(map_db_error)?
             .ok_or(CommerceError::NotFound)?
-            .try_into()
+            .try_into()?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_bin.updated",
+                aggregate_type: "warehouse_bin",
+                aggregate_id: &bin.id.to_string(),
+                payload: serde_json::json!({
+                    "id": bin.id,
+                    "warehouse_id": bin.warehouse_id,
+                    "code": bin.code,
+                    "bin_type": bin.bin_type.to_string(),
+                    "is_active": bin.is_active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(bin)
     }
 
     pub async fn list_bins_async(&self, filter: WarehouseBinFilter) -> Result<Vec<WarehouseBin>> {
@@ -419,15 +456,35 @@ impl PgBinRepository {
 
     pub async fn delete_bin_async(&self, id: i32) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        load_bin_pg(tx.as_mut(), id).await?;
-        let holding: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM (SELECT quantity_on_hand, quantity_allocated FROM inventory_bin_levels WHERE bin_id = $1 UNION ALL SELECT li.quantity_on_hand, li.quantity_reserved FROM location_inventory li JOIN stock_location_bins m ON m.location_id = li.location_id WHERE m.bin_id = $1) stock WHERE quantity_on_hand <> 0 OR quantity_allocated <> 0",
+        let bin = load_bin_pg(tx.as_mut(), id).await?;
+        // Lock child stock rows inside the transaction so concurrent transfers
+        // cannot place stock into this bin between the emptiness check and deletion.
+        let bin_levels: Vec<(Decimal, Decimal)> = sqlx::query_as(
+            "SELECT quantity_on_hand, quantity_allocated
+             FROM inventory_bin_levels
+             WHERE bin_id = $1
+             FOR UPDATE",
         )
         .bind(id)
-        .fetch_one(tx.as_mut())
+        .fetch_all(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-        if holding > 0 {
+        let linked_levels: Vec<(Decimal, Decimal)> = sqlx::query_as(
+            "SELECT li.quantity_on_hand, li.quantity_reserved
+             FROM location_inventory li
+             JOIN stock_location_bins m ON m.location_id = li.location_id
+             WHERE m.bin_id = $1
+             FOR UPDATE OF li, m",
+        )
+        .bind(id)
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let holds_stock = bin_levels
+            .iter()
+            .chain(linked_levels.iter())
+            .any(|(on_hand, reserved)| !on_hand.is_zero() || !reserved.is_zero());
+        if holds_stock {
             return Err(CommerceError::NotPermitted(format!(
                 "Bin {id} still holds stock; move or adjust it out first"
             )));
@@ -442,11 +499,27 @@ impl PgBinRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        sqlx::query("DELETE FROM warehouse_bins WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM warehouse_bins WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if deleted.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_bin.deleted",
+                    aggregate_type: "warehouse_bin",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": bin.id,
+                        "warehouse_id": bin.warehouse_id,
+                        "code": bin.code,
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(map_db_error)
     }
 

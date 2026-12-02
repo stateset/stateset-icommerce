@@ -29,6 +29,8 @@ pub fn router() -> Router<AppState> {
         .route("/health/deep", get(deep_health))
         .route("/metrics", get(metrics))
         .route("/version", get(version))
+        .route("/.well-known/poppy.json", get(poppy_manifest))
+        .route("/.well-known/oauth-protected-resource", get(oauth_protected_resource))
 }
 
 /// `GET /health` — simple liveness probe.
@@ -83,6 +85,84 @@ fn version_response() -> VersionResponse {
         built_at: option_env!("STATESET_BUILD_TIMESTAMP"),
         signed,
     }
+}
+
+fn request_origin_and_domain(headers: &HeaderMap) -> (String, String) {
+    let raw_host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 253
+                && value.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+                })
+        })
+        .unwrap_or("localhost:3000");
+
+    let domain = raw_host.split(':').next().unwrap_or("localhost").to_string();
+    let scheme =
+        if matches!(domain.as_str(), "localhost" | "127.0.0.1" | "::1") { "http" } else { "https" };
+    (format!("{scheme}://{raw_host}"), domain)
+}
+
+/// `GET /.well-known/poppy.json` — Personal Agent Protocol (Poppy v1.0)
+/// discovery manifest for Meta Muse, Instinct, and other personal AI agents.
+#[tracing::instrument(skip(headers))]
+pub(crate) async fn poppy_manifest(headers: HeaderMap) -> Json<serde_json::Value> {
+    let (origin, domain) = request_origin_and_domain(&headers);
+
+    Json(serde_json::json!({
+        "protocol_version": "1.0",
+        "organization": {
+            "name": "StateSet iCommerce",
+            "domain": domain,
+        },
+        "auth": {
+            "signed_out_supported": true,
+            "dpop_supported": true,
+            "methods": ["bearer"],
+            "scopes": ["poppy:read"],
+            "scope_hints": {
+                "poppy:read": "Inspect public catalog, pricing, OpenAPI schema, and customer-owned records.",
+            },
+        },
+        "apis": [
+            {
+                "id": "stateset-openapi",
+                "type": "openapi",
+                "url": format!("{origin}/api/v1/openapi.json"),
+                "auth": "bearer",
+                "read_only": false,
+            }
+        ],
+        "extensions": {
+            "stateset_trust_kernel": {
+                "version": env!("CARGO_PKG_VERSION"),
+                "writes_preview_by_default": true,
+                "money_precision": "decimal-128",
+                "audit_contract": "sha256-jcs-v1",
+                "idempotency_required_for_writes": true,
+            }
+        }
+    }))
+}
+
+/// `GET /.well-known/oauth-protected-resource` — RFC 9728 `OAuth` 2.0 Protected
+/// Resource Metadata for Meta Muse, Instinct, and `OAuth`/`DPoP` personal agents.
+#[tracing::instrument(skip(headers))]
+pub(crate) async fn oauth_protected_resource(headers: HeaderMap) -> Json<serde_json::Value> {
+    let (origin, _domain) = request_origin_and_domain(&headers);
+
+    Json(serde_json::json!({
+        "resource": origin,
+        "authorization_servers": [origin],
+        "scopes_supported": ["poppy:read"],
+        "bearer_methods_supported": ["header"],
+        "dpop_signing_alg_values_supported": ["ES256", "EdDSA"],
+        "resource_documentation": format!("{origin}/api/v1/openapi.json"),
+    }))
 }
 
 /// `GET /health/ready` — readiness probe that checks DB connectivity.
@@ -2468,5 +2548,54 @@ mod tests {
         assert!(parsed["version"].is_string());
         // `signed` is always present; optional fields are omitted when None.
         assert_eq!(parsed["signed"], false);
+    }
+
+    #[tokio::test]
+    async fn poppy_manifest_endpoint_returns_200_with_v1_discovery_body() {
+        let app = router()
+            .with_state(AppState::new(Commerce::new(":memory:").expect("in-memory Commerce")));
+        let resp = app
+            .oneshot(
+                Request::get("/.well-known/poppy.json")
+                    .header(header::HOST, "shop.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["protocol_version"], "1.0");
+        assert_eq!(parsed["organization"]["domain"], "shop.example.com");
+        assert_eq!(parsed["apis"][0]["type"], "openapi");
+        assert_eq!(parsed["apis"][0]["url"], "https://shop.example.com/api/v1/openapi.json");
+        assert_eq!(
+            parsed["extensions"]["stateset_trust_kernel"]["audit_contract"],
+            "sha256-jcs-v1"
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_protected_resource_endpoint_returns_200_with_rfc9728_body() {
+        let app = router()
+            .with_state(AppState::new(Commerce::new(":memory:").expect("in-memory Commerce")));
+        let resp = app
+            .oneshot(
+                Request::get("/.well-known/oauth-protected-resource")
+                    .header(header::HOST, "shop.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["resource"], "https://shop.example.com");
+        assert_eq!(parsed["authorization_servers"][0], "https://shop.example.com");
+        assert_eq!(parsed["dpop_signing_alg_values_supported"][0], "ES256");
     }
 }

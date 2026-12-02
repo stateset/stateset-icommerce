@@ -1,6 +1,35 @@
 //! Backend-agnostic payments rules shared by the SQLite and Postgres repositories.
 
-use stateset_core::{CommerceError, PaymentTransactionStatus, Result};
+use stateset_core::{CommerceError, Payment, PaymentTransactionStatus, Refund, Result};
+
+/// Recheck captured capacity at completion, under the payment lock. A pending
+/// refund is not permission to exceed a capture that changed since creation.
+pub(crate) fn refund_completion_balance(
+    payment: &Payment,
+    refund: &Refund,
+) -> Result<(rust_decimal::Decimal, PaymentTransactionStatus)> {
+    if refund.payment_id != payment.id || refund.currency != payment.currency {
+        return Err(CommerceError::ValidationError("Refund payment or currency mismatch".into()));
+    }
+    stateset_core::validate_money_scale(payment.currency, refund.amount)?;
+    stateset_core::validate_money_scale(payment.currency, payment.amount)?;
+    stateset_core::validate_money_scale(payment.currency, payment.amount_refunded)?;
+    if payment.amount_refunded < rust_decimal::Decimal::ZERO
+        || payment.amount_refunded > payment.amount
+    {
+        return Err(CommerceError::ValidationError(
+            "Payment refunded balance requires reconciliation".into(),
+        ));
+    }
+    payment.validate_refund(Some(refund.amount))?;
+    let refunded = payment.amount_refunded + refund.amount;
+    let status = if refunded == payment.amount {
+        PaymentTransactionStatus::Refunded
+    } else {
+        PaymentTransactionStatus::PartiallyRefunded
+    };
+    Ok((refunded, status))
+}
 
 /// Refuse `update` writes that would move a payment INTO `Refunded` /
 /// `PartiallyRefunded` as a bare status flip.

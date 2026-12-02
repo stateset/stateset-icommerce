@@ -521,11 +521,31 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
             Self::recalculate_bill_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
 
-            tx.query_row(
+            let bill = tx.query_row(
                 "SELECT * FROM ap_bills WHERE id = ?1",
                 params![id.to_string()],
                 Self::row_to_bill,
-            )
+            )?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bill.created",
+                    aggregate_type: "bill",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "bill_number": bill.bill_number,
+                        "supplier_id": bill.supplier_id,
+                        "purchase_order_id": bill.purchase_order_id,
+                        "currency": bill.currency,
+                        "total_amount": bill.total_amount.to_string(),
+                        "item_count": items.len(),
+                        "status": bill.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(bill)
         })
     }
 
@@ -556,22 +576,53 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn update_bill(&self, id: Uuid, input: UpdateBill) -> Result<Bill> {
-        let conn = self.conn()?;
-        let existing = self.get_bill(id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let existing = tx
+                .query_row(
+                    "SELECT * FROM ap_bills WHERE id = ?1",
+                    params![&id_str],
+                    Self::row_to_bill,
+                )
+                .optional()?
+                .ok_or_else(|| super::bins::smuggle(CommerceError::NotFound))?;
 
-        conn.execute(
-            "UPDATE ap_bills SET due_date = ?1, payment_terms = ?2, reference_number = ?3, memo = ?4 WHERE id = ?5",
-            params![
-                ap_date_rfc3339(input.due_date.unwrap_or(existing.due_date)),
-                input.payment_terms.or(existing.payment_terms),
-                input.reference_number.or(existing.reference_number),
-                input.memo.or(existing.memo),
-                id.to_string(),
-            ],
-        ).map_err(map_db_error)?;
-
-        self.get_bill(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to update bill".into()))
+            let due_date = ap_date_rfc3339(input.due_date.unwrap_or(existing.due_date));
+            let payment_terms = input.payment_terms.clone().or(existing.payment_terms);
+            let rows = tx.execute(
+                "UPDATE ap_bills SET due_date = ?1, payment_terms = ?2, reference_number = ?3, memo = ?4 WHERE id = ?5",
+                params![
+                    &due_date,
+                    &payment_terms,
+                    input.reference_number.clone().or(existing.reference_number),
+                    input.memo.clone().or(existing.memo),
+                    &id_str,
+                ],
+            )?;
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = tx.query_row(
+                "SELECT * FROM ap_bills WHERE id = ?1",
+                params![&id_str],
+                Self::row_to_bill,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bill.updated",
+                    aggregate_type: "bill",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "due_date": due_date,
+                        "payment_terms": payment_terms,
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
+        })
     }
 
     fn list_bills(&self, filter: BillFilter) -> Result<Vec<Bill>> {
@@ -596,23 +647,37 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     /// approved. The existence probe runs only when the guard matched nothing,
     /// and only to tell "gone" from "not a draft any more".
     fn delete_bill(&self, id: Uuid) -> Result<()> {
-        let rows = {
-            let conn = self.conn()?;
-            conn.execute(
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute(
                 "DELETE FROM ap_bills WHERE id = ?1 AND status = ?2",
-                params![id.to_string(), BillStatus::Draft.to_string()],
-            )
-            .map_err(map_db_error)?
-        };
-
-        if rows == 0 {
-            return Err(if self.get_bill(id)?.is_some() {
-                CommerceError::Conflict("Can only delete draft bills".into())
-            } else {
-                CommerceError::NotFound
-            });
-        }
-        Ok(())
+                params![&id_str, BillStatus::Draft.to_string()],
+            )?;
+            if rows == 0 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ap_bills WHERE id = ?1)",
+                    params![&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(super::bins::smuggle(if exists {
+                    CommerceError::Conflict("Can only delete draft bills".into())
+                } else {
+                    CommerceError::NotFound
+                }));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bill.deleted",
+                    aggregate_type: "bill",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                    }),
+                },
+            )?;
+            Ok(())
+        })
     }
 
     fn approve_bill_as(&self, id: Uuid, actor: &str, reason: Option<&str>) -> Result<Bill> {
@@ -667,6 +732,19 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 id,
                 chrono::Utc::now().date_naive(),
             )?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bill.cancelled",
+                    aggregate_type: "bill",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": BillStatus::Cancelled.to_string(),
+                    }),
+                },
+            )?;
             Ok(())
         })?;
         self.get_bill(id)?
@@ -674,24 +752,38 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn dispute_bill(&self, id: Uuid) -> Result<Bill> {
-        let conn = self.conn()?;
-        // Only an open (unpaid or partially paid) bill can be disputed — never a
-        // cancelled or fully paid one.
-        let rows = conn
-            .execute(
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            // Only an open (unpaid or partially paid) bill can be disputed — never a
+            // cancelled or fully paid one.
+            let rows = tx.execute(
                 "UPDATE ap_bills SET disputed_from_status = status, updated_at=CURRENT_TIMESTAMP, status = ?1 WHERE id = ?2
                  AND status IN ('draft', 'pending', 'approved', 'partially_paid', 'overdue')",
-                params![BillStatus::Disputed.to_string(), id.to_string()],
+                params![BillStatus::Disputed.to_string(), &id_str],
+            )?;
+            if rows == 0 {
+                return Err(super::bins::smuggle(CommerceError::Conflict(
+                    "Bill not found or not in a disputable status".into(),
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bill.disputed",
+                    aggregate_type: "bill",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": BillStatus::Disputed.to_string(),
+                    }),
+                },
+            )?;
+            tx.query_row(
+                "SELECT * FROM ap_bills WHERE id = ?1",
+                params![&id_str],
+                Self::row_to_bill,
             )
-            .map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::Conflict(
-                "Bill not found or not in a disputable status".into(),
-            ));
-        }
-
-        self.get_bill(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to dispute bill".into()))
+        })
     }
 
     fn resolve_bill_dispute(&self, id: Uuid) -> Result<Bill> {
@@ -780,10 +872,26 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 ))));
             }
 
-            tx.execute("DELETE FROM ap_bill_items WHERE id = ?1", params![item_id.to_string()])?;
+            let rows = tx
+                .execute("DELETE FROM ap_bill_items WHERE id = ?1", params![item_id.to_string()])?;
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
             let bill_uuid = parse_uuid(&bill_id, "bill_item", "bill_id").map_err(to_rusqlite)?;
             Self::recalculate_bill_with_conn(tx, bill_uuid).map_err(to_rusqlite)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bill.item_removed",
+                    aggregate_type: "bill",
+                    aggregate_id: &bill_id,
+                    payload: serde_json::json!({
+                        "bill_id": bill_id,
+                        "item_id": item_id,
+                    }),
+                },
+            )?;
             Ok(())
         })
     }
@@ -969,6 +1077,26 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 )?;
             }
 
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ap_payment.created",
+                    aggregate_type: "ap_payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "payment_number": payment_number,
+                        "supplier_id": input.supplier_id,
+                        "amount": input.amount.to_string(),
+                        "currency": currency,
+                        "payment_method": input.payment_method.to_string(),
+                        "allocation_count": input.allocations.len(),
+                        "status": PaymentStatusAP::Pending.to_string(),
+                    }),
+                },
+            )?;
+
             Ok(())
         })?;
 
@@ -1089,6 +1217,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 values
             };
 
+            let allocation_count = allocations.len();
             tx.execute(
                 "DELETE FROM ap_payment_allocations WHERE payment_id = ?1",
                 params![id.to_string()],
@@ -1127,6 +1256,20 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 id,
                 chrono::Utc::now().date_naive(),
             )?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ap_payment.voided",
+                    aggregate_type: "ap_payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "allocation_count": allocation_count,
+                        "status": PaymentStatusAP::Voided.to_string(),
+                    }),
+                },
+            )?;
             Ok(())
         })?;
 
@@ -1135,24 +1278,38 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn clear_payment(&self, id: Uuid) -> Result<BillPayment> {
-        let conn = self.conn()?;
-        // Status-guarded UPDATE (same pattern as `void_payment`): only a payment
-        // still in flight (pending/processed) can clear the bank — a voided,
-        // failed, or already-cleared payment cannot.
-        let rows = conn
-            .execute(
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            // Status-guarded UPDATE (same pattern as `void_payment`): only a payment
+            // still in flight (pending/processed) can clear the bank — a voided,
+            // failed, or already-cleared payment cannot.
+            let rows = tx.execute(
                 "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status IN ('pending', 'processed')",
-                params![PaymentStatusAP::Cleared.to_string(), id.to_string()],
+                params![PaymentStatusAP::Cleared.to_string(), &id_str],
+            )?;
+            if rows == 0 {
+                return Err(super::bins::smuggle(CommerceError::Conflict(
+                    "Payment not found or not in a clearable status".into(),
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ap_payment.cleared",
+                    aggregate_type: "ap_payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": PaymentStatusAP::Cleared.to_string(),
+                    }),
+                },
+            )?;
+            tx.query_row(
+                "SELECT * FROM ap_payments WHERE id = ?1",
+                params![&id_str],
+                Self::row_to_payment,
             )
-            .map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::Conflict(
-                "Payment not found or not in a clearable status".into(),
-            ));
-        }
-
-        self.get_payment(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to clear payment".into()))
+        })
     }
 
     fn get_payment_allocations(&self, payment_id: Uuid) -> Result<Vec<PaymentAllocation>> {
@@ -1323,6 +1480,25 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 )?;
             }
 
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ap_payment_run.created",
+                    aggregate_type: "ap_payment_run",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "run_number": run_number,
+                        "payment_method": input.payment_method.to_string(),
+                        "currency": run_currency.map(|c: CurrencyCode| c.to_string()),
+                        "total_amount": total.to_string(),
+                        "payment_count": input.bill_ids.len(),
+                        "status": PaymentRunStatus::Draft.to_string(),
+                    }),
+                },
+            )?;
+
             Ok(())
         })?;
 
@@ -1391,24 +1567,40 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
         if approved_by.is_empty() {
             return Err(CommerceError::ValidationError("Approver identity is required".into()));
         }
-        let conn = self.conn()?;
+        let id_str = id.to_string();
         let now = Utc::now().to_rfc3339();
 
-        // Status-guarded UPDATE (same pattern as `clear_payment`): only a
-        // draft/pending run can be approved — a cancelled, completed, or
-        // in-flight run cannot.
-        let rows = conn.execute(
-            "UPDATE ap_payment_runs SET status = ?1, approved_by = ?2, approved_at = ?3 WHERE id = ?4 AND status IN ('draft', 'pending') AND (created_by IS NULL OR TRIM(created_by) <> ?2)",
-            params![PaymentRunStatus::Approved.to_string(), approved_by, now, id.to_string()],
-        ).map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::Conflict(
-                "Payment run not found or not in an approvable status".into(),
-            ));
-        }
-
-        self.get_payment_run(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to approve run".into()))
+        with_immediate_transaction(&self.pool, |tx| {
+            // Status-guarded UPDATE (same pattern as `clear_payment`): only a
+            // draft/pending run can be approved — a cancelled, completed, or
+            // in-flight run cannot.
+            let rows = tx.execute(
+                "UPDATE ap_payment_runs SET status = ?1, approved_by = ?2, approved_at = ?3 WHERE id = ?4 AND status IN ('draft', 'pending') AND (created_by IS NULL OR TRIM(created_by) <> ?2)",
+                params![PaymentRunStatus::Approved.to_string(), approved_by, &now, &id_str],
+            )?;
+            if rows == 0 {
+                return Err(super::bins::smuggle(CommerceError::Conflict(
+                    "Payment run not found or not in an approvable status".into(),
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ap_payment_run.approved",
+                    aggregate_type: "ap_payment_run",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": PaymentRunStatus::Approved.to_string(),
+                    }),
+                },
+            )?;
+            tx.query_row(
+                "SELECT * FROM ap_payment_runs WHERE id = ?1",
+                params![&id_str],
+                Self::row_to_payment_run,
+            )
+        })
     }
 
     fn process_payment_run(&self, id: Uuid) -> Result<PaymentRun> {
@@ -1562,6 +1754,24 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 )?;
             }
 
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ap_payment_run.processed",
+                    aggregate_type: "ap_payment_run",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "currency": run_currency,
+                        "disbursed_total": disbursed_total.to_string(),
+                        "disbursed_count": disbursed_count,
+                        "skipped_count": skipped,
+                        "status": PaymentRunStatus::Completed.to_string(),
+                    }),
+                },
+            )?;
+
             Ok(())
         })?;
 
@@ -1570,25 +1780,38 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn cancel_payment_run(&self, id: Uuid) -> Result<PaymentRun> {
-        let conn = self.conn()?;
-
-        // Status-guarded UPDATE (same pattern as `clear_payment`): only a run
-        // that has not started disbursing (draft/pending/approved) can be
-        // cancelled — a processing, completed, or already-cancelled run cannot.
-        let rows = conn
-            .execute(
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            // Status-guarded UPDATE (same pattern as `clear_payment`): only a run
+            // that has not started disbursing (draft/pending/approved) can be
+            // cancelled — a processing, completed, or already-cancelled run cannot.
+            let rows = tx.execute(
                 "UPDATE ap_payment_runs SET status = ?1 WHERE id = ?2 AND status IN ('draft', 'pending', 'approved')",
-                params![PaymentRunStatus::Cancelled.to_string(), id.to_string()],
+                params![PaymentRunStatus::Cancelled.to_string(), &id_str],
+            )?;
+            if rows == 0 {
+                return Err(super::bins::smuggle(CommerceError::Conflict(
+                    "Payment run not found or not in a cancellable status".into(),
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ap_payment_run.cancelled",
+                    aggregate_type: "ap_payment_run",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": PaymentRunStatus::Cancelled.to_string(),
+                    }),
+                },
+            )?;
+            tx.query_row(
+                "SELECT * FROM ap_payment_runs WHERE id = ?1",
+                params![&id_str],
+                Self::row_to_payment_run,
             )
-            .map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::Conflict(
-                "Payment run not found or not in a cancellable status".into(),
-            ));
-        }
-
-        self.get_payment_run(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to cancel run".into()))
+        })
     }
 
     fn get_payment_run_bills(&self, run_id: Uuid) -> Result<Vec<Bill>> {

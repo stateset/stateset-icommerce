@@ -210,11 +210,14 @@ mod serials;
 mod shipment_providers;
 mod shipments;
 mod shipping_zones;
+#[cfg(feature = "events")]
+mod square_provider;
 mod stock_snapshots;
 mod store_credits;
 mod subscriptions;
 mod supplier_skus;
 mod tax;
+mod tax_providers;
 mod topology_snapshots;
 mod transfer_orders;
 mod units_of_measure;
@@ -292,6 +295,8 @@ pub use payment_providers::{
     minor_units,
 };
 pub use payments::Payments;
+#[cfg(feature = "events")]
+pub use payments::{ProcessorRoute, RoutedAuthorization};
 pub use prepayments::Prepayments;
 pub use price_levels::PriceLevels;
 pub use price_schedules::PriceSchedules;
@@ -316,11 +321,19 @@ pub use shipment_providers::{
 };
 pub use shipments::Shipments;
 pub use shipping_zones::ShippingZones;
+#[cfg(feature = "events")]
+pub use square_provider::SquareProvider;
 pub use stock_snapshots::StockSnapshots;
 pub use store_credits::StoreCredits;
 pub use subscriptions::Subscriptions;
 pub use supplier_skus::SupplierSkus;
 pub use tax::Tax;
+#[cfg(feature = "events")]
+pub use tax_providers::{AvalaraProvider, StripeTaxProvider};
+pub use tax_providers::{
+    MockTaxProvider, TaxCommitResult, TaxJurisdictionBreakdown, TaxProvider, TaxQuoteLine,
+    TaxQuoteRequest, TaxQuoteResult,
+};
 pub use topology_snapshots::TopologySnapshots;
 pub use transfer_orders::TransferOrders;
 pub use units_of_measure::UnitsOfMeasure;

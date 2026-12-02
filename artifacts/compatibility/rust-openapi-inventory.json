@@ -7,9 +7,9 @@
   "openapiVersion": "3.1.0",
   "title": "StateSet Commerce API",
   "version": "1.0.4",
-  "totalPaths": 404,
-  "totalOperations": 535,
-  "totalSchemas": 489,
+  "totalPaths": 408,
+  "totalOperations": 540,
+  "totalSchemas": 498,
   "totalTags": 67,
   "methods": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "name": "GET",
-      "count": 208
+      "count": 212
     },
     {
       "name": "PATCH",
@@ -26,7 +26,7 @@
     },
     {
       "name": "POST",
-      "count": 272
+      "count": 273
     },
     {
       "name": "PUT",
@@ -166,8 +166,8 @@
     },
     {
       "name": "kernel",
-      "description": "Kernel receipt audit chain verification and checkpoints",
-      "count": 2
+      "description": "Kernel receipt audit chain verification, portable bundle export, and durable economic budgets",
+      "count": 7
     },
     {
       "name": "lots",
@@ -587,6 +587,11 @@
     "DepreciationScheduleResponse",
     "DisposeFixedAssetRequest",
     "DispositionNcrRequest",
+    "EconomicBudgetCommitmentListResponse",
+    "EconomicBudgetCommitmentResponse",
+    "EconomicBudgetDto",
+    "EconomicBudgetListResponse",
+    "EconomicBudgetStatusResponse",
     "EdiCountResponse",
     "EdiDocumentListResponse",
     "EdiDocumentResponse",
@@ -642,6 +647,8 @@
     "JournalEntryLineResponse",
     "JournalEntryListResponse",
     "JournalEntryResponse",
+    "KernelAuditBundleEntryResponse",
+    "KernelAuditBundleResponse",
     "KernelAuditCheckpointResponse",
     "KernelAuditVerificationResponse",
     "LastCostRequest",
@@ -666,6 +673,7 @@
     "LoyaltyProgramResponse",
     "MapLineRequest",
     "MessageResponse",
+    "MoneyWireDto",
     "MoveBetweenBinsRequest",
     "MoveInventoryRequest",
     "MovementResponse",
@@ -704,6 +712,7 @@
     "ProductionBatchResponse",
     "PromotionListResponse",
     "PromotionResponse",
+    "ProvisionEconomicBudgetRequest",
     "PurchaseOrderItemResponse",
     "PurchaseOrderItemsResponse",
     "PurchaseOrderListResponse",
@@ -2978,6 +2987,15 @@
       "summary": "`GET /api/v1/kernel/audit` — recompute the receipt audit chain."
     },
     {
+      "path": "/api/v1/kernel/audit/bundle",
+      "method": "GET",
+      "operationId": "kernel_export_audit_bundle",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/audit/bundle` — export the full audit chain for offline verification."
+    },
+    {
       "path": "/api/v1/kernel/audit/checkpoint",
       "method": "GET",
       "operationId": "kernel_audit_checkpoint",
@@ -2985,6 +3003,42 @@
         "kernel"
       ],
       "summary": "`GET /api/v1/kernel/audit/checkpoint` — mint a portable chain checkpoint."
+    },
+    {
+      "path": "/api/v1/kernel/budgets",
+      "method": "GET",
+      "operationId": "kernel_list_economic_budgets",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/budgets` — list operator-provisioned durable economic budgets."
+    },
+    {
+      "path": "/api/v1/kernel/budgets",
+      "method": "POST",
+      "operationId": "kernel_provision_economic_budget",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/budgets` — provision an immutable durable economic budget (Admin / `ManageFinance` only)."
+    },
+    {
+      "path": "/api/v1/kernel/budgets/{budget_id}",
+      "method": "GET",
+      "operationId": "kernel_get_economic_budget",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/budgets/{budget_id}` — read exact committed and available balance of one budget."
+    },
+    {
+      "path": "/api/v1/kernel/budgets/{budget_id}/commitments",
+      "method": "GET",
+      "operationId": "kernel_list_economic_budget_commitments",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget."
     },
     {
       "path": "/api/v1/lots",

@@ -334,6 +334,67 @@ describe('create_order', () => {
       assert.ok(err.message.includes('DB write failed'));
     }
   });
+
+  it('routes exact string prices to commerce.orders.createExact', async () => {
+    let called = null;
+    const commerce = makeOrderCommerce({
+      createExact: async (input) => {
+        called = input;
+        return mockOrder;
+      },
+    });
+    const result = await tool.handler({
+      commerce,
+      params: {
+        customerId: 'cust_001',
+        items: [{ sku: 'W-001', name: 'Widget', quantity: 2, unitPrice: '29.99' }],
+        currency: 'USD',
+      },
+      allowApply: true,
+    });
+    assert.equal(result.success, true);
+    assert.equal(called.items[0].unitPrice, '29.99');
+  });
+
+  it('routes coupon checkout to commerce.orders.createWithCouponExact', async () => {
+    let args = null;
+    const commerce = makeOrderCommerce({
+      createWithCouponExact: async (...received) => {
+        args = received;
+        return mockOrder;
+      },
+    });
+    const result = await tool.handler({
+      commerce,
+      params: {
+        customerId: 'cust_001',
+        cartId: '550e8400-e29b-41d4-a716-446655440099',
+        couponCode: 'SAVE10',
+        discountAmount: '10.00',
+        items: [{ sku: 'W-001', name: 'Widget', quantity: 1, unitPrice: '50.00' }],
+        currency: 'USD',
+      },
+      allowApply: true,
+    });
+    assert.equal(result.success, true);
+    assert.equal(args[0].cartId, '550e8400-e29b-41d4-a716-446655440099');
+    assert.equal(args[1], 'SAVE10');
+    assert.equal(args[2], '10.00');
+  });
+
+  it('refuses couponCode without cartId and discountAmount', async () => {
+    const result = await tool.handler({
+      commerce: makeOrderCommerce(),
+      params: {
+        customerId: 'cust_001',
+        couponCode: 'SAVE10',
+        items: [{ sku: 'W-001', name: 'Widget', quantity: 1, unitPrice: '50.00' }],
+      },
+      allowApply: true,
+    });
+    assert.equal(result.success, false);
+    assert.match(result.error, /cartId and discountAmount/);
+  });
 });
 
 // ============================================================================

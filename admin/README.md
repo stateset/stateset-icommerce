@@ -26,3 +26,11 @@ npm run dev
 ```
 
 The local workspace currently enables login bypass through `.env.local` for fast local admin access. Keep `STATESET_ADMIN_DISABLE_AUTH=false` in shared environments. Production ignores the bypass flag and requires a real session.
+
+## Enterprise Governance Control Plane (`/governance`)
+
+The `/governance` workspace surfaces embedded engine telemetry, cryptographic receipt audit verification, and exact-decimal economic budget governance:
+
+- **Engine Telemetry**: live backend detection (`sqlite` / `postgres`), database reachability, and RED request/mutation/error metrics.
+- **Cryptographic Receipt Audit Chain**: chain head hash, sequence count, validity status, portable `audit-bundle-v1` JSON export, and an interactive offline tamper-detecting verifier (`KernelAudit.verifyBundle`).
+- **Durable Economic Budgets & Commitments**: exact-decimal limit/committed/available inspection, commitment ledger drill-down, and preview-first + finance-actor-gated (`requireFinanceActor`) budget provisioning with typed budget-ID confirmation.

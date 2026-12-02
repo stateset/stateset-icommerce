@@ -179,7 +179,10 @@ impl PgAgentCardRepository {
             )
         };
 
-        sqlx::query(
+        let id_str = id.to_string();
+        let requires_kyc = input.requires_kyc.unwrap_or(false);
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let rows = sqlx::query(
             r#"INSERT INTO agent_cards (
                 id, name, description, wallet_address, public_key,
                 supported_networks, supported_assets, a2a_skills, trust_level,
@@ -210,16 +213,49 @@ impl PgAgentCardRepository {
         .bind(&input.business_category)
         .bind(Self::to_i64_opt(input.max_transaction_amount, "max_transaction_amount")?)
         .bind(Self::to_i64_opt(input.daily_volume_limit, "daily_volume_limit")?)
-        .bind(input.requires_kyc.unwrap_or(false))
+        .bind(requires_kyc)
         .bind(true)
         .bind(&input.metadata)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "agent_cards insert affected unexpected row count".to_string(),
+            ));
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row: AgentCardRow = sqlx::query_as("SELECT * FROM agent_cards WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let created = Self::row_to_agent_card(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.created",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "name": created.name,
+                    "wallet_address": created.wallet_address,
+                    "trust_level": created.trust_level.to_string(),
+                    "merchant_id": created.merchant_id,
+                    "requires_kyc": created.requires_kyc,
+                    "active": created.active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(created)
     }
 
     /// Load an agent card inside another repository's transaction, holding
@@ -290,6 +326,7 @@ impl PgAgentCardRepository {
             _ => None,
         };
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let updated = sqlx::query(
             r#"UPDATE agent_cards SET
                 name = COALESCE($1, name),
@@ -330,27 +367,67 @@ impl PgAgentCardRepository {
         .bind(&input.metadata)
         .bind(Utc::now())
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        if updated.rows_affected() == 0 {
+        if updated.rows_affected() != 1 {
             return Err(CommerceError::NotFound);
         }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row: AgentCardRow = sqlx::query_as("SELECT * FROM agent_cards WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let card = Self::row_to_agent_card(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.updated",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "name": card.name,
+                    "trust_level": card.trust_level.to_string(),
+                    "active": card.active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(card)
     }
 
     pub async fn delete_async(&self, id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let result = sqlx::query("DELETE FROM agent_cards WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-        if result.rows_affected() == 0 {
+        if result.rows_affected() != 1 {
             return Err(CommerceError::NotFound);
         }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.deleted",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -446,7 +523,8 @@ impl PgAgentCardRepository {
         method: &str,
     ) -> Result<AgentCard> {
         let now = Utc::now();
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let rows = sqlx::query(
             "UPDATE agent_cards SET trust_level = $1, verified_at = $2, verification_method = $3, updated_at = $4 WHERE id = $5",
         )
         .bind(trust_level.to_string())
@@ -454,41 +532,125 @@ impl PgAgentCardRepository {
         .bind(method)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row: AgentCardRow = sqlx::query_as("SELECT * FROM agent_cards WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let card = Self::row_to_agent_card(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.verified",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "trust_level": card.trust_level.to_string(),
+                    "verification_method": method,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(card)
     }
 
     pub async fn suspend_async(&self, id: Uuid, reason: &str) -> Result<AgentCard> {
         let now = Utc::now();
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let rows = sqlx::query(
             "UPDATE agent_cards SET active = false, suspended_at = $1, suspension_reason = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(now)
         .bind(reason)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row: AgentCardRow = sqlx::query_as("SELECT * FROM agent_cards WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let card = Self::row_to_agent_card(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.suspended",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "active": false,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(card)
     }
 
     pub async fn reactivate_async(&self, id: Uuid) -> Result<AgentCard> {
         let now = Utc::now();
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let rows = sqlx::query(
             "UPDATE agent_cards SET active = true, suspended_at = NULL, suspension_reason = NULL, updated_at = $1 WHERE id = $2",
         )
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row: AgentCardRow = sqlx::query_as("SELECT * FROM agent_cards WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let card = Self::row_to_agent_card(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.reactivated",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "active": true,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(card)
     }
 
     pub async fn discover_async(&self, filter: AgentCardFilter) -> Result<Vec<AgentCard>> {
@@ -549,7 +711,9 @@ impl PgAgentCardRepository {
                 )
             };
 
-            sqlx::query(
+            let id_str = id.to_string();
+            let requires_kyc = input.requires_kyc.unwrap_or(false);
+            let rows = sqlx::query(
                 r#"INSERT INTO agent_cards (
                     id, name, description, wallet_address, public_key,
                     supported_networks, supported_assets, a2a_skills, trust_level,
@@ -580,14 +744,38 @@ impl PgAgentCardRepository {
             .bind(&input.business_category)
             .bind(Self::to_i64_opt(input.max_transaction_amount, "max_transaction_amount")?)
             .bind(Self::to_i64_opt(input.daily_volume_limit, "daily_volume_limit")?)
-            .bind(input.requires_kyc.unwrap_or(false))
+            .bind(requires_kyc)
             .bind(true)
             .bind(&input.metadata)
             .bind(now)
             .bind(now)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::DatabaseError(
+                    "agent_cards insert affected unexpected row count".to_string(),
+                ));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_card.created",
+                    aggregate_type: "agent_card",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "name": input.name,
+                        "wallet_address": input.wallet_address,
+                        "trust_level": trust_level.to_string(),
+                        "merchant_id": input.merchant_id,
+                        "requires_kyc": requires_kyc,
+                        "active": true,
+                    }),
+                },
+            )
+            .await?;
 
             ids.push(id);
         }

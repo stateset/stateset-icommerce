@@ -33,7 +33,7 @@ function makeQuote(overrides = {}) {
   return {
     id: 'quote-1',
     total: 100,
-    total_decimal: 100,
+    total_decimal: overrides.total ?? 100,
     items: [{ description: 'Service A', unitPrice: 50, quantity: 2 }],
     counter_count: 0,
     ...overrides,
@@ -146,7 +146,7 @@ describe('ReputationAware Strategy — evaluateReceivedQuote', () => {
     const decision = strategy.evaluateReceivedQuote(quote, makeCtx());
     assert.equal(decision.action, 'counter');
     // 200 * (1 - 0.05) = 190
-    assert.equal(decision.total, 190);
+    assert.equal(decision.total, '190');
     assert.ok(decision.message.includes('5%'));
     assert.ok(decision.message.includes('verified'));
   });
@@ -161,7 +161,7 @@ describe('ReputationAware Strategy — evaluateReceivedQuote', () => {
     const decision = strategy.evaluateReceivedQuote(quote, makeCtx());
     assert.equal(decision.action, 'counter');
     // 200 * (1 - 0.10) = 180
-    assert.equal(decision.total, 180);
+    assert.equal(decision.total, '180');
     assert.ok(decision.message.includes('10%'));
     assert.ok(decision.message.includes('enterprise'));
   });
@@ -223,9 +223,9 @@ describe('ReputationAware Strategy — evaluateIncomingQuote', () => {
       _buyerTrustTier: 'sandbox',
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 140); // 100 * 1.4
-    assert.equal(pricing.fees, 0);
-    assert.equal(pricing.tax, 0);
+    assert.equal(pricing.total, '140'); // 100 * 1.4
+    assert.equal(pricing.fees, '0');
+    assert.equal(pricing.tax, '0');
   });
 
   it('reduces markup for verified buyers', () => {
@@ -235,7 +235,7 @@ describe('ReputationAware Strategy — evaluateIncomingQuote', () => {
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
     // effectiveMarkup = 1.4 - 0.10 = 1.3
-    assert.equal(pricing.total, 130);
+    assert.equal(pricing.total, '130');
     assert.ok(pricing.terms.includes('trust discount'));
     assert.ok(pricing.message.includes('trust discount'));
   });
@@ -247,7 +247,7 @@ describe('ReputationAware Strategy — evaluateIncomingQuote', () => {
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
     // enterprise rank >= verified rank => gets markdown
-    assert.equal(pricing.total, 130); // 100 * (1.4 - 0.1)
+    assert.equal(pricing.total, '130'); // 100 * (1.4 - 0.1)
   });
 
   it('calculates cost from item totals', () => {
@@ -260,7 +260,7 @@ describe('ReputationAware Strategy — evaluateIncomingQuote', () => {
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
     // cost = 20*3 + 10*2 = 80; total = 80 * 1.4 = 112
-    assert.equal(pricing.total, 112);
+    assert.equal(pricing.total, '112');
   });
 
   it('falls back to cost of 50 when items have no pricing', () => {
@@ -270,13 +270,13 @@ describe('ReputationAware Strategy — evaluateIncomingQuote', () => {
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
     // cost = 50; total = 50 * 1.4 = 70
-    assert.equal(pricing.total, 70);
+    assert.equal(pricing.total, '70');
   });
 
   it('falls back to cost of 50 when items array is missing', () => {
     const pricing = strategy.evaluateIncomingQuote({ id: 'q1' });
     // cost = 50; total = 50 * 1.4 = 70
-    assert.equal(pricing.total, 70);
+    assert.equal(pricing.total, '70');
   });
 });
 
@@ -339,7 +339,7 @@ describe('ReputationAware Strategy — evaluateCounterOffer', () => {
     });
     const decision = strategy.evaluateCounterOffer(quote);
     assert.equal(decision.action, 'revise');
-    assert.equal(decision.total, 115);
+    assert.equal(decision.total, '115');
   });
 
   it('revises to midpoint when midpoint exceeds floor', () => {
@@ -354,7 +354,7 @@ describe('ReputationAware Strategy — evaluateCounterOffer', () => {
     });
     const decision = strategy.evaluateCounterOffer(quote);
     assert.equal(decision.action, 'revise');
-    assert.equal(decision.total, 126);
+    assert.equal(decision.total, '126');
   });
 });
 

@@ -174,6 +174,8 @@ pub struct SubscriptionFilterInput {
 pub struct SubscriptionOutput {
     pub id: String,
     pub subscription_number: String,
+    /// Order backing this externally billed membership.
+    pub purchase_order_id: Option<String>,
     pub customer_id: String,
     pub plan_id: String,
     pub plan_name: String,
@@ -219,6 +221,11 @@ impl TryFrom<stateset_core::Subscription> for SubscriptionOutput {
         Ok(Self {
             id: s.id.to_string(),
             subscription_number: s.subscription_number,
+            purchase_order_id: s
+                .metadata
+                .as_ref()
+                .and_then(|m| m["purchase_order"].as_str())
+                .map(str::to_owned),
             customer_id: s.customer_id.to_string(),
             plan_id: s.plan_id.to_string(),
             plan_name: s.plan_name,
@@ -649,6 +656,61 @@ impl Subscriptions {
         convert_output(subscription)
     }
 
+    /// Enroll a paid order in a membership plan once, with externally managed renewals.
+    #[napi]
+    pub async fn enroll_paid_membership(
+        &self,
+        payment_id: String,
+        plan_id: String,
+    ) -> Result<SubscriptionOutput> {
+        let payment =
+            payment_id.parse().map_err(|e| wrap(ErrCode::Validation, "Invalid payment ID", e))?;
+        let plan = plan_id.parse().map_err(|e| wrap(ErrCode::Validation, "Invalid plan ID", e))?;
+        let sub = self
+            .commerce
+            .get()?
+            .subscriptions()
+            .enroll_paid_membership(payment, plan)
+            .map_err(|e| wrap(ErrCode::Validation, "Unable to enroll purchase", e))?;
+        convert_output(sub)
+    }
+
+    /// Record a processor-collected payment on an externally billed membership.
+    #[napi]
+    pub async fn record_paid_renewal(
+        &self,
+        subscription_id: String,
+        payment_id: String,
+        invoice_key: String,
+        period_start: String,
+        period_end: String,
+        tax: String,
+    ) -> Result<BillingCycleOutput> {
+        let receipt = stateset_core::PaidMembershipRenewal {
+            subscription_id: subscription_id
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid subscription ID", e))?,
+            payment_id: payment_id
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid payment ID", e))?,
+            invoice_key,
+            period_start: period_start
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid period start", e))?,
+            period_end: period_end
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid period end", e))?,
+            tax: tax.parse().map_err(|e| wrap(ErrCode::Validation, "Invalid renewal tax", e))?,
+        };
+        let cycle = self
+            .commerce
+            .get()?
+            .subscriptions()
+            .record_paid_renewal(receipt)
+            .map_err(|e| wrap(ErrCode::Validation, "Unable to record renewal", e))?;
+        convert_output(cycle)
+    }
+
     /// Get a subscription by ID
     #[napi]
     pub async fn get(&self, id: String) -> Result<Option<SubscriptionOutput>> {
@@ -837,6 +899,16 @@ impl Subscriptions {
         convert_output(subscription)
     }
 
+    /// Alias for `skipBilling` matching the canonical `spec.yaml` method name (`skip_next_cycle`).
+    #[napi]
+    pub async fn skip_next_cycle(
+        &self,
+        id: String,
+        input: Option<SkipBillingCycleInput>,
+    ) -> Result<SubscriptionOutput> {
+        self.skip_billing(id, input).await
+    }
+
     // ========================================================================
     // Billing Cycles
     // ========================================================================
@@ -868,6 +940,19 @@ impl Subscriptions {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to list billing cycles", e))?;
 
         convert_outputs(cycles)
+    }
+
+    /// Record settlement for a billing cycle after the provider confirms payment.
+    #[napi]
+    pub async fn mark_cycle_paid(&self, id: String) -> Result<BillingCycleOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid = uuid::Uuid::parse_str(&id)
+            .map_err(|e| wrap(ErrCode::Validation, "Invalid billing cycle ID", e))?;
+        let cycle = commerce
+            .subscriptions()
+            .mark_cycle_paid(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to settle billing cycle", e))?;
+        cycle.try_into()
     }
 
     /// Get a billing cycle by ID
@@ -905,5 +990,197 @@ impl Subscriptions {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to get events", e))?;
 
         Ok(events.into_iter().map(|e| e.into()).collect())
+    }
+
+    #[napi]
+    pub async fn get_active_plans(&self) -> Result<Vec<SubscriptionPlanOutput>> {
+        let commerce = self.commerce.get()?;
+        let plans = commerce
+            .subscriptions()
+            .get_active_plans()
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get active plans", e))?;
+        convert_outputs(plans)
+    }
+
+    #[napi]
+    pub async fn get_customer_subscriptions(
+        &self,
+        customer_id: String,
+    ) -> Result<Vec<SubscriptionOutput>> {
+        let commerce = self.commerce.get()?;
+        let id =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let subs = commerce
+            .subscriptions()
+            .get_customer_subscriptions(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get customer subscriptions", e))?;
+        convert_outputs(subs)
+    }
+
+    #[napi]
+    pub async fn get_active_customer_subscriptions(
+        &self,
+        customer_id: String,
+    ) -> Result<Vec<SubscriptionOutput>> {
+        let commerce = self.commerce.get()?;
+        let id =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let subs = commerce.subscriptions().get_active_customer_subscriptions(id).map_err(|e| {
+            wrap(ErrCode::Internal, "Failed to get active customer subscriptions", e)
+        })?;
+        convert_outputs(subs)
+    }
+
+    #[napi]
+    pub async fn is_active(&self, id: String) -> Result<bool> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid subscription UUID"))?;
+        commerce
+            .subscriptions()
+            .is_active(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to check subscription active state", e))
+    }
+
+    #[napi]
+    pub async fn is_in_trial(&self, id: String) -> Result<bool> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid subscription UUID"))?;
+        commerce
+            .subscriptions()
+            .is_in_trial(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to check subscription trial state", e))
+    }
+
+    #[napi]
+    pub async fn get_due_for_billing(
+        &self,
+        before: Option<String>,
+    ) -> Result<Vec<SubscriptionOutput>> {
+        let commerce = self.commerce.get()?;
+        let cutoff = parse_optional_datetime(before, "billing cutoff timestamp")?
+            .unwrap_or_else(chrono::Utc::now);
+        let subs = commerce
+            .subscriptions()
+            .get_due_for_billing(cutoff)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get due subscriptions", e))?;
+        convert_outputs(subs)
+    }
+
+    #[napi]
+    pub async fn claim_due_for_billing(
+        &self,
+        limit: u32,
+        worker_id: String,
+        lease_secs: i64,
+        now: Option<String>,
+    ) -> Result<Vec<SubscriptionOutput>> {
+        let commerce = self.commerce.get()?;
+        let at = parse_optional_datetime(now, "billing claim timestamp")?
+            .unwrap_or_else(chrono::Utc::now);
+        let subs = commerce
+            .subscriptions()
+            .claim_due_for_billing(limit, &worker_id, lease_secs, at)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to claim due subscriptions", e))?;
+        convert_outputs(subs)
+    }
+
+    #[napi]
+    pub async fn release_billing_claim(&self, id: String, worker_id: String) -> Result<bool> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid subscription UUID"))?;
+        commerce
+            .subscriptions()
+            .release_billing_claim(id, &worker_id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to release billing claim", e))
+    }
+
+    #[napi]
+    pub async fn get_trials_ending(&self, within_days: i64) -> Result<Vec<SubscriptionOutput>> {
+        let commerce = self.commerce.get()?;
+        let subs = commerce
+            .subscriptions()
+            .get_trials_ending(within_days)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get ending trials", e))?;
+        convert_outputs(subs)
+    }
+
+    #[napi]
+    pub async fn create_billing_cycle(
+        &self,
+        subscription_id: String,
+        cycle_number: i32,
+        period_start: String,
+        period_end: String,
+    ) -> Result<BillingCycleOutput> {
+        let commerce = self.commerce.get()?;
+        let sub_id = subscription_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid subscription UUID"))?;
+        let start = chrono::DateTime::parse_from_rfc3339(&period_start)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .map_err(|_| coded(ErrCode::Validation, "Invalid period_start RFC 3339 timestamp"))?;
+        let end = chrono::DateTime::parse_from_rfc3339(&period_end)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .map_err(|_| coded(ErrCode::Validation, "Invalid period_end RFC 3339 timestamp"))?;
+        let cycle = commerce
+            .subscriptions()
+            .create_billing_cycle(sub_id, cycle_number, start, end)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to create billing cycle", e))?;
+        convert_output(cycle)
+    }
+
+    #[napi]
+    pub async fn create_claimed_billing_cycle(
+        &self,
+        worker_id: String,
+        subscription_id: String,
+        cycle_number: i32,
+        period_start: String,
+        period_end: String,
+    ) -> Result<BillingCycleOutput> {
+        let commerce = self.commerce.get()?;
+        let sub_id = subscription_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid subscription UUID"))?;
+        let start = chrono::DateTime::parse_from_rfc3339(&period_start)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .map_err(|_| coded(ErrCode::Validation, "Invalid period_start RFC 3339 timestamp"))?;
+        let end = chrono::DateTime::parse_from_rfc3339(&period_end)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .map_err(|_| coded(ErrCode::Validation, "Invalid period_end RFC 3339 timestamp"))?;
+        let cycle = commerce
+            .subscriptions()
+            .create_claimed_billing_cycle(&worker_id, sub_id, cycle_number, start, end)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to create claimed billing cycle", e))?;
+        convert_output(cycle)
+    }
+
+    #[napi]
+    pub async fn update_billing_cycle_status(
+        &self,
+        id: String,
+        #[napi(ts_arg_type = "BillingCycleStatus")] status: String,
+    ) -> Result<BillingCycleOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid = uuid::Uuid::parse_str(&id)
+            .map_err(|e| wrap(ErrCode::Validation, "Invalid billing cycle UUID", e))?;
+        let parsed_status = parse_billing_cycle_status(&status)?;
+        let cycle = commerce
+            .subscriptions()
+            .update_billing_cycle_status(uuid, parsed_status)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update billing cycle status", e))?;
+        convert_output(cycle)
+    }
+
+    #[napi]
+    pub async fn mark_cycle_failed(&self, id: String) -> Result<BillingCycleOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid = uuid::Uuid::parse_str(&id)
+            .map_err(|e| wrap(ErrCode::Validation, "Invalid billing cycle UUID", e))?;
+        let cycle = commerce
+            .subscriptions()
+            .mark_cycle_failed(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark billing cycle failed", e))?;
+        convert_output(cycle)
     }
 }

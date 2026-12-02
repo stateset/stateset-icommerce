@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { normalizeSubscriptionMoney } from '../subscription-money.js';
 
 /**
  * A2A Store — recurring A2A subscriptions.
@@ -23,47 +24,50 @@ export class A2ASubscriptionsMethods {
 
   createSubscription(sub) {
     this.init();
-    const id = sub.id || randomUUID();
+    const normalized = normalizeSubscriptionMoney(sub);
+    const id = normalized.id || randomUUID();
     const now = new Date().toISOString();
 
     this.db
       .prepare(
         `INSERT INTO a2a_subscriptions (
         id, subscriber_address, provider_address, service_id, plan_name,
-        status, amount, amount_decimal, asset, network, billing_interval,
-        trial_end_date, current_period_start, current_period_end,
+        status, amount, amount_decimal, asset, network, asset_decimals, money_status,
+        billing_interval, trial_end_date, current_period_start, current_period_end,
         next_billing_date, cancel_at_period_end, cancelled_at, past_due_since,
         max_past_due_cycles, total_billed, total_billed_decimal, billing_count,
         last_payment_id, metadata, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
-        sub.subscriber_address,
-        sub.provider_address,
-        sub.service_id || null,
-        sub.plan_name,
-        sub.status || 'active',
-        sub.amount,
-        sub.amount_decimal,
-        sub.asset || 'USDC',
-        sub.network || 'set_chain',
-        sub.billing_interval || 'monthly',
-        sub.trial_end_date || null,
-        sub.current_period_start || now,
-        sub.current_period_end,
-        sub.next_billing_date,
-        sub.cancel_at_period_end ? 1 : 0,
-        sub.cancelled_at || null,
-        sub.past_due_since || null,
-        sub.max_past_due_cycles ?? 3,
-        sub.total_billed || 0,
-        sub.total_billed_decimal || 0,
-        sub.billing_count || 0,
-        sub.last_payment_id || null,
-        sub.metadata || null,
-        sub.created_at || now,
-        sub.updated_at || now,
+        normalized.subscriber_address,
+        normalized.provider_address,
+        normalized.service_id || null,
+        normalized.plan_name,
+        normalized.status || 'active',
+        normalized.amount,
+        normalized.amount_decimal,
+        normalized.asset,
+        normalized.network,
+        normalized.asset_decimals,
+        normalized.money_status,
+        normalized.billing_interval || 'monthly',
+        normalized.trial_end_date || null,
+        normalized.current_period_start || now,
+        normalized.current_period_end,
+        normalized.next_billing_date,
+        normalized.cancel_at_period_end ? 1 : 0,
+        normalized.cancelled_at || null,
+        normalized.past_due_since || null,
+        normalized.max_past_due_cycles ?? 3,
+        normalized.total_billed,
+        normalized.total_billed_decimal,
+        normalized.billing_count || 0,
+        normalized.last_payment_id || null,
+        normalized.metadata || null,
+        normalized.created_at || now,
+        normalized.updated_at || now,
       );
 
     return this.getSubscription(id);
@@ -78,10 +82,57 @@ export class A2ASubscriptionsMethods {
   updateSubscription(id, updates) {
     this.init();
     this._validateUpdateKeys('a2a_subscriptions', Object.keys(updates));
+    const effectiveUpdates = { ...updates };
+    const moneyKeys = ['amount', 'amount_decimal', 'total_billed', 'total_billed_decimal'];
+    if (moneyKeys.some((k) => effectiveUpdates[k] !== undefined)) {
+      const current = this.getSubscription(id);
+      if (current) {
+        const merged = { ...current, ...effectiveUpdates };
+        if (
+          effectiveUpdates.amount !== undefined &&
+          effectiveUpdates.amount_decimal === undefined
+        ) {
+          delete merged.amount_decimal;
+        }
+        if (
+          effectiveUpdates.amount_decimal !== undefined &&
+          effectiveUpdates.amount === undefined
+        ) {
+          delete merged.amount;
+        }
+        if (
+          effectiveUpdates.total_billed !== undefined &&
+          effectiveUpdates.total_billed_decimal === undefined
+        ) {
+          delete merged.total_billed_decimal;
+        }
+        if (
+          effectiveUpdates.total_billed_decimal !== undefined &&
+          effectiveUpdates.total_billed === undefined
+        ) {
+          delete merged.total_billed;
+        }
+        const normalized = normalizeSubscriptionMoney(merged);
+        if (
+          effectiveUpdates.amount !== undefined ||
+          effectiveUpdates.amount_decimal !== undefined
+        ) {
+          effectiveUpdates.amount = normalized.amount;
+          effectiveUpdates.amount_decimal = normalized.amount_decimal;
+        }
+        if (
+          effectiveUpdates.total_billed !== undefined ||
+          effectiveUpdates.total_billed_decimal !== undefined
+        ) {
+          effectiveUpdates.total_billed = normalized.total_billed;
+          effectiveUpdates.total_billed_decimal = normalized.total_billed_decimal;
+        }
+      }
+    }
     const fields = [];
     const values = [];
 
-    for (const [key, value] of Object.entries(updates)) {
+    for (const [key, value] of Object.entries(effectiveUpdates)) {
       if (value !== undefined) {
         if (key === 'cancel_at_period_end') {
           fields.push(`${key} = ?`);

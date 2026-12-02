@@ -593,6 +593,26 @@ impl PgReceivingRepository {
             .map_err(map_db_error)?;
         }
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.created",
+                aggregate_type: "receipt",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "receipt_number": &receipt_number,
+                    "receipt_type": input.receipt_type.to_string(),
+                    "warehouse_id": input.warehouse_id,
+                    "reference_type": &input.reference_type,
+                    "reference_id": input.reference_id.map(|r| r.to_string()),
+                    "expected_quantity": expected_total.to_string(),
+                    "item_count": input.items.len(),
+                }),
+            },
+        )
+        .await?;
+
         let row = sqlx::query_as::<_, ReceiptRow>("SELECT * FROM receipts WHERE id = $1")
             .bind(id)
             .fetch_optional(tx.as_mut())
@@ -625,7 +645,8 @@ impl PgReceivingRepository {
     }
 
     pub async fn update_receipt_async(&self, id: Uuid, input: UpdateReceipt) -> Result<Receipt> {
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let row = sqlx::query_as::<_, ReceiptRow>(
             r#"
             UPDATE receipts SET
                 carrier = COALESCE($1, carrier),
@@ -633,6 +654,7 @@ impl PgReceivingRepository {
                 expected_date = COALESCE($3, expected_date),
                 notes = COALESCE($4, notes)
             WHERE id = $5
+            RETURNING *
             "#,
         )
         .bind(input.carrier)
@@ -640,13 +662,27 @@ impl PgReceivingRepository {
         .bind(input.expected_date)
         .bind(input.notes)
         .bind(id)
-        .execute(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
-
-        self.get_receipt_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to update receipt".into()))
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let updated = Self::row_to_receipt(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.updated",
+                aggregate_type: "receipt",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "receipt_number": &updated.receipt_number,
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn list_receipts_async(&self, filter: ReceiptFilter) -> Result<Vec<Receipt>> {
@@ -710,6 +746,18 @@ impl PgReceivingRepository {
             })
             .await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.deleted",
+                aggregate_type: "receipt",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
@@ -737,6 +785,19 @@ impl PgReceivingRepository {
             })
             .await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.started",
+                aggregate_type: "receipt",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": ReceiptStatus::InProgress.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         let row = sqlx::query_as::<_, ReceiptRow>("SELECT * FROM receipts WHERE id = $1")
             .bind(id)
@@ -937,8 +998,24 @@ impl PgReceivingRepository {
             .await
             .map_err(map_db_error)?
             .ok_or_else(|| CommerceError::DatabaseError("Failed to retrieve receipt".into()))?;
+        let updated = Self::row_to_receipt(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.items_received",
+                aggregate_type: "receipt",
+                aggregate_id: &receipt_id.to_string(),
+                payload: serde_json::json!({
+                    "id": receipt_id.to_string(),
+                    "status": updated.status.to_string(),
+                    "received_quantity": updated.received_quantity.to_string(),
+                    "item_count": input.items.len(),
+                }),
+            },
+        )
+        .await?;
 
-        Self::row_to_receipt(row)
+        Ok(updated)
     }
 
     /// Complete receiving ([`ReceiptStatus::InProgress`] only).
@@ -989,8 +1066,24 @@ impl PgReceivingRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        let completed = Self::row_to_receipt(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.completed",
+                aggregate_type: "receipt",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "receipt_number": &completed.receipt_number,
+                    "status": completed.status.to_string(),
+                    "received_quantity": completed.received_quantity.to_string(),
+                }),
+            },
+        )
+        .await?;
 
-        Self::row_to_receipt(row)
+        Ok(completed)
     }
 
     /// Cancel a receipt.
@@ -1002,7 +1095,7 @@ impl PgReceivingRepository {
     pub async fn cancel_receipt_async(&self, id: Uuid) -> Result<Receipt> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        let blocked: bool = sqlx::query_scalar("SELECT COALESCE(reference_type = 'purchase_order', FALSE) AND received_quantity > 0 FROM receipts WHERE id = $1 FOR UPDATE")
+        let (previous_status, blocked): (String, bool) = sqlx::query_as("SELECT status, COALESCE(reference_type = 'purchase_order', FALSE) AND received_quantity > 0 FROM receipts WHERE id = $1 FOR UPDATE")
             .bind(id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?.ok_or(CommerceError::NotFound)?;
         if blocked {
             return Err(CommerceError::Conflict(
@@ -1025,6 +1118,20 @@ impl PgReceivingRepository {
             })
             .await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.cancelled",
+                aggregate_type: "receipt",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "previous_status": previous_status,
+                    "status": ReceiptStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         let row = sqlx::query_as::<_, ReceiptRow>("SELECT * FROM receipts WHERE id = $1")
             .bind(id)
@@ -1169,6 +1276,24 @@ impl PgReceivingRepository {
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.created",
+                aggregate_type: "put_away",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "receipt_id": input.receipt_id.to_string(),
+                    "receipt_item_id": item_id.to_string(),
+                    "sku": &input.sku,
+                    "to_location_id": input.to_location_id,
+                    "quantity": input.quantity.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         Self::read_put_away_tx(tx, id).await
     }
 
@@ -1234,6 +1359,19 @@ impl PgReceivingRepository {
         if changed == 0 {
             return Err(Self::put_away_conflict(tx.as_mut(), id, "assign").await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.assigned",
+                aggregate_type: "put_away",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": PutAwayStatus::Assigned.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         Self::commit_and_read_put_away(tx, id).await
     }
@@ -1257,6 +1395,19 @@ impl PgReceivingRepository {
         if changed == 0 {
             return Err(Self::put_away_conflict(tx.as_mut(), id, "start").await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.started",
+                aggregate_type: "put_away",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": PutAwayStatus::InProgress.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         Self::commit_and_read_put_away(tx, id).await
     }
@@ -1379,6 +1530,23 @@ impl PgReceivingRepository {
         )
         .await?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.completed",
+                aggregate_type: "put_away",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "receipt_id": existing.receipt_id.to_string(),
+                    "sku": &existing.sku,
+                    "to_location_id": to_location,
+                    "quantity": existing.quantity.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         Self::read_put_away_tx(tx, id).await
     }
 
@@ -1404,6 +1572,19 @@ impl PgReceivingRepository {
         if changed == 0 {
             return Err(Self::put_away_conflict(tx.as_mut(), id, "cancel").await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.cancelled",
+                aggregate_type: "put_away",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": PutAwayStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         Self::commit_and_read_put_away(tx, id).await
     }

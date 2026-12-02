@@ -572,13 +572,13 @@
     }
   ],
   "cli": {
-    "binaryCount": 56,
+    "binaryCount": 67,
     "dependencyCount": 14,
     "optionalDependencyCount": 12,
     "topLevelSourceCounts": [
       {
         "name": "tools",
-        "count": 99
+        "count": 100
       },
       {
         "name": "commands",
@@ -586,11 +586,11 @@
       },
       {
         "name": "a2a",
-        "count": 62
+        "count": 78
       },
       {
         "name": "mcp",
-        "count": 36
+        "count": 39
       },
       {
         "name": "channels",
@@ -601,12 +601,12 @@
         "count": 26
       },
       {
-        "name": "simulation",
-        "count": 21
+        "name": "adapters",
+        "count": 23
       },
       {
-        "name": "adapters",
-        "count": 20
+        "name": "simulation",
+        "count": 22
       },
       {
         "name": "utils",
@@ -625,6 +625,10 @@
         "count": 10
       },
       {
+        "name": "connectors",
+        "count": 6
+      },
+      {
         "name": "knowledge",
         "count": 6
       },
@@ -641,7 +645,11 @@
         "count": 5
       },
       {
-        "name": "connectors",
+        "name": "compliance",
+        "count": 4
+      },
+      {
+        "name": "migrate",
         "count": 4
       },
       {
@@ -649,11 +657,11 @@
         "count": 4
       },
       {
-        "name": "autonomous",
+        "name": "approvals",
         "count": 3
       },
       {
-        "name": "compliance",
+        "name": "autonomous",
         "count": 3
       },
       {
@@ -679,10 +687,6 @@
       {
         "name": "workflows",
         "count": 3
-      },
-      {
-        "name": "approvals",
-        "count": 2
       },
       {
         "name": "coverage",
@@ -801,6 +805,14 @@
         "count": 1
       },
       {
+        "name": "db",
+        "count": 1
+      },
+      {
+        "name": "dev-stack.js",
+        "count": 1
+      },
+      {
         "name": "discord",
         "count": 1
       },
@@ -822,6 +834,10 @@
       },
       {
         "name": "errors.js",
+        "count": 1
+      },
+      {
+        "name": "evals",
         "count": 1
       },
       {
@@ -977,6 +993,10 @@
         "count": 1
       },
       {
+        "name": "studio",
+        "count": 1
+      },
+      {
         "name": "suggestions.js",
         "count": 1
       },
@@ -1013,8 +1033,8 @@
         "count": 1
       }
     ],
-    "toolModuleCount": 99,
-    "a2aModuleCount": 62
+    "toolModuleCount": 100,
+    "a2aModuleCount": 78
   },
   "admin": {
     "dependencyCount": 26,

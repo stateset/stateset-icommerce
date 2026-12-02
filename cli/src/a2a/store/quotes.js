@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { normalizeQuoteMoney, documentFingerprint } from '../document-money.js';
 
 /**
  * A2A Store — quotes and negotiation.
@@ -23,6 +24,14 @@ export class A2AQuotesMethods {
 
   createQuote(quote) {
     this.init();
+    quote = normalizeQuoteMoney(quote);
+    if (
+      quote.payment_id ||
+      quote.accepted_at ||
+      quote.fulfilled_at ||
+      ['accepted', 'fulfilled', 'payment_pending', 'payment_failed'].includes(quote.status)
+    )
+      throw new Error('New quotes must start without payment or fulfillment evidence');
     const id = quote.id || randomUUID();
     const stmt = this.db.prepare(`
       INSERT INTO a2a_market_quotes (
@@ -31,8 +40,8 @@ export class A2AQuotesMethods {
         expires_at, terms, estimated_delivery, delivery_method, fulfillment_instructions,
         payment_id, payment_request_id, request_message, response_message, metadata,
         created_at, quoted_at, accepted_at, fulfilled_at, updated_at,
-        counter_count, negotiation_history, max_rounds, escrow_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        counter_count, negotiation_history, max_rounds, escrow_id, asset_decimals, money_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const items = Array.isArray(quote.items) ? JSON.stringify(quote.items) : quote.items || '[]';
@@ -79,6 +88,8 @@ export class A2AQuotesMethods {
       negotiationHistory,
       quote.max_rounds || 5,
       quote.escrow_id || null,
+      quote.asset_decimals,
+      quote.money_status,
     );
 
     return this.getQuote(id);
@@ -93,34 +104,66 @@ export class A2AQuotesMethods {
   updateQuote(id, updates) {
     this.init();
     this._validateUpdateKeys('a2a_market_quotes', Object.keys(updates));
-    const fields = [];
-    const values = [];
+    return this.db
+      .transaction(() => {
+        const existing = this.getQuote(id);
+        if (!existing) return null;
+        if (existing.payment_id) this._verifyDocumentPayment(existing.payment_id);
+        const next = normalizeQuoteMoney({ ...existing, ...updates });
+        if (
+          existing.payment_id &&
+          documentFingerprint('quote', next) !== documentFingerprint('quote', existing)
+        )
+          throw new Error('Quote terms are immutable after a payment is attached');
+        if (updates.payment_id !== undefined && updates.payment_id !== existing.payment_id)
+          throw new Error('Quote payment must be bound atomically by the payment store');
+        if (
+          ['accepted', 'fulfilled'].includes(next.status) &&
+          (this.getPayment(next.payment_id)?.status !== 'completed' ||
+            !this.db
+              .prepare(
+                "SELECT 1 FROM a2a_document_payment_links WHERE payment_id=? AND document_type='quote' AND document_id=?",
+              )
+              .get(next.payment_id, id))
+        )
+          throw new Error('Quote acceptance requires completed payment evidence');
+        if (
+          existing.payment_id &&
+          next.status !== existing.status &&
+          !(existing.status === 'accepted' && next.status === 'fulfilled')
+        )
+          throw new Error('Bound quote status requires payment reconciliation');
+        updates = Object.fromEntries(Object.keys(updates).map((key) => [key, next[key]]));
+        const fields = [];
+        const values = [];
 
-    for (const [key, value] of Object.entries(updates)) {
-      if (value !== undefined) {
-        if (key === 'items' && Array.isArray(value)) {
-          fields.push(`${key} = ?`);
-          values.push(JSON.stringify(value));
-        } else if (key === 'negotiation_history' && Array.isArray(value)) {
-          fields.push(`${key} = ?`);
-          values.push(JSON.stringify(value));
-        } else {
-          fields.push(`${key} = ?`);
-          values.push(value);
+        for (const [key, value] of Object.entries(updates)) {
+          if (value !== undefined) {
+            if (key === 'items' && Array.isArray(value)) {
+              fields.push(`${key} = ?`);
+              values.push(JSON.stringify(value));
+            } else if (key === 'negotiation_history' && Array.isArray(value)) {
+              fields.push(`${key} = ?`);
+              values.push(JSON.stringify(value));
+            } else {
+              fields.push(`${key} = ?`);
+              values.push(value);
+            }
+          }
         }
-      }
-    }
 
-    if (fields.length === 0) return this.getQuote(id);
+        if (fields.length === 0) return this.getQuote(id);
 
-    fields.push('updated_at = ?');
-    values.push(new Date().toISOString());
-    values.push(id);
+        fields.push('updated_at = ?');
+        values.push(new Date().toISOString());
+        values.push(id);
 
-    this.db
-      .prepare(`UPDATE a2a_market_quotes SET ${fields.join(', ')} WHERE id = ?`)
-      .run(...values);
-    return this.getQuote(id);
+        this.db
+          .prepare(`UPDATE a2a_market_quotes SET ${fields.join(', ')} WHERE id = ?`)
+          .run(...values);
+        return this.getQuote(id);
+      })
+      .immediate();
   }
 
   listQuotes(filter = {}) {

@@ -136,11 +136,28 @@ impl LoyaltyProgramRepository for SqliteLoyaltyProgramRepository {
                 ],
             )?;
 
-            tx.query_row(
+            let program = tx.query_row(
                 "SELECT * FROM loyalty_programs WHERE id = ?",
                 [&id_str],
                 Self::row_to_program,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "loyalty.program_created",
+                    aggregate_type: "loyalty_program",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "program_id": &id_str,
+                        "points_per_dollar": program.points_per_dollar,
+                        "tier_count": program.tiers.len(),
+                        "status": program.status.to_string(),
+                    }),
+                },
+            )?;
+
+            Ok(program)
         })
     }
 
@@ -189,11 +206,28 @@ impl LoyaltyProgramRepository for SqliteLoyaltyProgramRepository {
                 ],
             )?;
 
-            tx.query_row(
+            let account = tx.query_row(
                 "SELECT * FROM loyalty_accounts WHERE id = ?",
                 [&id_str],
                 Self::row_to_account,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "loyalty.account_enrolled",
+                    aggregate_type: "loyalty_account",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "account_id": &id_str,
+                        "program_id": account.program_id.to_string(),
+                        "customer_id": account.customer_id.to_string(),
+                        "tier": &account.tier,
+                    }),
+                },
+            )?;
+
+            Ok(account)
         })
     }
 
@@ -318,11 +352,31 @@ impl LoyaltyProgramRepository for SqliteLoyaltyProgramRepository {
                 ],
             )?;
 
-            tx.query_row(
+            let transaction = tx.query_row(
                 "SELECT * FROM loyalty_transactions WHERE id = ?",
                 [&tx_id_str],
                 Self::row_to_transaction,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "loyalty.points_adjusted",
+                    aggregate_type: "loyalty_account",
+                    aggregate_id: &account_id_str,
+                    payload: serde_json::json!({
+                        "transaction_id": &tx_id_str,
+                        "account_id": &account_id_str,
+                        "points": transaction.points,
+                        "transaction_type": transaction.transaction_type.to_string(),
+                        "new_balance": new_balance,
+                        "new_lifetime": new_lifetime,
+                        "reference_id": &transaction.reference_id,
+                    }),
+                },
+            )?;
+
+            Ok(transaction)
         })
     }
 

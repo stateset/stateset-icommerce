@@ -5,8 +5,8 @@
 //! erased [`crate::Database`] verify and checkpoint the chain without knowing
 //! which backend seals it.
 
-use crate::kernel_outbox::{KernelAuditCheckpoint, KernelAuditVerification};
-use stateset_core::Result;
+use crate::kernel_outbox::{KernelAuditBundle, KernelAuditCheckpoint, KernelAuditVerification};
+use stateset_core::{CommerceError, Result};
 
 /// Read-only verification of the append-only receipt hash chain.
 pub trait KernelAuditChain: Send + Sync + std::fmt::Debug {
@@ -18,4 +18,12 @@ pub trait KernelAuditChain: Send + Sync + std::fmt::Debug {
 
     /// Verify an externally retained checkpoint against the local chain.
     fn verify_checkpoint(&self, checkpoint: &KernelAuditCheckpoint) -> Result<bool>;
+
+    /// Export the full chain as a portable bundle for offline verification.
+    ///
+    /// Provided rather than required so existing third-party implementations
+    /// of this trait keep compiling; both first-party backends override it.
+    fn export_bundle(&self) -> Result<KernelAuditBundle> {
+        Err(CommerceError::Internal("this backend does not export kernel audit bundles".into()))
+    }
 }

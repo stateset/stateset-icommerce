@@ -540,10 +540,55 @@ impl Commerce {
             .map_err(|error| wrap(ErrCode::Internal, "Budget serialization failed", error))
     }
 
+    /// List operator-provisioned durable economic budgets matching an optional filter.
+    /// This is an operator API and should not be exposed as a model tool.
+    #[napi(
+        ts_args_type = "filter?: EconomicBudgetFilter | null",
+        ts_return_type = "Promise<EconomicBudgetStatus[]>"
+    )]
+    pub async fn list_economic_budgets(
+        &self,
+        filter: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let filter: stateset_core::EconomicBudgetFilter = match filter {
+            Some(value) if !value.is_null() => serde_json::from_value(value)
+                .map_err(|error| wrap(ErrCode::Validation, "Invalid budget filter", error))?,
+            _ => stateset_core::EconomicBudgetFilter::default(),
+        };
+        let commerce = self.inner.get()?;
+        let statuses = commerce
+            .list_economic_budgets(&filter)
+            .map_err(|error| wrap(ErrCode::Internal, "Budget listing failed", error))?;
+        serde_json::to_value(statuses)
+            .map_err(|error| wrap(ErrCode::Internal, "Budget serialization failed", error))
+    }
+
+    /// List immutable debit commitments recorded against one economic budget.
+    /// This is an operator API and should not be exposed as a model tool.
+    #[napi(ts_return_type = "Promise<EconomicBudgetCommitment[]>")]
+    pub async fn list_economic_budget_commitments(
+        &self,
+        budget_id: String,
+        limit: Option<u32>,
+    ) -> Result<serde_json::Value> {
+        let commerce = self.inner.get()?;
+        let commitments = commerce
+            .list_economic_budget_commitments(&budget_id, limit)
+            .map_err(|error| wrap(ErrCode::Internal, "Budget commitment lookup failed", error))?;
+        serde_json::to_value(commitments)
+            .map_err(|error| wrap(ErrCode::Internal, "Budget serialization failed", error))
+    }
+
     /// Get the customers API
     #[napi(getter)]
     pub fn customers(&self) -> Customers {
         Customers { commerce: self.inner.clone() }
+    }
+
+    /// Read-only native receipt audit access and portable bundle export.
+    #[napi(getter)]
+    pub fn kernel_audit(&self) -> KernelAudit {
+        KernelAudit { commerce: self.inner.clone() }
     }
 
     /// Get the orders API
@@ -961,6 +1006,81 @@ impl Commerce {
         Events { commerce: self.inner.clone() }
     }
 
+    /// Bind a trusted economic agent identity and operator-owned authority to a
+    /// deny-by-default governed runtime (`EconomicAgentRuntime`).
+    ///
+    /// Both `agent` and `authority` must come from trusted host configuration,
+    /// never from model-generated tool arguments.
+    #[napi(ts_args_type = "agent: EconomicAgent, authority: EconomicAuthority")]
+    pub fn agent(
+        &self,
+        agent: serde_json::Value,
+        authority: serde_json::Value,
+    ) -> Result<EconomicAgentRuntime> {
+        guard(|| {
+            let parsed_agent: stateset_core::EconomicAgent = serde_json::from_value(agent)
+                .map_err(|error| wrap(ErrCode::Validation, "Invalid economic agent", error))?;
+            let parsed_authority: stateset_core::EconomicAuthority =
+                serde_json::from_value(authority).map_err(|error| {
+                    wrap(ErrCode::Validation, "Invalid economic authority", error)
+                })?;
+            let commerce = self.inner.get()?;
+            // Validate agent identity and authority compilation up front.
+            let _ = commerce
+                .agent(parsed_agent.clone(), &parsed_authority)
+                .map_err(|error| from_cause(ErrCode::Validation, error))?;
+            Ok(EconomicAgentRuntime {
+                commerce: self.inner.clone(),
+                agent: parsed_agent,
+                authority: parsed_authority,
+            })
+        })
+    }
+
+    /// Return the active database backend name (`"sqlite"`, `"postgres"`, or `"external"`).
+    #[napi]
+    pub fn backend(&self) -> Result<String> {
+        guard(|| {
+            let commerce = self.inner.get()?;
+            Ok(backend_name(commerce.backend()))
+        })
+    }
+
+    /// Run a lightweight, non-mutating engine health check.
+    #[napi]
+    pub async fn health_check(&self) -> Result<CommerceHealthOutput> {
+        guard_async(async move {
+            let commerce = self.inner.get()?;
+            Ok(commerce.health_check().into())
+        })
+        .await
+    }
+
+    /// Capture a point-in-time snapshot of engine counters and RED latency metrics.
+    #[napi]
+    pub async fn metrics_snapshot(&self) -> Result<MetricsSnapshotOutput> {
+        guard_async(async move {
+            let commerce = self.inner.get()?;
+            Ok(commerce.metrics_snapshot().into())
+        })
+        .await
+    }
+
+    /// Calculate tax for a cart using its items and shipping address, updating cart totals.
+    #[napi]
+    pub async fn calculate_cart_tax(&self, cart_id: String) -> Result<TaxCalculationOutput> {
+        guard_async(async move {
+            let id: uuid::Uuid =
+                cart_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid cart UUID"))?;
+            let commerce = self.inner.get()?;
+            let result = commerce
+                .calculate_cart_tax(id)
+                .map_err(|error| from_cause(ErrCode::Validation, error))?;
+            convert_output(result)
+        })
+        .await
+    }
+
     /// Create a vector search instance with the given OpenAI API key
     ///
     /// Vector search enables semantic similarity search across products,
@@ -984,6 +1104,7 @@ mod domains {
     mod accounts_payable;
     mod accounts_receivable;
     mod activity_logs;
+    mod agent;
     mod analytics;
     mod backorders;
     mod bom;
@@ -1009,6 +1130,7 @@ mod domains {
     mod integration_mappings;
     mod inventory;
     mod invoices;
+    mod kernel_audit;
     mod list_filters;
     mod lots;
     mod loyalty;
@@ -1058,6 +1180,7 @@ mod domains {
     pub(crate) use accounts_payable::*;
     pub(crate) use accounts_receivable::*;
     pub(crate) use activity_logs::*;
+    pub(crate) use agent::*;
     pub(crate) use analytics::*;
     pub(crate) use backorders::*;
     pub(crate) use bom::*;
@@ -1083,6 +1206,7 @@ mod domains {
     pub(crate) use integration_mappings::*;
     pub(crate) use inventory::*;
     pub(crate) use invoices::*;
+    pub(crate) use kernel_audit::*;
     pub(crate) use list_filters::*;
     pub(crate) use lots::*;
     pub(crate) use loyalty::*;

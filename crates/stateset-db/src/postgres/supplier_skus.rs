@@ -71,8 +71,12 @@ impl PgSupplierSkuRepository {
     /// Create a supplier SKU (async)
     pub async fn create_async(&self, input: CreateSupplierSku) -> Result<SupplierSku> {
         let id = SupplierSkuId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+        let currency_str = currency.to_string();
 
         sqlx::query(
             "INSERT INTO supplier_skus (id, product_id, supplier_id, sku, unit_cost, currency, min_order_qty, lead_time_days, is_preferred, created_at, updated_at)
@@ -83,15 +87,43 @@ impl PgSupplierSkuRepository {
         .bind(input.supplier_id)
         .bind(&input.sku)
         .bind(input.unit_cost)
-        .bind(currency.to_string())
+        .bind(&currency_str)
         .bind(input.min_order_qty)
         .bind(input.lead_time_days)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier_sku.created",
+                aggregate_type: "supplier_sku",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "supplier_sku_id": &id_str,
+                    "product_id": input.product_id.to_string(),
+                    "supplier_id": input.supplier_id.to_string(),
+                    "sku": &input.sku,
+                    "unit_cost": input.unit_cost.map(|c| c.to_string()),
+                    "currency": &currency_str,
+                    "min_order_qty": input.min_order_qty.map(|q| q.to_string()),
+                    "lead_time_days": input.lead_time_days,
+                    "is_preferred": false,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, SupplierSkuRow>("SELECT * FROM supplier_skus WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_sku(row)
     }
 
     /// Get a supplier SKU by ID (async)
@@ -105,12 +137,24 @@ impl PgSupplierSkuRepository {
         id: SupplierSkuId,
         input: UpdateSupplierSku,
     ) -> Result<SupplierSku> {
-        let existing = self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
         let now = Utc::now();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existing_row = sqlx::query_as::<_, SupplierSkuRow>(
+            "SELECT * FROM supplier_skus WHERE id = $1 FOR UPDATE",
+        )
+        .bind(Uuid::from(id))
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_sku(existing_row)?;
 
         let sku = input.sku.unwrap_or(existing.sku);
         let unit_cost = input.unit_cost.or(existing.unit_cost);
         let currency = input.currency.unwrap_or(existing.currency);
+        let currency_str = currency.to_string();
         let min_order_qty = input.min_order_qty.or(existing.min_order_qty);
         let lead_time_days = input.lead_time_days.or(existing.lead_time_days);
         let is_preferred = input.is_preferred.unwrap_or(existing.is_preferred);
@@ -120,17 +164,45 @@ impl PgSupplierSkuRepository {
         )
         .bind(&sku)
         .bind(unit_cost)
-        .bind(currency.to_string())
+        .bind(&currency_str)
         .bind(min_order_qty)
         .bind(lead_time_days)
         .bind(is_preferred)
         .bind(now)
         .bind(Uuid::from(id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier_sku.updated",
+                aggregate_type: "supplier_sku",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "supplier_sku_id": &id_str,
+                    "product_id": existing.product_id.to_string(),
+                    "supplier_id": existing.supplier_id.to_string(),
+                    "sku": &sku,
+                    "unit_cost": unit_cost.map(|c| c.to_string()),
+                    "currency": &currency_str,
+                    "min_order_qty": min_order_qty.map(|q| q.to_string()),
+                    "lead_time_days": lead_time_days,
+                    "is_preferred": is_preferred,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, SupplierSkuRow>("SELECT * FROM supplier_skus WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_sku(row)
     }
 
     /// List supplier SKUs (async)
@@ -167,11 +239,29 @@ impl PgSupplierSkuRepository {
 
     /// Delete a supplier SKU (async)
     pub async fn delete_async(&self, id: SupplierSkuId) -> Result<()> {
-        sqlx::query("DELETE FROM supplier_skus WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query("DELETE FROM supplier_skus WHERE id = $1")
             .bind(Uuid::from(id))
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "supplier_sku.deleted",
+                    aggregate_type: "supplier_sku",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "supplier_sku_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -181,6 +271,7 @@ impl PgSupplierSkuRepository {
         supplier_id: Uuid,
         items: Vec<BulkSupplierSkuItem>,
     ) -> Result<u64> {
+        let supplier_str = supplier_id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let now = Utc::now();
         let mut affected: u64 = 0;
@@ -202,6 +293,22 @@ impl PgSupplierSkuRepository {
             .await
             .map_err(map_db_error)?;
             affected += result.rows_affected();
+        }
+        if affected > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "supplier_sku.bulk_upserted",
+                    aggregate_type: "supplier",
+                    aggregate_id: &supplier_str,
+                    payload: serde_json::json!({
+                        "supplier_id": &supplier_str,
+                        "item_count": items.len(),
+                        "affected_count": affected,
+                    }),
+                },
+            )
+            .await?;
         }
         tx.commit().await.map_err(map_db_error)?;
         Ok(affected)

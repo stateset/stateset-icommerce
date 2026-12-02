@@ -10,6 +10,7 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { compareDecimals, subtractDecimals } from '../../src/utils/exact-decimal.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -157,6 +158,11 @@ describe('Supply Chain — Full Pipeline', () => {
     // Buyer accepts and pays
     const acceptance = await buyerA2A.acceptQuote(quote0.quote.id);
     assert.ok(acceptance.payment);
+    assert.equal(acceptance.quote.status, 'payment_pending');
+    store.updatePayment(acceptance.payment.id, {
+      status: 'completed',
+      tx_hash: 'initial-settlement',
+    });
 
     // DataCollector auto-fulfills
     await runtimes[0].tick();
@@ -191,6 +197,10 @@ describe('Supply Chain — Full Pipeline', () => {
 
       // Current agent accepts and pays
       const payment = await runtimes[i].a2a.acceptQuote(quote.quote.id);
+      store.updatePayment(payment.payment.id, {
+        status: 'completed',
+        tx_hash: `hop-${i}-settlement`,
+      });
       runtimes[i].recordSpend(payment.payment.amount, { to: next.name });
 
       payments.push({
@@ -212,7 +222,7 @@ describe('Supply Chain — Full Pipeline', () => {
     // (because each agent keeps a margin)
     for (let i = 1; i < payments.length; i++) {
       assert.ok(
-        payments[i].amount <= payments[i - 1].amount,
+        compareDecimals(payments[i].amount, payments[i - 1].amount) <= 0,
         `${payments[i].from} should pay less than what it received`,
       );
     }
@@ -376,9 +386,10 @@ describe('Supply Chain — Value Flow', () => {
 
     const priced1 = store.getQuote(q1.quote.id);
     const buyerPaid = priced1.total_decimal;
-    assert.equal(buyerPaid, 50);
+    assert.equal(buyerPaid, '50');
 
     const pay1 = await buyerA2A.acceptQuote(q1.quote.id);
+    store.updatePayment(pay1.payment.id, { status: 'completed', tx_hash: 'collector-paid' });
     await collector.tick(); // fulfills
 
     // Collector pays Writer
@@ -390,19 +401,20 @@ describe('Supply Chain — Value Flow', () => {
 
     const priced2 = store.getQuote(q2.quote.id);
     const collectorPaid = priced2.total_decimal;
-    assert.equal(collectorPaid, 22.5);
+    assert.equal(collectorPaid, '22.5');
 
-    await collector.a2a.acceptQuote(q2.quote.id);
+    const pay2 = await collector.a2a.acceptQuote(q2.quote.id);
+    store.updatePayment(pay2.payment.id, { status: 'completed', tx_hash: 'writer-paid' });
     collector.recordSpend(collectorPaid, { to: 'Writer' });
     await writer.tick(); // fulfills
 
     // Verify margins
-    const collectorMargin = buyerPaid - collectorPaid;
+    const collectorMargin = subtractDecimals(buyerPaid, collectorPaid);
     assert.ok(collectorMargin > 0, 'Collector should earn positive margin');
-    assert.equal(collectorMargin, 27.5); // 50 - 22.5
+    assert.equal(collectorMargin, '27.50'); // 50 - 22.5
 
     // Writer gets full payment as margin (no downstream)
-    assert.equal(collectorPaid, 22.5);
+    assert.equal(collectorPaid, '22.5');
   });
 
   it('budget tracking reflects spend across pipeline', async () => {
@@ -439,8 +451,8 @@ describe('Supply Chain — Value Flow', () => {
     await agent.a2a.acceptQuote(q1.quote.id);
     // acceptQuote routes through the runtime's pay(), which calls recordSpend internally
 
-    assert.equal(agent.getBudget().spentToday, 30);
-    assert.equal(agent.getBudget().remainingDaily, 70);
+    assert.equal(agent.getBudget().spentToday, '30');
+    assert.equal(agent.getBudget().remainingDaily, '70');
 
     // Second purchase: $30
     const q2 = await agent.a2a.requestQuote({
@@ -450,8 +462,8 @@ describe('Supply Chain — Value Flow', () => {
     await seller.tick();
     await agent.a2a.acceptQuote(q2.quote.id);
 
-    assert.equal(agent.getBudget().spentToday, 60);
-    assert.equal(agent.getBudget().remainingDaily, 40);
+    assert.equal(agent.getBudget().spentToday, '60');
+    assert.equal(agent.getBudget().remainingDaily, '40');
 
     // Third purchase would exceed daily if > $40
     assert.ok(agent.canAfford(40));
@@ -514,9 +526,10 @@ describe('Supply Chain — Edge Cases', () => {
     });
     await rt.tick(); // price
     const priced = store.getQuote(q.quote.id);
-    assert.equal(priced.total_decimal, 30); // 20 * 1.5
+    assert.equal(priced.total_decimal, '30'); // 20 * 1.5
 
-    await buyerA2A.acceptQuote(q.quote.id);
+    const attempt = await buyerA2A.acceptQuote(q.quote.id);
+    store.updatePayment(attempt.payment.id, { status: 'completed', tx_hash: 'solo-paid' });
     await rt.tick(); // fulfill
 
     const done = store.getQuote(q.quote.id);
@@ -564,7 +577,7 @@ describe('Supply Chain — Edge Cases', () => {
     const priced2 = store.getQuote(q2.quote.id);
     assert.equal(priced1.status, 'quoted');
     assert.equal(priced2.status, 'quoted');
-    assert.equal(priced1.total_decimal, 15); // 10 * 1.5
-    assert.equal(priced2.total_decimal, 15);
+    assert.equal(priced1.total_decimal, '15'); // 10 * 1.5
+    assert.equal(priced2.total_decimal, '15');
   });
 });

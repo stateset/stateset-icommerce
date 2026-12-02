@@ -489,9 +489,9 @@ describe('A2A network routing', () => {
 
     const balance = await buyerSvc.getBalance();
 
-    assert.ok(Math.abs(balance.totalSent - 1.26) < 1e-12);
-    assert.ok(Math.abs(balance.totalReceived - 0.004) < 1e-12);
-    assert.ok(Math.abs(balance.netFlow + 1.256) < 1e-12);
+    assert.equal(balance.totalSent, null);
+    assert.equal(balance.totalReceived, null);
+    assert.equal(balance.netFlow, null);
     assert.equal(balance.aggregateTotalsMeaningful, false);
     assert.equal(balance.aggregateAsset, null);
     assert.deepEqual(balance.assets, ['BTC', 'ZEC']);
@@ -501,13 +501,13 @@ describe('A2A network routing', () => {
     assert.equal(balance.summarySource, 'list_payments_fallback');
     assert.ok(Math.abs(balance.breakdownByAsset.BTC.totalSent - 0.01) < 1e-12);
     assert.ok(Math.abs(balance.breakdownByAsset.BTC.totalReceived - 0.004) < 1e-12);
-    assert.ok(Math.abs(balance.breakdownByAsset.BTC.netFlow + 0.006) < 1e-12);
+    assert.equal(balance.breakdownByAsset.BTC.netFlow, '-0.006');
     assert.ok(Math.abs(balance.breakdownByAsset.BTC.networks.bitcoin.totalSent - 0.01) < 1e-12);
     assert.ok(
       Math.abs(balance.breakdownByAsset.BTC.networks.bitcoin.totalReceived - 0.004) < 1e-12,
     );
     assert.ok(Math.abs(balance.breakdownByAsset.ZEC.totalSent - 1.25) < 1e-12);
-    assert.equal(balance.breakdownByAsset.ZEC.totalReceived, 0);
+    assert.equal(balance.breakdownByAsset.ZEC.totalReceived, '0');
     assert.ok(Math.abs(balance.breakdownByAsset.ZEC.networks.zcash.totalSent - 1.25) < 1e-12);
   });
 });

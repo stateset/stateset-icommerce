@@ -692,6 +692,13 @@ pub struct CompletePayment {
     pub payment_id: PaymentId,
 }
 
+/// Record completion of an existing refund through the governed boundary.
+/// This records verified settlement; it does not contact a payment provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompleteRefund {
+    pub refund_id: Uuid,
+}
+
 /// Input for creating a refund
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

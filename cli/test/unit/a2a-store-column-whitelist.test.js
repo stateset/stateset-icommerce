@@ -137,7 +137,7 @@ describe('A2AStore column whitelist', { skip: !A2AStore && 'A2AStore not availab
 
     it('accepts valid columns for all 12 tables', () => {
       const validCases = [
-        ['a2a_payments', ['status', 'memo', 'tx_hash', 'block_number']],
+        ['a2a_payments', ['status', 'metadata', 'tx_hash', 'block_number']],
         ['a2a_payment_requests', ['status', 'amount_paid', 'payment_ids']],
         ['a2a_quotes', ['status', 'items', 'negotiation_history', 'total']],
         ['a2a_escrows', ['status', 'intent_id', 'payment_id', 'dispute_id']],

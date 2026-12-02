@@ -66,8 +66,10 @@ impl PgIntegrationMappingRepository {
         input: CreateIntegrationMapping,
     ) -> Result<IntegrationMapping> {
         let id = IntegrationMappingId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO integration_mappings (id, integration, mapping_group, field_name, external_value, internal_value, is_active, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $7)",
@@ -79,11 +81,37 @@ impl PgIntegrationMappingRepository {
         .bind(&input.external_value)
         .bind(&input.internal_value)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "integration_mapping.created",
+                aggregate_type: "integration_mapping",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "mapping_id": &id_str,
+                    "integration": &input.integration,
+                    "mapping_group": &input.mapping_group,
+                    "field_name": &input.field_name,
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, IntegrationMappingRow>(
+            "SELECT * FROM integration_mappings WHERE id = $1",
+        )
+        .bind(Uuid::from(id))
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(Self::row_to_mapping(row))
     }
 
     /// Get an integration mapping by ID (async)
@@ -97,8 +125,19 @@ impl PgIntegrationMappingRepository {
         id: IntegrationMappingId,
         input: UpdateIntegrationMapping,
     ) -> Result<IntegrationMapping> {
-        let existing = self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
         let now = Utc::now();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existing_row = sqlx::query_as::<_, IntegrationMappingRow>(
+            "SELECT * FROM integration_mappings WHERE id = $1 FOR UPDATE",
+        )
+        .bind(Uuid::from(id))
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_mapping(existing_row);
 
         let internal_value = input.internal_value.unwrap_or(existing.internal_value);
         let is_active = input.is_active.unwrap_or(existing.is_active);
@@ -110,11 +149,37 @@ impl PgIntegrationMappingRepository {
         .bind(is_active)
         .bind(now)
         .bind(Uuid::from(id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "integration_mapping.updated",
+                aggregate_type: "integration_mapping",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "mapping_id": &id_str,
+                    "integration": &existing.integration,
+                    "mapping_group": &existing.mapping_group,
+                    "field_name": &existing.field_name,
+                    "is_active": is_active,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, IntegrationMappingRow>(
+            "SELECT * FROM integration_mappings WHERE id = $1",
+        )
+        .bind(Uuid::from(id))
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(Self::row_to_mapping(row))
     }
 
     /// List integration mappings (async)
@@ -168,11 +233,29 @@ impl PgIntegrationMappingRepository {
 
     /// Delete an integration mapping (async)
     pub async fn delete_async(&self, id: IntegrationMappingId) -> Result<()> {
-        sqlx::query("DELETE FROM integration_mappings WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query("DELETE FROM integration_mappings WHERE id = $1")
             .bind(Uuid::from(id))
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_mapping.deleted",
+                    aggregate_type: "integration_mapping",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "mapping_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -205,6 +288,22 @@ impl PgIntegrationMappingRepository {
             .await
             .map_err(map_db_error)?;
             affected += result.rows_affected();
+        }
+        if affected > 0 {
+            let agg_id = items.first().map(|i| i.integration.as_str()).unwrap_or("bulk");
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_mapping.bulk_upserted",
+                    aggregate_type: "integration_mapping",
+                    aggregate_id: agg_id,
+                    payload: serde_json::json!({
+                        "item_count": items.len(),
+                        "affected_count": affected,
+                    }),
+                },
+            )
+            .await?;
         }
         tx.commit().await.map_err(map_db_error)?;
         Ok(affected)

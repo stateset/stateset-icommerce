@@ -340,9 +340,29 @@ pub(super) fn revalue(
     if !preview {
         let json =
             serde_json::to_string(&result).map_err(|_| invalid("Unable to serialize FX result"))?;
-        tx.execute(
+        let rows = tx.execute(
             "UPDATE gl_fx_revaluation_runs SET result_json = ?1 WHERE run_key = ?2",
             rusqlite::params![&json, &key],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let run_id_str = run_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.fx_revaluation_recorded.v1",
+                aggregate_type: "gl_fx_revaluation",
+                aggregate_id: &run_id_str,
+                payload: serde_json::json!({
+                    "run_id": run_id_str,
+                    "as_of_date": date,
+                    "base_currency": base_code.as_str(),
+                    "line_count": result.lines.len(),
+                    "total_unrealized_gain_loss": result.total_unrealized_gain_loss.to_string(),
+                    "journal_entry_id": result.journal_entry.as_ref().map(|e| e.id),
+                }),
+            },
         )?;
     }
     Ok(result)

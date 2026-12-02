@@ -450,6 +450,63 @@ export { createExpressCheckout } from './checkout/express.js';
 // Compliance & Regulatory Exports
 export { createComplianceService } from './compliance/exports.js';
 export { createIsolatedComplianceService } from './compliance/isolated.js';
+export {
+  exportXeroSalesCsv,
+  exportQuickBooksIif,
+  buildAccountingAuditPacket,
+  renderInvoiceHtml,
+} from './compliance/accounting-export.js';
+
+// Canonical 8-Verb Workflow Runner, Compact MCP Server & Agent Evals
+export {
+  createCanonicalWorkflowRunner,
+  buildCanonicalToolDescriptors,
+  CANONICAL_VERBS,
+} from './mcp/canonical-workflows.js';
+export {
+  createCanonicalMcpServer,
+  createCanonicalMcpHttpServer,
+  searchFullCatalog,
+  buildSpendGuard,
+} from './mcp/canonical-mcp-server.js';
+export { runAgentEvalSuite } from './evals/agent-eval-suite.js';
+
+// Local Store Studio Inspector
+export { createStudioServer, verifyEconomicReceiptSignatures } from './studio/server.js';
+
+// Database Inspection & Portability
+export {
+  BACKEND_PARITY_MATRIX,
+  inspectSqliteStore,
+  exportPortabilityEnvelope,
+  importPortabilityEnvelope,
+} from './db/portability.js';
+
+// Multi-Platform Deterministic Migration
+export {
+  wooFileSource,
+  wooApiSource,
+  migrateWooCommerce,
+  formatWooReport,
+} from './migrate/woocommerce.js';
+export { csvFileSource, migrateCsv, formatCsvReport, parseCsv } from './migrate/csv.js';
+export { stripeFileSource, migrateStripe, formatStripeReport } from './migrate/stripe.js';
+
+// Approval Escalation & Webhooks
+export {
+  ApprovalQueue,
+  ApprovalChain,
+  ApprovalTier,
+  ApprovalRequest,
+  ApprovalDecision,
+  ApprovalStatus,
+  ApprovalChainTemplates,
+  buildSlackApprovalPayload,
+  issueDecisionToken,
+  verifyDecisionToken,
+  ApprovalWebhookNotifier,
+  GovernedApprovalBridge,
+} from './approvals/index.js';
 
 // Machine-Readable Agent Catalog
 export { createAgentCatalog } from './catalog/agent-catalog.js';

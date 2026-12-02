@@ -54,13 +54,27 @@ success does not substitute for provider or independent implementation evidence.
 2. Connect one real payment provider using an operator-owned adapter. Define
    authoritative lookup, idempotency lifetime, recipient/asset checks and finality
    before enabling spend. Never treat a timeout or cache miss as proof of failure.
-   The native HTTP path now has an opt-in Stripe GET-only adapter for existing
-   direct USD card PaymentIntents. It validates account, quote binding and full
-   capture before governed `payments.create`/`payments.complete` recording.
-   Native-backed tests exercise concurrent retries, process death after both
-   payment steps, and protocol checkpoint recovery using controlled provider
-   responses. External charging, live-provider drills, refunds/disputes and
-   accounting reconciliation remain open; this does not satisfy the live gate.
+   The native HTTP path has an opt-in Stripe GET-only adapter for existing direct
+   USD card PaymentIntents validating account, quote binding, and full capture
+   before governed `payments.create`/`payments.complete` recording.
+   In addition, `cli/src/adapters/stripe/live-rail.js` now provides an
+   operator-owned live Stripe payment rail (`StripeLiveRail`, `StripeRailStore`,
+   `StripeGlReconciler`) supporting idempotent PaymentIntent creation/capture/cancel,
+   partial and full refunds, dispute evidence submission and full dispute webhook
+   lifecycle (`created`, `updated`, `funds_withdrawn`, `funds_reinstated`, `closed`),
+   fail-closed HMAC-SHA256 webhook verification with a durable SQLite inbox, exact
+   multi-currency decimal minor-unit conversions (`toMinorUnits`/`fromMinorUnits`),
+   and idempotent double-entry General Ledger posting and tie-out (`reconcile()`).
+   All of those flows are verified locally against real `@stateset/embedded` SQLite
+   with mocked Stripe transport (`cli/test/unit/stripe-live-rail.test.js`).
+   Live-network Stripe test-mode drills with operator credentials remain gated on
+   operator environment provisioning and do not run in offline CI:
+   `node scripts/ci/stripe_drill_preflight.mjs` (no network, no funds moved)
+   verifies operator test-mode credentials are present and refuses live keys;
+   then run `node scripts/ci/stripe_live_drill.mjs --live-test-mode --report ./drill-report.json`
+   (or `--simulate` offline via `npm run test:stripe-drill`) to execute charge,
+   capture, refund, dispute, and double-entry ledger reconciliation evidence.
+   Credentials come from operator environment only, never agent tool arguments.
 3. Complete governed fulfillment, refund and dispute recovery around that path.
    Optional operator-approved full and partial dispatch recording now uses `orders.ship_reserved`
    with an immutable order version, native receipt recovery and a separate

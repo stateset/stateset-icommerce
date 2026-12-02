@@ -85,6 +85,105 @@ settled. Unknown outcomes must remain held until authoritative reconciliation.
 
 ## Lower-level runtime configuration
 
+### Shared durable budgets for purchases and A2A
+
+`@stateset/embedded/economic-budget` exposes `SqliteBudgetStore` and `budgetScope`.
+`SqlitePurchaseStore.budgets` uses that same ledger. Budgets are scoped to the
+operator's principal, tenant and store; agents in that scope share the balance.
+They coordinate only when every writer uses the same SQLite database. The native
+kernel's fiat budgets are still separate.
+
+An operator can attach this ledger to an `A2AStore` with `paymentAuthority`, or to
+`createStatesetMcpServer` / `createEmbeddedAgentToolkit` with
+`a2aPaymentAuthority`. These are host configuration options, not tool arguments:
+
+```javascript
+import { SqliteBudgetStore, budgetScope } from '@stateset/embedded/economic-budget';
+
+const identity = {
+  principalId: 'principal:procurement',
+  tenantId: 'tenant:acme',
+  storeId: 'store:main',
+  agentId: 'agent:buyer',
+};
+const budgets = new SqliteBudgetStore(operatorDatabase);
+const scope = budgetScope(identity);
+budgets.provisionBudget(scope, {
+  id: 'procurement-2026',
+  asset: operatorUsdcAssetId,
+  limit: '5000',
+  expiresAt: '2027-01-01T00:00:00Z',
+});
+const paymentAuthority = {
+  identity,
+  walletAddress: operatorIdentityWallet,
+  policyVersion: 'procurement-v1',
+  capabilities: ['a2a.pay'],
+  allowApply: false, // enable only through operator configuration
+  bindings: [{
+    symbol: 'USDC',
+    network: 'base',
+    asset: operatorUsdcAssetId, // full deployment identifier
+    decimals: 6,
+    payer: operatorSettlementWallet,
+    budgetIds: ['procurement-2026'],
+    maxAmount: '100',
+  }],
+  authorize: operatorPaymentDecision, // synchronous; must return { allowed: true }
+};
+```
+
+The A2A service's `agentId` and identity wallet must match the authority.
+A governed payment also requires a stable caller-supplied `idempotencyKey`;
+missing keys are refused before reservation. A budget binding may include
+several budget IDs; every reservation must succeed in one
+transaction. A payment's authorization, reservations and reserve receipts commit
+together. Claiming a payment requires a persisted dispatch receipt. Completion
+captures its reserved amount once, in the same transaction as the payment outcome
+and receipts. Receipt persistence failure rolls the state transition back.
+
+The configured settlement adapter must expose `getAssetIdentity` with the full
+asset ID, decimals and actual payer. Mismatches stop before submission. A policy
+error, explicit denial, missing budget, or expired budget also refuses new
+dispatch. Authority requires explicit apply opt-in; MCP additionally requires its
+own `allowApply`. Simulation cannot complete an authorized payment unless the
+operator separately enables `allowSimulation`.
+
+Lost responses retain reservations. Expiry and policy revocation never silently
+release those funds. An operator can still record an authoritative outcome for
+the existing payment after revocation; this accounting action cannot resend it.
+Keep the original policy and asset bindings for unresolved operations. The
+provider reconciliation integration remains the operator's responsibility.
+
+Existing purchase balances are imported with original operation evidence. The
+import reconciles reservations against stored aggregates and refuses unexplained
+balances. It does not reset historical spending. Once authority is enabled for an
+A2A database, opening it without authority cannot create, claim or update payments
+through `A2AStore`. Historical A2A payments without authorization snapshots require
+operator reconciliation; the migration does not fabricate budget grants for them.
+
+`budgets.budget(scope, id)` returns exact `reserved`, `spent` and `available`
+strings. `budgets.receipts(scope, { operationId, after, limit })` exposes immutable
+local accounting events; operation IDs use `purchase:<id>` or `a2a:<id>`. These
+events are not the native kernel's hash-chained audit bundles. The runtime's
+`getBudget().durable` also exposes its configured balances.
+
+This integration covers direct JavaScript payments, request/quote payments and
+purchases, plus direct, plan and replay calls to an explicitly configured MCP
+endpoint. Request and quote payment attempts bind their economic terms and project
+settled amounts in the same transaction as budget capture. A pending attempt does
+not prove payment or permit quote fulfillment; see
+[request and quote settlement](a2a/overview.md#request-and-quote-settlement).
+The other A2A
+money paths, native fiat budget unification, strict kernel A2A commands and
+provider-backed recovery remain separate gates. In particular, the legacy A2A
+precision map treats ssUSD as six decimals, so an eighteen-decimal ssUSD binding
+is refused instead of being silently reinterpreted.
+
+```bash
+node --test cli/test/unit/shared-economic-budget.test.js
+```
+
 ### Set batch-settlement adapter (source tree)
 
 `createSetPaymentAdapter` implements the purchase adapter interface for Set's

@@ -20,6 +20,15 @@
  * ```
  */
 
+import {
+  addDecimals,
+  formatDecimal,
+  multiplyDecimals,
+  parseDecimal,
+  roundDecimal,
+} from '../utils/exact-decimal.js';
+import { getKnownAssetDecimals, toSmallestUnit } from './assets.js';
+
 /**
  * Create an SLA monitoring service.
  *
@@ -195,9 +204,15 @@ export function createSLAService(store) {
 
         // Calculate penalty
         const sla = store.getSLADefinition(checkGroup.slaId);
-        const avgTxValue = computeAvgTransactionValue(service.agent_address);
-        const penaltyAmount =
-          avgTxValue > 0 ? Math.round(avgTxValue * (sla.penalty_percent / 100) * 100) / 100 : 0;
+        const avgTxDecimal = computeAvgTransactionValueDecimal(service.agent_address);
+        const penaltyDecimal =
+          avgTxDecimal !== '0.00'
+            ? roundDecimal(
+                multiplyDecimals(avgTxDecimal, divideBy100Decimal(sla.penalty_percent ?? 0)),
+                2,
+              )
+            : '0.00';
+        const penaltyAmount = Number(penaltyDecimal);
 
         const violation = store.createSLAViolation({
           sla_id: checkGroup.slaId,
@@ -217,6 +232,7 @@ export function createSLAService(store) {
           actual: check.actual,
           severity,
           penaltyAmount,
+          penaltyAmountDecimal: penaltyDecimal,
         });
       }
     }
@@ -326,14 +342,47 @@ export function createSLAService(store) {
     return { totalQuotes: total, successRate, avgResponseTimeMs, avgQualityScore, throughputRps };
   }
 
-  function computeAvgTransactionValue(agentAddress) {
+  function divideBy100Decimal(percent) {
+    const parsed = parseDecimal(percent ?? 0);
+    const scale = parsed.scale + 2;
+    const negative = parsed.units < 0n;
+    const digits = (negative ? -parsed.units : parsed.units).toString().padStart(scale + 1, '0');
+    const out = `${digits.slice(0, digits.length - scale)}.${digits.slice(digits.length - scale)}`;
+    return negative ? `-${out}` : out;
+  }
+
+  function divideBigIntToDecimal(numerator, divisor, fractionDigits) {
+    const scaleFactor = 10n ** BigInt(fractionDigits);
+    const scaled = numerator * scaleFactor;
+    let q = scaled / divisor;
+    const r = scaled % divisor;
+    const twice = r * 2n;
+    if (twice > divisor || (twice === divisor && q % 2n === 1n)) q += 1n;
+    const digits = q.toString().padStart(fractionDigits + 1, '0');
+    return `${digits.slice(0, digits.length - fractionDigits)}.${digits.slice(digits.length - fractionDigits)}`;
+  }
+
+  function computeAvgTransactionValueDecimal(agentAddress) {
     try {
       const payments = store.listPayments({ recipient_address: agentAddress });
-      if (payments.length === 0) return 0;
-      const total = payments.reduce((sum, p) => sum + (p.amount_decimal || 0), 0);
-      return total / payments.length;
-    } catch {
-      return 0;
+      if (payments.length === 0) return '0.00';
+      const rails = new Set(
+        payments.map((p) => JSON.stringify([p.asset || 'USDC', p.network || 'set_chain'])),
+      );
+      if (rails.size !== 1) throw new Error('SLA penalty requires one asset and network');
+      const decimals = getKnownAssetDecimals(payments[0].asset || 'USDC');
+      const total = addDecimals(payments.map((p) => p.amount_decimal));
+      const totalUnits = toSmallestUnit(total, decimals);
+      const avgUnits = BigInt(totalUnits);
+      const count = BigInt(payments.length);
+      // Convert smallest units / count directly to exact decimal with `decimals` fractional digits
+      return divideBigIntToDecimal(
+        avgUnits,
+        count * 10n ** BigInt(decimals),
+        Math.max(decimals, 2),
+      );
+    } catch (error) {
+      throw new Error(`Cannot calculate SLA penalty: ${error.message}`);
     }
   }
 
@@ -356,18 +405,19 @@ export function createSLAService(store) {
     });
 
     if (violations.length === 0) {
-      return { serviceId, enforced: 0, totalPenalty: 0, actions: [] };
+      return { serviceId, enforced: 0, totalPenalty: 0, totalPenaltyDecimal: '0.00', actions: [] };
     }
 
     const actions = [];
-    let totalPenalty = 0;
+    let totalPenaltyDecimal = '0.00';
 
     for (const v of violations) {
       const sla = store.getSLADefinition(v.sla_id);
       if (!sla) continue;
 
-      const penaltyAmount = v.penalty_amount || 0;
-      totalPenalty += penaltyAmount;
+      const penaltyDecimal = formatDecimal(v.penalty_amount ?? 0);
+      const penaltyAmount = Number(penaltyDecimal);
+      totalPenaltyDecimal = addDecimals(totalPenaltyDecimal, penaltyDecimal);
 
       const action = {
         violationId: v.id,
@@ -375,6 +425,7 @@ export function createSLAService(store) {
         metric: v.violation_type,
         severity: v.severity,
         penaltyAmount,
+        penaltyAmountDecimal: penaltyDecimal,
         penaltyType: sla.penalty_type || 'credit',
         applied: false,
       };
@@ -421,6 +472,7 @@ export function createSLAService(store) {
             metadata: JSON.stringify({
               resolution_note: action.note,
               penalty_applied: penaltyAmount,
+              penalty_applied_decimal: penaltyDecimal,
               penalty_type: sla.penalty_type,
             }),
           });
@@ -435,7 +487,8 @@ export function createSLAService(store) {
     return {
       serviceId,
       enforced: actions.filter((a) => a.applied).length,
-      totalPenalty,
+      totalPenalty: Number(totalPenaltyDecimal),
+      totalPenaltyDecimal,
       actions,
     };
   }

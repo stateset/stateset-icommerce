@@ -13,9 +13,6 @@
 export const UPDATABLE_COLUMNS = {
   a2a_payments: new Set([
     'status',
-    'sender_agent_id',
-    'recipient_agent_id',
-    'memo',
     'intent_id',
     'tx_hash',
     'block_number',

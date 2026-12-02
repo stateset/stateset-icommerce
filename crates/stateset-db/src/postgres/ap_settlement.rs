@@ -95,6 +95,23 @@ pub(super) async fn resolve_dispute(
     } else {
         &previous
     };
-    sqlx::query("UPDATE ap_bills SET status=$1, disputed_from_status=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=$2").bind(restored).bind(bill).execute(tx.as_mut()).await.map_err(map_db_error)?;
+    let updated = sqlx::query("UPDATE ap_bills SET status=$1, disputed_from_status=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=$2").bind(restored).bind(bill).execute(tx.as_mut()).await.map_err(map_db_error)?;
+    if updated.rows_affected() != 1 {
+        return Err(CommerceError::NotFound);
+    }
+    let bill_str = bill.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx.as_mut(),
+        crate::kernel_outbox::RecordedFact {
+            event_type: "bill.dispute_resolved",
+            aggregate_type: "bill",
+            aggregate_id: &bill_str,
+            payload: serde_json::json!({
+                "id": bill_str,
+                "status": restored,
+            }),
+        },
+    )
+    .await?;
     Ok(())
 }

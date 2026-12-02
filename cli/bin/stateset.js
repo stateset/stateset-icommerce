@@ -44,9 +44,21 @@ const BACKPRESSURE_DELAY_MS = 1000;
 const QUEUE_ADMIN_ENV = 'STATESET_QUEUE_ADMIN';
 const SUBCOMMAND_SCRIPTS = new Map([
   ['agent', 'stateset-agent.js'],
+  ['db', 'stateset-db.js'],
+  ['demo', 'stateset-demo.js'],
+  ['dev', 'stateset-dev.js'],
   ['doctor', 'stateset-doctor.js'],
+  ['eval', 'stateset-eval.js'],
+  ['export', 'stateset-export.js'],
+  ['install-mcp', 'stateset-install-mcp.js'],
+  ['mcp-canonical', 'stateset-mcp-canonical.js'],
+  ['migrate', 'stateset-migrate.js'],
+  ['poppy-check', 'stateset-poppy-check.js'],
   ['update', 'stateset-update.js'],
   ['simulate', 'stateset-simulate.js'],
+  ['studio', 'stateset-studio.js'],
+  ['verify', 'stateset-verify.js'],
+  ['webhooks', 'stateset-webhooks.js'],
   ['pay', 'stateset-pay.js'],
 ]);
 

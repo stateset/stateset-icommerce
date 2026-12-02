@@ -14,17 +14,15 @@ export async function getProducts(
     search?: string;
     category?: string;
     limit?: number;
+    includeInactive?: boolean;
   } = {},
 ) {
   const c = getCommerce();
-  const products = await c.products.list();
-  const enriched: any[] = await Promise.all(
-    products.map(async (product) => ({
-      ...product,
-      variants: await c.products.getVariants(product.id),
-    })),
-  );
-  let filtered = enriched.slice(0, opts.limit || 20);
+  const visible = opts.includeInactive
+    ? await c.products.list()
+    : await c.products.listActive();
+
+  let filtered: any[] = visible;
 
   if (opts.search) {
     const q = opts.search.toLowerCase();
@@ -41,20 +39,26 @@ export async function getProducts(
     );
   }
 
-  return { products: filtered };
-}
-
-export async function getProductBySlug(slug: string) {
-  const c = getCommerce();
-  const products: any[] = await Promise.all(
-    (await c.products.list()).map(async (product) => ({
+  const sliced = filtered.slice(0, opts.limit || 20);
+  const enriched: any[] = await Promise.all(
+    sliced.map(async (product) => ({
       ...product,
       variants: await c.products.getVariants(product.id),
     })),
   );
-  return (
-    products.find(
-      (p: any) => p.slug === slug || p.name?.toLowerCase().replace(/\s+/g, '-') === slug,
-    ) || null
+
+  return { products: enriched };
+}
+
+export async function getProductBySlug(slug: string) {
+  const c = getCommerce();
+  const activeProducts = await c.products.listActive();
+  const match = activeProducts.find(
+    (p: any) => p.slug === slug || p.name?.toLowerCase().replace(/\s+/g, '-') === slug,
   );
+  if (!match) return null;
+  return {
+    ...match,
+    variants: await c.products.getVariants(match.id),
+  };
 }

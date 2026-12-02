@@ -22,6 +22,10 @@
 export function createA2AServiceBinding(a2aStore) {
   let createA2AService = () => ({
     createPayment: (p) => a2aStore.createPayment(p),
+    claimPayment: (id) => a2aStore.claimPayment(id),
+    getPaymentExecutionContext: (id) => a2aStore.getPaymentExecutionContext(id),
+    getPaymentBudgetStatus: () => a2aStore.getPaymentBudgetStatus(),
+    getPaymentByIdempotencyKey: (key) => a2aStore.getPaymentByIdempotencyKey(key),
     getPayment: (id) => a2aStore.getPayment(id),
     updatePayment: (id, u) => a2aStore.updatePayment(id, u),
     listPayments: (f) => a2aStore.listPayments(f),
@@ -86,7 +90,10 @@ export function createA2AServiceBinding(a2aStore) {
     getExpiredTrials: (now) => a2aStore.getExpiredTrials(now),
     // Split payment methods
     createSplitPayment: (s) => a2aStore.createSplitPayment(s),
+    createSplitPaymentWithRecipients: (s, r) => a2aStore.createSplitPaymentWithRecipients(s, r),
     getSplitPayment: (id) => a2aStore.getSplitPayment(id),
+    claimSplitPayment: (id) => a2aStore.claimSplitPayment(id),
+    reconcileSplitPayment: (id) => a2aStore.reconcileSplitPayment(id),
     updateSplitPayment: (id, u) => a2aStore.updateSplitPayment(id, u),
     listSplitPayments: (f) => a2aStore.listSplitPayments(f),
     createSplitRecipient: (r) => a2aStore.createSplitRecipient(r),

@@ -104,25 +104,19 @@ impl PgPrintStationRepository {
         row.map(Self::row_to_station).transpose()
     }
 
-    async fn fetch_job(&self, id: PrintJobId) -> Result<PrintJob> {
-        let row = sqlx::query_as::<_, JobRow>("SELECT * FROM print_jobs WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-        row.map(Self::row_to_job).transpose()?.ok_or(CommerceError::NotFound)
-    }
-
     /// Pair a new print station, returning the station and its one-time token.
     pub async fn pair_async(&self, input: CreatePrintStation) -> Result<PairStationResult> {
         let id = PrintStationId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
         // Token = two random UUIDs (~244 bits). Only its hash is persisted.
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let token_hash = Self::hash_token(&token);
+        let printer_count = input.printers.len();
         let printers_json = serde_json::to_string(&input.printers)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO print_stations (id, name, token_hash, printers, revoked, created_at, updated_at)
              VALUES ($1, $2, $3, $4, FALSE, $5, $5)",
@@ -132,14 +126,32 @@ impl PgPrintStationRepository {
         .bind(&token_hash)
         .bind(&printers_json)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        let station = self
-            .fetch_station(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create print station".into()))?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "print_station.paired",
+                aggregate_type: "print_station",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "station_id": &id_str,
+                    "printer_count": printer_count,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, StationRow>("SELECT * FROM print_stations WHERE id = $1")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        let station = Self::row_to_station(row)?;
         Ok(PairStationResult { station, token })
     }
 
@@ -161,13 +173,38 @@ impl PgPrintStationRepository {
 
     /// Revoke a station's token.
     pub async fn revoke_station_async(&self, id: PrintStationId) -> Result<PrintStation> {
-        sqlx::query("UPDATE print_stations SET revoked = TRUE, updated_at = $1 WHERE id = $2")
-            .bind(Utc::now())
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let changed =
+            sqlx::query("UPDATE print_stations SET revoked = TRUE, updated_at = $1 WHERE id = $2")
+                .bind(Utc::now())
+                .bind(id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        if changed == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "print_station.revoked",
+                aggregate_type: "print_station",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "station_id": &id_str,
+                }),
+            },
+        )
+        .await?;
+        let row = sqlx::query_as::<_, StationRow>("SELECT * FROM print_stations WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        self.fetch_station(id).await?.ok_or(CommerceError::NotFound)
+        tx.commit().await.map_err(map_db_error)?;
+        Self::row_to_station(row)
     }
 
     /// Enqueue a print job to a station. Errors if the station is revoked.
@@ -176,10 +213,11 @@ impl PgPrintStationRepository {
         station_id: PrintStationId,
         input: EnqueuePrintJob,
     ) -> Result<PrintJob> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let revoked: Option<bool> =
-            sqlx::query_scalar("SELECT revoked FROM print_stations WHERE id = $1")
+            sqlx::query_scalar("SELECT revoked FROM print_stations WHERE id = $1 FOR SHARE")
                 .bind(station_id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
         match revoked {
@@ -189,6 +227,9 @@ impl PgPrintStationRepository {
         }
 
         let job_id = PrintJobId::new();
+        let job_str = job_id.to_string();
+        let station_str = station_id.to_string();
+        let payload_kind_str = input.payload_kind.to_string();
         sqlx::query(
             "INSERT INTO print_jobs (id, station_id, printer_name, payload_kind, payload, status, created_at)
              VALUES ($1, $2, $3, $4, $5, 'queued', $6)",
@@ -196,14 +237,36 @@ impl PgPrintStationRepository {
         .bind(job_id)
         .bind(station_id)
         .bind(&input.printer_name)
-        .bind(input.payload_kind.to_string())
+        .bind(&payload_kind_str)
         .bind(&input.payload)
         .bind(Utc::now())
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_job(job_id).await
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "print_job.enqueued",
+                aggregate_type: "print_job",
+                aggregate_id: &job_str,
+                payload: serde_json::json!({
+                    "job_id": &job_str,
+                    "station_id": &station_str,
+                    "payload_kind": &payload_kind_str,
+                    "status": "queued",
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, JobRow>("SELECT * FROM print_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+        Self::row_to_job(row)
     }
 
     /// Pick up the next queued job for a station, marking it picked up and
@@ -240,21 +303,69 @@ impl PgPrintStationRepository {
             .await
             .map_err(map_db_error)?;
 
+        let job_str = job_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "print_job.picked_up",
+                aggregate_type: "print_job",
+                aggregate_id: &job_str,
+                payload: serde_json::json!({
+                    "job_id": &job_str,
+                    "station_id": station_id.to_string(),
+                    "status": "picked_up",
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, JobRow>("SELECT * FROM print_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
         tx.commit().await.map_err(map_db_error)?;
 
-        self.fetch_job(job_id).await.map(Some)
+        Self::row_to_job(row).map(Some)
     }
 
     /// Mark a job printed (`success = true`) or failed.
     pub async fn complete_job_async(&self, job_id: PrintJobId, success: bool) -> Result<PrintJob> {
+        let job_str = job_id.to_string();
         let status = if success { PrintJobStatus::Printed } else { PrintJobStatus::Failed };
-        sqlx::query("UPDATE print_jobs SET status = $1 WHERE id = $2")
-            .bind(status.to_string())
+        let status_str = status.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let changed = sqlx::query("UPDATE print_jobs SET status = $1 WHERE id = $2")
+            .bind(&status_str)
             .bind(job_id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+        if changed == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "print_job.completed",
+                aggregate_type: "print_job",
+                aggregate_id: &job_str,
+                payload: serde_json::json!({
+                    "job_id": &job_str,
+                    "status": &status_str,
+                    "success": success,
+                }),
+            },
+        )
+        .await?;
+        let row = sqlx::query_as::<_, JobRow>("SELECT * FROM print_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        self.fetch_job(job_id).await
+        tx.commit().await.map_err(map_db_error)?;
+        Self::row_to_job(row)
     }
 
     /// List jobs for a station.

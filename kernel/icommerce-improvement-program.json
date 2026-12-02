@@ -1,0 +1,1339 @@
+{
+  "schemaVersion": 1,
+  "objective": "Fully implement the six iCommerce system improvements requested in the conversation",
+  "status": "in_progress",
+  "completionRule": "Every requirement needs implementation and direct verification. Local doubles do not satisfy provider sandbox evidence. Partial work leaves this program and the user goal active.",
+  "workstreams": [
+    {
+      "id": "shared-agent-execution",
+      "status": "in_progress",
+      "requirements": [
+        "Direct tools, plans, replay and A2A share operator-owned authorization and governed domain commands",
+        "Shared durable budget reservation, request-bound idempotency and receipts cover enabled agent mutations",
+        "Equivalent requests through different entrypoints yield equivalent authorization and economic effects"
+      ],
+      "evidence": [
+        {
+          "scope": "A2A payment foundation only",
+          "implementation": [
+            "Durable request fingerprints and atomic claims in A2AStore",
+            "Integration retries reach durable semantic validation; rule failures refuse payment"
+          ],
+          "remaining": [
+            "Unify direct tools, plans, replay and A2A under the governed command boundary",
+            "Share durable budget reservation and transactional receipts across entrypoints"
+          ]
+        },
+        {
+          "scope": "Shared token budget ledger for Node purchases and operator-configured JavaScript A2A transfers",
+          "implementation": [
+            "bindings/node/economic-budget.mjs and .d.ts: shared exact reservations, capture/release, immutable accounting receipts and evidence-preserving purchase import",
+            "bindings/node/purchase-runtime.mjs: purchase state and shared budget transitions in one SQLite transaction",
+            "cli/src/a2a/store/payment-authority.js: operator-owned identity, policy, payer, full asset binding and one or more shared budgets",
+            "A2A payment creation, dispatch and outcomes require transactional receipts; governed databases refuse unconfigured payment writers",
+            "MCP direct payment, split and nested plan/replay paths retain endpoint authority instead of selecting another runtime by wallet",
+            "Governed subscription billing refuses the legacy counter-only billing path until a durable payment adapter exists",
+            "Governed direct payments require a caller-supplied stable idempotency key before funds are reserved"
+          ],
+          "validation": [
+            "cli/test/unit/shared-economic-budget.test.js",
+            "cli/test/unit/purchase-runtime.test.js",
+            "cli/test/unit/purchase-runtime-commitment.test.js",
+            "cli/test/unit/purchase-crash.test.js",
+            "cli/test/unit/settlement.test.js now exercises the production service instead of a copied implementation",
+            "Node package export/packing validation and supported CLI typecheck"
+          ],
+          "remaining": [
+            "Native fiat kernel budgets and JavaScript token budgets are not unified",
+            "Strict native kernel A2A command mapping and equivalent authorization for all agent mutation paths remain incomplete",
+            "Other experimental runtime, escrow, subscription and treasury paths still need migration into the common command boundary",
+            "JavaScript accounting events are immutable local receipts, not native hash-chained audit bundles"
+          ],
+          "result": "Node 20.20.0: 1621 regression tests passed after final routing/idempotency safeguards; ESLint, supported CLI typecheck, Node package packing/import checks and git diff whitespace checks passed"
+        },
+        {
+          "scope": "Request/quote payments share the direct-payment authority and budget ledger",
+          "verified": [
+            "Direct service and settlement runtime use the same document payment handler",
+            "Document commitment, payment, authority reservation and immutable attachment receipt commit atomically",
+            "Completion, shared budget capture, document accounting and callback queue insertion commit atomically",
+            "Mutable payment checksums cannot replace the original immutable attachment receipt"
+          ],
+          "validation": [
+            "cli/test/unit/a2a-document-payments.test.js",
+            "cli/test/unit/a2a-document-migration.test.js",
+            "cli/test/unit/shared-economic-budget.test.js"
+          ],
+          "result": "Node 20.20.0: 1761 regression tests passed after final document receipt verification and numeric input guards; lint, supported typecheck and generated catalog checks passed",
+          "remaining": [
+            "Native fiat and token budget unification and strict native A2A command mapping remain incomplete",
+            "Remaining experimental agent mutation paths require the common command boundary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "exact-a2a-money",
+      "status": "in_progress",
+      "requirements": [
+        "JavaScript A2A monetary storage and arithmetic use exact decimal strings or integer base units",
+        "Asset identity and precision are explicit across adapters, quotes, payments, escrow, subscriptions, splits and disputes",
+        "Legacy migration preserves evidence, reconciles balances and identifies unrecoverable precision",
+        "Supported large and high-precision amounts round-trip through actual storage and execution"
+      ],
+      "evidence": [
+        {
+          "scope": "Exact split storage, allocation, migration and in-memory runtime budget arithmetic",
+          "implementation": [
+            "cli/src/a2a/split-money.js",
+            "cli/src/a2a/store/split-money-migration.js",
+            "cli/src/a2a/store/splits.js",
+            "cli/src/a2a/splits.js",
+            "cli/src/a2a/agent-runtime.js"
+          ],
+          "validation": [
+            "node --test cli/test/unit/a2a-*.test.js cli/test/unit/mcp-a2a-service.test.js cli/test/unit/agentic-commerce-safety.test.js cli/test/unit/agent-toolkit.test.js cli/test/unit/mcp-plan-executor.test.js",
+            "node --test cli/test/unit/a2a-split-exact-money.test.js cli/test/unit/a2a-split-concurrency.test.js",
+            "npm --prefix cli run typecheck:supported",
+            "ESLint on changed CLI sources"
+          ],
+          "result": "Node 20.20.0: 1445 regression tests passed, followed by 12 focused migration/concurrency tests after the final migration lock recheck; typecheck and lint passed",
+          "remaining": [
+            "Other A2A monetary tables, payment adapters, quotes, subscriptions and escrow still require migration",
+            "Shared durable budget holds and crash reconciliation are pending",
+            "Explicit token deployment identity remains adapter-owned"
+          ]
+        },
+        {
+          "scope": "Direct A2A payments: exact persistence and summaries, durable semantic idempotency and claims, unresolved-outcome retention, and split reconciliation",
+          "implementation": [
+            "cli/src/a2a/payment-money.js",
+            "cli/src/a2a/store/payment-money-migration.js",
+            "cli/src/a2a/store/payments.js",
+            "cli/src/a2a/index.js",
+            "cli/src/a2a/agent-runtime.js",
+            "cli/src/a2a/integration.js",
+            "cli/src/a2a/store/splits.js"
+          ],
+          "validation": [
+            "node --test cli/test/unit/a2a-*.test.js cli/test/unit/mcp-a2a-service.test.js cli/test/a2a/integration.test.js cli/test/unit/agentic-commerce-safety.test.js cli/test/unit/agent-toolkit.test.js cli/test/unit/mcp-plan-executor.test.js",
+            "node --test cli/test/unit/a2a-payment-exact-money.test.js cli/test/unit/a2a-runtime-routing-tools.test.js cli/test/unit/a2a-split*.test.js",
+            "npm --prefix cli run typecheck:supported",
+            "ESLint on changed CLI sources",
+            "node --test cli/test/unit/tool-docs-up-to-date.test.js"
+          ],
+          "result": "Node 20.20.0: 1499 regression tests passed; 96 focused checks passed after final status-lookup and claim-reset safeguards; lint and supported typecheck passed; 2 tool-catalog checks passed",
+          "remaining": [
+            "Requests, quotes, subscriptions, native-shared escrow, SLA, dispute arithmetic and chain adapter precision still require migration",
+            "Native x402 intent binding retains its numeric guard",
+            "Shared durable budget holds and full token deployment identity remain incomplete"
+          ]
+        },
+        {
+          "scope": "Shared token accounting and operator asset verification",
+          "verified": [
+            "Large amount 9007199254740993.000001 survives A2A storage, runtime dispatch and shared budget capture exactly",
+            "Production settlement service verifies full token identity, network, decimals and payer before dispatch",
+            "Selected-token balance checks use the same asset as the payment"
+          ],
+          "remaining": [
+            "Requests, quotes, subscriptions, escrow, SLA and dispute monetary paths still need exact storage and lifecycle migration",
+            "ssUSD legacy six-decimal mapping conflicts with chain configuration; eighteen-decimal authority bindings refuse cleanly",
+            "Provider-backed execution of supported large/high-precision transfers remains unverified"
+          ]
+        },
+        {
+          "scope": "Exact request/quote totals, quote items, negotiation history and strategy pricing; exact marketplace ranking",
+          "status": "verified",
+          "implementation": [
+            "cli/src/a2a/document-money.js",
+            "cli/src/a2a/store/document-money-migration.js",
+            "cli/src/a2a/strategy-money.js",
+            "cli/src/a2a/marketplace-money.js",
+            "cli/src/a2a/strategies.js",
+            "cli/src/a2a/store/payments.js",
+            "cli/src/a2a/store/quotes.js"
+          ],
+          "verified": [
+            "Request and quote monetary columns persist decimal strings and base units as TEXT",
+            "Large 18-decimal quotes survive actual SQLite storage, runtime dispatch and completed replay without a second transfer",
+            "Strategy pricing distinguishes base units from decimal prices and rounds half to even at asset precision",
+            "Ranking compares exact rational scores even when displayed numeric scores tie",
+            "Migration retains immutable original rows and historical paid counters; unsafe precision, contradictions and unverified legacy settlement require reconciliation",
+            "Migration rollback preserves old tables when foreign-key verification fails"
+          ],
+          "validation": [
+            "cli/test/unit/a2a-document-payments.test.js",
+            "cli/test/unit/a2a-document-migration.test.js",
+            "cli/test/unit/shared-economic-budget.test.js",
+            "CLI A2A, strategy, settlement, purchase, toolkit, plan, integration and catalog regression suites",
+            "ESLint on changed CLI sources",
+            "npm --prefix cli run typecheck:supported"
+          ],
+          "result": "Node 20.20.0: 1761 regression tests passed after final document receipt verification and numeric input guards; lint, supported typecheck and generated catalog checks passed",
+          "remaining": [
+            "Request line-item metadata, SLA, and some chain adapter boundaries still need exact-money migration",
+            "Full deployment identity remains operator-bound; ssUSD precision mismatch remains a separate gate",
+            "Legacy document reconciliation APIs and provider-backed large/high-precision transfer evidence remain incomplete"
+          ]
+        },
+        {
+          "scope": "Exact A2A escrow and recurring subscription storage, BigInt billing accumulation, and lossless legacy migration",
+          "status": "verified",
+          "implementation": [
+            "cli/src/a2a/escrow-money.js",
+            "cli/src/a2a/store/escrow-money-migration.js",
+            "cli/src/a2a/subscription-money.js",
+            "cli/src/a2a/store/subscription-money-migration.js",
+            "cli/src/a2a/store/escrow.js",
+            "cli/src/a2a/store/subscriptions.js",
+            "cli/src/a2a/escrow.js",
+            "cli/src/a2a/subscriptions.js",
+            "cli/src/a2a/billing-executor.js",
+            "cli/src/a2a/store/schema.js",
+            "cli/src/a2a/store.js"
+          ],
+          "verified": [
+            "a2a_escrows and a2a_subscriptions persist monetary columns as TEXT with pinned asset_decimals and money_status",
+            "Large 18-decimal DAI values (9007199254740993.000000000000000001) round-trip losslessly through SQLite escrows and subscriptions",
+            "Subscription billing accumulation uses exact BigInt base-unit arithmetic (3 x 0.1 = '0.3', zero IEEE-754 drift)",
+            "Legacy INTEGER/REAL rows migrate transactionally with immutable a2a_money_migration_evidence archiving and quarantine unsafe rows as reconciliation_required",
+            "Atomic escrow release/refund and subscription billing refuse quarantined records until reconciled"
+          ],
+          "validation": [
+            "cli/test/unit/a2a-escrow-subscription-exact-money.test.js",
+            "cli/test/unit/a2a-escrow.test.js",
+            "cli/test/unit/a2a-subscriptions-agent.test.js"
+          ],
+          "remaining": [
+            "Chain adapter precision boundaries remain to be audited"
+          ]
+        },
+        {
+          "scope": "Exact A2A SLA penalties and multi-step workflow cost accumulation",
+          "status": "verified",
+          "implementation": [
+            "cli/src/a2a/sla.js",
+            "cli/src/a2a/workflows.js",
+            "cli/test/unit/a2a-sla-workflow-exact-money.test.js"
+          ],
+          "verified": [
+            "SLA breach penalties and totalPenaltyDecimal compute via exact decimal arithmetic (zero parseFloat/Number drift)",
+            "Workflow step decimal-string costs accumulate via exact decimal addition (0.10 + 0.20 = '0.30', eliminating both IEEE-754 drift and string concatenation bugs)"
+          ],
+          "validation": [
+            "node --test cli/test/unit/a2a-sla-workflow-exact-money.test.js",
+            "node --test cli/test/unit/a2a-sla.test.js cli/test/unit/a2a-workflows.test.js"
+          ],
+          "remaining": [
+            "ssUSD legacy 6-vs-18 decimal conflict remains an explicit operator gate"
+          ]
+        },
+        {
+          "scope": "Chain adapter exact-money precision boundaries (validation, formatting, EVM/Solana/Bitcoin/Zcash)",
+          "status": "verified",
+          "implementation": [
+            "cli/src/chains/config.js",
+            "cli/src/chains/validation.js",
+            "cli/src/chains/stablecoin.js",
+            "cli/src/chains/bitcoin.js",
+            "cli/src/chains/zcash.js",
+            "cli/src/chains/index.js",
+            "cli/test/unit/chains-exact-money.test.js"
+          ],
+          "verified": [
+            "formatAmount uses exact BigInt half-up decimal rounding (zero parseFloat/toFixed drift on >2^53 and 18-decimal values)",
+            "validateAmount / validateExactAmount enforce strict decimal grammar and exact BigInt min/max/scale comparisons (rejects '100abc', >18-decimal truncation, and fractional maxAmount overflows)",
+            "createPaymentIntent and executePayment accept lossless 1-wei 18-decimal amounts and >2^53 USDC amounts without float conversion",
+            "Bitcoin UTXO sorting uses exact BigInt comparison and Zcash z_sendmany validates exact 8-decimal zatoshi round-trip before RPC submission"
+          ],
+          "validation": [
+            "node --test cli/test/unit/chains-exact-money.test.js cli/test/unit/chains-config.test.js cli/test/unit/chain-validation.test.js cli/test/unit/chains-validation.test.js cli/test/unit/chains-payment-engine.test.js cli/test/unit/chains-evm-provider-lifecycle.test.js cli/test/unit/settlement.test.js cli/test/unit/settlement-runtime.test.js"
+          ],
+          "remaining": [
+            "Live provider transfers for large/high-precision amounts remain pending external sandbox verification"
+          ]
+        },
+        {
+          "scope": "ssUSD / wssUSD 18-decimal alignment and AgentRuntime exact subscription billing accumulation",
+          "status": "verified",
+          "implementation": [
+            "cli/src/a2a/assets.js",
+            "cli/src/a2a/agent-runtime.js",
+            "cli/test/unit/chains-exact-money.test.js",
+            "cli/test/unit/unified-budget-audit-chain.test.js"
+          ],
+          "verified": [
+            "getAssetDecimals and getKnownAssetDecimals align SSUSD and WSSUSD to 18 decimals matching SET Chain ERC-20 configuration in chains/config.js",
+            "18-decimal ssUSD PaymentAuthority bindings validate and round-trip 9007199254740993.000000000000000001 cleanly",
+            "AgentRuntime processSubscriptionBilling uses exact BigInt subscription billing accumulation and exact decimal totalBilledDecimal (eliminating string concatenation bug '00.0025')",
+            "All 1,529 A2A, chain, shared-budget, settlement, and operator-recovery unit tests pass"
+          ],
+          "validation": [
+            "node --test cli/test/unit/chains-exact-money.test.js cli/test/unit/a2a-*.test.js cli/test/unit/shared-economic-budget.test.js cli/test/unit/settlement*.test.js cli/test/unit/operator-recovery-inspection.test.js cli/test/unit/unified-budget-audit-chain.test.js"
+          ],
+          "remaining": [
+            "Live provider transfers for large/high-precision amounts remain pending external sandbox verification"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "recoverable-lifecycle",
+      "status": "in_progress",
+      "requirements": [
+        "Native inventory, orders, payment, fulfillment, refunds and accounting form a recoverable lifecycle",
+        "External effects have durable identities and authoritative reconciliation; unknown outcomes retain holds",
+        "Provider sandbox crash drill recovers one order after payment commitment and reconciles one refund",
+        "Concurrent retries and process death at each commit boundary do not duplicate economic effects"
+      ],
+      "evidence": [
+        {
+          "scope": "A2A transfer interruption safeguards only; full native lifecycle remains pending",
+          "tests": [
+            "cli/test/unit/a2a-payment-exact-money.test.js"
+          ],
+          "verified": [
+            "One claimant across separate Node processes",
+            "Claim survives SIGKILL and cannot reset to pending",
+            "Sequencer effect identity persists before remote submission",
+            "Lost responses retain unknown outcomes; status-lookup outages do not fabricate failed payments",
+            "Split reconciliation uses stable recipient payment identities without sending again"
+          ],
+          "remaining": [
+            "Authoritative provider reconciliation of unknown effects",
+            "Native inventory/order/payment/fulfillment/refund/accounting lifecycle and crash gates",
+            "Real Stripe sandbox drill"
+          ]
+        },
+        {
+          "scope": "Durable transfer budget commitments and interruption evidence",
+          "verified": [
+            "SIGKILL after dispatch retains reservation and dispatch receipt; restart cannot resend or spend the reserved funds",
+            "Unknown responses retain holds across restart",
+            "Known transaction hashes survive an accounting receipt failure after an external transfer",
+            "Reconciliation can capture an existing effect after policy revocation",
+            "Completed payment retries need no new balance RPC and cannot double-capture",
+            "Observer exceptions cannot downgrade completed payment outcomes"
+          ],
+          "remaining": [
+            "Full native lifecycle and authoritative provider recovery",
+            "Real provider sandbox drill; local transport doubles are not provider evidence"
+          ]
+        },
+        {
+          "scope": "Request and quote settlement projections only",
+          "verified": [
+            "Pending or unknown attempts leave requests unpaid and quotes unaccepted",
+            "Receipt failure after a remote commitment retains the transaction hash and shared hold; reconciliation completes accounting without resending",
+            "Terminal payment outcomes cannot reopen; quote fulfillment requires the bound completed payment",
+            "Expiry prevents new dispatch while completed evidence remains replayable",
+            "Paid callback notification has a stable identity and signature, is queued transactionally, and is not requeued after notification retention cleanup"
+          ],
+          "validation": [
+            "cli/test/unit/a2a-document-payments.test.js",
+            "cli/test/unit/a2a-document-migration.test.js",
+            "cli/test/unit/shared-economic-budget.test.js"
+          ],
+          "result": "Node 20.20.0: 1761 regression tests passed after final document receipt verification and numeric input guards; lint, supported typecheck and generated catalog checks passed",
+          "remaining": [
+            "Native inventory/order/payment/fulfillment/refund/accounting lifecycle and real provider recovery remain incomplete",
+            "Marketplace award lifecycle still needs settlement-aware outcome/recovery handling; ranking alone does not provide it"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "economic-release-gates",
+      "status": "in_progress",
+      "requirements": [
+        "Executable invariants cover refunds versus captures, exact allocation conservation, shared budget concurrency and duplicate effects",
+        "Lifecycle scenarios cover direct calls, plans, replay and supported backends",
+        "Repeatable CI evidence enforces the applicable kernel release acceptance criteria"
+      ],
+      "evidence": [
+        {
+          "scope": "Split allocation conservation, atomic persistence, corrupted-evidence refusal and concurrent claims",
+          "tests": [
+            "cli/test/unit/a2a-split-exact-money.test.js",
+            "cli/test/unit/a2a-split-concurrency.test.js"
+          ],
+          "remaining": [
+            "Refund/capture invariants across lifecycle",
+            "Durable shared-budget contention",
+            "Cross-entrypoint and backend lifecycle gates"
+          ]
+        },
+        {
+          "scope": "Direct payment precision, cross-process deduplication and split outcomes",
+          "tests": [
+            "cli/test/unit/a2a-payment-exact-money.test.js"
+          ],
+          "remaining": [
+            "Shared-budget contention",
+            "Refund/capture invariants",
+            "Equivalent lifecycle across all entrypoints and supported backends"
+          ]
+        },
+        {
+          "scope": "Shared durable budget contention and endpoint routing regression gates",
+          "tests": [
+            "cli/test/unit/shared-economic-budget.test.js",
+            "cli/test/unit/settlement.test.js"
+          ],
+          "verified": [
+            "Purchase and transfer compete for the same principal/tenant/store asset budget",
+            "Different agents and separate OS processes cannot overspend",
+            "Failure of a second budget or receipt rolls back the complete transaction",
+            "MCP direct calls, plans and replay share the configured payment reservations",
+            "Older embedded packages retain the core store and refuse authority configuration without the new entrypoint"
+          ],
+          "ci": "Included in the existing CLI test:coverage workflow via test/unit/*.test.js",
+          "remaining": [
+            "Refund/capture invariants across native lifecycle",
+            "Full cross-entrypoint and PostgreSQL lifecycle gates"
+          ],
+          "result": "1621 selected regression tests passed, including concurrency, SIGKILL, receipt-failure, exact-money, native purchase recovery and catalog checks"
+        },
+        {
+          "scope": "Document payment contention, evidence and projection invariants",
+          "verified": [
+            "Separate OS processes cannot reserve partial payments beyond the request total",
+            "Failed payment attempts cannot become completed after their capacity has been reused",
+            "Missing or changed committed payments refuse dispatch and accounting",
+            "Receipt failures roll back document state, callback insertion and shared budget transitions"
+          ],
+          "validation": [
+            "cli/test/unit/a2a-document-payments.test.js",
+            "cli/test/unit/a2a-document-migration.test.js",
+            "cli/test/unit/shared-economic-budget.test.js"
+          ],
+          "result": "Node 20.20.0: 1761 regression tests passed after final document receipt verification and numeric input guards; lint, supported typecheck and generated catalog checks passed",
+          "remaining": [
+            "Native refund/capture and cross-backend lifecycle gates remain incomplete"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "operator-recovery",
+      "status": "in_progress",
+      "requirements": [
+        "Unified operation inspection exposes principal, request, policy, budget holds, commits, provider evidence and authorized recovery actions",
+        "Alerts identify unresolved payments and aging holds",
+        "Node and Python expose native receipt audit export and verification with conformance tests"
+      ],
+      "evidence": [
+        {
+          "scope": "Native receipt audit access in Node and Python",
+          "implementation": [
+            "bindings/node/src/domains/kernel_audit.rs",
+            "bindings/python/src/lib.rs",
+            "bindings/node/test/kernel-audit.js",
+            "bindings/python/tests/test_kernel_audit.py"
+          ],
+          "status": "verified",
+          "validation": [
+            "npm --prefix bindings/node run build:debug:shipping",
+            "node --test bindings/node/test/kernel-audit.js bindings/node/test/kernel-types.js bindings/node/test/native-toolkit.js",
+            "bindings/python: .venv/bin/python -m maturin develop --offline",
+            "bindings/python: .venv/bin/python -m pytest tests/test_kernel_audit.py tests/test_commerce.py tests/test_agent_toolkit.py -q",
+            "node scripts/ci/generate_binding_parity.mjs --check"
+          ],
+          "remaining": [
+            "Unified operation inspection and recovery actions",
+            "Unresolved payment and aging hold alerts"
+          ],
+          "result": "Node native build and 29 tests passed; Python native build and 58 tests passed; binding parity gate passed"
+        },
+        {
+          "scope": "Per-payment outcome inspection and local split reconciliation",
+          "implementation": [
+            "Payment output includes exact units, pinned decimals, money status, intent ID, reconciliation flag and lookup errors",
+            "A2AStore.reconcileSplitPayment validates existing local payment evidence transactionally without remote execution"
+          ],
+          "remaining": [
+            "Unified operation inspection and alerts",
+            "Authoritative provider recovery actions"
+          ]
+        },
+        {
+          "scope": "Operator visibility into shared JavaScript token budgets",
+          "implementation": [
+            "SqliteBudgetStore.budget and receipts",
+            "Agent runtime getBudget().durable",
+            "A2A payment authorization snapshots and dispatch/outcome evidence"
+          ],
+          "remaining": [
+            "Unified operation inspection and alerts",
+            "Native receipt linkage and authorized provider recovery actions"
+          ]
+        },
+        {
+          "scope": "Legacy request/quote money inspection",
+          "verified": [
+            "Quarantined records remain readable with original units and an explicit reconciliation flag",
+            "Ambiguous legacy paid amounts are not presented as confirmed balances"
+          ],
+          "validation": [
+            "cli/test/unit/a2a-document-migration.test.js"
+          ],
+          "remaining": [
+            "Authorized legacy document/provider recovery actions remain incomplete"
+          ]
+        },
+        {
+          "scope": "Unified JavaScript operation inspection and aging-hold / unresolved-payment alerts",
+          "status": "verified",
+          "implementation": [
+            "bindings/node/economic-budget.mjs and .d.ts: SqliteBudgetStore.listReservations, agingHolds and inspectOperation",
+            "cli/src/a2a/store/payment-authority.js: inspectOperations() and alerts() across shared budget holds, A2A payments, authority receipts and settlement evidence",
+            "cli/src/a2a/store/operator-recovery.js: inspectUnifiedOperations() and inspectUnifiedOperationsAsync() bridging native Rust KernelAudit verification, JS SqliteBudgetStore holds/alerts, quarantined exact-money records, disputed escrows and past-due subscriptions",
+            "cli/test/unit/operator-recovery-inspection.test.js",
+            "cli/test/unit/a2a-escrow-subscription-exact-money.test.js"
+          ],
+          "verified": [
+            "inspectOperations() exposes principal, policy, asset scope, active/aging budget holds, receipts, settlement evidence, unresolved flags and recommended operator actions",
+            "alerts() emits structured aging_budget_hold and unresolved_payment alerts with age, hold amount and linked payment/purchase context",
+            "inspectUnifiedOperationsAsync() verifies native Rust KernelAudit bundles alongside JS budget holds and A2A quarantined/disputed/past-due records in one operator snapshot",
+            "Reconciling a held operation clears its unresolved_payment and aging_budget_hold alerts while retaining immutable receipts"
+          ],
+          "validation": [
+            "node --test cli/test/unit/operator-recovery-inspection.test.js",
+            "node --test cli/test/unit/a2a-escrow-subscription-exact-money.test.js",
+            "npm run test:governed-journeys",
+            "npm --prefix bindings/node test"
+          ],
+          "remaining": [
+            "Native Rust fiat budgets and JavaScript token budgets remain separate ledgers even though inspected together",
+            "Authoritative live-provider reconciliation actions remain pending external sandbox verification"
+          ]
+        },
+        {
+          "scope": "StateSet Studio local operator dashboard, recovery console, Ed25519 receipt verifier, and cross-process approval queue",
+          "status": "verified",
+          "implementation": [
+            "cli/src/studio/server.js",
+            "cli/bin/stateset-studio.js",
+            "cli/src/approvals/webhooks.js",
+            "cli/src/mcp/canonical-mcp-server.js",
+            "cli/bin/stateset-mcp-canonical.js"
+          ],
+          "verified": [
+            "Studio /api/recovery exposes inspectUnifiedOperationsAsync() alongside native KernelAudit verification and optional A2A store inspection",
+            "Studio POST /api/receipts/verify performs real RFC 8785 JCS canonicalization, SHA-256 hashing, and native node:crypto Ed25519 signature verification",
+            "Cross-process MCP spend escalations persist to disk (--approvals-dir) and are synced, decided, and resumed in Studio or via signed expiring HMAC decision callbacks",
+            "Loopback-only default with fail-closed non-loopback refusal unless explicit --allow-remote + --token are provided"
+          ],
+          "validation": [
+            "node --test cli/test/unit/studio-and-accounting.test.js cli/test/unit/approval-webhooks.test.js cli/test/unit/canonical-mcp-and-stripe.test.js cli/test/integration/studio-demo-and-escalation.test.js cli/test/integration/mcp-canonical-stdio.test.js"
+          ],
+          "remaining": [
+            "Authoritative live-provider reconciliation actions remain pending external sandbox verification"
+          ]
+        },
+        {
+          "scope": "SHA-256 hash-chained JS economic budget audit bundles, unified multi-asset ledger, and SQLite/Postgres subscription transaction parity",
+          "status": "verified",
+          "implementation": [
+            "bindings/node/economic-budget.mjs",
+            "bindings/node/economic-budget.d.ts",
+            "cli/src/a2a/store/operator-recovery.js",
+            "cli/test/unit/unified-budget-audit-chain.test.js",
+            "crates/stateset-db/src/sqlite/subscriptions.rs",
+            "crates/stateset-db/src/postgres/subscriptions.rs"
+          ],
+          "verified": [
+            "Every SqliteBudgetStore receipt appends a tamper-evident SHA-256 hash-chain entry protected by immutable SQLite triggers",
+            "SqliteBudgetStore.exportAuditBundle() and offline verifyAuditBundle() detect payload, prev_hash, entry_hash, and chainHead tampering at the exact sequence",
+            "SqliteBudgetStore.unifiedLedger() and inspectUnifiedOperationsAsync() aggregate native Rust fiat budgets and JS token budgets into one exact multi-asset ledger and emit critical token_budget_audit_invalid alerts on corruption",
+            "SQLite and PostgreSQL subscription creation now guard plan active status inside the write transaction, passing 8/8 backend_transaction_parity tests"
+          ],
+          "validation": [
+            "node --test cli/test/unit/unified-budget-audit-chain.test.js",
+            "npm run test:governed-journeys",
+            "cargo test -p stateset-db --test backend_transaction_parity"
+          ],
+          "remaining": [
+            "Native Rust fiat budgets and JS token budgets still commit in separate tables even though both are hash-chained and aggregated in unifiedLedger()",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "supported-journeys",
+      "status": "in_progress",
+      "requirements": [
+        "Runnable selling, budgeted buying and return/refund journeys include preview, apply, interruption, recovery and receipt inspection",
+        "Operator configuration remains outside agent-controlled inputs",
+        "Supported language journey parity is tested and documented with accurate capability boundaries"
+      ],
+      "evidence": [
+        {
+          "scope": "Runnable offline governed selling, refund completion, audit verification and budgeted buying recovery journeys",
+          "status": "verified",
+          "implementation": [
+            "examples/governed-journeys/demo.mjs",
+            "examples/governed-journeys/README.md",
+            "package.json (test:governed-journeys)",
+            "bindings/python/tests/test_paid_memberships_and_coupons.py",
+            "bindings/python/tests/test_kernel_refund_completion.py",
+            "bindings/python/tests/test_kernel_audit.py"
+          ],
+          "verified": [
+            "Governed selling journey runs end-to-end checkout, payment capture, shipment, return, partial refund completion and offline KernelAudit bundle verification + tamper detection with operator-owned policy and principal outside agent inputs",
+            "Budgeted buying journey runs shared SQLite budget reservation, simulated restart interruption with retained hold, aging-hold and unresolved-payment alert emission, unified operation inspection and idempotent reconciliation",
+            "Python binding parity covers native kernel audit export/verification, refund completion, atomic coupon checkout and paid membership enrollment/renewals",
+            "Processor-secret card routing API (payments.routeCard) is excluded from generated agent tool descriptors and MCP coverage"
+          ],
+          "validation": [
+            "npm run test:governed-journeys",
+            "bindings/python: pytest tests/test_paid_memberships_and_coupons.py tests/test_kernel_refund_completion.py tests/test_kernel_audit.py",
+            "npm --prefix bindings/node test"
+          ],
+          "remaining": [
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials",
+            "Go/Java/other secondary binding journey parity remains outside the Node/Python core surface"
+          ]
+        },
+        {
+          "scope": "Compact 9-tool canonical MCP server, deterministic 6-scenario agent eval harness, multi-platform importers, accountant exports, and Rust TaxProvider + EconomicTaxEvidence",
+          "status": "verified",
+          "implementation": [
+            "cli/src/mcp/canonical-workflows.js",
+            "cli/src/mcp/canonical-mcp-server.js",
+            "cli/src/evals/agent-eval-suite.js",
+            "cli/src/migrate/woocommerce.js",
+            "cli/src/migrate/stripe.js",
+            "cli/src/migrate/csv.js",
+            "cli/src/db/portability.js",
+            "cli/src/compliance/accounting-export.js",
+            "crates/stateset-embedded/src/tax_providers.rs",
+            "crates/stateset-core/src/economic.rs",
+            "crates/stateset-db/src/capability_matrix.rs",
+            "crates/stateset-db/src/postgres/kernel_executor.rs"
+          ],
+          "verified": [
+            "9-tool canonical MCP surface (8 verbs + commerce_discover_tools) verified over both stdio and stateless Streamable HTTP with preview-by-default and exact-decimal spend caps",
+            "6-scenario deterministic agent eval suite (cli run test:evals) passes 6/6 (100%)",
+            "Governed journeys demo (npm run test:governed-journeys) passes all 3 journeys including commitment propagation and native economic budgets",
+            "Postgres kernel_executor compiles cleanly under cargo check -p stateset-db --all-features",
+            "Rust TaxProvider (MockTaxProvider, StripeTaxProvider, AvalaraProvider) verified with loopback HTTP wire tests and EconomicReceipt tax evidence tamper detection"
+          ],
+          "validation": [
+            "npm --prefix cli run test:evals",
+            "npm run test:governed-journeys",
+            "cargo test -p stateset-core economic::tests && cargo test -p stateset-db capability_matrix::tests && cargo test -p stateset-embedded --features sqlite,events --test tax_providers_tests && cargo test -p stateset-sdk --test production_surfaces"
+          ],
+          "remaining": [
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "100% Python <-> Node binding parity (198 -> 0 gaps), governed EconomicAgentRuntime & introspection in both Node and Python, Orders/Returns transactional mutation-evidence contracts, and A2A exact-decimal twins",
+          "status": "verified",
+          "implementation": [
+            "bindings/python/src/lib.rs",
+            "bindings/python/python/stateset_embedded/__init__.py",
+            "bindings/python/python/stateset_embedded/__init__.pyi",
+            "bindings/python/tests/test_core_parity.py",
+            "bindings/python/tests/test_full_parity.py",
+            "scripts/ci/check_python_bindings.sh",
+            "bindings/node/src/domains/agent.rs",
+            "bindings/node/src/lib.rs",
+            "bindings/node/index.js",
+            "bindings/node/scripts/types/kernel.d.ts",
+            "bindings/node/test/agent-and-introspection.js",
+            "bindings/node/test/fixtures/money-fields.json",
+            "bindings/generator/spec.yaml",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md",
+            "docs/src/api/node-reference.md",
+            "crates/stateset-db/src/sqlite/orders.rs",
+            "crates/stateset-db/src/postgres/orders.rs",
+            "crates/stateset-db/src/sqlite/returns.rs",
+            "crates/stateset-db/src/postgres/returns.rs",
+            "crates/stateset-db/src/sqlite/warranties.rs",
+            "crates/stateset-db/src/postgres/warranties.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "crates/stateset-db/tests/order_audit_contract.rs",
+            "crates/stateset-db/tests/return_audit_contract.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "cli/src/a2a/disputes.js",
+            "cli/src/a2a/sla.js"
+          ],
+          "verified": [
+            "Closed all 198 Python vs Node binding parity gaps across all 29 previously-gapped domains (remaining Python gaps vs Node: 0; overall engine coverage: Python 65.0%, Node 64.5%)",
+            "Exposed governed EconomicAgentRuntime (commerce.agent(agent, authority) -> preview_intent / apply_intent, lifting the agent domain from 0% to 100%) plus commerce.backend(), health_check(), metrics_snapshot(), and calculate_cart_tax() in both Node.js and Python with full tests and regenerated Node API reference/tool descriptors (operator agent factory excluded from auto-generated model tools)",
+            "Drained 100% of orders.rs and returns.rs from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL with PII-free recorded facts (order.created, order.deleted, return.deleted, return_item.dispositioned), exact-row enforcement against silent RAISE(IGNORE) / RETURN NULL triggers, and transactional warranty.voided / warranty.expired facts",
+            "Added lossless exact-decimal twins to cli/src/a2a/disputes.js and cli/src/a2a/sla.js and synced bindings/generator/spec.yaml (Python 100.0%, Node 98.2% spec coverage)"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test order_audit_contract --test return_audit_contract --test backend_transaction_parity",
+            "cargo test -p stateset-db --all-features --test customer_audit_contract sqlite::",
+            "npm --prefix bindings/node run build:debug && npm --prefix bindings/node test && npm --prefix bindings/node run check:package",
+            "bash ./scripts/ci/check_python_bindings.sh",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:versions",
+            "npm --prefix cli run typecheck:supported && npm --prefix cli run test:evals && npm run test:governed-journeys",
+            "cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Remaining domains in OUTBOX_EMISSION_BACKLOG outside customers, orders, returns, and refund settlement still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Go (6.4% engine coverage) and secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain outside the Node/Python parity tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "100% Core Commerce, Stored Value, Discounts & Subscriptions transactional outbox contracts (54 write paths drained across 8 domains), Python binding modularization (34k-line monolith -> 72 domain modules), and Go governed kernel / budgets / KernelAudit / EconomicAgentRuntime / introspection expansion",
+          "status": "verified",
+          "implementation": [
+            "crates/stateset-db/src/sqlite/products.rs",
+            "crates/stateset-db/src/postgres/products.rs",
+            "crates/stateset-db/tests/product_audit_contract.rs",
+            "crates/stateset-db/src/sqlite/inventory.rs",
+            "crates/stateset-db/src/postgres/inventory.rs",
+            "crates/stateset-db/tests/inventory_audit_contract.rs",
+            "crates/stateset-db/src/sqlite/payments.rs",
+            "crates/stateset-db/src/postgres/payments.rs",
+            "crates/stateset-db/tests/payment_audit_contract.rs",
+            "crates/stateset-db/src/sqlite/gift_cards.rs",
+            "crates/stateset-db/src/postgres/gift_cards.rs",
+            "crates/stateset-db/src/sqlite/store_credits.rs",
+            "crates/stateset-db/src/postgres/store_credits.rs",
+            "crates/stateset-db/src/sqlite/promotions.rs",
+            "crates/stateset-db/src/postgres/promotions.rs",
+            "crates/stateset-db/src/sqlite/subscriptions.rs",
+            "crates/stateset-db/src/postgres/subscriptions.rs",
+            "crates/stateset-db/tests/storefront_value_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "bindings/python/src/lib.rs",
+            "bindings/python/src/domains/",
+            "bindings/go/src/kernel.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/kernel.go",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/stateset/kernel_test.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md"
+          ],
+          "verified": [
+            "Drained 54 write paths across 8 domains (products.rs: 6, inventory.rs: 7, payments.rs: 10, shipments.rs: 10, gift_cards.rs: 5, store_credits.rs: 3, promotions.rs: 8, subscriptions.rs: 5) from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL (573 -> 519 total; 0 remaining across customers, orders, returns, products, inventory, payments, shipments, gift_cards, store_credits, promotions, and subscriptions) with PII-free recorded facts, exact-row suppression checks, transactional writes, and behavioral SQLite rollback contract tests",
+            "Modularized bindings/python/src/lib.rs from a 34,173-line single-file monolith into a ~1,736-line lib.rs plus 72 clean per-domain modules under bindings/python/src/domains/ matching bindings/node/src/domains/, with zero API changes, zero clippy warnings (-D warnings), zero parity regressions, and full wheel/sdist/pytest verification (75/75 pytest + 2/2 wheel acceptance)",
+            "Expanded Go binding (bindings/go) with governed ExecuteKernelCommand, durable economic budgets (ProvisionEconomicBudget, EconomicBudgetStatus, ListEconomicBudgets, ListEconomicBudgetCommitments), read-only KernelAudit (VerifyChain, Checkpoint, VerifyCheckpoint, ExportBundle + offline VerifyAuditBundle), deny-by-default EconomicAgentRuntime (Agent, Identity, PreviewIntent, ApplyIntent), engine introspection (Backend, HealthCheck, MetricsSnapshot), and cart pricing (CalculateCartTax, ApplyCartPromotions), backed by thread-local Rust error propagation and verified end-to-end with go test -v ./... including all 7 cross-binding audit-bundle-v1.json conformance vectors (Go coverage 6.4% -> 7.7%; agent 0% -> 100%, kernel_audit 0% -> 80%, commerce 0% -> 52.6%)"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test order_audit_contract --test return_audit_contract --test product_audit_contract --test inventory_audit_contract --test payment_audit_contract --test storefront_value_audit_contract",
+            "cargo test -p stateset-db --all-features --test customer_audit_contract sqlite:: && cargo test -p stateset-db --lib -- sqlite::products:: sqlite::inventory:: sqlite::payments:: sqlite::shipments:: && cargo test -p stateset-db --lib -- sqlite::gift_cards:: sqlite::store_credits:: sqlite::promotions:: sqlite::subscriptions::",
+            "cargo clippy -p stateset-db --all-features --tests -- -D warnings && cargo clippy -p stateset-embedded-python --all-targets -- -D warnings && cargo clippy -p stateset-go --all-targets -- -D warnings",
+            "cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "bash ./scripts/ci/check_python_bindings.sh",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:versions",
+            "cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Remaining domains in OUTBOX_EMISSION_BACKLOG (519 entries starting with carts.rs, fulfillment.rs, lots.rs, receiving.rs, warehouse.rs) still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Go domain CRUD parity outside governed kernel/audit/agent/introspection (7.7% overall engine coverage) and secondary bindings (.NET/Swift host fakes, Ruby, WASM) remain outside the Node/Python tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "End-to-end Storefront Carts + Finance (GL/Reversals/Invoices) transactional outbox contracts (53 write paths drained: 519 -> 466), Governed HTTP Audit Bundle & Economic Budget Control Plane, Merchant Portal Operations Control Plane UI, and Go Storefront/Subscriptions Exact-Decimal Binding Expansion (7.7% -> 12.1%)",
+          "status": "verified",
+          "implementation": [
+            "crates/stateset-db/src/sqlite/carts.rs",
+            "crates/stateset-db/src/postgres/carts.rs",
+            "crates/stateset-db/tests/cart_audit_contract.rs",
+            "crates/stateset-db/src/sqlite/general_ledger.rs",
+            "crates/stateset-db/src/postgres/general_ledger.rs",
+            "crates/stateset-db/src/sqlite/ledger_reversal.rs",
+            "crates/stateset-db/src/postgres/ledger_reversal.rs",
+            "crates/stateset-db/src/sqlite/invoices.rs",
+            "crates/stateset-db/src/postgres/invoices.rs",
+            "crates/stateset-db/tests/finance_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "crates/stateset-db/tests/sql_safety_lint.rs",
+            "crates/stateset-db/tests/sqlite_kernel_outbox.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "crates/stateset-http/src/routes/kernel.rs",
+            "crates/stateset-http/src/route_policy.rs",
+            "crates/stateset-http/src/openapi.rs",
+            "docs/src/security/http-authz.md",
+            "artifacts/compatibility/rust-openapi-inventory.json",
+            "docs/src/appendix/rust-openapi-inventory.md",
+            "packages/create-stateset-app/templates/storefront/lib/merchant-operations-console.js",
+            "packages/create-stateset-app/templates/storefront/components/commerce/OperationsConsole.tsx",
+            "packages/create-stateset-app/templates/storefront/lib/merchant-portal.js",
+            "packages/create-stateset-app/templates/storefront/app/api/portal/route.ts",
+            "packages/create-stateset-app/templates/storefront/app/portal/page.tsx",
+            "packages/create-stateset-app/test/merchant-operations-console.test.js",
+            "bindings/go/src/storefront.rs",
+            "bindings/go/src/kernel.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/storefront.go",
+            "bindings/go/stateset/models.go",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/stateset/storefront_test.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md"
+          ],
+          "verified": [
+            "Drained 53 write paths across carts.rs (27), general_ledger.rs (12), ledger_reversal.rs (2), and invoices.rs (12) from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL (519 -> 466 total; 0 remaining across the entire storefront checkout pipeline and core GL/invoice finance domains) with PII-free recorded facts, exact-row suppression checks, transactional writes, and behavioral SQLite rollback contract tests (cart_audit_contract 1/1, finance_audit_contract 2/2, sqlite_kernel_outbox 71/71, 107/107 domain unit tests, zero clippy warnings)",
+            "Added 5 governed operator HTTP endpoints to stateset-http (GET /api/v1/kernel/audit/bundle, GET/POST /api/v1/kernel/budgets, GET /api/v1/kernel/budgets/{budget_id}, GET /api/v1/kernel/budgets/{budget_id}/commitments) with fail-closed RBAC (POST /api/v1/kernel/budgets requires ActionClass::ManageFinance / Admin), OpenAPI 3.1 schema roundtrip validation (53/53), route-policy + customer-confinement authz matrix pass, blessed docs/src/security/http-authz.md, and zero clippy warnings",
+            "Upgraded packages/create-stateset-app storefront Merchant Portal (/portal, /api/portal, OperationsConsole.tsx, merchant-operations-console.js) into a live Merchant Operations Control Plane exposing engine RED telemetry, exact-decimal live orders with preview-by-default ship/cancel, atomic inventory adjustments, General Ledger trial balance, hash-chained KernelAudit status + portable bundle export + offline tamper-detecting verifier, and durable EconomicBudget provisioning/commitments (75/75 create-stateset-app tests pass against native @stateset/embedded)",
+            "Expanded Go binding (bindings/go/src/storefront.rs + bindings/go/stateset/storefront.go) with 55 exact-decimal storefront & recurring revenue methods across Carts (19/33), GiftCards (8/10), StoreCredits (6/7), Promotions (11/19), and Subscriptions (14/36), lifting Go engine coverage from 7.7% -> 12.1% (+110 baseline ratchets, 151/1251 exposed) with all Go unit/conformance/storefront tests passing end-to-end against real SQLite"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test sql_safety_lint --test cart_audit_contract --test finance_audit_contract --test sqlite_cart_tax_regression --test sqlite_kernel_outbox && cargo test -p stateset-db --lib -- sqlite::carts:: sqlite::general_ledger:: sqlite::invoices:: && cargo clippy -p stateset-db --all-features --tests -- -D warnings",
+            "cargo test -p stateset-http --lib -- routes::kernel:: route_policy:: authz_matrix_tests:: openapi:: && cargo test -p stateset-http --test openapi_validation && cargo clippy -p stateset-http --all-targets -- -D warnings",
+            "npm --prefix packages/create-stateset-app test",
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Remaining domains in OUTBOX_EMISSION_BACKLOG (466 entries in ERP/WMS/manufacturing: fulfillment.rs, lots.rs, receiving.rs, warehouse.rs, work_orders.rs, etc.) still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain preview tier outside the Node/Python/Go gated tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "Enterprise Admin Dashboard (/governance Control Plane), 10-Domain Commerce/Tax/FX/Fraud/ASC 606/Loyalty Audit Drain (45 write paths: 466 -> 421 across SQLite & PostgreSQL), and Go General Ledger + Tax + Loyalty Exact-Decimal Binding Expansion (12.1% -> 16.9%, 212/1251 exposed)",
+          "status": "verified",
+          "implementation": [
+            "admin/src/lib/governance-types.ts",
+            "admin/src/lib/embedded.ts",
+            "admin/src/app/actions/governance.ts",
+            "admin/src/components/governance/governance-client.tsx",
+            "admin/src/app/governance/page.tsx",
+            "admin/src/components/sidebar.tsx",
+            "admin/tests/unit/app/actions/governance.test.ts",
+            "admin/tests/unit/components/governance/governance-client.test.tsx",
+            "admin/tests/unit/components/sidebar.test.tsx",
+            "admin/README.md",
+            "crates/stateset-db/src/sqlite/currency.rs",
+            "crates/stateset-db/src/postgres/currency.rs",
+            "crates/stateset-db/src/sqlite/tax.rs",
+            "crates/stateset-db/src/postgres/tax.rs",
+            "crates/stateset-db/src/sqlite/fraud.rs",
+            "crates/stateset-db/src/postgres/fraud.rs",
+            "crates/stateset-db/src/sqlite/revenue_recognition.rs",
+            "crates/stateset-db/src/postgres/revenue_recognition.rs",
+            "crates/stateset-db/src/sqlite/loyalty.rs",
+            "crates/stateset-db/src/postgres/loyalty.rs",
+            "crates/stateset-db/src/sqlite/rewards.rs",
+            "crates/stateset-db/src/postgres/rewards.rs",
+            "crates/stateset-db/src/sqlite/reviews.rs",
+            "crates/stateset-db/src/postgres/reviews.rs",
+            "crates/stateset-db/src/sqlite/wishlists.rs",
+            "crates/stateset-db/src/postgres/wishlists.rs",
+            "crates/stateset-db/src/sqlite/segments.rs",
+            "crates/stateset-db/src/postgres/segments.rs",
+            "crates/stateset-db/src/sqlite/shipping_zones.rs",
+            "crates/stateset-db/src/postgres/shipping_zones.rs",
+            "crates/stateset-db/src/sqlite/zone_shipping_methods.rs",
+            "crates/stateset-db/src/postgres/zone_shipping_methods.rs",
+            "crates/stateset-db/tests/commerce_extensions_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "bindings/go/src/finance_tax.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/finance_tax.go",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/stateset/finance_tax_test.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md"
+          ],
+          "verified": [
+            "Built standalone Enterprise Admin Dashboard Governance & Budgets Control Plane (/governance) in admin/ exposing engine RED telemetry, hash-chained KernelAudit receipt verification + portable JSON bundle export + offline tamper-detecting verifier, durable exact-decimal EconomicBudget list/commitments inspector, and preview-first + finance-actor-gated (requireFinanceActor) budget provisioning with typed confirmation (admin run check: tsc, test tsc, next lint --max-warnings 0, vitest 96/96 files, 1,013/1,013 tests pass)",
+            "Drained 45 write paths across 10 complete customer-facing commerce, tax, FX, fraud, ASC 606, loyalty, and shipping-zone domains from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL (466 -> 421 total): currency.rs (5), tax.rs (6), fraud.rs (5), revenue_recognition.rs (4), loyalty.rs (3), rewards.rs (2), reviews.rs (5), wishlists.rs (5), segments.rs (5), shipping_zones.rs (3), and zone_shipping_methods.rs (2), with PII/credential redaction, exact-row no-op delete suppression, single-transaction boundaries, and behavioral SQLite rollback tests (commerce_extensions_audit_contract 3/3, outbox_emission_parity 2/2, backend_transaction_parity 8/8, sql_safety_lint 3/3, 70/70 domain unit tests, zero clippy warnings)",
+            "Expanded Go polyglot binding (bindings/go/src/finance_tax.rs + bindings/go/stateset/finance_tax.go) with 61 exact-decimal methods across GeneralLedgerAPI (29/46), TaxAPI (19/23), and LoyaltyAPI (13/14) while preserving all legacy v1.x stateset_gl_* C symbols via namespaced stateset_ledger_* exports, lifting Go engine coverage from 12.1% -> 16.9% (212/1251 exposed, 25.3% parity vs Node, +114 baseline ratchets accepted) with 18/18 Go tests passing end-to-end against real SQLite and zero clippy warnings"
+          ],
+          "validation": [
+            "npm --prefix admin run check",
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test sql_safety_lint --test commerce_extensions_audit_contract && cargo test -p stateset-db --lib -- sqlite::currency:: sqlite::tax:: sqlite::fraud:: sqlite::revenue_recognition:: sqlite::loyalty:: sqlite::rewards:: sqlite::reviews:: sqlite::wishlists:: sqlite::segments:: sqlite::shipping_zones:: sqlite::zone_shipping_methods:: && cargo clippy -p stateset-db --all-features --tests -- -D warnings",
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm --prefix packages/create-stateset-app test && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Remaining domains in OUTBOX_EMISSION_BACKLOG (421 entries in B2B finance/ERP/WMS/manufacturing: accounts_payable.rs, accounts_receivable.rs, credit.rs, fixed_assets.rs, companies.rs, fulfillment.rs, lots.rs, receiving.rs, warehouse.rs, work_orders.rs, etc.) still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain preview tier outside the Node/Python/Go gated tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "100% B2B & Finance Suite Transactional Audit Coverage (72 write paths drained: 421 -> 349 across SQLite & PostgreSQL), Go B2B/Finance/Risk Exact-Decimal Binding Expansion (+100 methods: 16.9% -> 24.9%, 312/1251 exposed), and Admin Dashboard Financial Write Controls (/finance/ledger Manual Journal Entry Composer + Post/Reverse & /finance/revenue ASC 606 Schedule Inspector + Period Recognition)",
+          "status": "verified",
+          "implementation": [
+            "crates/stateset-db/src/sqlite/accounts_payable.rs",
+            "crates/stateset-db/src/postgres/accounts_payable.rs",
+            "crates/stateset-db/src/sqlite/ap_match.rs",
+            "crates/stateset-db/src/postgres/ap_match.rs",
+            "crates/stateset-db/src/sqlite/ap_settlement.rs",
+            "crates/stateset-db/src/postgres/ap_settlement.rs",
+            "crates/stateset-db/src/sqlite/accounts_receivable.rs",
+            "crates/stateset-db/src/postgres/accounts_receivable.rs",
+            "crates/stateset-db/src/sqlite/ar_settlement.rs",
+            "crates/stateset-db/src/postgres/ar_settlement.rs",
+            "crates/stateset-db/src/sqlite/credit.rs",
+            "crates/stateset-db/src/postgres/credit.rs",
+            "crates/stateset-db/src/sqlite/fixed_assets.rs",
+            "crates/stateset-db/src/postgres/fixed_assets.rs",
+            "crates/stateset-db/src/sqlite/ledger_close.rs",
+            "crates/stateset-db/src/postgres/ledger_close.rs",
+            "crates/stateset-db/src/sqlite/ledger_fx.rs",
+            "crates/stateset-db/src/postgres/ledger_fx.rs",
+            "crates/stateset-db/src/sqlite/companies.rs",
+            "crates/stateset-db/src/postgres/companies.rs",
+            "crates/stateset-db/src/sqlite/payment_obligations.rs",
+            "crates/stateset-db/src/postgres/payment_obligations.rs",
+            "crates/stateset-db/src/sqlite/prepayments.rs",
+            "crates/stateset-db/src/postgres/prepayments.rs",
+            "crates/stateset-db/src/sqlite/vendor_credits.rs",
+            "crates/stateset-db/src/postgres/vendor_credits.rs",
+            "crates/stateset-db/src/sqlite/vendor_returns.rs",
+            "crates/stateset-db/src/postgres/vendor_returns.rs",
+            "crates/stateset-db/src/sqlite/vendor_return_stock.rs",
+            "crates/stateset-db/src/postgres/vendor_return_stock.rs",
+            "crates/stateset-db/tests/b2b_finance_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "bindings/go/src/b2b_finance.rs",
+            "bindings/go/src/finance_tax.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/b2b_finance.go",
+            "bindings/go/stateset/b2b_finance_test.go",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md",
+            "admin/src/lib/finance/decimal.ts",
+            "admin/src/lib/embedded.ts",
+            "admin/src/app/actions/finance.ts",
+            "admin/src/components/finance/journal-entry-panel.tsx",
+            "admin/src/components/finance/ledger-client.tsx",
+            "admin/src/components/finance/revenue-client.tsx",
+            "admin/tests/unit/app/actions/finance.test.ts",
+            "admin/tests/unit/components/finance/ledger-client.test.tsx",
+            "admin/tests/unit/components/finance/revenue-client.test.tsx"
+          ],
+          "verified": [
+            "Drained all 72 remaining B2B & Finance Suite write paths from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL (421 -> 349 total; 0 remaining across AP, AR, Credit, Fixed Assets, GL Close/FX, Companies, Payment Obligations, Prepayments, Vendor Credits, and Vendor Returns) with single-transaction boundaries, PII/credential/tax-ID/bank-routing redaction, exact-row no-op checks, and behavioral SQLite rollback tests under both explicit abort and silent RAISE(IGNORE) outbox triggers (b2b_finance_audit_contract 2/2, outbox_emission_parity 2/2, backend_transaction_parity 8/8, sql_safety_lint 3/3, 132/132 domain unit tests, zero clippy warnings)",
+            "Expanded Go polyglot binding (bindings/go/src/b2b_finance.rs + bindings/go/stateset/b2b_finance.go) with 100 exact-decimal methods achieving 100% engine coverage across 5 enterprise domains — AccountsPayableAPI (41/41), AccountsReceivableAPI (28/28), CompaniesAPI (11/11), FraudAPI (11/11), and RevenueRecognitionAPI (9/9) — using collision-free C symbol namespaces (stateset_payables_*, stateset_receivables_*, stateset_company_*, stateset_fraud_*, stateset_revrec_*) preserving full v1.x C ABI compatibility, lifting Go engine coverage from 16.9% -> 24.9% (312/1251 exposed, 34.2% parity vs Node, +172 baseline ratchets accepted; Python remains 100% parity vs Node) with 21/21 Go tests passing against real SQLite and zero clippy warnings",
+            "Upgraded Admin Dashboard financial write controls in admin/ on /finance/ledger (JournalEntryPanel exact-decimal manual journal entry composer with BigInt balance verification + preview-first draft posting and posted reversal controls) and /finance/revenue (ASC 606 obligation schedule inspector, preview-first schedule generation, and exact-decimal preview-first period recognition), all gated by requireAdminSession() and requireFinanceActor() (admin run check: tsc, test tsc, next lint --max-warnings 0, vitest 96/96 files, 1,021/1,021 tests pass)"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test sql_safety_lint --test b2b_finance_audit_contract && cargo test -p stateset-db --lib -- sqlite::accounts_payable:: sqlite::accounts_receivable:: sqlite::credit:: sqlite::fixed_assets:: sqlite::companies:: sqlite::payment_obligations:: sqlite::prepayments:: sqlite::vendor_credits:: sqlite::vendor_returns:: sqlite::ledger_close:: sqlite::ledger_fx:: && cargo clippy -p stateset-db --all-features --tests -- -D warnings",
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm --prefix admin run check",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Remaining domains in OUTBOX_EMISSION_BACKLOG (349 entries in agentic/A2A/x402/kernel_executor and specialized WMS/manufacturing/ERP domains) still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain preview tier outside the Node/Python/Go gated tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "100% Governed Kernel & Agentic Economy Transactional Audit Coverage (44 write paths drained: 349 -> 305 across SQLite & PostgreSQL), Go B2B Credit/Assets/Shipping/Engagement/FX/Analytics Exact-Decimal Binding Expansion (+103 methods: 24.9% -> 33.2%, 415/1251 exposed), and Admin Dashboard Fixed Assets Lifecycle Write Controls (/finance/assets)",
+          "status": "verified",
+          "implementation": [
+            "crates/stateset-db/src/sqlite/kernel_executor.rs",
+            "crates/stateset-db/src/postgres/kernel_executor.rs",
+            "crates/stateset-db/src/sqlite/a2a_credit_terms.rs",
+            "crates/stateset-db/src/postgres/a2a_credit_terms.rs",
+            "crates/stateset-db/src/sqlite/a2a_messaging.rs",
+            "crates/stateset-db/src/postgres/a2a_messaging.rs",
+            "crates/stateset-db/src/sqlite/a2a.rs",
+            "crates/stateset-db/src/postgres/a2a.rs",
+            "crates/stateset-db/src/sqlite/agent_cards.rs",
+            "crates/stateset-db/src/postgres/agent_cards.rs",
+            "crates/stateset-db/src/sqlite/agent_identities.rs",
+            "crates/stateset-db/src/postgres/agent_identities.rs",
+            "crates/stateset-db/src/sqlite/agent_reputation.rs",
+            "crates/stateset-db/src/postgres/agent_reputation.rs",
+            "crates/stateset-db/src/sqlite/agent_validation.rs",
+            "crates/stateset-db/src/postgres/agent_validation.rs",
+            "crates/stateset-db/src/sqlite/x402_credits.rs",
+            "crates/stateset-db/src/postgres/x402_credits.rs",
+            "crates/stateset-db/src/sqlite/x402_payment_intents.rs",
+            "crates/stateset-db/src/postgres/x402_payment_intents.rs",
+            "crates/stateset-db/tests/agentic_economy_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "bindings/go/src/credit_commerce.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/credit_commerce.go",
+            "bindings/go/stateset/credit_commerce_test.go",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md",
+            "admin/src/lib/embedded.ts",
+            "admin/src/app/actions/finance.ts",
+            "admin/src/components/finance/asset-create-panel.tsx",
+            "admin/src/components/finance/assets-client.tsx",
+            "admin/tests/unit/app/actions/finance.test.ts",
+            "admin/tests/unit/components/finance/assets-client.test.tsx"
+          ],
+          "verified": [
+            "Drained all 44 Governed Kernel & Agentic Economy write paths from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL (349 -> 305 total; 0 remaining across kernel_executor, a2a, a2a_credit_terms, a2a_messaging, agent_cards, agent_identities, agent_reputation, agent_validation, x402_credits, and x402_payment_intents) with single-transaction boundaries, strict secret/PII/signature/payload redaction (37 canary checks), idempotent/0-row no-op suppression, and behavioral SQLite rollback tests under both RAISE(ABORT) and silent RAISE(IGNORE) outbox triggers (agentic_economy_audit_contract 2/2, outbox_emission_parity 2/2, backend_transaction_parity 8/8, sql_safety_lint 3/3, sqlite_kernel_outbox 71/71, sqlite_kernel_round8 12/12, zero clippy warnings)",
+            "Expanded Go polyglot binding (bindings/go/src/credit_commerce.rs + bindings/go/stateset/credit_commerce.go) with 103 engine methods achieving 100% engine coverage across 8 domains — CreditAPI (29/29), FixedAssetsAPI (11/11), ShippingZonesAPI (12/12), ReviewsAPI (9/9), WishlistsAPI (8/8), SegmentsAPI (11/11), CurrencyAPI (16/16 exact-decimal), and AnalyticsAPI (14/14) — via collision-free C symbol namespaces preserving v1.x C ABI compatibility, lifting Go engine coverage from 24.9% -> 33.2% (415/1251 exposed, 44.2% parity vs Node, +184 baseline ratchets accepted; Python remains 100% parity vs Node) with 24/24 Go tests passing against real SQLite and zero clippy warnings",
+            "Completed full Finance Suite operator write controls in admin/ by adding preview-first, exact-decimal, finance-actor-gated (requireAdminSession + requireFinanceActor) Fixed Assets lifecycle controls on /finance/assets (register asset with depreciable-base validation, place in service, generate depreciation schedule, post depreciation periods with exact eligible-sum preview, dispose with exact gain/loss preview, and write off), passing admin run check (tsc, test tsc, next lint --max-warnings 0, vitest 96/96 files, 1,028/1,028 tests)"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test sql_safety_lint --test sqlite_kernel_outbox --test sqlite_kernel_round8 --test agentic_economy_audit_contract && cargo clippy -p stateset-db --all-features --tests -- -D warnings",
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm --prefix admin run check",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Remaining domains in OUTBOX_EMISSION_BACKLOG (305 entries in specialized WMS/fulfillment/manufacturing/traceability/pricing/integrations domains) still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain preview tier outside the Node/Python/Go gated tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "100% Procure-to-Fulfill Supply Chain & WMS Transactional Audit Coverage (89 write paths drained: 305 -> 216 across SQLite & PostgreSQL), Go Core Commerce v2 Full Engine Completion (+125 methods: 33.2% -> 43.2%, 540/1251 exposed, 52.2% parity vs Node, plus Go stack-copier handle safety fix), and Admin Dashboard Operations Write Controls (/operations/purchasing & /operations/fulfillment)",
+          "status": "verified",
+          "implementation": [
+            "crates/stateset-db/src/sqlite/bins.rs",
+            "crates/stateset-db/src/postgres/bins.rs",
+            "crates/stateset-db/src/sqlite/inbound_shipments.rs",
+            "crates/stateset-db/src/postgres/inbound_shipments.rs",
+            "crates/stateset-db/src/sqlite/transfer_orders.rs",
+            "crates/stateset-db/src/postgres/transfer_orders.rs",
+            "crates/stateset-db/src/sqlite/purchase_orders.rs",
+            "crates/stateset-db/src/postgres/purchase_orders.rs",
+            "crates/stateset-db/src/sqlite/receiving.rs",
+            "crates/stateset-db/src/postgres/receiving.rs",
+            "crates/stateset-db/src/sqlite/warehouse.rs",
+            "crates/stateset-db/src/postgres/warehouse.rs",
+            "crates/stateset-db/src/sqlite/fulfillment.rs",
+            "crates/stateset-db/src/postgres/fulfillment.rs",
+            "crates/stateset-db/tests/supply_chain_wms_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "bindings/go/src/core_commerce_v2.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/core_commerce_v2.go",
+            "bindings/go/stateset/core_commerce_v2_test.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md",
+            "admin/src/lib/finance/decimal.ts",
+            "admin/src/lib/embedded.ts",
+            "admin/src/app/actions/operations.ts",
+            "admin/src/components/operations/purchasing-client.tsx",
+            "admin/src/components/operations/fulfillment-client.tsx",
+            "admin/tests/unit/app/actions/operations.test.ts",
+            "admin/tests/unit/components/operations/purchasing-client.test.tsx",
+            "admin/tests/unit/components/operations/fulfillment-client.test.tsx"
+          ],
+          "verified": [
+            "Drained all 89 Procure-to-Fulfill Supply Chain & WMS write paths from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL (305 -> 216 total; 0 remaining across bins, inbound_shipments, transfer_orders, purchase_orders, receiving, warehouse, and fulfillment) with single-transaction boundaries (including wrapping create_pack and create_ship on both backends), PII/notes/tracking/label/staff redaction, idempotent/0-row no-op suppression, and behavioral SQLite rollback contract tests under both RAISE(ABORT) and silent RAISE(IGNORE) outbox triggers (supply_chain_wms_audit_contract 2/2, outbox_emission_parity 2/2, backend_transaction_parity 8/8, sql_safety_lint 3/3, 99/99 SQLite domain unit tests, zero clippy warnings)",
+            "Expanded Go polyglot binding (bindings/go/src/core_commerce_v2.rs + bindings/go/stateset/core_commerce_v2.go) with 125 newly exposed exact-decimal engine methods across all 9 Core Commerce domains — Orders (19/19 = 100%), Payments (25/33 = 100% of non-provider-trait methods), Products (17/17 = 100%), Customers (14/14 = 100%), Inventory (17/17 = 100%), Carts (33/33 = 100%), Shipments (24/25 = 100% of non-provider methods), Returns (15/15 = 100%), and Invoices (21/21 = 100%) — preserving strict v1.x C ABI compatibility, lifting Go engine coverage from 33.2% -> 43.2% (540/1251 exposed, 52.2% parity vs Node, +189 baseline ratchets accepted; Python remains 100% parity vs Node) with 26/26 Go test suites passing; also fixed a pre-existing Go GC/stack-copier pointer safety bug in bindings/go/src/lib.rs by starting opaque handle tokens at HANDLE_TOKEN_BASE=0x10000 with 8-byte stride above Go's minLegalPointer (0x1000)",
+            "Added preview-first, exact-decimal (BigInt multiplyDecimal/addDecimal), operator-attributed (requireAdminSession + requireFinanceActor) Operations write controls in admin/ on /operations/purchasing (register supplier, create exact-decimal PO, submit/approve/send/cancel PO lifecycle) and /operations/fulfillment (create wave, release/complete/cancel wave, assign/start/cancel pick task), passing admin run check (tsc, test tsc, next lint --max-warnings 0, vitest 96/96 files, 1,040/1,040 tests)"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test sql_safety_lint --test supply_chain_wms_audit_contract && cargo test -p stateset-db --lib -- sqlite::bins:: sqlite::inbound_shipments:: sqlite::transfer_orders:: sqlite::purchase_orders:: sqlite::receiving:: sqlite::warehouse:: sqlite::fulfillment:: && cargo clippy -p stateset-db --all-features --tests -- -D warnings",
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm --prefix admin run check",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Remaining domains in OUTBOX_EMISSION_BACKLOG (216 entries in manufacturing, traceability/lots/serials, quality, backorders, pricing/catalog/integrations) still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain preview tier outside the Node/Python/Go gated tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "100% Manufacturing, Traceability, Quality, Backorders & Warranties Transactional Audit Coverage (117 write paths drained: 216 -> 99 across SQLite & PostgreSQL, plus lots::delete FK fix), Go Supply Chain, WMS & Procurement Parity (+154 methods: 43.2% -> 55.5%, 694/1251 exposed, 60.6% parity vs Node), and Final Admin Operations Write Controls (/operations/warehouse, /operations/manufacturing, /operations/traceability)",
+          "status": "verified",
+          "implementation": [
+            "crates/stateset-db/src/sqlite/bom.rs",
+            "crates/stateset-db/src/postgres/bom.rs",
+            "crates/stateset-db/src/sqlite/production_batches.rs",
+            "crates/stateset-db/src/postgres/production_batches.rs",
+            "crates/stateset-db/src/sqlite/work_order_stock.rs",
+            "crates/stateset-db/src/postgres/work_order_stock.rs",
+            "crates/stateset-db/src/sqlite/work_orders.rs",
+            "crates/stateset-db/src/postgres/work_orders.rs",
+            "crates/stateset-db/src/sqlite/quality.rs",
+            "crates/stateset-db/src/postgres/quality.rs",
+            "crates/stateset-db/src/sqlite/backorder.rs",
+            "crates/stateset-db/src/postgres/backorder.rs",
+            "crates/stateset-db/src/sqlite/warranties.rs",
+            "crates/stateset-db/src/postgres/warranties.rs",
+            "crates/stateset-db/src/sqlite/lots.rs",
+            "crates/stateset-db/src/postgres/lots.rs",
+            "crates/stateset-db/src/sqlite/serials.rs",
+            "crates/stateset-db/src/postgres/serials.rs",
+            "crates/stateset-db/tests/manufacturing_traceability_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "bindings/go/src/supply_chain.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/supply_chain.go",
+            "bindings/go/stateset/supply_chain_test.go",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md",
+            "admin/src/lib/embedded.ts",
+            "admin/src/app/actions/operations.ts",
+            "admin/src/components/operations/warehouse-client.tsx",
+            "admin/src/components/operations/manufacturing-client.tsx",
+            "admin/src/components/operations/traceability-client.tsx",
+            "admin/tests/unit/app/actions/operations.test.ts",
+            "admin/tests/unit/components/operations/warehouse-client.test.tsx",
+            "admin/tests/unit/components/operations/manufacturing-client.test.tsx",
+            "admin/tests/unit/components/operations/traceability-client.test.tsx"
+          ],
+          "verified": [
+            "Drained all 117 Manufacturing, Traceability, Quality, Backorders & Warranties write paths from OUTBOX_EMISSION_BACKLOG across SQLite and PostgreSQL (216 -> 99 total remaining — crossing below 100 for the first time; 0 remaining across bom, production_batches, work_order_stock, work_orders, quality, backorder, warranties, lots, and serials) with single-transaction boundaries, strict PII/notes/staff redaction, idempotent/0-row no-op suppression, and behavioral SQLite rollback tests under both RAISE(ABORT) and silent RAISE(IGNORE) outbox triggers (manufacturing_traceability_audit_contract 2/2, outbox_emission_parity 2/2, backend_transaction_parity 8/8, sql_safety_lint 3/3, 166/166 SQLite domain unit tests, zero clippy warnings); also fixed a real pre-existing foreign-key deletion bug in both sqlite/lots.rs::delete and postgres/lots.rs::delete_async where removing a freshly created unmoved lot failed against lot_transactions.lot_id (no ON DELETE CASCADE)",
+            "Expanded Go polyglot binding (bindings/go/src/supply_chain.rs + bindings/go/stateset/supply_chain.go) with 154 newly exposed exact-decimal engine methods achieving 100% engine coverage across all 6 Supply Chain, WMS & Procurement domains — PurchaseOrders & Suppliers (26/26), Warehouse/Zones/Locations/Inventory/Movements/CycleCounts/Bins (52/52), Fulfillment (46/46), Receiving & Put-Away (24/24), InboundShipments (8/8), and TransferOrders (8/8) — preserving strict v1.x C ABI compatibility, lifting Go engine coverage from 43.2% -> 55.5% (694/1251 exposed, 60.6% parity vs Node, +222 baseline ratchets accepted; Python remains 100% parity vs Node) with 29/29 Go test suites passing against real SQLite and zero clippy warnings",
+            "Completed 100% of Admin Operations write controls across all 5 Operations pages in admin/ by upgrading the final 3 read-only routes — /operations/warehouse (register warehouse, add storage location, schedule cycle count, start/complete/cancel cycle count), /operations/manufacturing (create exact-decimal work order, start/complete/cancel work order, file NCR, close with required disposition / cancel NCR), and /operations/traceability (register lot, quarantine/release lot, register/quarantine serial, create/start/complete/cancel inbound receipt) — all preview-first (apply?: boolean), Zod-validated, and gated by requireAdminSession() + requireFinanceActor(), passing admin run check (tsc, test tsc, next lint --max-warnings 0, vitest 96/96 files, 1,046/1,046 tests)"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test sql_safety_lint --test manufacturing_traceability_audit_contract && cargo test -p stateset-db --lib -- sqlite::bom:: sqlite::production_batches:: sqlite::work_orders:: sqlite::quality:: sqlite::backorder:: sqlite::warranties:: sqlite::lots:: sqlite::serials:: && cargo clippy -p stateset-db --all-features --tests -- -D warnings",
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm --prefix admin run check",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Final 99 entries in OUTBOX_EMISSION_BACKLOG (pricing/catalog/cost_accounting/channels/storefront-engagement/integrations domains) still require transactional mutation-evidence contracts and live PostgreSQL CI verification",
+            "Secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain preview tier outside the Node/Python/Go gated tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "100.0% Engine-Wide Transactional Mutation-Evidence Coverage (final 99 -> 0 OUTBOX_EMISSION_BACKLOG across all remaining 17 domains on SQLite & PostgreSQL), Go Manufacturing/Quality/Traceability/Cost Accounting Parity (+203 methods: 55.5% -> 71.7%, 897/1251 exposed — surpassing both Node 64.5% and Python 65.0%), and Admin Dashboard EDI Write Controls (/operations/edi)",
+          "status": "verified",
+          "implementation": [
+            "crates/stateset-db/src/sqlite/activity_logs.rs",
+            "crates/stateset-db/src/postgres/activity_logs.rs",
+            "crates/stateset-db/src/sqlite/vector.rs",
+            "crates/stateset-db/src/sqlite/edi_documents.rs",
+            "crates/stateset-db/src/postgres/edi_documents.rs",
+            "crates/stateset-db/src/sqlite/channels.rs",
+            "crates/stateset-db/src/postgres/channels.rs",
+            "crates/stateset-db/src/sqlite/cost_accounting.rs",
+            "crates/stateset-db/src/postgres/cost_accounting.rs",
+            "crates/stateset-db/src/sqlite/custom_objects.rs",
+            "crates/stateset-db/src/postgres/custom_objects.rs",
+            "crates/stateset-db/src/sqlite/price_levels.rs",
+            "crates/stateset-db/src/postgres/price_levels.rs",
+            "crates/stateset-db/src/sqlite/price_schedules.rs",
+            "crates/stateset-db/src/postgres/price_schedules.rs",
+            "crates/stateset-db/src/sqlite/supplier_skus.rs",
+            "crates/stateset-db/src/postgres/supplier_skus.rs",
+            "crates/stateset-db/src/sqlite/units_of_measure.rs",
+            "crates/stateset-db/src/postgres/units_of_measure.rs",
+            "crates/stateset-db/src/sqlite/integration_mappings.rs",
+            "crates/stateset-db/src/postgres/integration_mappings.rs",
+            "crates/stateset-db/src/sqlite/integration_field_mappings.rs",
+            "crates/stateset-db/src/postgres/integration_field_mappings.rs",
+            "crates/stateset-db/src/sqlite/print_stations.rs",
+            "crates/stateset-db/src/postgres/print_stations.rs",
+            "crates/stateset-db/src/sqlite/purgatory.rs",
+            "crates/stateset-db/src/postgres/purgatory.rs",
+            "crates/stateset-db/src/sqlite/search_configs.rs",
+            "crates/stateset-db/src/postgres/search_configs.rs",
+            "crates/stateset-db/src/sqlite/stock_snapshots.rs",
+            "crates/stateset-db/src/postgres/stock_snapshots.rs",
+            "crates/stateset-db/src/sqlite/topology_snapshots.rs",
+            "crates/stateset-db/src/postgres/topology_snapshots.rs",
+            "crates/stateset-db/tests/catalog_costing_integrations_audit_contract.rs",
+            "crates/stateset-db/tests/outbox_emission_parity.rs",
+            "docs/MUTATION_AUDIT_COVERAGE.md",
+            "bindings/go/src/manufacturing_quality.rs",
+            "bindings/go/src/lib.rs",
+            "bindings/go/stateset/manufacturing_quality.go",
+            "bindings/go/stateset/manufacturing_quality_test.go",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/stateset/models.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md",
+            "docs/src/appendix/binding-api-inventory.md",
+            "admin/src/lib/embedded.ts",
+            "admin/src/app/actions/edi.ts",
+            "admin/src/components/operations/edi-client.tsx",
+            "admin/src/components/sidebar.tsx",
+            "admin/tests/unit/app/actions/edi.test.ts",
+            "admin/tests/unit/components/operations/edi-client.test.tsx"
+          ],
+          "verified": [
+            "Drained the final 99 write paths from OUTBOX_EMISSION_BACKLOG across all remaining 17 domains on SQLite and PostgreSQL (99 -> 0 total remaining — achieving 100.0% engine-wide transactional mutation-evidence coverage across every repository domain in stateset-db: activity_logs, vector [SQLite], edi_documents, channels, cost_accounting, custom_objects, price_levels, price_schedules, supplier_skus, units_of_measure, integration_mappings, integration_field_mappings, print_stations, purgatory, search_configs, stock_snapshots, and topology_snapshots) with single-transaction boundaries, 45+ PII/secret/raw-payload redaction canaries, idempotent/0-row no-op suppression, and behavioral SQLite rollback & retry tests under both RAISE(ABORT) and silent RAISE(IGNORE) outbox triggers (catalog_costing_integrations_audit_contract 2/2, outbox_emission_parity 2/2, backend_transaction_parity 8/8, sql_safety_lint 3/3, 84/84 SQLite domain unit tests, zero clippy warnings)",
+            "Expanded Go polyglot binding (bindings/go/src/manufacturing_quality.rs + bindings/go/stateset/manufacturing_quality.go) with 203 newly exposed exact-decimal engine methods achieving 100% engine coverage across all 9 Manufacturing, Quality, Traceability & Cost Accounting domains — BOM (13/13), ProductionBatches (8/8), WorkOrders (23/23), Quality (33/33), Backorder (21/21), Warranties (24/24), Lots (35/35), Serials (36/36), and CostAccounting (29/29) — via collision-free C ABI namespaces (stateset_bom_v2_*, stateset_batch_*, stateset_wo_v2_*, stateset_qc_*, stateset_bo_*, stateset_warranty_v2_*, stateset_lots_*, stateset_serials_*, stateset_costing_*) preserving strict v1.x C ABI compatibility, lifting Go engine coverage from 55.5% -> 71.7% (897/1251 exposed — surpassing both Node 64.5% and Python 65.0%; 70.0% parity vs Node; known gaps vs Node reduced 318 -> 242; +279 baseline ratchets accepted; Python remains 100% parity vs Node) with 32/32 Go test suites passing against real SQLite and zero clippy warnings",
+            "Completed 100% of Admin Operations write controls across all 6 Operations routes in admin/ by adding preview-first (apply?: boolean), Zod-validated, operator-attributed (requireAdminSession + requireFinanceActor) EDI document ingestion and status transition controls (with terminal processed/acknowledged mutation refusal and mandatory errorMessage validation on error transitions) on /operations/edi, and removed the stale read-only comment in admin/src/components/sidebar.tsx, passing admin run check (tsc, test tsc, next lint --max-warnings 0, vitest 96/96 files, 1,053/1,053 tests)"
+          ],
+          "validation": [
+            "cargo test -p stateset-db --all-features --test outbox_emission_parity --test backend_transaction_parity --test sql_safety_lint --test catalog_costing_integrations_audit_contract && cargo test -p stateset-db --lib -- sqlite::activity_logs:: sqlite::vector:: sqlite::edi_documents:: sqlite::channels:: sqlite::cost_accounting:: sqlite::custom_objects:: sqlite::price_levels:: sqlite::price_schedules:: sqlite::supplier_skus:: sqlite::units_of_measure:: sqlite::integration_mappings:: sqlite::integration_field_mappings:: sqlite::print_stations:: sqlite::purgatory:: sqlite::search_configs:: sqlite::stock_snapshots:: sqlite::topology_snapshots:: && cargo clippy -p stateset-db --all-features --tests -- -D warnings",
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm --prefix admin run check",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Live PostgreSQL integration verification of the Postgres transactional outbox paths remains gated on a PostgreSQL database instance in CI (all Postgres paths compile cleanly under cargo check/clippy --all-features and pass static parity & SQL safety lints)",
+            "Go retains 242 known parity gaps vs Node across remaining specialized/agentic/integration/pricing domains (while leading raw engine coverage at 71.7%), and secondary language bindings (.NET/Swift host fakes, Ruby, WASM) remain preview tier outside the Node/Python/Go gated tier",
+            "Live Stripe test-mode provider crash-and-recovery drill remains blocked on external sandbox credentials"
+          ]
+        },
+        {
+          "scope": "Wave L: 100.0% Go <-> Node binding parity (242 -> 0 gaps, 95.9% raw Rust engine coverage across all 3 gated bindings) and zero-mock native-SQLite Admin integration tests (uncovering & fixing two real production governance bugs)",
+          "status": "verified",
+          "implementation": [
+            "bindings/go/Cargo.toml",
+            "bindings/go/src/lib.rs",
+            "bindings/go/src/b2b_storefront_v2.rs",
+            "bindings/go/src/catalog_ops.rs",
+            "bindings/go/src/agentic_events.rs",
+            "bindings/go/stateset/stateset.go",
+            "bindings/go/stateset/b2b_storefront_v2.go",
+            "bindings/go/stateset/catalog_ops.go",
+            "bindings/go/stateset/agentic_events.go",
+            "bindings/go/stateset/full_parity_wave_l_test.go",
+            "bindings/go/README.md",
+            "docs/src/api/go.md",
+            "scripts/ci/generate_binding_api_inventory.mjs",
+            "bindings/parity-baseline.json",
+            "artifacts/compatibility/binding-parity.json",
+            "artifacts/compatibility/binding-api-inventory.json",
+            "docs/src/appendix/binding-parity.md",
+            "docs/src/appendix/binding-api-inventory.md",
+            "admin/src/lib/embedded.ts",
+            "admin/tests/integration/native-governance-operations.test.ts"
+          ],
+          "verified": [
+            "Eliminated all 242 remaining Go binding parity gaps vs Node (242 -> 0 gaps; 100.0% parity across all three gated bindings: Node 807/1251 64.5%, Python 813/1251 65.0% 0 gaps, Go 1200/1251 95.9% 0 gaps + 393 methods beyond Node) across 30+ domains — General Ledger v2 (46/46), Gift Cards (10/10), Store Credits (7/7), Loyalty (14/14), Promotions v2 (19/19), Subscriptions v2 (35/35), Payments.RouteCard, Payment Obligations (8/8), Prepayments (8/8), Vendor Credits (8/8), Vendor Returns (7/7), Activity Logs (5/5), Channels (9/9), Custom Objects (12/12), EDI Documents (6/6), Integration Field Mappings (9/9), Integration Mappings (8/8), Maintenance (10/10), Price Levels (9/9), Price Schedules (10/10), Print Stations (9/9), Purgatory (7/7), Search Config (8/8), Stock Snapshots (7/7), Supplier SKUs (7/7), Topology Snapshots (6/6), Units of Measure (11/11), Events/Webhooks (in-process CommerceEvent try_recv subscription + SSRF-hardened RegisterWebhookStrict), ERC-8004 (26/26), x402 (31 methods), and Vector Search (21/22 non-constructor methods) — preserving strict v1.x C ABI compatibility, zero clippy warnings (-D warnings), cargo test -p stateset-go 3/3, and 35/35 Go test suites passing against real SQLite (+545 parity baseline ratchets accepted)",
+            "Added zero-mock native @stateset/embedded SQLite integration suite (admin/tests/integration/native-governance-operations.test.ts with STATESET_ADMIN_ALLOW_MOCK_DATA=false) exercising real Admin Server Actions end-to-end across /governance (durable budget preview/apply, audit bundle export, offline cryptographic verification & tamper rejection), /finance/ledger (unbalanced rejection, exact-decimal draft/post/reverse & balanced trial balance), /operations/warehouse, /operations/purchasing, and /operations/edi (including terminal-status refusal)",
+            "Caught and fixed two real production governance bugs in admin/src/lib/embedded.ts via the native-SQLite integration suite: commerce.kernelAudit is a napi-rs getter property rather than a zero-arg function (causing audit verification, checkpoints, and bundle export to fail on native builds), and commerce.provisionEconomicBudget expects an EconomicBudget JS object rather than a JSON string; verified admin run check passes 100% (tsc, test tsc, next lint --max-warnings 0, vitest 97/97 files, 1,056/1,056 tests)"
+          ],
+          "validation": [
+            "cargo clippy -p stateset-go --all-targets -- -D warnings && cargo test -p stateset-go && cargo build -p stateset-go --release && (cd bindings/go/stateset && go test -v ./...)",
+            "npm --prefix admin run check",
+            "npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Node.js (64.5%) and Python (65.0%) expose ~393 fewer raw engine methods than Go (95.9%), and secondary language bindings (PHP, Java, Kotlin, .NET, Swift, Ruby, WASM) remain preview/ungated outside the Node/Python/Go gated tier",
+            "Zero-mock native-SQLite integration tests in admin/ cover /governance, /finance/ledger, /operations/warehouse, /operations/purchasing, and /operations/edi; remaining admin routes (/finance/assets, /finance/revenue, /operations/manufacturing, /operations/fulfillment, /operations/traceability) and storefront/HTTP surfaces are candidates for next-wave native integration suites",
+            "Live PostgreSQL CI integration runs, live Stripe/Square sandbox recovery drills, and an independent third-party security/cryptography audit remain external verification gates outside this local repo run"
+          ]
+        },
+        {
+          "scope": "Wave M: 7-Pillar 100x Upgrade Campaign — Full zero-mock native-SQLite Admin/MCP-HTTP/GL reconciliation proofs, self-healing agent tools & 16-scenario eval benchmark + fork-simulation engine, 60-second stateset-dev stack & actionable ERP diagnostics, routed payment/webhook resilience & multi-thread SQLite WAL contention tests, 100% Node/Python binding-spec sync & honest 3-tier Binding Support Matrix, standalone zero-dependency stateset-verify CLI + crypto property & migration integrity tests, and real-world NetSuite/GL exports, Shopify-to-Purgatory channel sync, and Tax/Carrier rate-card connectors",
+          "status": "verified",
+          "implementation": [
+            "admin/src/lib/embedded.ts",
+            "admin/src/app/actions/operations.ts",
+            "admin/tests/integration/native-finance-ops-complete.test.ts",
+            "cli/test/integration/mcp-http-native-e2e.test.js",
+            "crates/stateset-db/tests/financial_reconciliation_e2e.rs",
+            "cli/src/tools/structured-errors.js",
+            "cli/src/mcp/canonical-workflows.js",
+            "cli/src/simulation/fork-simulate.js",
+            "cli/src/evals/agent-eval-suite.js",
+            "cli/test/unit/canonical-workflows-evals.test.js",
+            "cli/src/dev-stack.js",
+            "cli/bin/stateset-dev.js",
+            "cli/test/unit/dev-stack.test.js",
+            "cli/package.json",
+            "crates/stateset-db/src/sqlite/stock_cost.rs",
+            "crates/stateset-db/src/postgres/stock_cost.rs",
+            "crates/stateset-embedded/tests/payment_webhook_resilience.rs",
+            "crates/stateset-embedded/tests/concurrency_and_perf_smoke.rs",
+            "bindings/node/src/domains/subscriptions.rs",
+            "bindings/node/src/domains/shipments.rs",
+            "bindings/node/index.d.ts",
+            "bindings/node/index.js",
+            "docs/src/api/binding-support-matrix.md",
+            "docs/src/SUMMARY.md",
+            "bindings/wasm/README.md",
+            "bindings/swift/README.md",
+            "cli/bin/stateset-verify.js",
+            "cli/test/unit/stateset-verify.test.js",
+            "crates/stateset-crypto/tests/crypto_invariants.rs",
+            "crates/stateset-db/tests/migration_integrity.rs",
+            "cli/src/compliance/accounting-export.js",
+            "cli/src/adapters/channel-sync-pipeline.js",
+            "cli/src/adapters/tax-shipping-connectors.js",
+            "cli/test/unit/ecosystem-connectors.test.js"
+          ],
+          "verified": [
+            "Pillar 1 (Zero-Mock Production Proof): Added native-SQLite Admin integration coverage for all remaining enterprise routes (Fixed Assets, ASC 606 Revenue Recognition, GL Close, Manufacturing Work Orders, Quality NCR, Fulfillment Waves, Traceability Lots/Serials/Receipts — admin run check 98/98 files, 1,059/1,059 tests, 0 warnings), uncovering & fixing 2 more real bugs (WorkOrderStockInput wiring in admin/src/lib/embedded.ts + admin/src/app/actions/operations.ts; 'inprogress' status check in transitionReceipt). Added live strict-protocol 2026-07-28 Streamable HTTP MCP E2E test (cli/test/integration/mcp-http-native-e2e.test.js 2/2 pass: 401 auth guard, 403 origin guard, 5x concurrent writes, KernelAudit.verifyChain >= 6 entries) and full Rust O2C + P2P exact-decimal GL reconciliation proof (crates/stateset-db/tests/financial_reconciliation_e2e.rs 1/1 pass: AP == GL $180.00, GRNI $0.00, proportional tax credit-memo $18.29, balanced Trial Balance & Balance Sheet)",
+            "Pillar 2 (Best-in-Class Agentic Commerce DX): Created self-healing structured error envelope library (cli/src/tools/structured-errors.js) wired into canonical-workflows.js, caught & fixed a 5th real production bug (subscribe verb called nonexistent commerce.subscriptions.create instead of commerce.subscriptions.subscribe), added SQLite fork-and-simulate snapshot diff engine (cli/src/simulation/fork-simulate.js), and expanded the deterministic agentic benchmark from 6 -> 16 multi-turn scenarios (npm --prefix cli run test:evals 16/16 100% pass)",
+            "Pillar 3 (60-Second Onboarding & Actionable ERP Errors): Shipped unified stateset-dev local dev stack (cli/src/dev-stack.js, cli/bin/stateset-dev.js, dev-stack.test.js 1/1 pass) with idempotent demo catalog/inventory/customer/order/GL seeding and live MCP/HTTP snippet generation, verified create-stateset-app 75/75 pass, and upgraded stock-cost valuation errors in both SQLite & PostgreSQL with SKU, date, and cost_accounting.set_item_cost remediation",
+            "Pillar 4 (Payment/Webhook Failure Injection & Concurrency): Added routed card failover, pinned-backup capture, idempotent partial-refund guard, network-timeout recovery without double-charge, and SSRF-strict webhook guard tests (payment_webhook_resilience 3/3 pass) plus 12-thread SQLite WAL inventory contention zero-oversell & 25-entry governed audit-chain throughput smoke tests (concurrency_and_perf_smoke 2/2 pass)",
+            "Pillar 5 (100% Binding Spec Sync & Honest Support Matrix): Added canonical spec.yaml aliases skip_next_cycle and mark_delivered to Node Subscriptions & Shipments (with safe JS fallback shims in index.js), driving check:binding-spec to Node: 100% | Python: 100% (114/114 methods across 29 domains). Published 3-tier Binding Support Matrix (docs/src/api/binding-support-matrix.md) and added explicit Tier 3 experimental callouts to bindings/wasm/README.md and bindings/swift/README.md",
+            "Pillar 6 (Independent Security & Correctness Proof): Shipped zero-dependency offline verifier CLI stateset-verify (cli/bin/stateset-verify.js, pure node:crypto/fs, exit codes 0/1/2, checkpoint pinning & Ed25519 signature verification; stateset-verify.test.js 1/1 pass against real KernelAudit.exportBundle() and frozen vectors), deterministic Rust crypto property/invariant suite (crates/stateset-crypto/tests/crypto_invariants.rs 3/3 pass across 200 JCS permutations, 33 Merkle sizes, and 50 strict Ed25519 keypairs), and file-backed SQLite migration integrity, idempotency, WAL/FK check, and tamper-detection test (crates/stateset-db/tests/migration_integrity.rs 1/1 pass)",
+            "Pillar 7 (Real-World Commerce Ecosystem Connectors): Upgraded cli/src/compliance/accounting-export.js with exact-decimal balanced NetSuite Journal Entry CSV & GL Trial Balance CSV exports, built live Shopify/WooCommerce -> Channels + IntegrationMappings + Purgatory + Orders sync pipeline (cli/src/adapters/channel-sync-pipeline.js), and built idempotent Tax-Rate CSV + multi-zone Carrier Rate-Card importers (cli/src/adapters/tax-shipping-connectors.js), verified end-to-end against real native SQLite (ecosystem-connectors.test.js 3/3 pass)"
+          ],
+          "validation": [
+            "npm --prefix admin run check",
+            "node --test cli/test/integration/mcp-http-native-e2e.test.js cli/test/unit/canonical-workflows-evals.test.js cli/test/unit/dev-stack.test.js cli/test/unit/stateset-verify.test.js cli/test/unit/ecosystem-connectors.test.js",
+            "cargo test -p stateset-db --test financial_reconciliation_e2e --test migration_integrity && cargo test -p stateset-embedded --features sqlite,events --test payment_webhook_resilience --test concurrency_and_perf_smoke && cargo test -p stateset-crypto --test crypto_invariants",
+            "cargo clippy -p stateset-db -p stateset-embedded -p stateset-crypto --tests -- -D warnings",
+            "npm run check:create-app && npm run test:binding-parity && npm run check:binding-api-inventory && npm run check:binding-spec && npm run check:rust-openapi-inventory && npm run check:versions && npm run test:audit-bundle-vectors && npm --prefix cli run test:evals && npm run test:governed-journeys && cargo fmt --all -- --check"
+          ],
+          "remaining": [
+            "Live PostgreSQL CI integration runs against a real PostgreSQL instance remain an external CI gate (SQLite & static PostgreSQL parity/compilation are verified locally)",
+            "Live Stripe/Square sandbox provider recovery drills remain blocked on operator-provisioned external sandbox credentials (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_ACCOUNT_ID)",
+            "Independent third-party security & cryptography audit remains an external verification milestone"
+          ]
+        }
+      ]
+    }
+  ],
+  "externalEvidence": [
+    {
+      "scope": "Real Stripe provider recovery drill",
+      "status": "credentials_missing",
+      "check": "node scripts/ci/stripe_drill_preflight.mjs",
+      "missing": [
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+        "STRIPE_ACCOUNT_ID"
+      ],
+      "note": "Operator asked to provision test-mode credentials in the environment; never in chat or model arguments"
+    }
+  ]
+}

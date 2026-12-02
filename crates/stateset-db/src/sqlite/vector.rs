@@ -5,7 +5,7 @@
 
 use super::{
     map_db_error, parse_datetime_row, parse_decimal_row, parse_enum_row, parse_json_opt_row,
-    parse_json_row, parse_uuid_row,
+    parse_json_row, parse_uuid_row, with_immediate_transaction,
 };
 use chrono::Utc;
 use r2d2::Pool;
@@ -664,38 +664,46 @@ impl VectorRepository for SqliteVectorRepository {
         text_hash: &str,
         model: &str,
     ) -> Result<()> {
-        let conn = self.conn()?;
         let embedding_blob = Self::embedding_to_blob(embedding);
-        let now = Utc::now();
-
-        // Insert or replace into the appropriate embedding table
+        let now_str = Utc::now().to_rfc3339();
+        let entity_type_str = entity_type.to_string();
+        let agg_id = format!("{entity_type_str}:{entity_id}");
         let table = entity_type.embedding_table();
         let id_col = entity_type.id_column();
 
-        conn.execute(
-            &format!(
-                "INSERT OR REPLACE INTO {} ({}, embedding, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                table, id_col
-            ),
-            rusqlite::params![entity_id, embedding_blob, now.to_rfc3339(), now.to_rfc3339()],
-        )
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            // Insert or replace into the appropriate embedding table
+            tx.execute(
+                &format!(
+                    "INSERT OR REPLACE INTO {} ({}, embedding, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                    table, id_col
+                ),
+                rusqlite::params![entity_id, &embedding_blob, &now_str, &now_str],
+            )?;
 
-        // Update metadata
-        conn.execute(
-            "INSERT OR REPLACE INTO embedding_metadata (entity_type, entity_id, model, text_hash, created_at)
-             VALUES (?, ?, ?, ?, ?)",
-            rusqlite::params![
-                entity_type.to_string(),
-                entity_id,
-                model,
-                text_hash,
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
+            // Update metadata
+            tx.execute(
+                "INSERT OR REPLACE INTO embedding_metadata (entity_type, entity_id, model, text_hash, created_at)
+                 VALUES (?, ?, ?, ?, ?)",
+                rusqlite::params![&entity_type_str, entity_id, model, text_hash, &now_str],
+            )?;
 
-        Ok(())
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vector.embedding_stored",
+                    aggregate_type: "vector_embedding",
+                    aggregate_id: &agg_id,
+                    payload: serde_json::json!({
+                        "entity_type": &entity_type_str,
+                        "entity_id": entity_id,
+                        "model": model,
+                        "dimensions": embedding.len(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })
     }
 
     fn search_products(
@@ -731,20 +739,34 @@ impl VectorRepository for SqliteVectorRepository {
     }
 
     fn delete_embedding(&self, entity_type: EntityType, entity_id: &str) -> Result<()> {
-        let conn = self.conn()?;
         let table = entity_type.embedding_table();
         let id_col = entity_type.id_column();
+        let entity_type_str = entity_type.to_string();
+        let agg_id = format!("{entity_type_str}:{entity_id}");
 
-        conn.execute(&format!("DELETE FROM {} WHERE {} = ?", table, id_col), [entity_id])
-            .map_err(map_db_error)?;
-
-        conn.execute(
-            "DELETE FROM embedding_metadata WHERE entity_type = ? AND entity_id = ?",
-            [&entity_type.to_string(), entity_id],
-        )
-        .map_err(map_db_error)?;
-
-        Ok(())
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted_rows =
+                tx.execute(&format!("DELETE FROM {} WHERE {} = ?", table, id_col), [entity_id])?;
+            let deleted_meta = tx.execute(
+                "DELETE FROM embedding_metadata WHERE entity_type = ? AND entity_id = ?",
+                [&entity_type_str, entity_id],
+            )?;
+            if deleted_rows > 0 || deleted_meta > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "vector.embedding_deleted",
+                        aggregate_type: "vector_embedding",
+                        aggregate_id: &agg_id,
+                        payload: serde_json::json!({
+                            "entity_type": &entity_type_str,
+                            "entity_id": entity_id,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn has_embedding(&self, entity_type: EntityType, entity_id: &str) -> Result<bool> {
@@ -832,25 +854,40 @@ impl VectorRepository for SqliteVectorRepository {
     }
 
     fn clear_embeddings(&self, entity_type: EntityType) -> Result<u64> {
-        let conn = self.conn()?;
         let table = entity_type.embedding_table();
+        let entity_type_str = entity_type.to_string();
 
-        // Get count before deleting
-        let count: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM {}", table), [], |row| row.get(0))
-            .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            // Get count before deleting
+            let count: i64 =
+                tx.query_row(&format!("SELECT COUNT(*) FROM {}", table), [], |row| row.get(0))?;
 
-        // Clear embedding table
-        conn.execute(&format!("DELETE FROM {}", table), []).map_err(map_db_error)?;
+            // Clear embedding table
+            let deleted_rows = tx.execute(&format!("DELETE FROM {}", table), [])?;
 
-        // Clear metadata
-        conn.execute(
-            "DELETE FROM embedding_metadata WHERE entity_type = ?",
-            [entity_type.to_string()],
-        )
-        .map_err(map_db_error)?;
+            // Clear metadata
+            let deleted_meta = tx.execute(
+                "DELETE FROM embedding_metadata WHERE entity_type = ?",
+                [&entity_type_str],
+            )?;
 
-        Ok(count as u64)
+            if count > 0 || deleted_rows > 0 || deleted_meta > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "vector.embeddings_cleared",
+                        aggregate_type: "vector_embedding",
+                        aggregate_id: &entity_type_str,
+                        payload: serde_json::json!({
+                            "entity_type": &entity_type_str,
+                            "deleted_count": count as u64,
+                        }),
+                    },
+                )?;
+            }
+
+            Ok(count as u64)
+        })
     }
 }
 

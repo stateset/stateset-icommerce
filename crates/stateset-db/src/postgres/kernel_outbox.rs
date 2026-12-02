@@ -1,8 +1,8 @@
 use crate::kernel::SealedAuditEntry;
 use crate::kernel_outbox::{
-    KernelAuditCheckpoint, KernelAuditVerification, KernelOutboxEvent, KernelOutboxHealth,
-    KernelReceiptRecord, audit_checkpoint_hash_is_valid, build_audit_checkpoint,
-    receipt_audit_hash,
+    KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint, KernelAuditVerification,
+    KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord, audit_checkpoint_hash_is_valid,
+    build_audit_bundle, build_audit_checkpoint, receipt_audit_hash,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -426,6 +426,36 @@ impl PgKernelOutboxRepository {
         })
     }
 
+    /// Export the full audit chain as a portable bundle that any party can
+    /// verify offline with `verify_audit_bundle`. Read-only; refuses to
+    /// export an invalid chain.
+    pub async fn export_audit_bundle_async(&self) -> Result<KernelAuditBundle> {
+        let verification = self.verify_audit_chain_async().await?;
+        if !verification.valid {
+            return Err(CommerceError::ValidationError(
+                "cannot export an invalid kernel audit chain".into(),
+            ));
+        }
+        let rows = sqlx::query_as::<_, KernelAuditRow>(
+            "SELECT sequence, request_hash, previous_audit_hash, audit_hash, receipt
+             FROM kernel_receipt_audit_log ORDER BY sequence",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| CommerceError::DatabaseError(error.to_string()))?;
+        let entries = rows
+            .into_iter()
+            .map(|row| KernelAuditBundleEntry {
+                sequence: row.sequence,
+                request_hash: row.request_hash,
+                previous_audit_hash: row.previous_audit_hash,
+                audit_hash: row.audit_hash,
+                receipt: row.receipt,
+            })
+            .collect();
+        build_audit_bundle(entries, &verification).map_err(CommerceError::ValidationError)
+    }
+
     /// Create a portable checkpoint for publication outside this database.
     pub async fn audit_checkpoint_async(&self) -> Result<KernelAuditCheckpoint> {
         build_audit_checkpoint(&self.verify_audit_chain_async().await?)
@@ -730,5 +760,10 @@ impl crate::kernel::KernelAuditChain for PgKernelOutboxRepository {
         let repository = self.clone();
         let checkpoint = checkpoint.clone();
         drive_audit(async move { repository.verify_audit_checkpoint_async(&checkpoint).await })
+    }
+
+    fn export_bundle(&self) -> Result<crate::kernel_outbox::KernelAuditBundle> {
+        let repository = self.clone();
+        drive_audit(async move { repository.export_audit_bundle_async().await })
     }
 }

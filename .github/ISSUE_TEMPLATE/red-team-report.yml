@@ -1,0 +1,37 @@
+name: Red-Team Trust Kernel Report / Benchmark Share
+description: Report a Trust Kernel invariant bypass from the Red-Team CTF Challenge or share your laptop benchmark results
+title: "[Red-Team] "
+labels: ["security", "red-team"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for stress-testing the StateSet iCommerce Trust Kernel!
+        Note: For sensitive zero-day vulnerabilities that should not be disclosed publicly, please follow `SECURITY.md` instead.
+
+  - type: dropdown
+    id: submission_type
+    attributes:
+      label: Submission Type
+      options:
+        - "Trust Kernel Invariant Bypass (CTF Flag Captured)"
+        - "Policy / Edge-Case Hardening Idea"
+        - "Laptop Benchmark Leaderboard Entry (`npm run bench:laptop -- --share`)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Command Output / Scorecard
+      description: Paste the output of `npm run challenge:redteam` or `npm run bench:laptop -- --share`.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Custom Attack Script / Reproduction Steps
+      description: If you wrote a custom `--attacks` file, paste it here so we can turn it into a permanent regression test.
+      render: javascript

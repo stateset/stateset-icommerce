@@ -37,7 +37,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_NETWORK, getDefaultAssetForNetwork } from './assets.js';
+import {
+  DEFAULT_NETWORK,
+  fromSmallestUnitExact,
+  getAssetDecimals,
+  getDefaultAssetForNetwork,
+  toSmallestUnitExact,
+} from './assets.js';
 
 // Valid escrow statuses
 const _ESCROW_STATUSES = [
@@ -100,7 +106,17 @@ function formatEscrow(escrow) {
     buyerAddress: escrow.buyer_address,
     sellerAddress: escrow.seller_address,
     amount: escrow.amount_decimal ?? escrow.amount,
+    amountDecimal:
+      escrow.amount_decimal !== undefined && escrow.amount_decimal !== null
+        ? String(escrow.amount_decimal)
+        : escrow.amount !== undefined && escrow.amount !== null
+          ? String(escrow.amount)
+          : null,
+    amountBaseUnits:
+      escrow.amount !== undefined && escrow.amount !== null ? String(escrow.amount) : null,
     asset: escrow.asset,
+    assetDecimals: escrow.asset_decimals ?? null,
+    moneyStatus: escrow.money_status ?? 'exact',
     network: escrow.network,
     releaseConditions,
     fundedAt: escrow.funded_at || null,
@@ -249,7 +265,22 @@ export function createEscrowService(store) {
     if (amount === undefined || amount === null) {
       throw new Error('amount is required');
     }
-    if (amount <= 0) {
+    const decimals = getAssetDecimals(asset);
+    let storedAmount = amount;
+    let storedAmountDecimal = amountDecimal ?? amount;
+    if (typeof amount === 'string' || typeof amountDecimal === 'string') {
+      const units =
+        amountDecimal !== undefined && amountDecimal !== null
+          ? toSmallestUnitExact(amountDecimal, decimals)
+          : String(amount).includes('.')
+            ? toSmallestUnitExact(amount, decimals)
+            : toSmallestUnitExact(amount, 0);
+      if (units <= 0n) {
+        throw new Error('amount must be positive');
+      }
+      storedAmount = units.toString();
+      storedAmountDecimal = fromSmallestUnitExact(units, decimals);
+    } else if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
       throw new Error('amount must be positive');
     }
 
@@ -295,10 +326,12 @@ export function createEscrowService(store) {
       quote_id: quoteId || null,
       buyer_address: buyerAddress,
       seller_address: sellerAddress,
-      amount,
-      amount_decimal: amountDecimal ?? amount,
+      amount: storedAmount,
+      amount_decimal: storedAmountDecimal,
       asset: asset.toUpperCase(),
       network,
+      asset_decimals: decimals,
+      money_status: 'exact',
       release_conditions: JSON.stringify(releaseConditions),
       funded_at: null,
       released_at: null,
@@ -328,6 +361,9 @@ export function createEscrowService(store) {
     const escrow = await store.getEscrow(escrowId);
     if (!escrow) {
       throw new Error('Escrow not found');
+    }
+    if (escrow.money_status && escrow.money_status !== 'exact') {
+      throw new Error('Escrow money requires reconciliation');
     }
 
     validateTransition(escrow.status, 'funded');

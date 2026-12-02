@@ -41,11 +41,18 @@
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_NETWORK,
-  fromSmallestUnit,
-  getAssetDecimals,
+  fromSmallestUnitExact,
+  getKnownAssetDecimals,
   getDefaultAssetForNetwork,
-  toSmallestUnit,
+  toSmallestUnitExact,
 } from './assets.js';
+import {
+  allocatePercentage,
+  percentage,
+  percentageFee,
+  validateSplitAmounts,
+} from './split-money.js';
+import { compareDecimals } from '../utils/exact-decimal.js';
 
 // Default configuration
 const VALID_SPLIT_TYPES = ['percentage', 'fixed'];
@@ -94,6 +101,8 @@ function formatSplitPayment(row) {
     platformFeePercent: row.platform_fee_percent,
     platformFeeAmount: row.platform_fee_amount,
     platformFeeAddress: row.platform_fee_address,
+    assetDecimals: row.asset_decimals,
+    moneyStatus: row.money_status || 'exact',
     memo: row.memo,
     referenceType: row.reference_type,
     referenceId: row.reference_id,
@@ -125,15 +134,15 @@ export function createSplitPaymentService(store) {
    *
    * @param {Object} params - Split payment parameters
    * @param {string} params.senderAddress - Sender wallet address
-   * @param {number} params.totalAmount - Total amount in decimal (e.g. 100.50)
+   * @param {string|number} params.totalAmount - Total amount in decimal (e.g. 100.50)
    * @param {string} [params.asset] - Asset type (default: USDC)
    * @param {string} [params.network] - Settlement network (default: set_chain)
    * @param {string} [params.splitType] - 'percentage' or 'fixed' (default: percentage)
    * @param {Array<Object>} params.recipients - Recipient list (min 2)
    * @param {string} params.recipients[].address - Recipient wallet address
-   * @param {number} [params.recipients[].percent] - Share percentage (for percentage splits)
-   * @param {number} [params.recipients[].amount] - Share amount (for fixed splits)
-   * @param {number} [params.platformFeePercent] - Platform fee percentage (0-100)
+   * @param {string|number} [params.recipients[].percent] - Share percentage (for percentage splits)
+   * @param {string|number} [params.recipients[].amount] - Share amount (for fixed splits)
+   * @param {string|number} [params.platformFeePercent] - Platform fee percentage (0-100)
    * @param {string} [params.platformFeeAddress] - Platform fee recipient address
    * @param {string} [params.memo] - Payment memo
    * @param {string} [params.referenceType] - Reference entity type (e.g. 'order')
@@ -158,7 +167,7 @@ export function createSplitPaymentService(store) {
     } = params;
 
     const asset = requestedAsset || getDefaultAssetForNetwork(network);
-    const assetDecimals = getAssetDecimals(asset);
+    const assetDecimals = getKnownAssetDecimals(asset);
 
     // --- Validate required fields ---
     if (!senderAddress) {
@@ -167,10 +176,10 @@ export function createSplitPaymentService(store) {
     if (totalAmount === undefined || totalAmount === null) {
       throw new Error('totalAmount is required');
     }
-    if (totalAmount <= 0) {
+    if (compareDecimals(totalAmount, '0') <= 0) {
       throw new Error('totalAmount must be greater than 0');
     }
-    if (!Array.isArray(recipients) || recipients.length < 2) {
+    if (!Array.isArray(recipients) || recipients.length < 2 || recipients.length > 1000) {
       throw new Error('recipients must be an array with at least 2 entries');
     }
     if (!VALID_SPLIT_TYPES.includes(splitType)) {
@@ -192,56 +201,45 @@ export function createSplitPaymentService(store) {
     }
 
     // --- Convert total to smallest unit ---
-    const totalAmountSmallest = toSmallestUnit(totalAmount, assetDecimals);
+    const totalAmountSmallest = toSmallestUnitExact(totalAmount, assetDecimals);
 
     // --- Platform fee calculation ---
-    let platformFeeAmountSmallest = 0;
-    if (platformFeePercent > 0 && platformFeeAddress) {
-      platformFeeAmountSmallest = Math.round((totalAmountSmallest * platformFeePercent) / 100);
+    percentage(platformFeePercent);
+    let platformFeeAmountSmallest = 0n;
+    if (compareDecimals(platformFeePercent, '0') > 0) {
+      if (!platformFeeAddress) throw new Error('platformFeeAddress is required for a platform fee');
+      platformFeeAmountSmallest = percentageFee(totalAmountSmallest, platformFeePercent);
     }
     const remainingSmallest = totalAmountSmallest - platformFeeAmountSmallest;
 
     // --- Compute recipient shares ---
-    /** @type {Array<{ address: string, percent: number|null, amountSmallest: number }>} */
+    /** @type {Array<{ address: string, percent: string|null, amountSmallest: bigint }>} */
     const computedRecipients = [];
 
     if (splitType === 'percentage') {
-      // Validate percentages sum to 100
-      const percentSum = recipients.reduce((sum, r) => sum + r.percent, 0);
-      if (Math.abs(percentSum - 100) > 0.001) {
-        throw new Error(`Recipient percentages must sum to 100, got ${percentSum}`);
-      }
-
-      // Compute each share from the remaining amount (after platform fee)
-      let allocated = 0;
+      const shares = allocatePercentage(
+        remainingSmallest,
+        recipients.map((r) => r.percent),
+      );
       for (let i = 0; i < recipients.length; i++) {
         const r = recipients[i];
-        let shareSmallest;
-
-        if (i === recipients.length - 1) {
-          // Last recipient gets the remainder to avoid rounding drift
-          shareSmallest = remainingSmallest - allocated;
-        } else {
-          shareSmallest = Math.round((remainingSmallest * r.percent) / 100);
-          allocated += shareSmallest;
-        }
-
         computedRecipients.push({
           address: r.address,
-          percent: r.percent,
-          amountSmallest: shareSmallest,
+          percent: String(r.percent),
+          amountSmallest: shares[i],
         });
       }
     } else {
       // Fixed splits — validate amounts sum to remaining
-      const fixedSumSmallest = recipients.reduce(
-        (sum, r) => sum + toSmallestUnit(r.amount, assetDecimals),
-        0,
-      );
+      const fixedSumSmallest = recipients.reduce((sum, r) => {
+        if (compareDecimals(r.amount, '0') <= 0)
+          throw new Error('Fixed recipient amounts must be positive');
+        return sum + toSmallestUnitExact(r.amount, assetDecimals);
+      }, 0n);
 
-      if (Math.abs(fixedSumSmallest - remainingSmallest) > 1) {
-        const expectedDecimal = fromSmallestUnit(remainingSmallest, assetDecimals);
-        const actualDecimal = fromSmallestUnit(fixedSumSmallest, assetDecimals);
+      if (fixedSumSmallest !== remainingSmallest) {
+        const expectedDecimal = fromSmallestUnitExact(remainingSmallest, assetDecimals);
+        const actualDecimal = fromSmallestUnitExact(fixedSumSmallest, assetDecimals);
         throw new Error(
           `Fixed recipient amounts must sum to ${expectedDecimal} ` +
             `(total minus platform fee), got ${actualDecimal}`,
@@ -252,7 +250,7 @@ export function createSplitPaymentService(store) {
         computedRecipients.push({
           address: r.address,
           percent: null,
-          amountSmallest: toSmallestUnit(r.amount, assetDecimals),
+          amountSmallest: toSmallestUnitExact(r.amount, assetDecimals),
         });
       }
     }
@@ -261,54 +259,58 @@ export function createSplitPaymentService(store) {
     const splitId = randomUUID();
     const now = new Date().toISOString();
 
-    await store.createSplitPayment({
+    const splitRecord = {
       id: splitId,
       status: 'pending',
       sender_address: senderAddress,
-      total_amount: totalAmountSmallest,
-      total_amount_decimal: totalAmount,
+      total_amount: totalAmountSmallest.toString(),
+      total_amount_decimal: fromSmallestUnitExact(totalAmountSmallest, assetDecimals),
       asset: asset.toUpperCase(),
       network,
       split_type: splitType,
-      platform_fee_percent: platformFeePercent || null,
-      platform_fee_amount: platformFeeAmountSmallest || null,
+      platform_fee_percent: String(platformFeePercent),
+      platform_fee_amount: platformFeeAmountSmallest.toString(),
       platform_fee_address: platformFeeAddress || null,
+      asset_decimals: assetDecimals,
       memo: memo || null,
       reference_type: referenceType || null,
       reference_id: referenceId || null,
       metadata: metadata ? JSON.stringify(metadata) : null,
       created_at: now,
       updated_at: now,
-    });
+    };
 
     // --- Persist recipient records ---
-    for (const cr of computedRecipients) {
-      await store.createSplitRecipient({
-        id: randomUUID(),
-        split_payment_id: splitId,
-        recipient_address: cr.address,
-        share_percent: cr.percent,
-        share_amount: cr.amountSmallest,
-        share_amount_decimal: fromSmallestUnit(cr.amountSmallest, assetDecimals),
-        status: 'pending',
-      });
-    }
+    const recipientRecords = computedRecipients.map((cr) => ({
+      id: randomUUID(),
+      split_payment_id: splitId,
+      recipient_address: cr.address,
+      share_percent: cr.percent,
+      share_amount: cr.amountSmallest.toString(),
+      share_amount_decimal: fromSmallestUnitExact(cr.amountSmallest, assetDecimals),
+      status: 'pending',
+    }));
 
     // --- Platform fee recipient ---
-    if (platformFeeAmountSmallest > 0 && platformFeeAddress) {
-      await store.createSplitRecipient({
+    if (platformFeeAmountSmallest > 0n && platformFeeAddress) {
+      recipientRecords.push({
         id: randomUUID(),
         split_payment_id: splitId,
         recipient_address: platformFeeAddress,
-        share_percent: platformFeePercent,
-        share_amount: platformFeeAmountSmallest,
-        share_amount_decimal: fromSmallestUnit(platformFeeAmountSmallest, assetDecimals),
+        share_percent: String(platformFeePercent),
+        share_amount: platformFeeAmountSmallest.toString(),
+        share_amount_decimal: fromSmallestUnitExact(platformFeeAmountSmallest, assetDecimals),
         status: 'pending',
       });
     }
 
     // --- Return formatted result ---
-    const stored = await store.getSplitPayment(splitId);
+    if (typeof store.createSplitPaymentWithRecipients !== 'function') {
+      throw new Error(
+        'Split creation requires an atomic createSplitPaymentWithRecipients store method',
+      );
+    }
+    const stored = await store.createSplitPaymentWithRecipients(splitRecord, recipientRecords);
 
     return {
       success: true,
@@ -323,44 +325,56 @@ export function createSplitPaymentService(store) {
    * Updates each recipient's status and the parent's overall status based on results.
    *
    * @param {string} splitPaymentId - Split payment ID
-   * @param {Function} payFn - Async payment function: (to, amount, asset, network, memo) => paymentResult
+   * @param {Function} payFn - Async payment function: (to, amount, asset, network, memo, { idempotencyKey }) => paymentResult
    * @returns {Promise<Object>} Updated split payment with execution results
    */
   async function executeSplitPayment(splitPaymentId, payFn) {
-    const split = await store.getSplitPayment(splitPaymentId);
-    if (!split) {
-      throw new Error('Split payment not found');
+    if (typeof store.claimSplitPayment !== 'function') {
+      throw new Error('Split payment execution requires an atomic claimSplitPayment store method');
     }
-
-    if (split.status !== 'pending') {
-      throw new Error(`Cannot execute split payment in status: ${split.status}. Expected: pending`);
-    }
-
-    // Move to processing
-    await store.updateSplitPayment(splitPaymentId, {
-      status: 'processing',
-    });
+    const split = await store.claimSplitPayment(splitPaymentId);
+    validateSplitAmounts(split);
 
     let completedCount = 0;
     let failedCount = 0;
+    let unresolvedCount = 0;
 
     // Process each recipient
     for (const recipient of split.recipients) {
       try {
+        if (toSmallestUnitExact(recipient.share_amount, 0) === 0n) {
+          await store.updateSplitRecipient(recipient.id, { status: 'completed' });
+          completedCount++;
+          continue;
+        }
         const result = await payFn(
           recipient.recipient_address,
           recipient.share_amount_decimal,
           split.asset,
           split.network,
           split.memo,
+          { idempotencyKey: `a2a-split:${splitPaymentId}:${recipient.id}` },
         );
 
+        const payment = result?.payment || result;
+        const paymentId = payment?.id || payment?.paymentId || null;
+        const status =
+          result?.success !== false && paymentId && payment?.status === 'completed'
+            ? 'completed'
+            : payment?.status === 'failed'
+              ? 'failed'
+              : paymentId && ['pending', 'submitted', 'processing'].includes(payment?.status)
+                ? 'processing'
+                : 'unknown';
+
         await store.updateSplitRecipient(recipient.id, {
-          status: 'completed',
-          payment_id: result?.id || result?.paymentId || null,
+          status,
+          payment_id: paymentId,
         });
 
-        completedCount++;
+        if (status === 'completed') completedCount++;
+        else if (status === 'failed') failedCount++;
+        else unresolvedCount++;
       } catch (err) {
         console.warn(
           `Split payment ${splitPaymentId}: failed to pay recipient ${recipient.recipient_address}:`,
@@ -368,16 +382,18 @@ export function createSplitPaymentService(store) {
         );
 
         await store.updateSplitRecipient(recipient.id, {
-          status: 'failed',
+          status: 'unknown',
         });
 
-        failedCount++;
+        unresolvedCount++;
       }
     }
 
     // Determine final parent status
     let finalStatus;
-    if (failedCount === 0) {
+    if (unresolvedCount > 0) {
+      finalStatus = 'processing';
+    } else if (failedCount === 0) {
       finalStatus = 'completed';
     } else if (completedCount === 0) {
       finalStatus = 'failed';
@@ -395,6 +411,7 @@ export function createSplitPaymentService(store) {
     const updated = await store.getSplitPayment(splitPaymentId);
     return {
       success: finalStatus === 'completed',
+      reconciliationRequired: unresolvedCount > 0,
       splitPayment: formatSplitPayment(updated),
     };
   }

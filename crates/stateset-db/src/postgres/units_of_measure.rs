@@ -103,27 +103,12 @@ impl PgUnitOfMeasureRepository {
         })
     }
 
-    async fn fetch_class(&self, id: UnitClassId) -> Result<UnitClass> {
-        let row = sqlx::query_as::<_, ClassRow>("SELECT * FROM unit_classes WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-        row.map(Self::row_to_class).ok_or(CommerceError::NotFound)
-    }
-
-    async fn fetch_uom(&self, id: UnitOfMeasureId) -> Result<UnitOfMeasure> {
-        let row = sqlx::query_as::<_, UomRow>("SELECT * FROM units_of_measure WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-        row.map(Self::row_to_uom).ok_or(CommerceError::NotFound)
-    }
-
     /// Create a unit class.
     pub async fn create_class_async(&self, input: CreateUnitClass) -> Result<UnitClass> {
         let id = UnitClassId::new();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO unit_classes (id, name, description, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $4)",
@@ -131,11 +116,30 @@ impl PgUnitOfMeasureRepository {
         .bind(id)
         .bind(&input.name)
         .bind(&input.description)
-        .bind(Utc::now())
-        .execute(&self.pool)
+        .bind(now)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-        self.fetch_class(id).await
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_class.created",
+                aggregate_type: "unit_class",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "unit_class_id": &id_str,
+                    "name": &input.name,
+                }),
+            },
+        )
+        .await?;
+        let row = sqlx::query_as::<_, ClassRow>("SELECT * FROM unit_classes WHERE id = $1")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(Self::row_to_class(row))
     }
 
     /// List unit classes.
@@ -149,26 +153,47 @@ impl PgUnitOfMeasureRepository {
 
     /// Delete a unit class (fails if still referenced).
     pub async fn delete_class_async(&self, id: UnitClassId) -> Result<()> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let (referenced,): (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM units_of_measure WHERE unit_class_id = $1")
                 .bind(id)
-                .fetch_one(&self.pool)
+                .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
         if referenced > 0 {
             return Err(CommerceError::Conflict("unit class still has units of measure".into()));
         }
-        sqlx::query("DELETE FROM unit_classes WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM unit_classes WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "unit_class.deleted",
+                    aggregate_type: "unit_class",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "unit_class_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
     /// Create a unit of measure under a class.
     pub async fn create_uom_async(&self, input: CreateUnitOfMeasure) -> Result<UnitOfMeasure> {
         let id = UnitOfMeasureId::new();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO units_of_measure (id, unit_class_id, name, abbreviation, factor, is_base, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, FALSE, $6, $6)",
@@ -178,11 +203,33 @@ impl PgUnitOfMeasureRepository {
         .bind(&input.name)
         .bind(&input.abbreviation)
         .bind(input.factor)
-        .bind(Utc::now())
-        .execute(&self.pool)
+        .bind(now)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-        self.fetch_uom(id).await
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_of_measure.created",
+                aggregate_type: "unit_of_measure",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "uom_id": &id_str,
+                    "unit_class_id": input.unit_class_id.to_string(),
+                    "abbreviation": &input.abbreviation,
+                    "factor": input.factor.to_string(),
+                    "is_base": false,
+                }),
+            },
+        )
+        .await?;
+        let row = sqlx::query_as::<_, UomRow>("SELECT * FROM units_of_measure WHERE id = $1")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(Self::row_to_uom(row))
     }
 
     /// List units of measure, optionally scoped to a class.
@@ -250,17 +297,39 @@ impl PgUnitOfMeasureRepository {
             .await
             .map_err(map_db_error)?;
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_of_measure.base_set",
+                aggregate_type: "unit_of_measure",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "uom_id": &id_str,
+                    "unit_class_id": class_id.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, UomRow>("SELECT * FROM units_of_measure WHERE id = $1")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
         tx.commit().await.map_err(map_db_error)?;
-        self.fetch_uom(id).await
+        Ok(Self::row_to_uom(row))
     }
 
     /// Delete a unit of measure (fails if still referenced).
     pub async fn delete_uom_async(&self, id: UnitOfMeasureId) -> Result<()> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let (referenced,): (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM unit_conversion_rules WHERE from_uom_id = $1 OR to_uom_id = $1",
         )
         .bind(id)
-        .fetch_one(&self.pool)
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
         if referenced > 0 {
@@ -268,11 +337,27 @@ impl PgUnitOfMeasureRepository {
                 "unit of measure is still referenced by a conversion rule".into(),
             ));
         }
-        sqlx::query("DELETE FROM units_of_measure WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM units_of_measure WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "unit_of_measure.deleted",
+                    aggregate_type: "unit_of_measure",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "uom_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -296,26 +381,49 @@ impl PgUnitOfMeasureRepository {
             _ => {}
         }
         let id = UnitConversionRuleId::new();
+        let id_str = id.to_string();
+        let rule_type_str = input.rule_type.to_string();
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO unit_conversion_rules (id, rule_type, product_id, from_uom_id, to_uom_id, factor, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
         )
         .bind(id)
-        .bind(input.rule_type.to_string())
+        .bind(&rule_type_str)
         .bind(input.product_id.map(|p| *p.as_uuid()))
         .bind(input.from_uom_id)
         .bind(input.to_uom_id)
         .bind(input.factor)
-        .bind(Utc::now())
-        .execute(&self.pool)
+        .bind(now)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_conversion_rule.created",
+                aggregate_type: "unit_conversion_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "rule_type": &rule_type_str,
+                    "product_id": input.product_id.map(|p| p.to_string()),
+                    "from_uom_id": input.from_uom_id.to_string(),
+                    "to_uom_id": input.to_uom_id.to_string(),
+                    "factor": input.factor.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         let row = sqlx::query_as::<_, RuleRow>("SELECT * FROM unit_conversion_rules WHERE id = $1")
             .bind(id)
-            .fetch_one(&self.pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
         Self::row_to_rule(row)
     }
 
@@ -332,11 +440,29 @@ impl PgUnitOfMeasureRepository {
 
     /// Delete a conversion rule.
     pub async fn delete_rule_async(&self, id: UnitConversionRuleId) -> Result<()> {
-        sqlx::query("DELETE FROM unit_conversion_rules WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query("DELETE FROM unit_conversion_rules WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "unit_conversion_rule.deleted",
+                    aggregate_type: "unit_conversion_rule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rule_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 }

@@ -78,24 +78,48 @@ impl SupplierSkuRepository for SqliteSupplierSkuRepository {
     fn create(&self, input: CreateSupplierSku) -> Result<SupplierSku> {
         let id = SupplierSkuId::new();
         let id_str = id.to_string();
+        let product_str = input.product_id.to_string();
+        let supplier_str = input.supplier_id.to_string();
+        let unit_cost_str = input.unit_cost.map(|c| c.to_string());
+        let min_qty_str = input.min_order_qty.map(|q| q.to_string());
         let now_str = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
             let currency = resolve_currency_in_tx(input.currency, tx)?;
+            let currency_str = currency.to_string();
             tx.execute(
                 "INSERT INTO supplier_skus (id, product_id, supplier_id, sku, unit_cost, currency, min_order_qty, lead_time_days, is_preferred, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                 rusqlite::params![
                     &id_str,
-                    input.product_id.to_string(),
-                    input.supplier_id.to_string(),
+                    &product_str,
+                    &supplier_str,
                     &input.sku,
-                    input.unit_cost.map(|c| c.to_string()),
-                    currency.to_string(),
-                    input.min_order_qty.map(|q| q.to_string()),
+                    &unit_cost_str,
+                    &currency_str,
+                    &min_qty_str,
                     input.lead_time_days,
                     &now_str,
                     &now_str,
                 ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "supplier_sku.created",
+                    aggregate_type: "supplier_sku",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "supplier_sku_id": &id_str,
+                        "product_id": &product_str,
+                        "supplier_id": &supplier_str,
+                        "sku": &input.sku,
+                        "unit_cost": &unit_cost_str,
+                        "currency": &currency_str,
+                        "min_order_qty": &min_qty_str,
+                        "lead_time_days": input.lead_time_days,
+                        "is_preferred": false,
+                    }),
+                },
             )?;
             tx.query_row("SELECT * FROM supplier_skus WHERE id = ?", [&id_str], Self::row_to_sku)
         })
@@ -150,9 +174,36 @@ impl SupplierSkuRepository for SqliteSupplierSkuRepository {
             params.push(Box::new(id_str.clone()));
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row("SELECT * FROM supplier_skus WHERE id = ?", [&id_str], Self::row_to_sku)
+            let row = tx.query_row(
+                "SELECT * FROM supplier_skus WHERE id = ?",
+                [&id_str],
+                Self::row_to_sku,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "supplier_sku.updated",
+                    aggregate_type: "supplier_sku",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "supplier_sku_id": &id_str,
+                        "product_id": row.product_id.to_string(),
+                        "supplier_id": row.supplier_id.to_string(),
+                        "sku": &row.sku,
+                        "unit_cost": row.unit_cost.map(|c| c.to_string()),
+                        "currency": row.currency.to_string(),
+                        "min_order_qty": row.min_order_qty.map(|q| q.to_string()),
+                        "lead_time_days": row.lead_time_days,
+                        "is_preferred": row.is_preferred,
+                    }),
+                },
+            )?;
+            Ok(row)
         })
     }
 
@@ -183,10 +234,24 @@ impl SupplierSkuRepository for SqliteSupplierSkuRepository {
     }
 
     fn delete(&self, id: SupplierSkuId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM supplier_skus WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted = tx.execute("DELETE FROM supplier_skus WHERE id = ?", [&id_str])?;
+            if deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "supplier_sku.deleted",
+                        aggregate_type: "supplier_sku",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "supplier_sku_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn bulk_upsert(&self, supplier_id: Uuid, items: Vec<BulkSupplierSkuItem>) -> Result<u64> {
@@ -212,6 +277,21 @@ impl SupplierSkuRepository for SqliteSupplierSkuRepository {
                         &now_str,
                     ],
                 )? as u64;
+            }
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "supplier_sku.bulk_upserted",
+                        aggregate_type: "supplier",
+                        aggregate_id: &supplier_str,
+                        payload: serde_json::json!({
+                            "supplier_id": &supplier_str,
+                            "item_count": items.len(),
+                            "affected_count": affected,
+                        }),
+                    },
+                )?;
             }
             Ok(affected)
         })

@@ -1,0 +1,425 @@
+{
+  "version": 1,
+  "description": "Trust-kernel audit bundle v1 conformance vectors. Verify each bundle with the algorithm in docs/src/trust-kernel.md; expected is valid | invalid | error.",
+  "contract_version": "1.0",
+  "algorithm": "sha256-jcs-v1",
+  "cases": [
+    {
+      "id": "empty",
+      "bundle": {
+        "contract_version": "1.0",
+        "algorithm": "sha256-jcs-v1",
+        "entries": [],
+        "checkpoint": {
+          "contract_version": "1.0",
+          "algorithm": "sha256-jcs-v1",
+          "entries": 0,
+          "head_hash": null,
+          "generated_at": "2026-01-01T00:00:00Z",
+          "checkpoint_hash": "8b8e9cd93029c18a5cbb972d37a9fd760c08c6f1cf224dad103442fe47fb50ce"
+        }
+      },
+      "expected": "valid"
+    },
+    {
+      "id": "two-entries-with-sequence-gap",
+      "bundle": {
+        "contract_version": "1.0",
+        "algorithm": "sha256-jcs-v1",
+        "entries": [
+          {
+            "sequence": 1,
+            "request_hash": "request-hash-1",
+            "previous_audit_hash": null,
+            "audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000001",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          },
+          {
+            "sequence": 3,
+            "request_hash": "request-hash-2",
+            "previous_audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "audit_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000002",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          }
+        ],
+        "checkpoint": {
+          "contract_version": "1.0",
+          "algorithm": "sha256-jcs-v1",
+          "entries": 2,
+          "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+          "generated_at": "2026-01-01T00:00:00Z",
+          "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+        }
+      },
+      "expected": "valid"
+    },
+    {
+      "id": "tampered-receipt-field",
+      "bundle": {
+        "contract_version": "1.0",
+        "algorithm": "sha256-jcs-v1",
+        "entries": [
+          {
+            "sequence": 1,
+            "request_hash": "request-hash-1",
+            "previous_audit_hash": null,
+            "audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000001",
+              "status": "rejected",
+              "audit_hash": null
+            }
+          },
+          {
+            "sequence": 3,
+            "request_hash": "request-hash-2",
+            "previous_audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "audit_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000002",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          }
+        ],
+        "checkpoint": {
+          "contract_version": "1.0",
+          "algorithm": "sha256-jcs-v1",
+          "entries": 2,
+          "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+          "generated_at": "2026-01-01T00:00:00Z",
+          "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+        }
+      },
+      "expected": "invalid",
+      "first_invalid_sequence": 1
+    },
+    {
+      "id": "reordered-entries",
+      "bundle": {
+        "contract_version": "1.0",
+        "algorithm": "sha256-jcs-v1",
+        "entries": [
+          {
+            "sequence": 3,
+            "request_hash": "request-hash-2",
+            "previous_audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "audit_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000002",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          },
+          {
+            "sequence": 1,
+            "request_hash": "request-hash-1",
+            "previous_audit_hash": null,
+            "audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000001",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          }
+        ],
+        "checkpoint": {
+          "contract_version": "1.0",
+          "algorithm": "sha256-jcs-v1",
+          "entries": 2,
+          "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+          "generated_at": "2026-01-01T00:00:00Z",
+          "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+        }
+      },
+      "expected": "invalid"
+    },
+    {
+      "id": "truncated-entries",
+      "bundle": {
+        "contract_version": "1.0",
+        "algorithm": "sha256-jcs-v1",
+        "entries": [
+          {
+            "sequence": 1,
+            "request_hash": "request-hash-1",
+            "previous_audit_hash": null,
+            "audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000001",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          }
+        ],
+        "checkpoint": {
+          "contract_version": "1.0",
+          "algorithm": "sha256-jcs-v1",
+          "entries": 2,
+          "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+          "generated_at": "2026-01-01T00:00:00Z",
+          "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+        }
+      },
+      "expected": "invalid"
+    },
+    {
+      "id": "resealed-checkpoint-wrong-count",
+      "bundle": {
+        "contract_version": "1.0",
+        "algorithm": "sha256-jcs-v1",
+        "entries": [
+          {
+            "sequence": 1,
+            "request_hash": "request-hash-1",
+            "previous_audit_hash": null,
+            "audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000001",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          },
+          {
+            "sequence": 3,
+            "request_hash": "request-hash-2",
+            "previous_audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "audit_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000002",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          }
+        ],
+        "checkpoint": {
+          "contract_version": "1.0",
+          "algorithm": "sha256-jcs-v1",
+          "entries": 1,
+          "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+          "generated_at": "2026-01-01T00:00:00Z",
+          "checkpoint_hash": "3aad55bf320756cea497a8423960257fd09632ea25fb244e3864a44cfa5e37e9"
+        }
+      },
+      "expected": "invalid"
+    },
+    {
+      "id": "unsupported-contract",
+      "bundle": {
+        "contract_version": "9.9",
+        "algorithm": "sha256-jcs-v1",
+        "entries": [
+          {
+            "sequence": 1,
+            "request_hash": "request-hash-1",
+            "previous_audit_hash": null,
+            "audit_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+            "receipt": {
+              "receipt_id": "00000000-0000-4000-8000-000000000001",
+              "status": "succeeded",
+              "audit_hash": null
+            }
+          }
+        ],
+        "checkpoint": {
+          "contract_version": "1.0",
+          "algorithm": "sha256-jcs-v1",
+          "entries": 1,
+          "head_hash": "200456a858c57e93d0049590c6699d159934bb21fbee80945746aaeaf54155e3",
+          "generated_at": "2026-01-01T00:00:00Z",
+          "checkpoint_hash": "cfd299f92529bded7b9b66678b97c83f79a84c8255f0bc901e916eda0d796dae"
+        }
+      },
+      "expected": "error"
+    }
+  ],
+  "signed_checkpoint": {
+    "description": "Ed25519 signed-checkpoint conformance vectors. The private seed is the RFC 8032 test key and must never be used operationally.",
+    "test_only_private_seed_hex": "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    "signing_hash_hex": "168c951f9090fa3388354c03cffcd77194db01a8871e8f5143839a4cdda56c8b",
+    "cases": [
+      {
+        "id": "valid",
+        "signed_checkpoint": {
+          "checkpoint": {
+            "contract_version": "1.0",
+            "algorithm": "sha256-jcs-v1",
+            "entries": 2,
+            "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+          },
+          "signer_id": "operator:test-vector",
+          "key_id": "test-vector-key-1",
+          "algorithm": "ed25519",
+          "signature": "8356fa28a851ebd3da2082d1f5629b119087263964883e609bfe7a751d71fad201c799250912aac813def9a22b9709d7d528fe31ced30dec31d91c3c01a55d01"
+        },
+        "registry": {
+          "test-vector-key-1": {
+            "signer_id": "operator:test-vector",
+            "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "valid_from": "2025-01-01T00:00:00Z",
+            "valid_until": "2027-01-01T00:00:00Z",
+            "revoked": false
+          }
+        },
+        "required_signer": "operator:test-vector",
+        "verify_at": "2026-06-01T00:00:00Z",
+        "expected": "valid"
+      },
+      {
+        "id": "forged-signature",
+        "signed_checkpoint": {
+          "checkpoint": {
+            "contract_version": "1.0",
+            "algorithm": "sha256-jcs-v1",
+            "entries": 2,
+            "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+          },
+          "signer_id": "operator:test-vector",
+          "key_id": "test-vector-key-1",
+          "algorithm": "ed25519",
+          "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "registry": {
+          "test-vector-key-1": {
+            "signer_id": "operator:test-vector",
+            "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "valid_from": "2025-01-01T00:00:00Z",
+            "valid_until": "2027-01-01T00:00:00Z",
+            "revoked": false
+          }
+        },
+        "required_signer": "operator:test-vector",
+        "verify_at": "2026-06-01T00:00:00Z",
+        "expected": "invalid"
+      },
+      {
+        "id": "revoked-key",
+        "signed_checkpoint": {
+          "checkpoint": {
+            "contract_version": "1.0",
+            "algorithm": "sha256-jcs-v1",
+            "entries": 2,
+            "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+          },
+          "signer_id": "operator:test-vector",
+          "key_id": "test-vector-key-1",
+          "algorithm": "ed25519",
+          "signature": "8356fa28a851ebd3da2082d1f5629b119087263964883e609bfe7a751d71fad201c799250912aac813def9a22b9709d7d528fe31ced30dec31d91c3c01a55d01"
+        },
+        "registry": {
+          "test-vector-key-1": {
+            "signer_id": "operator:test-vector",
+            "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "valid_from": "2025-01-01T00:00:00Z",
+            "valid_until": "2027-01-01T00:00:00Z",
+            "revoked": true
+          }
+        },
+        "required_signer": "operator:test-vector",
+        "verify_at": "2026-06-01T00:00:00Z",
+        "expected": "invalid"
+      },
+      {
+        "id": "expired-at-verification",
+        "signed_checkpoint": {
+          "checkpoint": {
+            "contract_version": "1.0",
+            "algorithm": "sha256-jcs-v1",
+            "entries": 2,
+            "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+          },
+          "signer_id": "operator:test-vector",
+          "key_id": "test-vector-key-1",
+          "algorithm": "ed25519",
+          "signature": "8356fa28a851ebd3da2082d1f5629b119087263964883e609bfe7a751d71fad201c799250912aac813def9a22b9709d7d528fe31ced30dec31d91c3c01a55d01"
+        },
+        "registry": {
+          "test-vector-key-1": {
+            "signer_id": "operator:test-vector",
+            "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "valid_from": "2025-01-01T00:00:00Z",
+            "valid_until": "2026-03-01T00:00:00Z",
+            "revoked": false
+          }
+        },
+        "required_signer": "operator:test-vector",
+        "verify_at": "2026-06-01T00:00:00Z",
+        "expected": "invalid"
+      },
+      {
+        "id": "wrong-required-signer",
+        "signed_checkpoint": {
+          "checkpoint": {
+            "contract_version": "1.0",
+            "algorithm": "sha256-jcs-v1",
+            "entries": 2,
+            "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+          },
+          "signer_id": "operator:test-vector",
+          "key_id": "test-vector-key-1",
+          "algorithm": "ed25519",
+          "signature": "8356fa28a851ebd3da2082d1f5629b119087263964883e609bfe7a751d71fad201c799250912aac813def9a22b9709d7d528fe31ced30dec31d91c3c01a55d01"
+        },
+        "registry": {
+          "test-vector-key-1": {
+            "signer_id": "operator:test-vector",
+            "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "valid_from": "2025-01-01T00:00:00Z",
+            "valid_until": "2027-01-01T00:00:00Z",
+            "revoked": false
+          }
+        },
+        "required_signer": "operator:other",
+        "verify_at": "2026-06-01T00:00:00Z",
+        "expected": "invalid"
+      },
+      {
+        "id": "edited-checkpoint",
+        "signed_checkpoint": {
+          "checkpoint": {
+            "contract_version": "1.0",
+            "algorithm": "sha256-jcs-v1",
+            "entries": 99,
+            "head_hash": "6683063d1038fc6c67ef3e3a33e6e25d0b9b7a3e930227088454beb349e17760",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "checkpoint_hash": "a29c7e63602d107b92f84f42ed43ede03081bb70c36188d03a099ce66d8d7329"
+          },
+          "signer_id": "operator:test-vector",
+          "key_id": "test-vector-key-1",
+          "algorithm": "ed25519",
+          "signature": "8356fa28a851ebd3da2082d1f5629b119087263964883e609bfe7a751d71fad201c799250912aac813def9a22b9709d7d528fe31ced30dec31d91c3c01a55d01"
+        },
+        "registry": {
+          "test-vector-key-1": {
+            "signer_id": "operator:test-vector",
+            "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "valid_from": "2025-01-01T00:00:00Z",
+            "valid_until": "2027-01-01T00:00:00Z",
+            "revoked": false
+          }
+        },
+        "required_signer": "operator:test-vector",
+        "verify_at": "2026-06-01T00:00:00Z",
+        "expected": "invalid"
+      }
+    ]
+  }
+}

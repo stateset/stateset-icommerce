@@ -1,0 +1,71 @@
+name: Offline Agent Purchase
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/offline-agent.yml'
+      - 'examples/offline-agent/**'
+      - 'scripts/ci/run_offline_agent.sh'
+      - 'scripts/ci/audit_bundle_verifier.mjs'
+      - 'scripts/ci/audit_bundle_verifier.test.mjs'
+      - 'bindings/test-vectors/audit-bundle-v1.json'
+      - 'bindings/node/**'
+      # The gate compiles the native binding from this commit, so any
+      # workspace crate or dependency change can break it.
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/offline-agent.yml'
+      - 'examples/offline-agent/**'
+      - 'scripts/ci/run_offline_agent.sh'
+      - 'scripts/ci/audit_bundle_verifier.mjs'
+      - 'scripts/ci/audit_bundle_verifier.test.mjs'
+      - 'bindings/test-vectors/audit-bundle-v1.json'
+      - 'bindings/node/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-agent-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  offline-agent:
+    name: Build binding, purchase with no network
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      REQUIRE_NETNS: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Independent JS audit-bundle verifier
+        run: node --test scripts/ci/audit_bundle_verifier.test.mjs
+
+      # The demo runs against a binding built from THIS commit, so the gate
+      # needs a Rust toolchain (same setup as the storefront golden path).
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Offline agent purchase (network namespace, no connectivity)
+        run: bash scripts/ci/run_offline_agent.sh

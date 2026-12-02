@@ -650,7 +650,24 @@ impl CreditRepository for SqliteCreditRepository {
                 ))));
             }
 
-            Self::recalculate_available_credit_with_conn(tx, customer_id)
+            Self::recalculate_available_credit_with_conn(tx, customer_id)?;
+            let customer_str = customer_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_account.updated",
+                    aggregate_type: "credit_account",
+                    aggregate_id: &customer_str,
+                    payload: serde_json::json!({
+                        "id": id,
+                        "customer_id": customer_id,
+                        "credit_limit": input.credit_limit.map(|l| l.to_string()),
+                        "status": input.status.map(|s| s.to_string()),
+                        "risk_rating": input.risk_rating.map(|r| r.to_string()),
+                    }),
+                },
+            )?;
+            Ok(())
         })?;
 
         self.get_credit_account(id)?.ok_or(CommerceError::NotFound)
@@ -768,6 +785,20 @@ impl CreditRepository for SqliteCreditRepository {
                     "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
                 ))));
             }
+            let customer_str = customer_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_account.suspended",
+                    aggregate_type: "credit_account",
+                    aggregate_id: &customer_str,
+                    payload: serde_json::json!({
+                        "customer_id": customer_id,
+                        "previous_status": current.to_string(),
+                        "status": CreditAccountStatus::Suspended.to_string(),
+                    }),
+                },
+            )?;
             Ok(())
         })?;
 
@@ -802,6 +833,20 @@ impl CreditRepository for SqliteCreditRepository {
                     "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
                 ))));
             }
+            let customer_str = customer_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_account.reactivated",
+                    aggregate_type: "credit_account",
+                    aggregate_id: &customer_str,
+                    payload: serde_json::json!({
+                        "customer_id": customer_id,
+                        "previous_status": current.to_string(),
+                        "status": CreditAccountStatus::Active.to_string(),
+                    }),
+                },
+            )?;
             Ok(())
         })?;
 
@@ -936,7 +981,24 @@ impl CreditRepository for SqliteCreditRepository {
             )?;
 
             Self::recalculate_available_credit_with_conn(tx, customer_id)?;
-            super::credit_control::check_customer(tx, customer_id.into(), Some(order_id.into()))
+            super::credit_control::check_customer(tx, customer_id.into(), Some(order_id.into()))?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_reservation.created",
+                    aggregate_type: "credit_reservation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "customer_id": customer_id,
+                        "order_id": order_id,
+                        "amount": amount.to_string(),
+                        "hold_amount": new_hold.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
         })?;
 
         self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
@@ -1053,27 +1115,46 @@ impl CreditRepository for SqliteCreditRepository {
     }
 
     fn place_hold(&self, input: PlaceCreditHold) -> Result<CreditHold> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let now_str = now.to_rfc3339();
 
-        conn.execute(
-            "INSERT INTO credit_holds (id, customer_id, order_id, hold_type, hold_amount, reason,
-                status, placed_by, placed_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                input.customer_id.to_string(),
-                input.order_id.map(|id| id.to_string()),
-                input.hold_type.to_string(),
-                input.hold_amount.to_string(),
-                &input.reason,
-                input.placed_by,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO credit_holds (id, customer_id, order_id, hold_type, hold_amount, reason,
+                    status, placed_by, placed_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    input.customer_id.to_string(),
+                    input.order_id.map(|id| id.to_string()),
+                    input.hold_type.to_string(),
+                    input.hold_amount.to_string(),
+                    &input.reason,
+                    &input.placed_by,
+                    &now_str,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_hold.placed",
+                    aggregate_type: "credit_hold",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "customer_id": input.customer_id,
+                        "order_id": input.order_id,
+                        "hold_type": input.hold_type.to_string(),
+                        "hold_amount": input.hold_amount.to_string(),
+                        "status": CreditHoldStatus::Active.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
 
         self.get_hold(id)?.ok_or(CommerceError::NotFound)
     }
@@ -1194,6 +1275,18 @@ impl CreditRepository for SqliteCreditRepository {
                     input.hold_id
                 ))));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_hold.released",
+                    aggregate_type: "credit_hold",
+                    aggregate_id: &hold_id,
+                    payload: serde_json::json!({
+                        "id": hold_id,
+                        "status": CreditHoldStatus::Released.to_string(),
+                    }),
+                },
+            )?;
             Ok(())
         })?;
 
@@ -1213,33 +1306,51 @@ impl CreditRepository for SqliteCreditRepository {
     }
 
     fn submit_application(&self, input: SubmitCreditApplication) -> Result<CreditApplication> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let now_str = now.to_rfc3339();
         let app_number = generate_credit_application_number();
 
-        conn.execute(
-            "INSERT INTO credit_applications (id, application_number, customer_id, requested_limit,
-                status, business_name, tax_id, years_in_business, annual_revenue, bank_reference,
-                trade_references, submitted_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                &app_number,
-                input.customer_id.to_string(),
-                input.requested_limit.to_string(),
-                input.business_name,
-                input.tax_id,
-                input.years_in_business,
-                input.annual_revenue.map(|r| r.to_string()),
-                input.bank_reference,
-                input.trade_references,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO credit_applications (id, application_number, customer_id, requested_limit,
+                    status, business_name, tax_id, years_in_business, annual_revenue, bank_reference,
+                    trade_references, submitted_at, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &app_number,
+                    input.customer_id.to_string(),
+                    input.requested_limit.to_string(),
+                    &input.business_name,
+                    &input.tax_id,
+                    input.years_in_business,
+                    input.annual_revenue.map(|r| r.to_string()),
+                    &input.bank_reference,
+                    &input.trade_references,
+                    &now_str,
+                    &now_str,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_application.submitted",
+                    aggregate_type: "credit_application",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "application_number": app_number,
+                        "customer_id": input.customer_id,
+                        "requested_limit": input.requested_limit.to_string(),
+                        "status": CreditApplicationStatus::Pending.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
 
         self.get_application(id)?.ok_or(CommerceError::NotFound)
     }
@@ -1402,6 +1513,21 @@ impl CreditRepository for SqliteCreditRepository {
                 }
             }
 
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_application.reviewed",
+                    aggregate_type: "credit_application",
+                    aggregate_id: &app_id,
+                    payload: serde_json::json!({
+                        "id": app_id,
+                        "customer_id": customer_id,
+                        "status": input.status.to_string(),
+                        "approved_limit": input.approved_limit.map(|l| l.to_string()),
+                    }),
+                },
+            )?;
+
             Ok(())
         })?;
 
@@ -1452,6 +1578,18 @@ impl CreditRepository for SqliteCreditRepository {
                     "Credit application {id} was decided concurrently"
                 ))));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_application.withdrawn",
+                    aggregate_type: "credit_application",
+                    aggregate_id: &app_id,
+                    payload: serde_json::json!({
+                        "id": app_id,
+                        "status": CreditApplicationStatus::Withdrawn.to_string(),
+                    }),
+                },
+            )?;
             Ok(())
         })?;
 

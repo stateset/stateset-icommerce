@@ -150,7 +150,7 @@ impl PgA2AMessagingRepository {
             error: None,
             created_at: Utc::now(),
         };
-        sqlx::query(
+        let rows = sqlx::query(
             "INSERT INTO a2a_agent_messages (
                 id, tenant_id, conversation_id, from_agent_id, to_agent_id, message_type,
                 payload, status, sequence_number, attempts, max_attempts, created_at
@@ -170,7 +170,33 @@ impl PgA2AMessagingRepository {
         .bind(message.created_at)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_agent_messages insert affected unexpected row count".to_string(),
+            ));
+        }
+        let msg_id_str = message.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_message.sent",
+                aggregate_type: "a2a_message",
+                aggregate_id: &msg_id_str,
+                payload: serde_json::json!({
+                    "id": msg_id_str,
+                    "tenant_id": message.tenant_id,
+                    "conversation_id": message.conversation_id.to_string(),
+                    "from_agent_id": message.from_agent_id.to_string(),
+                    "to_agent_id": message.to_agent_id.to_string(),
+                    "message_type": message.message_type,
+                    "sequence_number": message.sequence_number,
+                    "status": message.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(message)
     }
@@ -252,6 +278,22 @@ impl PgA2AMessagingRepository {
         let updated = Self::fetch_message(tx.as_mut(), tenant_id, id, false)
             .await?
             .ok_or(CommerceError::NotFound)?;
+        let msg_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_message.acknowledged",
+                aggregate_type: "a2a_message",
+                aggregate_id: &msg_id_str,
+                payload: serde_json::json!({
+                    "id": msg_id_str,
+                    "tenant_id": tenant_id,
+                    "conversation_id": updated.conversation_id.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }
@@ -305,6 +347,24 @@ impl PgA2AMessagingRepository {
         let updated = Self::fetch_message(tx.as_mut(), tenant_id, id, false)
             .await?
             .ok_or(CommerceError::NotFound)?;
+        let msg_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_message.failed",
+                aggregate_type: "a2a_message",
+                aggregate_id: &msg_id_str,
+                payload: serde_json::json!({
+                    "id": msg_id_str,
+                    "tenant_id": tenant_id,
+                    "conversation_id": updated.conversation_id.to_string(),
+                    "status": updated.status.to_string(),
+                    "attempts": updated.attempts,
+                    "max_attempts": updated.max_attempts,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }

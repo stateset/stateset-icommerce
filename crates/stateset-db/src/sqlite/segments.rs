@@ -103,7 +103,27 @@ impl SegmentRepository for SqliteSegmentRepository {
                 ],
             )?;
 
-            tx.query_row("SELECT * FROM segments WHERE id = ?", [&id_str], Self::row_to_segment)
+            let segment = tx.query_row(
+                "SELECT * FROM segments WHERE id = ?",
+                [&id_str],
+                Self::row_to_segment,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "segment.created",
+                    aggregate_type: "segment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "segment_id": &id_str,
+                        "segment_type": segment.segment_type.to_string(),
+                        "rule_count": segment.rules.len(),
+                    }),
+                },
+            )?;
+
+            Ok(segment)
         })
     }
 
@@ -151,9 +171,32 @@ impl SegmentRepository for SqliteSegmentRepository {
 
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row("SELECT * FROM segments WHERE id = ?", [&id_str], Self::row_to_segment)
+            let segment = tx.query_row(
+                "SELECT * FROM segments WHERE id = ?",
+                [&id_str],
+                Self::row_to_segment,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "segment.updated",
+                    aggregate_type: "segment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "segment_id": &id_str,
+                        "segment_type": segment.segment_type.to_string(),
+                        "rule_count": segment.rules.len(),
+                    }),
+                },
+            )?;
+
+            Ok(segment)
         })
     }
 
@@ -187,12 +230,25 @@ impl SegmentRepository for SqliteSegmentRepository {
     }
 
     fn delete(&self, id: SegmentId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM segment_memberships WHERE segment_id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        conn.execute("DELETE FROM segments WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute("DELETE FROM segment_memberships WHERE segment_id = ?", [&id_str])?;
+            let affected = tx.execute("DELETE FROM segments WHERE id = ?", [&id_str])?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "segment.deleted",
+                        aggregate_type: "segment",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "segment_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn add_member(
@@ -206,7 +262,7 @@ impl SegmentRepository for SqliteSegmentRepository {
         let cust_str = customer_id.to_string();
 
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT OR IGNORE INTO segment_memberships (segment_id, customer_id, joined_at) VALUES (?, ?, ?)",
                 rusqlite::params![&seg_str, &cust_str, &now_str],
             )?;
@@ -217,28 +273,60 @@ impl SegmentRepository for SqliteSegmentRepository {
                 rusqlite::params![&seg_str, &now_str, &seg_str],
             )?;
 
-            tx.query_row(
+            let membership = tx.query_row(
                 "SELECT * FROM segment_memberships WHERE segment_id = ? AND customer_id = ?",
                 rusqlite::params![&seg_str, &cust_str],
                 Self::row_to_membership,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "segment.member_added",
+                    aggregate_type: "segment",
+                    aggregate_id: &seg_str,
+                    payload: serde_json::json!({
+                        "segment_id": &seg_str,
+                        "customer_id": &cust_str,
+                        "inserted": inserted > 0,
+                    }),
+                },
+            )?;
+
+            Ok(membership)
         })
     }
 
     fn remove_member(&self, segment_id: SegmentId, customer_id: CustomerId) -> Result<()> {
         let seg_str = segment_id.to_string();
+        let cust_str = customer_id.to_string();
         let now_str = Utc::now().to_rfc3339();
 
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let affected = tx.execute(
                 "DELETE FROM segment_memberships WHERE segment_id = ? AND customer_id = ?",
-                rusqlite::params![&seg_str, customer_id.to_string()],
+                rusqlite::params![&seg_str, &cust_str],
             )?;
 
             tx.execute(
                 "UPDATE segments SET member_count = (SELECT COUNT(*) FROM segment_memberships WHERE segment_id = ?), updated_at = ? WHERE id = ?",
                 rusqlite::params![&seg_str, &now_str, &seg_str],
             )?;
+
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "segment.member_removed",
+                        aggregate_type: "segment",
+                        aggregate_id: &seg_str,
+                        payload: serde_json::json!({
+                            "segment_id": &seg_str,
+                            "customer_id": &cust_str,
+                        }),
+                    },
+                )?;
+            }
 
             Ok(())
         })

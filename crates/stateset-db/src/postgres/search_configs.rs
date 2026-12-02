@@ -86,7 +86,13 @@ impl PgSearchConfigRepository {
     /// Create a search configuration (async)
     pub async fn create_async(&self, input: CreateSearchConfig) -> Result<SearchConfig> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
+
+        let field_count = input.searchable_fields.len();
+        let facet_count = input.facets.len();
+        let synonym_count = input.synonyms.len();
+        let boost_rule_count = input.boost_rules.len();
 
         let fields_json = serde_json::to_value(&input.searchable_fields)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
@@ -97,6 +103,7 @@ impl PgSearchConfigRepository {
         let boost_rules_json = serde_json::to_value(&input.boost_rules)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO search_configs (id, name, description, searchable_fields, facets, synonyms, boost_rules, is_active, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, false, $8, $9)",
@@ -110,11 +117,40 @@ impl PgSearchConfigRepository {
         .bind(&boost_rules_json)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.get_async(SearchConfigId::from(id)).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "search_config.created",
+                aggregate_type: "search_config",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "config_id": &id_str,
+                    "field_count": field_count,
+                    "facet_count": facet_count,
+                    "synonym_count": synonym_count,
+                    "boost_rule_count": boost_rule_count,
+                    "is_active": false,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, SearchConfigRow>(
+            "SELECT id, name, description, searchable_fields, facets, synonyms,
+             boost_rules, is_active, created_at, updated_at
+             FROM search_configs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_config(row)
     }
 
     /// Get search configuration by ID (async)
@@ -216,9 +252,43 @@ impl PgSearchConfigRepository {
 
         query = query.bind(id.into_uuid());
 
-        query.execute(&self.pool).await.map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let changed = query.execute(tx.as_mut()).await.map_err(map_db_error)?.rows_affected();
+        if changed == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, SearchConfigRow>(
+            "SELECT id, name, description, searchable_fields, facets, synonyms,
+             boost_rules, is_active, created_at, updated_at
+             FROM search_configs WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let config = Self::row_to_config(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "search_config.updated",
+                aggregate_type: "search_config",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "config_id": &id_str,
+                    "field_count": config.searchable_fields.len(),
+                    "facet_count": config.facets.len(),
+                    "synonym_count": config.synonyms.len(),
+                    "boost_rule_count": config.boost_rules.len(),
+                    "is_active": config.is_active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(config)
     }
 
     /// List search configurations with filter (async)
@@ -268,11 +338,29 @@ impl PgSearchConfigRepository {
 
     /// Delete a search configuration (async)
     pub async fn delete_async(&self, id: SearchConfigId) -> Result<()> {
-        sqlx::query("DELETE FROM search_configs WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query("DELETE FROM search_configs WHERE id = $1")
             .bind(id.into_uuid())
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "search_config.deleted",
+                    aggregate_type: "search_config",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "config_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -292,6 +380,7 @@ impl PgSearchConfigRepository {
 
     /// Set a configuration as active, deactivating all others (async)
     pub async fn set_active_async(&self, id: SearchConfigId) -> Result<SearchConfig> {
+        let id_str = id.to_string();
         let now = Utc::now();
 
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
@@ -304,16 +393,44 @@ impl PgSearchConfigRepository {
             .map_err(map_db_error)?;
 
         // Activate the requested config
-        sqlx::query("UPDATE search_configs SET is_active = true, updated_at = $1 WHERE id = $2")
-            .bind(now)
-            .bind(id.into_uuid())
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+        let changed = sqlx::query(
+            "UPDATE search_configs SET is_active = true, updated_at = $1 WHERE id = $2",
+        )
+        .bind(now)
+        .bind(id.into_uuid())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if changed == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "search_config.activated",
+                aggregate_type: "search_config",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "config_id": &id_str,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, SearchConfigRow>(
+            "SELECT id, name, description, searchable_fields, facets, synonyms,
+             boost_rules, is_active, created_at, updated_at
+             FROM search_configs WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::row_to_config(row)
     }
 }
 

@@ -1,0 +1,161 @@
+'use server';
+
+/**
+ * Governance Control Plane server actions:
+ * - Engine health & RED telemetry
+ * - Cryptographic receipt audit chain inspection, portable export & offline verification
+ * - Durable exact-decimal economic budgets & immutable commitments
+ *
+ * Security invariants:
+ * - Every exported action enforces `requireAdminSession()`.
+ * - Provisioning a durable monetary budget additionally enforces
+ *   `requireFinanceActor()` (administrator/owner identity resolved from the
+ *   identity service, never form fields) and is preview-by-default (`apply !== true`).
+ * - Money amounts are validated as exact positive base-10 decimal strings.
+ */
+
+import { governanceApi } from '@/lib/embedded';
+import { isPositiveDecimal } from '@/lib/finance/decimal';
+import type {
+  GovernanceBudgetCommitment,
+  GovernanceBudgetSummary,
+  GovernanceOverview,
+  OfflineBundleVerificationResult,
+  ProvisionBudgetInput,
+  ProvisionBudgetResult,
+} from '@/lib/governance-types';
+import { requireAdminSession } from '@/lib/shared/auth-session';
+import { AppError } from '@/lib/shared/errors';
+import { requireFinanceActor } from '@/lib/shared/finance-actor';
+
+const ISO_CURRENCY = /^[A-Z]{3}$/;
+
+function requireNonEmpty(value: string, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw AppError.validationError(`${label} is required`);
+  }
+  return value.trim();
+}
+
+function parseIsoTimestamp(value: string, label: string): string {
+  const trimmed = requireNonEmpty(value, label);
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) {
+    throw AppError.validationError(`${label} must be a valid RFC3339 / ISO-8601 timestamp`);
+  }
+  return new Date(parsed).toISOString();
+}
+
+export async function getGovernanceOverview(): Promise<GovernanceOverview> {
+  await requireAdminSession();
+  return governanceApi.getOverview();
+}
+
+export async function exportGovernanceAuditBundle(): Promise<string> {
+  await requireAdminSession();
+  return governanceApi.exportAuditBundle();
+}
+
+export async function verifyGovernanceAuditBundle(
+  bundleJson: string,
+): Promise<OfflineBundleVerificationResult> {
+  await requireAdminSession();
+  const payload = requireNonEmpty(bundleJson, 'bundleJson');
+  return governanceApi.verifyAuditBundleOffline(payload);
+}
+
+export async function getGovernanceBudgetCommitments(
+  budgetId: string,
+  limit = 50,
+): Promise<GovernanceBudgetCommitment[]> {
+  await requireAdminSession();
+  const normalizedId = requireNonEmpty(budgetId, 'budgetId');
+  const boundedLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 250) : 50;
+  return governanceApi.listBudgetCommitments(normalizedId, boundedLimit);
+}
+
+/**
+ * Preview or apply an immutable durable economic budget.
+ *
+ * Preview-by-default: unless `input.apply === true`, validates every field and
+ * returns the exact budget that would be persisted without mutating the store.
+ */
+export async function provisionGovernanceBudget(
+  input: ProvisionBudgetInput,
+): Promise<ProvisionBudgetResult> {
+  await requireAdminSession();
+  const actor = await requireFinanceActor();
+
+  const budgetId = requireNonEmpty(input.budgetId, 'budgetId');
+  const principalId = requireNonEmpty(input.principalId, 'principalId');
+  const amount = requireNonEmpty(input.amount, 'amount');
+  const currency = requireNonEmpty(input.currency, 'currency').toUpperCase();
+  const validFrom = parseIsoTimestamp(input.validFrom, 'validFrom');
+  const expiresAt = parseIsoTimestamp(input.expiresAt, 'expiresAt');
+
+  if (!ISO_CURRENCY.test(currency)) {
+    throw AppError.validationError('currency must be a 3-letter ISO 4217 code (e.g. USD)');
+  }
+
+  let positive = false;
+  try {
+    positive = isPositiveDecimal(amount);
+  } catch {
+    positive = false;
+  }
+  if (!positive) {
+    throw AppError.validationError('amount must be a positive exact base-10 decimal string');
+  }
+
+  if (Date.parse(expiresAt) <= Date.parse(validFrom)) {
+    throw AppError.validationError('expiresAt must be strictly after validFrom');
+  }
+
+  const tenantId = input.tenantId?.trim() || undefined;
+  const storeId = input.storeId?.trim() || undefined;
+
+  const warnings: string[] = [];
+  if (!tenantId && !storeId) {
+    warnings.push('No tenantId or storeId scope set; budget applies across all stores for this principal.');
+  }
+
+  const previewSummary: GovernanceBudgetSummary = {
+    budgetId,
+    principalId,
+    tenantId: tenantId ?? null,
+    storeId: storeId ?? null,
+    currency,
+    limitAmount: amount,
+    committedAmount: '0',
+    availableAmount: amount,
+    validFrom,
+    expiresAt,
+  };
+
+  if (input.apply !== true) {
+    return {
+      mode: 'preview',
+      actor,
+      budget: previewSummary,
+      warnings,
+    };
+  }
+
+  const persisted = await governanceApi.provisionBudget({
+    budgetId,
+    principalId,
+    tenantId,
+    storeId,
+    amount,
+    currency,
+    validFrom,
+    expiresAt,
+  });
+
+  return {
+    mode: 'applied',
+    actor,
+    budget: persisted,
+    warnings,
+  };
+}

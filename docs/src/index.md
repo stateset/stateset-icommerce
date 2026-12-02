@@ -8,6 +8,13 @@ Think of it as the **SQLite of Commerce**: embed a full commerce engine in any a
 
 Current release: **1.40.1**
 
+> **Try it in 10 seconds (zero API keys, zero network):**
+> `npx -y -p @stateset/cli stateset-demo` ·
+> **[Interactive Red-Team Playground](https://stateset.github.io/stateset-icommerce/)** ·
+> **[3D WebGL2 Atlas](https://stateset.github.io/stateset-icommerce/atlas/)** ·
+> **[Measured Benchmarks (`19 µs` stock · `463 µs` order)](guides/benchmarks.md)** ·
+> **[How StateSet Compares](comparisons.md)**
+
 Before depending on this stack for regulated or infrastructure-grade workloads, read the
 [Trust Foundation](trust-foundation.md). It states the current guarantees, residual trust
 assumptions, and the boundary between implemented, adjacent-repo, and planned capabilities.

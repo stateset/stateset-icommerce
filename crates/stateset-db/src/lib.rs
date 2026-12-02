@@ -46,6 +46,7 @@ mod asset_accounting;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 mod bom_cost;
 mod bom_integrity;
+pub mod capability_matrix;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 mod cart_rules;
 mod credit_exposure;
@@ -71,8 +72,17 @@ mod stock_move;
 mod stock_reports;
 mod stock_valuation;
 pub(crate) mod x402_claim;
+pub use capability_matrix::{
+    BackendSupport, DomainBackendCapability, PostgresMigrationReadiness, backend_capability_matrix,
+    check_postgres_migration_readiness, postgres_supported_domains, sqlite_only_domains,
+};
 pub use http_idempotency::{HttpIdempotencyRecord, HttpIdempotencyRepository, PendingHttpReceipt};
-pub use kernel_outbox::{KernelOutboxEvent, KernelReceiptRecord};
+pub use kernel_outbox::{
+    CheckpointKey, CheckpointKeyRecord, CheckpointKeyRegistry, KernelAuditBundle,
+    KernelAuditBundleEntry, KernelAuditCheckpoint, KernelAuditVerification, KernelOutboxEvent,
+    KernelOutboxHealth, KernelReceiptRecord, SignedKernelAuditCheckpoint, checkpoint_signing_hash,
+    parse_checkpoint_key_registry, sign_checkpoint, verify_audit_bundle, verify_signed_checkpoint,
+};
 
 #[cfg(feature = "sqlite")]
 pub mod audit;

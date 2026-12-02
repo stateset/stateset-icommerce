@@ -401,6 +401,41 @@ pub struct EconomicBudgetStatus {
     pub available: MoneyWire,
 }
 
+/// Immutable ledger debit recorded when a governed command commits against a budget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EconomicBudgetCommitment {
+    /// Unique invocation identifier of the committed kernel command.
+    pub command_id: Uuid,
+    /// Stable idempotency key that prevented duplicate debits on replay.
+    pub idempotency_key: String,
+    /// Budget debited by this commitment.
+    pub budget_id: String,
+    /// Exact debited monetary amount and currency.
+    pub amount: MoneyWire,
+    /// Timestamp when the debit committed transactionally.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Filter for operator listing of provisioned economic budgets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EconomicBudgetFilter {
+    /// Restrict results to one principal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
+    /// Restrict results to one tenant boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    /// Restrict results to one logical store boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_id: Option<String>,
+    /// Restrict results to one ISO 4217 currency code (e.g. `"USD"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Maximum number of budgets to return (default 100, capped at 1000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
 /// Versioned execution request shared by every commerce command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandEnvelope<T> {

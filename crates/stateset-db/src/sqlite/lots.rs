@@ -485,6 +485,23 @@ impl SqliteLotRepository {
             &(now).to_rfc3339(),
         )
         .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.quarantined",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_quarantined": available.to_string(),
+                    "status": "quarantine",
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         Ok(available)
     }
 
@@ -533,6 +550,23 @@ impl SqliteLotRepository {
             false,
             &format!("Lot {} released from quarantine", lot.lot_number),
             &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.quarantine_released",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_released": quarantined.to_string(),
+                    "status": "active",
+                }),
+            },
         )
         .map_err(map_db_error)?;
         Ok(quarantined)
@@ -618,6 +652,25 @@ impl SqliteLotRepository {
             under_quarantine,
             &format!("Lot {} reservation released: {reason}", lot.lot_number),
             &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.released",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot_id.to_string(),
+                    "sku": lot.sku,
+                    "quantity": quantity.to_string(),
+                    "reference_type": reference_type,
+                    "reference_id": reference_id.to_string(),
+                    "under_quarantine": under_quarantine,
+                }),
+            },
         )
         .map_err(map_db_error)?;
 
@@ -799,6 +852,27 @@ impl LotRepository for SqliteLotRepository {
             &(now).to_rfc3339(),
         )
         .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.created",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_produced": lot.quantity_produced.to_string(),
+                    "initial_location_id": input.initial_location_id,
+                    "supplier_id": lot.supplier_id.map(|v| v.to_string()),
+                    "work_order_id": lot.work_order_id.map(|v| v.to_string()),
+                    "purchase_order_id": lot.purchase_order_id.map(|v| v.to_string()),
+                    "status": "active",
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -893,9 +967,29 @@ impl LotRepository for SqliteLotRepository {
         let sql = format!("UPDATE lots SET {} WHERE id = ?", updates.join(", "));
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
-        tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if rows == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
         let updated = Self::load_lot_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.updated",
+                aggregate_type: "lot",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "lot_id": id_str,
+                    "lot_number": updated.lot_number,
+                    "sku": updated.sku,
+                    "status": updated.status.to_string(),
+                    "cost_per_unit": updated.cost_per_unit.map(|v| v.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -952,18 +1046,22 @@ impl LotRepository for SqliteLotRepository {
 
     /// Delete a lot that never moved (at most the creation receipt).
     ///
-    /// The history check and the delete run in one transaction: reading on the
-    /// pool and then deleting would let a concurrent `consume` slip a
-    /// transaction in between and lose it to the `ON DELETE CASCADE`.
+    /// The history check, creation-transaction cleanup, and lot delete run in
+    /// one transaction: reading on the pool and then deleting would let a
+    /// concurrent `consume` slip a transaction in between, and
+    /// `lot_transactions.lot_id` does not `ON DELETE CASCADE` so the single
+    /// creation row must be cleared before removing the lot row (if any
+    /// reservation, stock hold, serial, or return still references the lot,
+    /// `DELETE FROM lots` rejects with a foreign-key error and rolls back the
+    /// whole transaction).
     fn delete(&self, id: Uuid) -> Result<()> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let id_str = id.to_string();
         let tx_count: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM lot_transactions WHERE lot_id = ?",
-                [id.to_string()],
-                |row| row.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM lot_transactions WHERE lot_id = ?", [&id_str], |row| {
+                row.get(0)
+            })
             .map_err(map_db_error)?;
 
         if tx_count > 1 {
@@ -972,7 +1070,22 @@ impl LotRepository for SqliteLotRepository {
             ));
         }
 
-        tx.execute("DELETE FROM lots WHERE id = ?", [id.to_string()]).map_err(map_db_error)?;
+        tx.execute("DELETE FROM lot_transactions WHERE lot_id = ?", [&id_str])
+            .map_err(map_db_error)?;
+
+        let rows = tx.execute("DELETE FROM lots WHERE id = ?", [&id_str]).map_err(map_db_error)?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "lot.deleted",
+                    aggregate_type: "lot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "lot_id": id_str }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -1035,6 +1148,25 @@ impl LotRepository for SqliteLotRepository {
             false,
             &format!("Lot {} adjusted: {}", lot.lot_number, input.reason),
             &(Utc::now()).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.adjusted",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity_change": input.quantity_change.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "location_id": input.location_id,
+                }),
+            },
         )
         .map_err(map_db_error)?;
 
@@ -1113,6 +1245,28 @@ impl LotRepository for SqliteLotRepository {
                 lot.lot_number, input.reference_type, input.reference_id
             ),
             &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.consumed",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity": input.quantity.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "location_id": input.location_id,
+                }),
+            },
         )
         .map_err(map_db_error)?;
 
@@ -1201,6 +1355,26 @@ impl LotRepository for SqliteLotRepository {
                 lot.lot_number, input.reference_type, input.reference_id
             ),
             &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.created",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot.id.to_string(),
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity": input.quantity.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "expires_at": expires_at.map(|d| d.to_rfc3339()),
+                }),
+            },
         )
         .map_err(map_db_error)?;
 
@@ -1328,6 +1502,28 @@ impl LotRepository for SqliteLotRepository {
             &(now).to_rfc3339(),
         )
         .map_err(map_db_error)?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.confirmed",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot.id.to_string(),
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity": quantity.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "reference_type": reference_type,
+                    "reference_id": reference_id.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -1372,6 +1568,25 @@ impl LotRepository for SqliteLotRepository {
             input.reason.as_deref(),
             input.performed_by.as_deref(),
         )?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.transferred",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "from_location_id": input.from_location_id,
+                    "to_location_id": input.to_location_id,
+                    "quantity": input.quantity.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -1505,6 +1720,24 @@ impl LotRepository for SqliteLotRepository {
             Some(&format!("Split from lot {}", original.lot_number)),
             None,
         )?;
+        let new_lot_id_str = new_lot_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.split",
+                aggregate_type: "lot",
+                aggregate_id: &new_lot_id_str,
+                payload: serde_json::json!({
+                    "source_lot_id": input.lot_id.to_string(),
+                    "new_lot_id": new_lot_id_str,
+                    "new_lot_number": new_lot_number,
+                    "sku": original.sku,
+                    "quantity": input.quantity.to_string(),
+                    "source_remaining": new_remaining.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -1696,6 +1929,23 @@ impl LotRepository for SqliteLotRepository {
             Some("Created from merge"),
             None,
         )?;
+        let new_lot_id_str = new_lot_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.merged",
+                aggregate_type: "lot",
+                aggregate_id: &new_lot_id_str,
+                payload: serde_json::json!({
+                    "new_lot_id": new_lot_id_str,
+                    "new_lot_number": new_lot_number,
+                    "sku": sku,
+                    "source_lot_count": lots_to_consume.len(),
+                    "total_quantity": total_quantity.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -1825,11 +2075,12 @@ impl LotRepository for SqliteLotRepository {
     }
 
     fn add_certificate(&self, input: AddLotCertificate) -> Result<LotCertificate> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let id = Uuid::new_v4();
         let now = Utc::now();
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO lot_certificates (id, lot_id, certificate_type, certificate_number,
                                            document_url, issued_by, issued_at, expires_at, notes,
                                            created_at)
@@ -1848,6 +2099,23 @@ impl LotRepository for SqliteLotRepository {
             ],
         )
         .map_err(map_db_error)?;
+        let cert_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_certificate.added",
+                aggregate_type: "lot",
+                aggregate_id: &input.lot_id.to_string(),
+                payload: serde_json::json!({
+                    "certificate_id": cert_id_str,
+                    "lot_id": input.lot_id.to_string(),
+                    "certificate_type": input.certificate_type.to_string(),
+                    "certificate_number": input.certificate_number,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
 
         Ok(LotCertificate {
             id,
@@ -1880,9 +2148,25 @@ impl LotRepository for SqliteLotRepository {
     }
 
     fn delete_certificate(&self, certificate_id: Uuid) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM lot_certificates WHERE id = ?", [certificate_id.to_string()])
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let cert_id_str = certificate_id.to_string();
+        let rows = tx
+            .execute("DELETE FROM lot_certificates WHERE id = ?", [&cert_id_str])
             .map_err(map_db_error)?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "lot_certificate.deleted",
+                    aggregate_type: "lot_certificate",
+                    aggregate_id: &cert_id_str,
+                    payload: serde_json::json!({ "certificate_id": cert_id_str }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+        tx.commit().map_err(map_db_error)?;
         Ok(())
     }
 
@@ -1957,6 +2241,7 @@ impl LotRepository for SqliteLotRepository {
                 continue; // Moved on concurrently.
             }
             // Expired units are no longer sellable: hold them in inventory.
+            let quarantined_qty = lot.quantity_remaining - lot.quantity_reserved;
             super::stock_lot::allocate(
                 &tx,
                 &lot,
@@ -1965,6 +2250,23 @@ impl LotRepository for SqliteLotRepository {
                 false,
                 &format!("Lot {} expired", lot.lot_number),
                 &(now).to_rfc3339(),
+            )
+            .map_err(map_db_error)?;
+            let lot_id_str = lot.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "lot.expired",
+                    aggregate_type: "lot",
+                    aggregate_id: &lot_id_str,
+                    payload: serde_json::json!({
+                        "lot_id": lot_id_str,
+                        "lot_number": lot.lot_number,
+                        "sku": lot.sku,
+                        "quantity_quarantined": quarantined_qty.to_string(),
+                        "status": "expired",
+                    }),
+                },
             )
             .map_err(map_db_error)?;
             flipped += 1;

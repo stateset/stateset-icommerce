@@ -1339,4 +1339,61 @@ impl Tax {
     pub fn is_eu_country(country_code: String) -> Result<bool> {
         guard(|| Ok(stateset_core::is_eu_member(&country_code)))
     }
+
+    /// Get applicable tax rates for an address, category, and optional ISO date (YYYY-MM-DD).
+    #[napi]
+    pub async fn get_rates_for_address(
+        &self,
+        address: TaxAddressInput,
+        category: Option<String>,
+        date: Option<String>,
+    ) -> Result<Vec<TaxRateOutput>> {
+        let commerce = self.commerce.get()?;
+        let tax_addr = stateset_core::TaxAddress {
+            line1: address.line1,
+            line2: address.line2,
+            city: address.city,
+            state: address.state,
+            postal_code: address.postal_code,
+            country: address.country,
+        };
+        let cat = match category {
+            Some(c) => parse_product_tax_category(&c)?,
+            None => stateset_core::ProductTaxCategory::Standard,
+        };
+        let effective_date = parse_optional_date(date, "effective tax date")?
+            .unwrap_or_else(|| chrono::Utc::now().date_naive());
+        let rates = commerce
+            .tax()
+            .get_rates_for_address(&tax_addr, cat, effective_date)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get tax rates for address", e))?;
+        convert_outputs(rates)
+    }
+
+    /// Mark a customer tax exemption certificate as verified or unverified.
+    #[napi]
+    pub async fn verify_exemption(&self, id: String, verified: bool) -> Result<TaxExemptionOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid exemption UUID"))?;
+        let exemption = commerce
+            .tax()
+            .verify_exemption(uuid, verified)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to verify tax exemption", e))?;
+        Ok(exemption.into())
+    }
+
+    /// Check whether a customer is tax-exempt on a specific ISO date (`YYYY-MM-DD`).
+    #[napi]
+    pub async fn customer_is_exempt_on(&self, customer_id: String, date: String) -> Result<bool> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let parsed_date = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+            .map_err(|_| coded(ErrCode::Validation, "Invalid date format (expected YYYY-MM-DD)"))?;
+        commerce
+            .tax()
+            .customer_is_exempt_on(uuid, parsed_date)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to check customer tax exemption", e))
+    }
 }

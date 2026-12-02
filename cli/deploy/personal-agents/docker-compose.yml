@@ -1,0 +1,91 @@
+# Unified Personal Agent Commerce Stack (Meta Muse + Instinct + Poppy v1.0)
+#
+# Runs a shared SQLite commerce store behind one automatic-HTTPS domain:
+#   - stateset-muse      (OpenAPI 3.1 + Poppy v1.0 + OAuth 2.0 PKCE/DPoP)
+#   - stateset-mcp       (Stateless Streamable HTTP MCP 2026-07-28 for Instinct & Muse)
+#   - caddy              (Automatic TLS reverse proxy)
+#
+# Writes remain preview-only by default. To enable strict governed writes, mount
+# operator-owned kernel-policy.json + kernel-principal.json and pass --apply.
+
+services:
+  stateset-muse:
+    image: node:20.20-slim
+    restart: unless-stopped
+    working_dir: /app
+    command:
+      - npx
+      - -y
+      - -p
+      - "@stateset/cli"
+      - stateset-muse
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8092"
+      - --db
+      - /data/store.db
+      - --public-url
+      - ${PUBLIC_URL:-https://commerce.example.com}
+      - --store-name
+      - ${STORE_NAME:-StateSet iCommerce Store}
+      - --mcp-url
+      - ${PUBLIC_URL:-https://commerce.example.com}/mcp
+      - --enable-oauth
+      - --require-dpop
+      - --api-key-file
+      - /run/secrets/muse-keys.txt
+    volumes:
+      - store_data:/data
+      - ./secrets:/run/secrets:ro
+
+  stateset-mcp:
+    image: node:20.20-slim
+    restart: unless-stopped
+    working_dir: /app
+    command:
+      - npx
+      - -y
+      - -p
+      - "@stateset/cli"
+      - stateset-mcp-http
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8090"
+      - --db
+      - /data/store.db
+      - --profile
+      - ${MCP_PROFILE:-core}
+      - --public-url
+      - ${PUBLIC_URL:-https://commerce.example.com}
+      - --store-name
+      - ${STORE_NAME:-StateSet iCommerce Store}
+      - --allowed-host
+      - ${STORE_HOST:-commerce.example.com}
+      - --enable-oauth
+      - --require-dpop
+      - --api-key-file
+      - /run/secrets/mcp-keys.txt
+    volumes:
+      - store_data:/data
+      - ./secrets:/run/secrets:ro
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - stateset-muse
+      - stateset-mcp
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  store_data:
+  caddy_data:
+  caddy_config:

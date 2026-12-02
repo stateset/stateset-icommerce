@@ -1,12 +1,13 @@
 //! SQLite implementation of payment repository
 
-use super::kernel_outbox::append_kernel_event_tx;
+use super::kernel_outbox::{append_kernel_event_tx, record_outbox_fact};
 use super::{
     build_in_clause, map_db_error, params_refs, parse_datetime_opt_row, parse_datetime_row,
     parse_decimal_row, parse_enum_row, parse_uuid_opt_row, parse_uuid_row, resolve_currency_in_tx,
     resolve_currency_with_conn, uuid_params, with_immediate_transaction,
 };
 use crate::KernelOutboxEvent;
+use crate::kernel_outbox::RecordedFact;
 use crate::rules::payments::{
     ensure_not_refund_by_status_flip, payment_transition_allowed, transition_conflict,
 };
@@ -399,29 +400,46 @@ const IN_FLIGHT_STATUSES: [PaymentTransactionStatus; 3] = [
 /// `disputed`) are NOT touched: captured money leaves through a refund, never
 /// through a status flip (see `payment_transition_allowed`).
 pub(crate) fn void_in_flight_payments_for_order_conn(
-    conn: &rusqlite::Connection,
+    tx: &rusqlite::Transaction<'_>,
     order_id: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> std::result::Result<Vec<Uuid>, rusqlite::Error> {
     let in_flight =
         IN_FLIGHT_STATUSES.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ");
-    let ids: Vec<String> = conn
+    let rows_to_void: Vec<(String, String)> = tx
         .prepare(&format!(
-            "SELECT id FROM payments WHERE order_id = ? AND status IN ({in_flight}) ORDER BY created_at"
+            "SELECT id, status FROM payments WHERE order_id = ? AND status IN ({in_flight}) ORDER BY created_at"
         ))?
-        .query_map([order_id], |row| row.get::<_, String>(0))?
+        .query_map([order_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut voided = Vec::with_capacity(ids.len());
-    for id in ids {
-        let rows = conn.execute(
+    let mut voided = Vec::with_capacity(rows_to_void.len());
+    for (id, previous_status) in rows_to_void {
+        let rows = tx.execute(
             &format!(
                 "UPDATE payments SET status = ?, updated_at = ? WHERE id = ? AND status IN ({in_flight})"
             ),
             params![PaymentTransactionStatus::Cancelled.to_string(), now.to_rfc3339(), &id],
         )?;
-        if rows == 1 {
-            voided.push(parse_uuid_row(&id, "payment", "id")?);
+        if rows != 1 {
+            return Err(domain_err(CommerceError::DatabaseError(format!(
+                "payment {id} void affected {rows} rows, expected 1"
+            ))));
         }
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "payment.voided",
+                aggregate_type: "payment",
+                aggregate_id: &id,
+                payload: serde_json::json!({
+                    "payment_id": id,
+                    "order_id": order_id,
+                    "previous_status": previous_status,
+                    "status": PaymentTransactionStatus::Cancelled.to_string(),
+                }),
+            },
+        )?;
+        voided.push(parse_uuid_row(&id, "payment", "id")?);
     }
     Ok(voided)
 }
@@ -832,6 +850,99 @@ pub(crate) fn mark_completed_tx(
     Ok(())
 }
 
+/// Complete a refund on the caller's write transaction. The optional previous
+/// status distinguishes a new settlement from an idempotent repository replay.
+/// The caller appends exactly one required fact or governed event in this transaction.
+pub(crate) fn complete_refund_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> rusqlite::Result<(Refund, Option<RefundStatus>)> {
+    let refund = tx
+        .query_row(
+            "SELECT * FROM refunds WHERE id = ?",
+            [id.to_string()],
+            SqlitePaymentRepository::row_to_refund,
+        )
+        .optional()?
+        .ok_or_else(|| domain_err(CommerceError::NotFound))?;
+    let previous = refund.status;
+    if previous == RefundStatus::Completed {
+        return Ok((refund, None));
+    }
+    if previous.is_terminal() {
+        return Err(domain_err(CommerceError::ValidationError(format!(
+            "Cannot complete a {previous} refund"
+        ))));
+    }
+    let payment = tx
+        .query_row(
+            "SELECT * FROM payments WHERE id = ?",
+            [refund.payment_id.to_string()],
+            SqlitePaymentRepository::row_to_payment,
+        )
+        .optional()?
+        .ok_or_else(|| domain_err(CommerceError::NotFound))?;
+    let (new_refunded, new_status) =
+        crate::rules::payments::refund_completion_balance(&payment, &refund).map_err(domain_err)?;
+    super::ar_settlement::require_unallocated(
+        tx,
+        payment.id.into_uuid(),
+        payment.amount - new_refunded,
+    )?;
+    let rows = tx.execute(
+        "UPDATE refunds SET status = 'completed', refunded_at = ?, updated_at = ? WHERE id = ?",
+        params![now.to_rfc3339(), now.to_rfc3339(), id.to_string()],
+    )?;
+    if rows != 1 {
+        return Err(domain_err(CommerceError::DatabaseError(
+            "refund completion did not persist its status transition".into(),
+        )));
+    }
+    let sql = format!(
+        "UPDATE payments SET amount_refunded = ?, status = ?, updated_at = ? WHERE id = ? AND status IN ({})",
+        statuses_allowing_transition_to(new_status)
+    );
+    let rows = tx.execute(
+        &sql,
+        params![
+            new_refunded.to_string(),
+            new_status.to_string(),
+            now.to_rfc3339(),
+            payment.id.to_string()
+        ],
+    )?;
+    if rows != 1 {
+        return Err(domain_err(transition_conflict(payment.status, new_status)));
+    }
+    super::ledger_payment::refund(tx, id)?;
+    sync_order_payment_status_for_payment_tx(tx, &payment.id.to_string(), now)?;
+    let refund = tx.query_row(
+        "SELECT * FROM refunds WHERE id = ?",
+        [id.to_string()],
+        SqlitePaymentRepository::row_to_refund,
+    )?;
+    Ok((refund, Some(previous)))
+}
+
+/// Business refusals in `complete_refund_tx` carry typed domain errors. Raw SQL
+/// failures (including a missing journal row or a rejecting storage trigger)
+/// must abort instead of becoming a permanent governed rejection receipt.
+pub(crate) fn map_refund_completion_error(error: rusqlite::Error) -> CommerceError {
+    match &error {
+        rusqlite::Error::ToSqlConversionFailure(_) => map_db_error(error),
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            map_db_error(error)
+        }
+        _ => CommerceError::DatabaseError(error.to_string()),
+    }
+}
+
 impl PaymentRepository for SqlitePaymentRepository {
     fn create(&self, input: CreatePayment) -> Result<Payment> {
         input.validate()?;
@@ -1060,6 +1171,23 @@ impl PaymentRepository for SqlitePaymentRepository {
                     sync_order_payment_status_tx(tx, &order_id.to_string(), now)?;
                 }
             }
+            let id_str = id.to_string();
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "payment.updated",
+                    aggregate_type: "payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_id": id_str,
+                        "order_id": payment.order_id.map(|oid| oid.to_string()),
+                        "previous_status": current.to_string(),
+                        "status": target.to_string(),
+                        "amount": payment.amount.to_string(),
+                        "currency": payment.currency.as_str(),
+                    }),
+                },
+            )?;
             Ok(())
         })?;
 
@@ -1131,8 +1259,31 @@ impl PaymentRepository for SqlitePaymentRepository {
 
     fn mark_completed(&self, id: PaymentId) -> Result<Payment> {
         let now = chrono::Utc::now();
-        with_immediate_transaction(&self.pool, |tx| mark_completed_tx(tx, id, now))?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| {
+            mark_completed_tx(tx, id, now)?;
+            let payment = tx.query_row(
+                "SELECT * FROM payments WHERE id = ?",
+                [id.to_string()],
+                Self::row_to_payment,
+            )?;
+            let id_str = id.to_string();
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "payments.completed.v1",
+                    aggregate_type: "payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_id": id_str,
+                        "order_id": payment.order_id.map(|oid| oid.to_string()),
+                        "amount": payment.amount.to_string(),
+                        "currency": payment.currency.as_str(),
+                        "status": payment.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(payment)
+        })
     }
 
     /// Mark a payment failed.
@@ -1170,6 +1321,21 @@ impl PaymentRepository for SqlitePaymentRepository {
                 return Err(domain_err(transition_conflict(current, target)));
             }
             sync_order_payment_status_for_payment_tx(tx, &id.to_string(), now)?;
+            let id_str = id.to_string();
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "payment.failed",
+                    aggregate_type: "payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_id": id_str,
+                        "previous_status": current.to_string(),
+                        "status": target.to_string(),
+                        "failure_code": code,
+                    }),
+                },
+            )?;
             Ok(())
         })?;
 
@@ -1353,127 +1519,25 @@ impl PaymentRepository for SqlitePaymentRepository {
     }
 
     fn complete_refund(&self, id: Uuid) -> Result<Refund> {
-        let refund = self.get_refund(id)?.ok_or(CommerceError::NotFound)?;
-        let now = chrono::Utc::now();
-
         with_immediate_transaction(&self.pool, |tx| {
-            // Read the CURRENT status inside the write transaction so concurrent
-            // completions serialize on the IMMEDIATE lock and only one of them
-            // folds the refund into the payment.
-            let current_status: RefundStatus = parse_enum_row(
-                &tx.query_row(
-                    "SELECT status FROM refunds WHERE id = ?",
-                    params![id.to_string()],
-                    |row| row.get::<_, String>(0),
-                )?,
-                "refund",
-                "status",
-            )?;
-
-            // Idempotent: completing an already-completed refund is a no-op (a
-            // duplicated payment-processor webhook or a retry must NOT re-add the
-            // amount to the payment's `amount_refunded`).
-            if current_status == RefundStatus::Completed {
-                return Ok(());
-            }
-            // A failed/cancelled refund is terminal and cannot be completed.
-            if current_status.is_terminal() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "Cannot complete a {current_status} refund"
-                    )),
-                )));
-            }
-
-            let rows = tx.execute(
-                "UPDATE refunds SET status = ?, refunded_at = ?, updated_at = ? WHERE id = ?",
-                params![
-                    RefundStatus::Completed.to_string(),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                    id.to_string()
-                ],
-            )?;
-            if rows != 1 {
-                return Err(domain_err(CommerceError::DatabaseError(
-                    "refund completion did not persist its status transition".into(),
-                )));
-            }
-
-            // Update payment amount_refunded.
-            //
-            // `amount`/`amount_refunded` are TEXT columns (migration 006), so
-            // doing the addition or comparison in SQL would coerce the values
-            // to IEEE-754 floats (e.g. '0.10' + '0.20' = 0.30000000000000004,
-            // and the `>= amount` status comparison would be wrong). Instead we
-            // read the current values, compute the new balance and status with
-            // `rust_decimal::Decimal` in Rust, and write the precomputed TEXT
-            // values back as bound parameters.
-            let (raw_payment_status, current_refunded, payment_amount): (String, String, String) =
-                tx.query_row(
-                    "SELECT status, amount_refunded, amount FROM payments WHERE id = ?",
-                    params![refund.payment_id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            let (refund, previous) = complete_refund_tx(tx, id, chrono::Utc::now())?;
+            if let Some(previous_status) = previous {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "payments.refund_completed.v1",
+                        aggregate_type: "refund",
+                        aggregate_id: &id.to_string(),
+                        payload: serde_json::json!({
+                            "refund_id": id, "payment_id": refund.payment_id,
+                            "amount": refund.amount.to_string(), "currency": refund.currency,
+                            "previous_status": previous_status, "status": RefundStatus::Completed,
+                        }),
+                    },
                 )?;
-            let payment_status: PaymentTransactionStatus =
-                parse_enum_row(&raw_payment_status, "payment", "status")?;
-            let current_refunded =
-                parse_decimal_row(&current_refunded, "payment", "amount_refunded")?;
-            let payment_amount = parse_decimal_row(&payment_amount, "payment", "amount")?;
-
-            let new_refunded = current_refunded + refund.amount;
-            super::ar_settlement::require_unallocated(
-                tx,
-                refund.payment_id.into_uuid(),
-                payment_amount - new_refunded,
-            )?;
-            let new_status = if new_refunded >= payment_amount {
-                PaymentTransactionStatus::Refunded
-            } else {
-                PaymentTransactionStatus::PartiallyRefunded
-            };
-
-            // The payment's status write goes through the same state-machine
-            // guard as every other one: a refund may only fold itself into a
-            // payment that can legally reach `Refunded`/`PartiallyRefunded`.
-            let sql = format!(
-                "UPDATE payments SET amount_refunded = ?, status = ?, updated_at = ?
-                 WHERE id = ? AND status IN ({})",
-                statuses_allowing_transition_to(new_status)
-            );
-            let rows = tx.execute(
-                &sql,
-                params![
-                    new_refunded.to_string(),
-                    new_status.to_string(),
-                    now.to_rfc3339(),
-                    refund.payment_id.to_string()
-                ],
-            )?;
-            if rows == 0 {
-                return Err(domain_err(transition_conflict(payment_status, new_status)));
             }
-            super::ledger_payment::refund(tx, id)?;
-            sync_order_payment_status_for_payment_tx(tx, &refund.payment_id.to_string(), now)?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "payments.refund_completed.v1",
-                    aggregate_type: "refund",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "refund_id": id, "payment_id": refund.payment_id,
-                        "amount": refund.amount.to_string(), "currency": refund.currency,
-                        "previous_status": current_status, "status": RefundStatus::Completed,
-                    }),
-                },
-            )?;
-
-            Ok(())
-        })?;
-
-        self.get_refund(id)?.ok_or(CommerceError::NotFound)
+            Ok(refund)
+        })
     }
 
     fn fail_refund(&self, id: Uuid, reason: &str) -> Result<Refund> {
@@ -1545,7 +1609,7 @@ impl PaymentRepository for SqlitePaymentRepository {
                 )?;
             }
 
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT INTO payment_methods (id, customer_id, method_type, is_default, card_brand,
                  card_last4, card_exp_month, card_exp_year, cardholder_name, bank_name, account_last4,
                  external_id, billing_address, created_at, updated_at)
@@ -1567,6 +1631,26 @@ impl PaymentRepository for SqlitePaymentRepository {
                     now.to_rfc3339(),
                     now.to_rfc3339(),
                 ],
+            )?;
+            if inserted != 1 {
+                return Err(domain_err(CommerceError::DatabaseError(format!(
+                    "payment method {id} insert affected {inserted} rows, expected 1"
+                ))));
+            }
+            let id_str = id.to_string();
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "payment_method.created",
+                    aggregate_type: "payment_method",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_method_id": id_str,
+                        "customer_id": input.customer_id.to_string(),
+                        "method_type": input.method_type.to_string(),
+                        "is_default": input.is_default.unwrap_or(false),
+                    }),
+                },
             )?;
 
             Ok(())
@@ -1593,23 +1677,77 @@ impl PaymentRepository for SqlitePaymentRepository {
     }
 
     fn delete_payment_method(&self, id: Uuid) -> Result<()> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        conn.execute("DELETE FROM payment_methods WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        with_immediate_transaction(&self.pool, |tx| {
+            let id_str = id.to_string();
+            let customer_id: Option<String> = tx
+                .query_row(
+                    "SELECT customer_id FROM payment_methods WHERE id = ?",
+                    [&id_str],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(customer_id) = customer_id else {
+                return Ok(());
+            };
+            let deleted = tx.execute("DELETE FROM payment_methods WHERE id = ?", [&id_str])?;
+            if deleted != 1 {
+                return Err(domain_err(CommerceError::DatabaseError(format!(
+                    "payment method {id} delete affected {deleted} rows, expected 1"
+                ))));
+            }
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "payment_method.deleted",
+                    aggregate_type: "payment_method",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_method_id": id_str,
+                        "customer_id": customer_id,
+                    }),
+                },
+            )?;
+            Ok(())
+        })
     }
 
     fn set_default_payment_method(&self, customer_id: CustomerId, method_id: Uuid) -> Result<()> {
         with_immediate_transaction(&self.pool, |tx| {
+            let method_id_str = method_id.to_string();
+            let customer_id_str = customer_id.to_string();
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM payment_methods WHERE id = ? AND customer_id = ?)",
+                params![&method_id_str, &customer_id_str],
+                |row| row.get(0),
+            )?;
             tx.execute(
                 "UPDATE payment_methods SET is_default = 0 WHERE customer_id = ?",
-                [customer_id.to_string()],
+                [&customer_id_str],
             )?;
 
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE payment_methods SET is_default = 1 WHERE id = ? AND customer_id = ?",
-                params![method_id.to_string(), customer_id.to_string()],
+                params![&method_id_str, &customer_id_str],
             )?;
+            if exists && updated != 1 {
+                return Err(domain_err(CommerceError::DatabaseError(format!(
+                    "payment method {method_id} default update affected {updated} rows, expected 1"
+                ))));
+            }
+            if updated == 1 {
+                record_outbox_fact(
+                    tx,
+                    RecordedFact {
+                        event_type: "payment_method.default_changed",
+                        aggregate_type: "payment_method",
+                        aggregate_id: &method_id_str,
+                        payload: serde_json::json!({
+                            "payment_method_id": method_id_str,
+                            "customer_id": customer_id_str,
+                        }),
+                    },
+                )?;
+            }
 
             Ok(())
         })?;
@@ -1908,6 +2046,25 @@ impl PaymentRepository for SqlitePaymentRepository {
                 )
                 .map_err(map_db_error)?;
 
+            let id_str = id.to_string();
+            record_outbox_fact(
+                &tx,
+                RecordedFact {
+                    event_type: "payment.updated",
+                    aggregate_type: "payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_id": id_str,
+                        "order_id": payment.order_id.map(|oid| oid.to_string()),
+                        "previous_status": current.to_string(),
+                        "status": target.to_string(),
+                        "amount": payment.amount.to_string(),
+                        "currency": payment.currency.as_str(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+
             results.push(updated_payment);
         }
 
@@ -1921,13 +2078,45 @@ impl PaymentRepository for SqlitePaymentRepository {
 
         for (index, id) in ids.into_iter().enumerate() {
             let raw_id: Uuid = id.into();
-            let conn = self.conn()?;
-            match conn.execute("DELETE FROM payments WHERE id = ?", [id.to_string()]) {
-                Ok(rows) if rows > 0 => result.record_success(raw_id),
-                Ok(_) => {
-                    result.record_failure(index, Some(id.to_string()), &CommerceError::NotFound);
+            let id_str = id.to_string();
+            let outcome = with_immediate_transaction(&self.pool, |tx| {
+                let existing: Option<(Option<String>, String, String, String)> = tx
+                    .query_row(
+                        "SELECT order_id, status, amount, currency FROM payments WHERE id = ?",
+                        [&id_str],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .optional()?;
+                let Some((order_id, previous_status, amount, currency)) = existing else {
+                    return Err(domain_err(CommerceError::NotFound));
+                };
+                tx.execute("DELETE FROM refunds WHERE payment_id = ?", [&id_str])?;
+                let rows = tx.execute("DELETE FROM payments WHERE id = ?", [&id_str])?;
+                if rows != 1 {
+                    return Err(domain_err(CommerceError::DatabaseError(format!(
+                        "payment {id} delete affected {rows} rows, expected 1"
+                    ))));
                 }
-                Err(e) => result.record_failure(index, Some(id.to_string()), &map_db_error(e)),
+                record_outbox_fact(
+                    tx,
+                    RecordedFact {
+                        event_type: "payment.deleted",
+                        aggregate_type: "payment",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "payment_id": id_str,
+                            "order_id": order_id,
+                            "previous_status": previous_status,
+                            "amount": amount,
+                            "currency": currency,
+                        }),
+                    },
+                )?;
+                Ok(())
+            });
+            match outcome {
+                Ok(()) => result.record_success(raw_id),
+                Err(e) => result.record_failure(index, Some(id_str), &e),
             }
         }
 
@@ -1948,13 +2137,51 @@ impl PaymentRepository for SqlitePaymentRepository {
         let params = uuid_params(&raw_ids);
         let params_refs = params_refs(&params);
 
+        let existing_rows: Vec<(String, Option<String>, String, String, String)> = {
+            let sql = format!(
+                "SELECT id, order_id, status, amount, currency FROM payments WHERE id IN ({placeholders})"
+            );
+            let mut stmt = tx.prepare(&sql).map_err(map_db_error)?;
+            stmt.query_map(params_refs.as_slice(), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
+            .map_err(map_db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_db_error)?
+        };
+
         // Delete refunds associated with these payments first
         let sql = format!("DELETE FROM refunds WHERE payment_id IN ({placeholders})");
         tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
 
         // Delete payments
         let sql = format!("DELETE FROM payments WHERE id IN ({placeholders})");
-        tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        let deleted = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if deleted != existing_rows.len() {
+            return Err(CommerceError::DatabaseError(format!(
+                "payment atomic batch delete affected {deleted} rows, expected {}",
+                existing_rows.len()
+            )));
+        }
+
+        for (id_str, order_id, previous_status, amount, currency) in existing_rows {
+            record_outbox_fact(
+                &tx,
+                RecordedFact {
+                    event_type: "payment.deleted",
+                    aggregate_type: "payment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "payment_id": id_str,
+                        "order_id": order_id,
+                        "previous_status": previous_status,
+                        "amount": amount,
+                        "currency": currency,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
 
         tx.commit().map_err(map_db_error)?;
         Ok(())

@@ -6,6 +6,9 @@
 #![allow(clippy::wildcard_imports)]
 
 use super::*;
+#[path = "card_routing.rs"]
+mod card_routing;
+use card_routing::{RouteCardInput, RouteCardOutput};
 
 // ============================================================================
 // Payments API
@@ -18,6 +21,7 @@ pub struct CreatePaymentInput {
     pub invoice_id: Option<String>,
     pub customer_id: Option<String>,
     pub idempotency_key: Option<String>,
+    pub external_id: Option<String>,
     /// Float amount. Optional: send `amount_exact` instead for exact money.
     pub amount: Option<f64>,
     /// Exact base-10 amount. Takes precedence over `amount` when present.
@@ -36,11 +40,23 @@ pub struct CreatePaymentExactInput {
     pub invoice_id: Option<String>,
     pub customer_id: Option<String>,
     pub idempotency_key: Option<String>,
+    pub external_id: Option<String>,
     pub amount: String,
     pub currency: Option<String>,
     /// Defaults to `credit_card`.
     #[napi(ts_type = "PaymentMethodType")]
     pub payment_method: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdatePaymentInput {
+    #[napi(ts_type = "PaymentTransactionStatus")]
+    pub status: Option<String>,
+    pub external_id: Option<String>,
+    pub failure_reason: Option<String>,
+    pub failure_code: Option<String>,
+    pub metadata: Option<String>,
 }
 
 #[napi(object)]
@@ -52,6 +68,7 @@ pub struct PaymentOutput {
     pub invoice_id: Option<String>,
     pub customer_id: Option<String>,
     pub idempotency_key: Option<String>,
+    pub external_id: Option<String>,
     /// @deprecated Use the `amountExact` twin; float money will be removed in 2.0.
     pub amount: f64,
     /// Exact base-10 amount. Prefer this field for all calculations.
@@ -83,6 +100,7 @@ impl TryFrom<stateset_core::Payment> for PaymentOutput {
             invoice_id: p.invoice_id.map(|id| id.to_string()),
             customer_id: p.customer_id.map(|id| id.to_string()),
             idempotency_key: p.idempotency_key,
+            external_id: p.external_id,
             amount,
             amount_exact,
             amount_refunded,
@@ -166,6 +184,76 @@ impl TryFrom<stateset_core::Refund> for RefundOutput {
     }
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CreatePaymentMethodInput {
+    pub customer_id: String,
+    #[napi(ts_type = "PaymentMethodType")]
+    pub method_type: Option<String>,
+    pub is_default: Option<bool>,
+    pub card_brand: Option<String>,
+    pub card_last4: Option<String>,
+    pub card_exp_month: Option<i32>,
+    pub card_exp_year: Option<i32>,
+    pub cardholder_name: Option<String>,
+    pub bank_name: Option<String>,
+    pub account_last4: Option<String>,
+    pub wallet_address: Option<String>,
+    pub blockchain_network: Option<String>,
+    pub stablecoin_type: Option<String>,
+    pub external_id: Option<String>,
+    pub billing_address: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PaymentMethodOutput {
+    pub id: String,
+    pub customer_id: String,
+    #[napi(ts_type = "PaymentMethodType")]
+    pub method_type: String,
+    pub is_default: bool,
+    pub card_brand: Option<String>,
+    pub card_last4: Option<String>,
+    pub card_exp_month: Option<i32>,
+    pub card_exp_year: Option<i32>,
+    pub cardholder_name: Option<String>,
+    pub bank_name: Option<String>,
+    pub account_last4: Option<String>,
+    pub wallet_address: Option<String>,
+    pub blockchain_network: Option<String>,
+    pub stablecoin_type: Option<String>,
+    pub external_id: Option<String>,
+    pub billing_address: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<stateset_core::PaymentMethod> for PaymentMethodOutput {
+    fn from(m: stateset_core::PaymentMethod) -> Self {
+        Self {
+            id: m.id.to_string(),
+            customer_id: m.customer_id.to_string(),
+            method_type: m.method_type.to_string(),
+            is_default: m.is_default,
+            card_brand: m.card_brand.map(|v| v.to_string()),
+            card_last4: m.card_last4,
+            card_exp_month: m.card_exp_month,
+            card_exp_year: m.card_exp_year,
+            cardholder_name: m.cardholder_name,
+            bank_name: m.bank_name,
+            account_last4: m.account_last4,
+            wallet_address: m.wallet_address,
+            blockchain_network: m.blockchain_network.map(|v| v.to_string()),
+            stablecoin_type: m.stablecoin_type.map(|v| v.to_string()),
+            external_id: m.external_id,
+            billing_address: m.billing_address,
+            created_at: m.created_at.to_rfc3339(),
+            updated_at: m.updated_at.to_rfc3339(),
+        }
+    }
+}
+
 #[napi]
 pub struct Payments {
     pub(crate) commerce: Handle,
@@ -173,6 +261,15 @@ pub struct Payments {
 
 #[napi]
 impl Payments {
+    /// Route a card operation through operator-owned accounts. Network calls run outside the async runtime.
+    #[napi]
+    pub async fn route_card(&self, input: RouteCardInput) -> Result<RouteCardOutput> {
+        let engine = self.commerce.get()?;
+        tokio::task::spawn_blocking(move || card_routing::run(&engine, input))
+            .await
+            .map_err(|error| wrap(ErrCode::Internal, "Card routing worker failed", error))?
+    }
+
     /// Atomic request-key deduplication and guarded completion for payment write-back.
     #[napi]
     pub fn supports_payment_idempotency(&self) -> bool {
@@ -224,6 +321,7 @@ impl Payments {
                 invoice_id,
                 customer_id,
                 idempotency_key: input.idempotency_key,
+                external_id: input.external_id,
                 amount: money_input(input.amount_exact.as_deref(), input.amount, "payment amount")?,
                 currency: parse_optional_currency(input.currency)?,
                 payment_method,
@@ -280,6 +378,7 @@ impl Payments {
                 invoice_id,
                 customer_id,
                 idempotency_key: input.idempotency_key,
+                external_id: input.external_id,
                 amount: money.amount(),
                 currency: Some(money.currency()),
                 payment_method,
@@ -483,5 +582,176 @@ impl Payments {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count payments", e))?;
 
         Ok(count as u32)
+    }
+
+    /// Look up a payment by its external processor ID (e.g. Stripe PaymentIntent ID `pi_*`).
+    #[napi]
+    pub async fn get_by_external_id(&self, external_id: String) -> Result<Option<PaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let payment = commerce
+            .payments()
+            .get_by_external_id(&external_id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get payment by external ID", e))?;
+        convert_optional_output(payment)
+    }
+
+    /// Update payment metadata or transition status (e.g. `disputed`, `completed`, `refunded`).
+    #[napi]
+    pub async fn update(&self, id: String, input: UpdatePaymentInput) -> Result<PaymentOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid payment UUID"))?;
+        let status = parse_optional_enum(input.status, "payment status")?;
+        let payment = commerce
+            .payments()
+            .update(
+                uuid.into(),
+                stateset_core::UpdatePayment {
+                    status,
+                    external_id: input.external_id,
+                    failure_reason: input.failure_reason,
+                    failure_code: input.failure_code,
+                    metadata: input.metadata,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update payment", e))?;
+        convert_output(payment)
+    }
+
+    #[napi]
+    pub async fn get_by_number(&self, payment_number: String) -> Result<Option<PaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let payment = commerce
+            .payments()
+            .get_by_number(&payment_number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get payment by number", e))?;
+        convert_optional_output(payment)
+    }
+
+    #[napi]
+    pub async fn for_order(&self, order_id: String) -> Result<Vec<PaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let id = order_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let payments = commerce
+            .payments()
+            .for_order(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list payments for order", e))?;
+        convert_outputs(payments)
+    }
+
+    #[napi]
+    pub async fn for_invoice(&self, invoice_id: String) -> Result<Vec<PaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            invoice_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid invoice UUID"))?;
+        let payments = commerce
+            .payments()
+            .for_invoice(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list payments for invoice", e))?;
+        convert_outputs(payments)
+    }
+
+    #[napi]
+    pub async fn open_captures_for_order(&self, order_id: String) -> Result<Vec<PaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let id = order_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let payments = commerce
+            .payments()
+            .open_captures_for_order(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list open captures for order", e))?;
+        convert_outputs(payments)
+    }
+
+    #[napi]
+    pub async fn mark_processing(&self, id: String) -> Result<PaymentOutput> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid payment UUID"))?;
+        let payment = commerce
+            .payments()
+            .mark_processing(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark payment processing", e))?;
+        convert_output(payment)
+    }
+
+    #[napi]
+    pub async fn create_payment_method(
+        &self,
+        input: CreatePaymentMethodInput,
+    ) -> Result<PaymentMethodOutput> {
+        let commerce = self.commerce.get()?;
+        let customer_id = input
+            .customer_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let method_type =
+            parse_optional_enum(input.method_type, "payment method type")?.unwrap_or_default();
+        let method = commerce
+            .payments()
+            .create_payment_method(stateset_core::CreatePaymentMethod {
+                customer_id,
+                method_type,
+                is_default: input.is_default,
+                card_brand: parse_optional_enum(input.card_brand, "card brand")?,
+                card_last4: input.card_last4,
+                card_exp_month: input.card_exp_month,
+                card_exp_year: input.card_exp_year,
+                cardholder_name: input.cardholder_name,
+                bank_name: input.bank_name,
+                account_last4: input.account_last4,
+                wallet_address: input.wallet_address,
+                blockchain_network: parse_optional_enum(
+                    input.blockchain_network,
+                    "blockchain network",
+                )?,
+                stablecoin_type: parse_optional_enum(input.stablecoin_type, "stablecoin type")?,
+                external_id: input.external_id,
+                billing_address: input.billing_address,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to create payment method", e))?;
+        Ok(method.into())
+    }
+
+    #[napi]
+    pub async fn get_payment_methods(
+        &self,
+        customer_id: String,
+    ) -> Result<Vec<PaymentMethodOutput>> {
+        let commerce = self.commerce.get()?;
+        let id =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let methods = commerce
+            .payments()
+            .get_payment_methods(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list payment methods", e))?;
+        Ok(methods.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn delete_payment_method(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid payment method UUID"))?;
+        commerce
+            .payments()
+            .delete_payment_method(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete payment method", e))
+    }
+
+    #[napi]
+    pub async fn set_default_payment_method(
+        &self,
+        customer_id: String,
+        method_id: String,
+    ) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let cust_id =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let meth_uuid: uuid::Uuid = method_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid payment method UUID"))?;
+        commerce
+            .payments()
+            .set_default_payment_method(cust_id, meth_uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to set default payment method", e))
     }
 }

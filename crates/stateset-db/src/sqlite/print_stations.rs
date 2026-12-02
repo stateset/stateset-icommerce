@@ -112,11 +112,24 @@ impl PrintStationRepository for SqlitePrintStationRepository {
         let token_hash = Self::hash_token(&token);
         let printers_json = serde_json::to_string(&input.printers)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let printer_count = input.printers.len();
         let station = with_immediate_transaction(&self.pool, |tx| {
             tx.execute(
                 "INSERT INTO print_stations (id, name, token_hash, printers, revoked, created_at, updated_at)
                  VALUES (?, ?, ?, ?, 0, ?, ?)",
                 rusqlite::params![&id_str, &input.name, &token_hash, &printers_json, &now, &now],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "print_station.paired",
+                    aggregate_type: "print_station",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "station_id": &id_str,
+                        "printer_count": printer_count,
+                    }),
+                },
             )?;
             tx.query_row(
                 "SELECT * FROM print_stations WHERE id = ?",
@@ -157,9 +170,23 @@ impl PrintStationRepository for SqlitePrintStationRepository {
         let id_str = id.to_string();
         let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE print_stations SET revoked = 1, updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &id_str],
+            )?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "print_station.revoked",
+                    aggregate_type: "print_station",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "station_id": &id_str,
+                    }),
+                },
             )?;
             tx.query_row(
                 "SELECT * FROM print_stations WHERE id = ?",
@@ -174,6 +201,7 @@ impl PrintStationRepository for SqlitePrintStationRepository {
         let job_id = PrintJobId::new();
         let job_str = job_id.to_string();
         let now = Utc::now().to_rfc3339();
+        let payload_kind_str = input.payload_kind.to_string();
         with_immediate_transaction(&self.pool, |tx| {
             let revoked: Option<i32> = tx
                 .query_row("SELECT revoked FROM print_stations WHERE id = ?", [&station_str], |r| {
@@ -192,10 +220,24 @@ impl PrintStationRepository for SqlitePrintStationRepository {
                     &job_str,
                     &station_str,
                     &input.printer_name,
-                    input.payload_kind.to_string(),
+                    &payload_kind_str,
                     &input.payload,
                     &now,
                 ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "print_job.enqueued",
+                    aggregate_type: "print_job",
+                    aggregate_id: &job_str,
+                    payload: serde_json::json!({
+                        "job_id": &job_str,
+                        "station_id": &station_str,
+                        "payload_kind": &payload_kind_str,
+                        "status": "queued",
+                    }),
+                },
             )?;
             tx.query_row("SELECT * FROM print_jobs WHERE id = ?", [&job_str], Self::row_to_job)
         })
@@ -224,6 +266,19 @@ impl PrintStationRepository for SqlitePrintStationRepository {
                 "UPDATE print_jobs SET status = 'picked_up', picked_up_at = ? WHERE id = ?",
                 rusqlite::params![&now, &job_id],
             )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "print_job.picked_up",
+                    aggregate_type: "print_job",
+                    aggregate_id: &job_id,
+                    payload: serde_json::json!({
+                        "job_id": &job_id,
+                        "station_id": &station_str,
+                        "status": "picked_up",
+                    }),
+                },
+            )?;
             let job =
                 tx.query_row("SELECT * FROM print_jobs WHERE id = ?", [&job_id], Self::row_to_job)?;
             Ok(Some(job))
@@ -233,10 +288,27 @@ impl PrintStationRepository for SqlitePrintStationRepository {
     fn complete_job(&self, job_id: PrintJobId, success: bool) -> Result<PrintJob> {
         let job_str = job_id.to_string();
         let status = if success { PrintJobStatus::Printed } else { PrintJobStatus::Failed };
+        let status_str = status.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE print_jobs SET status = ? WHERE id = ?",
-                rusqlite::params![status.to_string(), &job_str],
+                rusqlite::params![&status_str, &job_str],
+            )?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "print_job.completed",
+                    aggregate_type: "print_job",
+                    aggregate_id: &job_str,
+                    payload: serde_json::json!({
+                        "job_id": &job_str,
+                        "status": &status_str,
+                        "success": success,
+                    }),
+                },
             )?;
             tx.query_row("SELECT * FROM print_jobs WHERE id = ?", [&job_str], Self::row_to_job)
         })

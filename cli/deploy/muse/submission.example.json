@@ -5,13 +5,17 @@
   "productWebsite": "https://stateset.com",
   "description": "Let merchants inspect their product catalog, inventory, orders, and sales through Muse, preview proposed changes, and execute approved commerce operations under store-owned policy.",
   "integration": {
-    "type": "HTTP API with OpenAPI 3.1",
+    "type": "HTTP API with OpenAPI 3.1 + Personal Agent Protocol (Poppy v1.0) + Companion Streamable HTTP MCP",
     "publicOrigin": null,
+    "poppyPath": "/.well-known/poppy.json",
     "openApiPath": "/openapi.json",
-    "authentication": "Bearer API key",
-    "credentialDelivery": "Use the platform's supported secure credential workflow; do not include credentials in this draft.",
-    "scope": "One merchant store and operator-owned kernel principal per service; optional named API-key accounts with separate tool allowlists and write permissions",
-    "oauthImplemented": false,
+    "oauthMetadataPath": "/.well-known/oauth-authorization-server",
+    "oauthProtectedResourcePath": "/.well-known/oauth-protected-resource",
+    "authentication": "OAuth 2.0 Authorization Code + PKCE (S256) + RFC 9449 DPoP (Ed25519 JWT) or scoped Bearer API key",
+    "credentialDelivery": "Use the platform's supported OAuth or secure credential workflow; do not include credentials in this draft.",
+    "scope": "One merchant store and operator-owned kernel principal per service; optional named API-key accounts or OAuth 2.0 scopes (poppy:read, poppy:write)",
+    "oauthImplemented": true,
+    "dpopSupported": true,
     "writes": "Preview-only by default; apply mode requires operator-owned kernel policy and delegated principal"
   },
   "examplePrompts": [

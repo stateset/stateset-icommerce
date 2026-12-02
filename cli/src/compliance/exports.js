@@ -300,7 +300,25 @@ export function createComplianceService(store, options = {}) {
       )
       .all(agentAddress, yearStart, yearEnd);
 
-    const grossAmount = rows.reduce((sum, r) => sum + (r.amount_decimal || 0), 0);
+    const parseAmount = (value) => {
+      if (value === null || value === undefined || value === '') return 0n;
+      const str = String(value).trim();
+      const match = /^(-)?(\d+)(?:\.(\d+))?$/.exec(str);
+      if (!match) return 0n;
+      const sign = match[1] ? -1n : 1n;
+      const whole = BigInt(match[2]);
+      const frac = (match[3] || '').padEnd(18, '0').slice(0, 18);
+      return sign * (whole * 10n ** 18n + BigInt(frac));
+    };
+    const toRoundedDollars = (units) => {
+      const sign = units < 0n ? -1n : 1n;
+      const abs = units < 0n ? -units : units;
+      const scale = 10n ** 16n;
+      const cents = (abs + scale / 2n) / scale;
+      return Number(sign * cents) / 100;
+    };
+
+    const grossUnits = rows.reduce((sum, r) => sum + parseAmount(r.amount_decimal), 0n);
     const transactionCount = rows.length;
 
     // Build monthly breakdown
@@ -310,16 +328,17 @@ export function createComplianceService(store, options = {}) {
         const d = new Date(r.created_at);
         return d.getMonth() + 1 === m;
       });
+      const monthUnits = monthRows.reduce((sum, r) => sum + parseAmount(r.amount_decimal), 0n);
       months.push({
         month: m,
-        amount: monthRows.reduce((sum, r) => sum + (r.amount_decimal || 0), 0),
+        amount: toRoundedDollars(monthUnits),
         count: monthRows.length,
       });
     }
 
     return {
       payee: agentAddress,
-      grossAmount: Math.round(grossAmount * 100) / 100,
+      grossAmount: toRoundedDollars(grossUnits),
       transactionCount,
       months,
       year,

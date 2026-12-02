@@ -1,5 +1,8 @@
 # StateSet Swift Binding
 
+> [!WARNING]
+> **Tier 3 Experimental Binding**: The Swift binding currently exposes partial native C FFI reach (`~6.3%` vs Node) alongside Swift-side scaffolds and is **not** CI-gated for full engine parity. For production server workloads, see the [Binding Support Matrix](../../docs/src/api/binding-support-matrix.md) (Rust, Go, Python, and Node.js are Tier 1 Production-Gated).
+
 **The SQLite of Commerce** - Embedded commerce engine for Swift and iOS applications.
 
 [![Swift](https://img.shields.io/badge/Swift-5.5+-orange.svg)](https://swift.org/)

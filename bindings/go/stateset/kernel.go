@@ -1,0 +1,412 @@
+package stateset
+
+/*
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef void* StateSetHandle;
+
+// Thread-local error detail
+extern char* stateset_last_error(void);
+
+// Governed kernel commands & economic budgets
+extern char* stateset_execute_kernel_command(StateSetHandle handle, const char* command_json, const char* policy_json);
+extern char* stateset_provision_economic_budget(StateSetHandle handle, const char* budget_json);
+extern char* stateset_economic_budget_status(StateSetHandle handle, const char* budget_id);
+extern char* stateset_list_economic_budgets(StateSetHandle handle, const char* filter_json);
+extern char* stateset_list_economic_budget_commitments(StateSetHandle handle, const char* budget_id, int limit);
+
+// Engine introspection & cart tax / promotions
+extern char* stateset_backend(StateSetHandle handle);
+extern char* stateset_health_check(StateSetHandle handle);
+extern char* stateset_metrics_snapshot(StateSetHandle handle);
+extern char* stateset_calculate_cart_tax(StateSetHandle handle, const char* cart_id);
+extern char* stateset_apply_cart_promotions(StateSetHandle handle, const char* cart_id);
+
+// Read-only kernel audit verification & portable export
+extern char* stateset_kernel_audit_verify_chain(StateSetHandle handle);
+extern char* stateset_kernel_audit_checkpoint(StateSetHandle handle);
+extern char* stateset_kernel_audit_signed_checkpoint(StateSetHandle handle, const char* signer_id, const char* key_id, const uint8_t* private_key, size_t private_key_len);
+extern int stateset_kernel_audit_verify_checkpoint(StateSetHandle handle, const char* checkpoint_json);
+extern char* stateset_kernel_audit_export_bundle(StateSetHandle handle);
+extern char* stateset_kernel_audit_verify_bundle(const char* bundle_json);
+
+// Autonomous economic agent runtime
+extern int stateset_agent_validate(StateSetHandle handle, const char* agent_json, const char* authority_json);
+extern char* stateset_agent_identity(StateSetHandle handle, const char* agent_json, const char* authority_json);
+extern char* stateset_agent_preview_intent(StateSetHandle handle, const char* agent_json, const char* authority_json, const char* intent_json);
+extern char* stateset_agent_apply_intent(StateSetHandle handle, const char* agent_json, const char* authority_json, const char* intent_json);
+*/
+import "C"
+
+import (
+	"encoding/json"
+	"errors"
+	"unsafe"
+)
+
+// RedSnapshot captures RED (Rate, Errors, Duration) latency telemetry.
+type RedSnapshot struct {
+	Requests        uint64  `json:"requests"`
+	Errors          uint64  `json:"errors"`
+	DurationTotalMs float64 `json:"duration_total_ms"`
+	ErrorRate       float64 `json:"error_rate"`
+	AvgDurationMs   float64 `json:"avg_duration_ms"`
+	P50Ms           float64 `json:"p50_ms"`
+	P95Ms           float64 `json:"p95_ms"`
+	P99Ms           float64 `json:"p99_ms"`
+}
+
+// MetricsSnapshot captures a point-in-time snapshot of engine counters and RED latency metrics.
+type MetricsSnapshot struct {
+	Enabled                bool        `json:"enabled"`
+	OrdersCreated          uint64      `json:"orders_created"`
+	CustomersCreated       uint64      `json:"customers_created"`
+	ProductsCreated        uint64      `json:"products_created"`
+	ReturnsRequested       uint64      `json:"returns_requested"`
+	CartsCreated           uint64      `json:"carts_created"`
+	CartCheckoutsCompleted uint64      `json:"cart_checkouts_completed"`
+	ShipmentsCreated       uint64      `json:"shipments_created"`
+	ShipmentsDelivered     uint64      `json:"shipments_delivered"`
+	SubscriptionsCreated   uint64      `json:"subscriptions_created"`
+	PaymentsCompleted      uint64      `json:"payments_completed"`
+	InventoryAdjustments   uint64      `json:"inventory_adjustments"`
+	A2AQuotesCreated       uint64      `json:"a2a_quotes_created"`
+	A2APurchasesCreated    uint64      `json:"a2a_purchases_created"`
+	X402IntentsCreated     uint64      `json:"x402_intents_created"`
+	X402IntentsSettled     uint64      `json:"x402_intents_settled"`
+	PolicyEvaluations      uint64      `json:"policy_evaluations"`
+	PolicyDenials          uint64      `json:"policy_denials"`
+	AgentRegistrations     uint64      `json:"agent_registrations"`
+	WebhookDeliveries      uint64      `json:"webhook_deliveries"`
+	WebhookFailures        uint64      `json:"webhook_failures"`
+	OrderAmountTotal       float64     `json:"order_amount_total"`
+	PaymentAmountTotal     float64     `json:"payment_amount_total"`
+	InventoryDeltaTotal    float64     `json:"inventory_delta_total"`
+	RedGlobal              RedSnapshot `json:"red_global"`
+}
+
+// CommerceHealth describes the runtime health of a Commerce engine instance.
+type CommerceHealth struct {
+	Healthy           bool            `json:"healthy"`
+	Backend           string          `json:"backend"`
+	DatabaseReachable bool            `json:"database_reachable"`
+	DatabaseError     *string         `json:"database_error,omitempty"`
+	Metrics           MetricsSnapshot `json:"metrics"`
+	EventSubscribers  uint64          `json:"event_subscribers"`
+	CheckedAt         string          `json:"checked_at"`
+}
+
+func lastKernelError() error {
+	cErr := C.stateset_last_error()
+	if cErr == nil {
+		return ErrOperationFailed
+	}
+	msg := goStringFree(cErr)
+	if msg == "" {
+		return ErrOperationFailed
+	}
+	return errors.New(msg)
+}
+
+func rawJSONResult(cstr *C.char) (string, error) {
+	if cstr == nil {
+		return "", lastKernelError()
+	}
+	return goStringFree(cstr), nil
+}
+
+// =============================================================================
+// Governed Kernel Commands & Economic Budgets on Commerce
+// =============================================================================
+
+// ExecuteKernelCommand executes a versioned commerce kernel command under
+// operator-supplied policy and returns the durable receipt JSON.
+func (c *Commerce) ExecuteKernelCommand(commandJSON, policyJSON string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cCmd := C.CString(commandJSON)
+	cPol := C.CString(policyJSON)
+	defer C.free(unsafe.Pointer(cCmd))
+	defer C.free(unsafe.Pointer(cPol))
+
+	return rawJSONResult(C.stateset_execute_kernel_command(c.handle, cCmd, cPol))
+}
+
+// ProvisionEconomicBudget provisions an immutable, durable monetary authority
+// budget for governed commands and returns the resulting budget status JSON.
+func (c *Commerce) ProvisionEconomicBudget(budgetJSON string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cBudget := C.CString(budgetJSON)
+	defer C.free(unsafe.Pointer(cBudget))
+
+	return rawJSONResult(C.stateset_provision_economic_budget(c.handle, cBudget))
+}
+
+// EconomicBudgetStatus returns exact committed and available balances as JSON
+// for a durable economic budget.
+func (c *Commerce) EconomicBudgetStatus(budgetID string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(budgetID)
+	defer C.free(unsafe.Pointer(cID))
+
+	return rawJSONResult(C.stateset_economic_budget_status(c.handle, cID))
+}
+
+// ListEconomicBudgets lists operator-provisioned durable economic budgets as a
+// JSON array matching an optional filter JSON (pass "" for all budgets).
+func (c *Commerce) ListEconomicBudgets(filterJSON string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cFilter := C.CString(filterJSON)
+	defer C.free(unsafe.Pointer(cFilter))
+
+	return rawJSONResult(C.stateset_list_economic_budgets(c.handle, cFilter))
+}
+
+// ListEconomicBudgetCommitments lists immutable debit commitments recorded
+// against one economic budget as a JSON array. Pass limit <= 0 for the default.
+func (c *Commerce) ListEconomicBudgetCommitments(budgetID string, limit int) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(budgetID)
+	defer C.free(unsafe.Pointer(cID))
+
+	return rawJSONResult(C.stateset_list_economic_budget_commitments(c.handle, cID, C.int(limit)))
+}
+
+// =============================================================================
+// Engine Introspection & Cart Tax / Promotions on Commerce
+// =============================================================================
+
+// Backend returns the active database backend name ("sqlite", "postgres", or "external").
+func (c *Commerce) Backend() (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	return rawJSONResult(C.stateset_backend(c.handle))
+}
+
+// HealthCheck runs a lightweight, non-mutating engine health check.
+func (c *Commerce) HealthCheck() (*CommerceHealth, error) {
+	if c.handle == nil {
+		return nil, ErrNullHandle
+	}
+	raw, err := rawJSONResult(C.stateset_health_check(c.handle))
+	if err != nil {
+		return nil, err
+	}
+	var health CommerceHealth
+	if err := json.Unmarshal([]byte(raw), &health); err != nil {
+		return nil, err
+	}
+	return &health, nil
+}
+
+// MetricsSnapshot captures a point-in-time snapshot of engine counters and RED latency metrics.
+func (c *Commerce) MetricsSnapshot() (*MetricsSnapshot, error) {
+	if c.handle == nil {
+		return nil, ErrNullHandle
+	}
+	raw, err := rawJSONResult(C.stateset_metrics_snapshot(c.handle))
+	if err != nil {
+		return nil, err
+	}
+	var snapshot MetricsSnapshot
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}
+
+// CalculateCartTax calculates tax for a cart using its items and shipping address
+// and returns the native TaxCalculationResult as JSON.
+func (c *Commerce) CalculateCartTax(cartID string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(cartID)
+	defer C.free(unsafe.Pointer(cID))
+
+	return rawJSONResult(C.stateset_calculate_cart_tax(c.handle, cID))
+}
+
+// ApplyCartPromotions evaluates and applies active promotions and coupon codes
+// to a cart, returning the native ApplyPromotionsResult as JSON.
+func (c *Commerce) ApplyCartPromotions(cartID string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(cartID)
+	defer C.free(unsafe.Pointer(cID))
+
+	return rawJSONResult(C.stateset_apply_cart_promotions(c.handle, cID))
+}
+
+// =============================================================================
+// Read-Only Kernel Audit Verification & Portable Export
+// =============================================================================
+
+// KernelAuditAPI provides read-only receipt hash-chain verification, checkpoint
+// export/verification, and portable audit bundle export.
+type KernelAuditAPI struct {
+	commerce *Commerce
+}
+
+// VerifyChain verifies the live receipt hash chain and returns native verification JSON.
+func (api *KernelAuditAPI) VerifyChain() (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	return rawJSONResult(C.stateset_kernel_audit_verify_chain(api.commerce.handle))
+}
+
+// Checkpoint exports a chain checkpoint as JSON for independent retention.
+func (api *KernelAuditAPI) Checkpoint() (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	return rawJSONResult(C.stateset_kernel_audit_checkpoint(api.commerce.handle))
+}
+
+// SignedCheckpoint exports an Ed25519-signed chain checkpoint as JSON.
+// privateKey must be 32 raw Ed25519 seed bytes (e.g. ed25519.PrivateKey.Seed()).
+func (api *KernelAuditAPI) SignedCheckpoint(signerID, keyID string, privateKey []byte) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cKeyID := C.CString(keyID)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cKeyID))
+
+	var keyPtr *C.uint8_t
+	if len(privateKey) > 0 {
+		keyPtr = (*C.uint8_t)(unsafe.Pointer(&privateKey[0]))
+	}
+	return rawJSONResult(C.stateset_kernel_audit_signed_checkpoint(
+		api.commerce.handle,
+		cSigner,
+		cKeyID,
+		keyPtr,
+		C.size_t(len(privateKey)),
+	))
+}
+
+// VerifyCheckpoint compares a retained checkpoint JSON against the live chain.
+func (api *KernelAuditAPI) VerifyCheckpoint(checkpointJSON string) (bool, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return false, ErrNullHandle
+	}
+	cCheckpoint := C.CString(checkpointJSON)
+	defer C.free(unsafe.Pointer(cCheckpoint))
+
+	rc := C.stateset_kernel_audit_verify_checkpoint(api.commerce.handle, cCheckpoint)
+	if rc < 0 {
+		return false, lastKernelError()
+	}
+	return rc == 1, nil
+}
+
+// ExportBundle exports the verified receipt chain and checkpoint as portable JSON.
+func (api *KernelAuditAPI) ExportBundle() (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	return rawJSONResult(C.stateset_kernel_audit_export_bundle(api.commerce.handle))
+}
+
+// VerifyAuditBundle verifies an exported audit bundle JSON offline.
+// No Commerce instance, database, or network connection is required.
+func VerifyAuditBundle(bundleJSON string) (string, error) {
+	cBundle := C.CString(bundleJSON)
+	defer C.free(unsafe.Pointer(cBundle))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_bundle(cBundle))
+}
+
+// =============================================================================
+// Autonomous Economic Agent Runtime
+// =============================================================================
+
+// EconomicAgentRuntime binds a trusted economic agent identity and operator-owned
+// authority to the deny-by-default governed kernel executor.
+type EconomicAgentRuntime struct {
+	commerce      *Commerce
+	agentJSON     string
+	authorityJSON string
+}
+
+// Agent validates and binds an operator-owned EconomicAgent and EconomicAuthority
+// JSON pair to a deny-by-default governed EconomicAgentRuntime.
+func (c *Commerce) Agent(agentJSON, authorityJSON string) (*EconomicAgentRuntime, error) {
+	if c.handle == nil {
+		return nil, ErrNullHandle
+	}
+	cAgent := C.CString(agentJSON)
+	cAuth := C.CString(authorityJSON)
+	defer C.free(unsafe.Pointer(cAgent))
+	defer C.free(unsafe.Pointer(cAuth))
+
+	if rc := C.stateset_agent_validate(c.handle, cAgent, cAuth); rc != 0 {
+		return nil, lastKernelError()
+	}
+	return &EconomicAgentRuntime{
+		commerce:      c,
+		agentJSON:     agentJSON,
+		authorityJSON: authorityJSON,
+	}, nil
+}
+
+// Identity returns the validated operator-owned agent identity as JSON.
+func (r *EconomicAgentRuntime) Identity() (string, error) {
+	if r.commerce == nil || r.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cAgent := C.CString(r.agentJSON)
+	cAuth := C.CString(r.authorityJSON)
+	defer C.free(unsafe.Pointer(cAgent))
+	defer C.free(unsafe.Pointer(cAuth))
+
+	return rawJSONResult(C.stateset_agent_identity(r.commerce.handle, cAgent, cAuth))
+}
+
+// PreviewIntent previews one canonical economic intent through the governed
+// kernel and returns a durable receipt JSON without mutating state.
+func (r *EconomicAgentRuntime) PreviewIntent(intentJSON string) (string, error) {
+	if r.commerce == nil || r.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cAgent := C.CString(r.agentJSON)
+	cAuth := C.CString(r.authorityJSON)
+	cIntent := C.CString(intentJSON)
+	defer C.free(unsafe.Pointer(cAgent))
+	defer C.free(unsafe.Pointer(cAuth))
+	defer C.free(unsafe.Pointer(cIntent))
+
+	return rawJSONResult(C.stateset_agent_preview_intent(r.commerce.handle, cAgent, cAuth, cIntent))
+}
+
+// ApplyIntent applies one canonical economic intent through the governed kernel
+// and returns its durable receipt JSON.
+func (r *EconomicAgentRuntime) ApplyIntent(intentJSON string) (string, error) {
+	if r.commerce == nil || r.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cAgent := C.CString(r.agentJSON)
+	cAuth := C.CString(r.authorityJSON)
+	cIntent := C.CString(intentJSON)
+	defer C.free(unsafe.Pointer(cAgent))
+	defer C.free(unsafe.Pointer(cAuth))
+	defer C.free(unsafe.Pointer(cIntent))
+
+	return rawJSONResult(C.stateset_agent_apply_intent(r.commerce.handle, cAgent, cAuth, cIntent))
+}

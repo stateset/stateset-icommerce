@@ -48,6 +48,58 @@ impl From<stateset_embedded::Webhook> for WebhookOutput {
     }
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct WebhookDeliveryOutput {
+    pub id: String,
+    pub webhook_id: String,
+    pub event_type: String,
+    pub event_id: String,
+    pub status: String,
+    pub attempts: u32,
+    pub last_attempt_at: Option<String>,
+    pub response_status: Option<u32>,
+    pub response_body: Option<String>,
+    pub error: Option<String>,
+    pub created_at: String,
+}
+
+impl From<stateset_embedded::WebhookDelivery> for WebhookDeliveryOutput {
+    fn from(d: stateset_embedded::WebhookDelivery) -> Self {
+        let status = serde_json::to_value(&d.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("{:?}", d.status).to_lowercase());
+        Self {
+            id: d.id.to_string(),
+            webhook_id: d.webhook_id.to_string(),
+            event_type: d.event_type,
+            event_id: d.event_id.to_string(),
+            status,
+            attempts: d.attempts,
+            last_attempt_at: d.last_attempt_at.map(|dt| dt.to_rfc3339()),
+            response_status: d.response_status.map(u32::from),
+            response_body: d.response_body,
+            error: d.error,
+            created_at: d.created_at.to_rfc3339(),
+        }
+    }
+}
+
+fn build_webhook_from_input(input: CreateWebhookInput) -> stateset_embedded::Webhook {
+    let name = input.name.unwrap_or_else(|| "Webhook".to_string());
+    let mut webhook = stateset_embedded::Webhook::new(name, input.url);
+    if let Some(secret) = input.secret {
+        webhook = webhook.with_secret(secret);
+    }
+    if let Some(events) = input.event_types {
+        if !events.is_empty() {
+            webhook = webhook.with_events(events);
+        }
+    }
+    webhook
+}
+
 #[napi]
 pub struct Events {
     pub(crate) commerce: Handle,
@@ -89,19 +141,36 @@ impl Events {
     #[napi]
     pub async fn register_webhook(&self, input: CreateWebhookInput) -> Result<Option<String>> {
         let commerce = self.commerce.get()?;
-
-        let name = input.name.unwrap_or_else(|| "Webhook".to_string());
-        let mut webhook = stateset_embedded::Webhook::new(name, input.url);
-        if let Some(secret) = input.secret {
-            webhook = webhook.with_secret(secret);
-        }
-        if let Some(events) = input.event_types {
-            if !events.is_empty() {
-                webhook = webhook.with_events(events);
-            }
-        }
-
+        let webhook = build_webhook_from_input(input);
         Ok(Some(commerce.register_webhook(webhook).to_string()))
+    }
+
+    /// Strictly register a webhook endpoint, failing on unsafe URLs, duplicates, or disabled webhooks.
+    #[napi]
+    pub async fn register_webhook_strict(&self, input: CreateWebhookInput) -> Result<String> {
+        let commerce = self.commerce.get()?;
+        let webhook = build_webhook_from_input(input);
+        let id = commerce.register_webhook_strict(webhook).map_err(|e| match e {
+            stateset_embedded::WebhookRegistrationError::UnsafeUrl => {
+                coded(ErrCode::Validation, e.to_string())
+            }
+            stateset_embedded::WebhookRegistrationError::DuplicateId => {
+                coded(ErrCode::Conflict, e.to_string())
+            }
+            stateset_embedded::WebhookRegistrationError::WebhooksDisabled => {
+                coded(ErrCode::PreconditionFailed, e.to_string())
+            }
+            _ => coded(ErrCode::Internal, e.to_string()),
+        })?;
+        Ok(id.to_string())
+    }
+
+    /// Attempt to register a webhook endpoint, returning `null` if rejected or disabled.
+    #[napi]
+    pub async fn try_register_webhook(&self, input: CreateWebhookInput) -> Result<Option<String>> {
+        let commerce = self.commerce.get()?;
+        let webhook = build_webhook_from_input(input);
+        Ok(commerce.try_register_webhook(webhook).map(|id| id.to_string()))
     }
 
     /// Unregister a webhook endpoint.
@@ -111,6 +180,25 @@ impl Events {
         let uuid =
             uuid::Uuid::parse_str(&id).map_err(|e| wrap(ErrCode::Validation, "Invalid UUID", e))?;
         Ok(commerce.unregister_webhook(uuid))
+    }
+
+    /// Get delivery history for a registered webhook.
+    #[napi]
+    pub async fn webhook_deliveries(&self, id: String) -> Result<Vec<WebhookDeliveryOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid =
+            uuid::Uuid::parse_str(&id).map_err(|e| wrap(ErrCode::Validation, "Invalid UUID", e))?;
+        Ok(commerce.webhook_deliveries(uuid).into_iter().map(Into::into).collect())
+    }
+
+    /// Emit a serialized `CommerceEvent` JSON payload into the local event bus.
+    #[napi]
+    pub async fn emit_event(&self, event_json: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let event: stateset_core::CommerceEvent = serde_json::from_str(&event_json)
+            .map_err(|e| coded(ErrCode::Validation, format!("Invalid CommerceEvent JSON: {e}")))?;
+        commerce.emit_event(event);
+        Ok(())
     }
 }
 

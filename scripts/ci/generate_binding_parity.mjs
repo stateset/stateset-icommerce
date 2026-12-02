@@ -1114,6 +1114,18 @@ function cell(entry) {
   return `${entry.exposed.length}/${applicable}`;
 }
 
+/**
+ * Honest support tier for a binding, derived only from evidence in the
+ * baseline: the reference binding anchors parity, gated bindings cannot
+ * lose coverage silently, everything else is preview. Coverage percentage
+ * never promotes a binding by itself.
+ */
+export function bindingTier(record, baseline) {
+  if (record.id === (baseline.reference ?? 'node')) return 'reference';
+  if ((baseline.gated ?? []).includes(record.id)) return 'gated';
+  return 'preview';
+}
+
 export function renderMarkdown(report, baseline) {
   const tracedIds = ['node', 'python', 'go'];
   const traced = tracedIds.map((id) => report.bindings.find((b) => b.id === id));
@@ -1123,6 +1135,7 @@ export function renderMarkdown(report, baseline) {
   const summaryRows = [
     ...traced.map((b) => [
       b.language,
+      bindingTier(b, baseline),
       b.evidence,
       b.gated ? 'yes' : 'no',
       `${b.exposedCount}/${b.applicableCount}`,
@@ -1131,6 +1144,7 @@ export function renderMarkdown(report, baseline) {
     ]),
     ...native.map((b) => [
       b.language,
+      bindingTier(b, baseline),
       b.evidence,
       'no',
       `${b.exposedCount}/${b.applicableCount}`,
@@ -1250,7 +1264,15 @@ inventory this builds on is [Binding API Inventory](binding-api-inventory.md).
 
 ## Coverage summary
 
-${renderMarkdownTable(['Binding', 'Evidence', 'Gated', 'Exposed', 'Coverage', 'Parity vs Node'], summaryRows)}
+Support tiers are honesty labels, not marketing grades. **reference** anchors parity and is the
+most complete traced binding. **gated** bindings are parity-enforced in CI: they cannot lose an
+exposed method or gain an unrecorded gap silently. **preview** bindings are real but partial and
+ungated; their coverage is an upper-bound reach measurement, so pin exact versions and check the
+per-domain matrix before depending on a method. Only reference and gated bindings should be
+described as supported for production. A binding moves up a tier by being added to \`gated\` in
+\`${PATHS.baseline}\` and passing, never by editing this page.
+
+${renderMarkdownTable(['Binding', 'Tier', 'Evidence', 'Gated', 'Exposed', 'Coverage', 'Parity vs Node'], summaryRows)}
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
 methods the binding also exposes.

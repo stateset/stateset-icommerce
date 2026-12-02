@@ -111,13 +111,37 @@ export const orderTools = [
     description: 'Create a new order for a customer with line items.',
     inputSchema: {
       customerId: z.string().min(1).describe('Customer ID (UUID)'),
+      cartId: z
+        .string()
+        .uuid()
+        .optional()
+        .describe('Optional Cart ID (UUID) to convert into an order'),
+      couponCode: z
+        .string()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe('Optional coupon code to redeem atomically with cartId and discountAmount'),
+      discountAmount: z
+        .string()
+        .regex(/^\d+(?:\.\d+)?$/, 'Discount amount must be a nonnegative base-10 decimal string')
+        .optional()
+        .describe('Exact decimal coupon discount amount (required with couponCode and cartId)'),
       items: z
         .array(
           z.object({
             sku: z.string().min(1).max(100).describe('Product SKU'),
             name: z.string().min(1).max(255).describe('Product name'),
             quantity: z.number().int().min(1).describe('Quantity'),
-            unitPrice: z.number().positive().describe('Unit price'),
+            unitPrice: z
+              .union([
+                z
+                  .string()
+                  .regex(/^\d+(?:\.\d+)?$/, 'Unit price must be a base-10 decimal string')
+                  .refine((value) => /[1-9]/.test(value), 'Unit price must be positive'),
+                z.number().positive(),
+              ])
+              .describe('Unit price as an exact decimal string (preferred) or positive number'),
           }),
         )
         .min(1)
@@ -135,13 +159,58 @@ export const orderTools = [
           hint: 'Run with --apply to enable write operations.',
           wouldCreate: {
             customerId: params.customerId,
+            cartId: params.cartId,
+            couponCode: params.couponCode,
+            discountAmount: params.discountAmount,
             itemCount: params.items.length,
-            estimatedTotal: params.items.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0),
+            estimatedTotal: params.items.reduce(
+              (sum, i) => sum + i.quantity * Number(i.unitPrice),
+              0,
+            ),
           },
         };
       }
 
-      const order = await commerce.orders.create(params);
+      const exactItems = params.items.map((item) => ({
+        sku: item.sku,
+        name: item.name,
+        quantity: item.quantity,
+        unitPrice: String(item.unitPrice),
+      }));
+
+      let order;
+      if (params.couponCode) {
+        if (!params.cartId || params.discountAmount === undefined) {
+          return {
+            success: false,
+            error: 'Creating a coupon order requires both cartId and discountAmount.',
+          };
+        }
+        order = await commerce.orders.createWithCouponExact(
+          {
+            customerId: params.customerId,
+            cartId: params.cartId,
+            items: exactItems,
+            currency: params.currency,
+            notes: params.notes,
+          },
+          params.couponCode,
+          params.discountAmount,
+        );
+      } else if (
+        typeof commerce.orders.createExact === 'function' &&
+        (params.cartId || params.items.some((item) => typeof item.unitPrice === 'string'))
+      ) {
+        order = await commerce.orders.createExact({
+          customerId: params.customerId,
+          cartId: params.cartId,
+          items: exactItems,
+          currency: params.currency,
+          notes: params.notes,
+        });
+      } else {
+        order = await commerce.orders.create(params);
+      }
       if (autoIndexEntity) autoIndexEntity('order', order);
 
       return {

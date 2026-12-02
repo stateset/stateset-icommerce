@@ -1,30 +1,62 @@
 # StateSet iCommerce
 
-> The SQLite of commerce: an embedded, local-first commerce engine for AI
-> agents and applications. Orders, inventory, customers, products, carts,
-> payments, returns, subscriptions, promotions, analytics, full finance
+> The SQLite of commerce: an embedded, local-first Rust commerce & ERP engine
+> for AI agents and applications. Orders, inventory, customers, products, carts,
+> payments, refunds, returns, subscriptions, promotions, analytics, full finance
 > (GL, month-end close, AP/AR, fixed assets, revenue recognition), warehouse
-> management, and traceability — in-process, one database file, exact-decimal
-> money, no external services.
+> management, and traceability — in-process against one SQLite file (or
+> PostgreSQL), exact 128-bit decimal money, deny-by-default Trust Kernel
+> budgets, and offline-verifiable SHA-256 receipts. Zero API keys, zero hosted
+> control plane, dual-licensed MIT OR Apache-2.0.
 
-Install (all published and verified):
+## 10-Second Proof & Instant Onboarding (Zero API Keys)
+
+- Live proof + benchmark + rogue-agent defense + 1¢ tamper catch:
+  `npx -y -p @stateset/cli stateset-demo`
+- Auto-install MCP into Cursor, Claude Desktop, VS Code, Windsurf, Claude Code, Codex (preview-only default; add `--apply` to write):
+  `npx -y -p @stateset/cli stateset-install-mcp --all`
+- Boot local Streamable HTTP MCP (2026-07-28) + Studio UI:
+  `npx -y -p @stateset/cli stateset-dev`
+- Migrate a Shopify CSV export into 1 local SQLite file:
+  `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db`
+- Verify exported `KernelAudit` bundles offline (zero dependencies):
+  `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json`
+- Interactive Red-Team Playground & 3D WebGL2 Atlas:
+  https://stateset.github.io/stateset-icommerce/
+
+## Install SDKs (Published & Verified)
+
 - Rust: `cargo add stateset-sdk --features full`
-- Node: `npm install @stateset/embedded`
-- Python: `pip install stateset-embedded`
-- MCP (Claude Desktop/Cursor): `npx -y -p @stateset/cli stateset-mcp --db ./store.db`
-  (900+ tools; writes need `--apply`)
+- Node.js: `npm install @stateset/embedded` (adapters: `/openai`, `/vercel-ai`, `/langchain`, `/generic`)
+- Python: `pip install "stateset-embedded[agents]"` (OpenAI, LangChain, CrewAI, AutoGen)
+- MCP stdio: `npx -y -p @stateset/cli stateset-mcp --db ./store.db --profile core` (preview-only by default; writes require `--apply` + operator policy)
+- Storefront generator: `npm create stateset-app@latest my-store`
+
+## Measured Local Criterion Benchmarks
+
+- 128-bit exact decimal `money_add`: `12.52 ns` (~80M ops/sec)
+- Deny-by-default policy eval: `3.32 µs` (~301k evals/sec)
+- Inventory stock lookup: `19.03 µs` (~52,550 ops/sec)
+- Full order creation (SQLite): `462.98 µs` (~2,160 orders/sec)
+- FIPS 204 ML-DSA-65 post-quantum sign: `345.88 µs` (~2,891 sigs/sec)
 
 ## Docs
 
-- [Agent quickstart](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/ai-agents.md): MCP + OpenAI/LangChain/Vercel-AI/CrewAI adapters with working code
+- [Agent quickstart](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/ai-agents.md): MCP + OpenAI/LangChain/Vercel-AI/CrewAI/AutoGen adapters
 - [Getting started](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/getting-started.md): install + first commerce operations per language
-- [Tool catalog](https://github.com/stateset/stateset-icommerce/blob/master/cli/docs/TOOLS.md): generated list of every MCP tool and its schema
-- [Rust API](https://docs.rs/stateset-sdk): crate docs (all 17 crates build green)
-- [Money contract](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/advanced/money.md): why money is exact-decimal and how that is enforced
-- [Trust foundation](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/trust-foundation.md): verifiability, audit, and compatibility guarantees
+- [Benchmarks & performance](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/guides/benchmarks.md): reproducible Criterion medians & methodology
+- [How StateSet compares](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/comparisons.md): vs Shopify, Stripe, Medusa/Vendure, and Postgres
+- [Instinct & Meta Muse (Poppy v1.0)](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/guides/instinct-and-muse.md): native `/.well-known/poppy.json`, Streamable HTTP MCP, OAuth/DPoP, and Stripe Link storefront discovery
+- [Tool catalog](https://github.com/stateset/stateset-icommerce/blob/master/cli/docs/TOOLS.md): generated list of every MCP tool, stability tier, and schema
+- [Rust API](https://docs.rs/stateset-sdk): crate docs on docs.rs
+- [Money contract](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/advanced/money.md): exact-decimal storage and enforced invariants
+- [Trust foundation](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/trust-foundation.md): verifiability, audit, and explicit security gap inventory
 
 ## Optional
 
 - [AGENTS.md](https://github.com/stateset/stateset-icommerce/blob/master/AGENTS.md): condensed agent-facing guide to this repo
+- [Portable Agent Skill](https://github.com/stateset/stateset-icommerce/blob/master/examples/agent-skill/SKILL.md): drop-in skill for Claude Code / Cursor / Codex
+- [Single-File Storefront](https://github.com/stateset/stateset-icommerce/blob/master/examples/single-file-store/server.mjs): full storefront + governed checkout in 1 file
+- [Red-Team CTF Challenge](https://github.com/stateset/stateset-icommerce/blob/master/examples/red-team-challenge/README.md): try breaking 6 Trust Kernel invariants
 - [Full docs site](https://docs.stateset.com): rendered documentation
 - [Architecture](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/architecture.md): Rust kernel, bindings, operator runtime

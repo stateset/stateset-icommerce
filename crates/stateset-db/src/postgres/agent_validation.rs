@@ -81,7 +81,8 @@ impl AgentValidationRepository for PgAgentValidationRepository {
         let pool = self.pool.clone();
         block_on(async move {
             let now = Utc::now();
-            sqlx::query(
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
+            let rows = sqlx::query(
                 r#"INSERT INTO agent_validation_requests (
                         request_hash, agent_registry, agent_id, validator_address, request_uri, created_at
                     ) VALUES ($1, $2, $3, $4, $5, $6)"#,
@@ -92,20 +93,44 @@ impl AgentValidationRepository for PgAgentValidationRepository {
             .bind(&input.validator_address)
             .bind(&input.request_uri)
             .bind(now)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::DatabaseError(
+                    "agent_validation_requests insert affected unexpected row count".to_string(),
+                ));
+            }
 
             let row: ValidationRequestRow = sqlx::query_as(
                 "SELECT request_hash, agent_registry, agent_id, validator_address, request_uri, created_at \
                  FROM agent_validation_requests WHERE request_hash = $1",
             )
             .bind(&input.request_hash)
-            .fetch_one(&pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-            Ok(Self::row_to_request(row))
+            let created = Self::row_to_request(row);
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_validation.requested",
+                    aggregate_type: "agent_validation",
+                    aggregate_id: &created.request_hash,
+                    payload: serde_json::json!({
+                        "request_hash": created.request_hash,
+                        "agent_registry": created.agent_registry,
+                        "agent_id": created.agent_id,
+                        "validator_address": created.validator_address,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+
+            Ok(created)
         })
     }
 
@@ -123,19 +148,20 @@ impl AgentValidationRepository for PgAgentValidationRepository {
                 ));
             }
 
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
             let request: ValidationRequestRow = sqlx::query_as(
                 "SELECT request_hash, agent_registry, agent_id, validator_address, request_uri, created_at \
                  FROM agent_validation_requests WHERE request_hash = $1",
             )
             .bind(&request_hash)
-            .fetch_optional(&pool)
+            .fetch_optional(tx.as_mut())
             .await
             .map_err(map_db_error)?
             .ok_or(CommerceError::NotFound)?;
 
             let id = Uuid::new_v4();
             let now = Utc::now();
-            sqlx::query(
+            let rows = sqlx::query(
                 r#"INSERT INTO agent_validation_responses (
                         id, request_hash, agent_registry, agent_id, validator_address,
                         response, response_uri, response_hash, tag, created_at
@@ -151,9 +177,15 @@ impl AgentValidationRepository for PgAgentValidationRepository {
             .bind(&input.response_hash)
             .bind(&input.tag)
             .bind(now)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::DatabaseError(
+                    "agent_validation_responses insert affected unexpected row count".to_string(),
+                ));
+            }
 
             let row: ValidationResponseRow = sqlx::query_as(
                 "SELECT id, request_hash, agent_registry, agent_id, validator_address, response, \
@@ -161,11 +193,33 @@ impl AgentValidationRepository for PgAgentValidationRepository {
                  FROM agent_validation_responses WHERE id = $1",
             )
             .bind(id)
-            .fetch_one(&pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-            Ok(Self::row_to_response(row))
+            let created = Self::row_to_response(row);
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_validation.responded",
+                    aggregate_type: "agent_validation",
+                    aggregate_id: &request_hash,
+                    payload: serde_json::json!({
+                        "response_id": created.id.to_string(),
+                        "request_hash": request_hash,
+                        "agent_registry": created.agent_registry,
+                        "agent_id": created.agent_id,
+                        "validator_address": created.validator_address,
+                        "response": created.response,
+                        "response_hash": created.response_hash,
+                        "tag": created.tag,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+
+            Ok(created)
         })
     }
 

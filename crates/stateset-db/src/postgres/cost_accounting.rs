@@ -408,6 +408,28 @@ impl PgCostAccountingRepository {
         .await
         .map_err(map_db_error)?;
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_transaction.recorded",
+                aggregate_type: "cost_transaction",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "transaction_id": &id_str,
+                    "sku": sku,
+                    "transaction_type": transaction_type.to_string(),
+                    "quantity": quantity.to_string(),
+                    "unit_cost": unit_cost.to_string(),
+                    "total_cost": total_cost.to_string(),
+                    "layer_id": layer_id.map(|id| id.to_string()),
+                    "reference_type": reference_type,
+                    "reference_id": reference_id.map(|id| id.to_string()),
+                }),
+            },
+        )
+        .await?;
+
         Ok(CostTransaction {
             id,
             sku: sku.to_string(),
@@ -551,6 +573,25 @@ impl PgCostAccountingRepository {
             .await
             .map_err(map_db_error)?;
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "item_cost.set",
+                aggregate_type: "item_cost",
+                aggregate_id: &input.sku,
+                payload: serde_json::json!({
+                    "sku": &input.sku,
+                    "created": existing.is_none(),
+                    "cost_method": input.cost_method.map(|m| m.to_string()),
+                    "standard_cost": input.standard_cost.map(|c| c.to_string()),
+                    "material_cost": input.material_cost.map(|c| c.to_string()),
+                    "labor_cost": input.labor_cost.map(|c| c.to_string()),
+                    "overhead_cost": input.overhead_cost.map(|c| c.to_string()),
+                    "currency": input.currency.map(|c| c.to_string()),
+                }),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -662,6 +703,23 @@ impl PgCostAccountingRepository {
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "item_cost.average_updated",
+                aggregate_type: "item_cost",
+                aggregate_id: sku,
+                payload: serde_json::json!({
+                    "sku": sku,
+                    "quantity": quantity.to_string(),
+                    "unit_cost": unit_cost.to_string(),
+                    "previous_average_cost": current_avg.to_string(),
+                    "new_average_cost": new_avg.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_item_cost_async(sku).await?.ok_or(CommerceError::NotFound)
@@ -670,22 +728,45 @@ impl PgCostAccountingRepository {
     pub async fn update_last_cost_async(&self, sku: &str, unit_cost: Decimal) -> Result<ItemCost> {
         Self::validate_cost("unit_cost", unit_cost)?;
         let now = Utc::now();
-        sqlx::query("UPDATE item_costs SET last_cost = $1, updated_at = $2 WHERE sku = $3")
-            .bind(unit_cost)
-            .bind(now)
-            .bind(sku)
-            .execute(&self.pool)
-            .await
-            .map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let rows =
+            sqlx::query("UPDATE item_costs SET last_cost = $1, updated_at = $2 WHERE sku = $3")
+                .bind(unit_cost)
+                .bind(now)
+                .bind(sku)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        if rows == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "item_cost.last_updated",
+                aggregate_type: "item_cost",
+                aggregate_id: sku,
+                payload: serde_json::json!({
+                    "sku": sku,
+                    "unit_cost": unit_cost.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_item_cost_async(sku).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn create_cost_layer_async(&self, input: CreateCostLayer) -> Result<CostLayer> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
         let total_cost = input.quantity * input.unit_cost;
+        let source_type_str = input.source_type.to_string();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO cost_layers (id, sku, layer_date, quantity, remaining_quantity,
                 unit_cost, total_cost, source_type, source_id, lot_id, location_id, created_at)
@@ -698,14 +779,36 @@ impl PgCostAccountingRepository {
         .bind(input.quantity)
         .bind(input.unit_cost)
         .bind(total_cost)
-        .bind(input.source_type.to_string())
+        .bind(&source_type_str)
         .bind(input.source_id)
         .bind(input.lot_id)
         .bind(input.location_id)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_layer.created",
+                aggregate_type: "cost_layer",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "layer_id": &id_str,
+                    "sku": &input.sku,
+                    "quantity": input.quantity.to_string(),
+                    "unit_cost": input.unit_cost.to_string(),
+                    "total_cost": total_cost.to_string(),
+                    "source_type": &source_type_str,
+                    "source_id": input.source_id.map(|id| id.to_string()),
+                    "lot_id": input.lot_id.map(|id| id.to_string()),
+                    "location_id": input.location_id,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_cost_layer_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -838,6 +941,26 @@ impl PgCostAccountingRepository {
             )));
         }
 
+        let issued_total: Decimal = transactions.iter().map(|t| t.total_cost).sum();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_layer.issued_fifo",
+                aggregate_type: "item_cost",
+                aggregate_id: &input.sku,
+                payload: serde_json::json!({
+                    "sku": &input.sku,
+                    "method": "fifo",
+                    "quantity": input.quantity.to_string(),
+                    "transaction_count": transactions.len(),
+                    "total_cost": issued_total.to_string(),
+                    "reference_type": &input.reference_type,
+                    "reference_id": input.reference_id.map(|id| id.to_string()),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
         Ok(transactions)
     }
@@ -913,6 +1036,26 @@ impl PgCostAccountingRepository {
             )));
         }
 
+        let issued_total: Decimal = transactions.iter().map(|t| t.total_cost).sum();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_layer.issued_lifo",
+                aggregate_type: "item_cost",
+                aggregate_id: &input.sku,
+                payload: serde_json::json!({
+                    "sku": &input.sku,
+                    "method": "lifo",
+                    "quantity": input.quantity.to_string(),
+                    "transaction_count": transactions.len(),
+                    "total_cost": issued_total.to_string(),
+                    "reference_type": &input.reference_type,
+                    "reference_id": input.reference_id.map(|id| id.to_string()),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
         Ok(transactions)
     }
@@ -941,43 +1084,21 @@ impl PgCostAccountingRepository {
         reference_id: Option<Uuid>,
         notes: Option<&str>,
     ) -> Result<CostTransaction> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let total_cost = quantity * unit_cost;
-
-        sqlx::query(
-            "INSERT INTO cost_transactions (id, sku, transaction_type, quantity, unit_cost,
-                total_cost, layer_id, reference_type, reference_id, notes, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-        )
-        .bind(id)
-        .bind(sku)
-        .bind(transaction_type.to_string())
-        .bind(quantity)
-        .bind(unit_cost)
-        .bind(total_cost)
-        .bind(layer_id)
-        .bind(reference_type.map(|s| s.to_string()))
-        .bind(reference_id)
-        .bind(notes.map(|s| s.to_string()))
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        Ok(CostTransaction {
-            id,
-            sku: sku.to_string(),
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let record = Self::record_cost_transaction_tx(
+            &mut tx,
+            sku,
             transaction_type,
             quantity,
             unit_cost,
-            total_cost,
             layer_id,
-            reference_type: reference_type.map(|s| s.to_string()),
+            reference_type,
             reference_id,
-            notes: notes.map(|s| s.to_string()),
-            created_at: now,
-        })
+            notes,
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(record)
     }
 
     pub async fn list_cost_transactions_async(
@@ -1021,7 +1142,9 @@ impl PgCostAccountingRepository {
 
     pub async fn record_variance_async(&self, input: RecordCostVariance) -> Result<CostVariance> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let variance_type_str = input.variance_type.to_string();
 
         let variance_amount = input.actual_cost - input.standard_cost;
         let variance_percent = if input.standard_cost != Decimal::ZERO {
@@ -1031,6 +1154,7 @@ impl PgCostAccountingRepository {
         };
         let total_variance = variance_amount * input.quantity;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO cost_variances (id, sku, variance_type, variance_date, standard_cost,
                 actual_cost, variance_amount, variance_percent, quantity, total_variance,
@@ -1039,7 +1163,7 @@ impl PgCostAccountingRepository {
         )
         .bind(id)
         .bind(&input.sku)
-        .bind(input.variance_type.to_string())
+        .bind(&variance_type_str)
         .bind(now)
         .bind(input.standard_cost)
         .bind(input.actual_cost)
@@ -1051,9 +1175,33 @@ impl PgCostAccountingRepository {
         .bind(input.reference_id)
         .bind(input.notes.clone())
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_variance.recorded",
+                aggregate_type: "cost_variance",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variance_id": &id_str,
+                    "sku": &input.sku,
+                    "variance_type": &variance_type_str,
+                    "standard_cost": input.standard_cost.to_string(),
+                    "actual_cost": input.actual_cost.to_string(),
+                    "variance_amount": variance_amount.to_string(),
+                    "variance_percent": variance_percent.to_string(),
+                    "quantity": input.quantity.to_string(),
+                    "total_variance": total_variance.to_string(),
+                    "reference_type": &input.reference_type,
+                    "reference_id": input.reference_id.map(|id| id.to_string()),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CostVariance {
             id,
@@ -1141,13 +1289,16 @@ impl PgCostAccountingRepository {
         Self::validate_sku(&input.sku)?;
         Self::validate_cost("new cost", input.new_cost)?;
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
         let adjustment_number = generate_cost_adjustment_number();
+        let adjustment_type_str = input.adjustment_type.to_string();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let current_cost: Decimal =
             sqlx::query_scalar("SELECT standard_cost FROM item_costs WHERE sku = $1")
                 .bind(&input.sku)
-                .fetch_optional(&self.pool)
+                .fetch_optional(tx.as_mut())
                 .await
                 .map_err(map_db_error)?
                 .unwrap_or_default();
@@ -1162,7 +1313,7 @@ impl PgCostAccountingRepository {
         .bind(id)
         .bind(&adjustment_number)
         .bind(&input.sku)
-        .bind(input.adjustment_type.to_string())
+        .bind(&adjustment_type_str)
         .bind(current_cost)
         .bind(input.new_cost)
         .bind(adjustment_amount)
@@ -1170,9 +1321,30 @@ impl PgCostAccountingRepository {
         .bind(CostAdjustmentStatus::Pending.to_string())
         .bind(input.created_by)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_adjustment.created",
+                aggregate_type: "cost_adjustment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "adjustment_id": &id_str,
+                    "adjustment_number": &adjustment_number,
+                    "sku": &input.sku,
+                    "adjustment_type": &adjustment_type_str,
+                    "previous_cost": current_cost.to_string(),
+                    "new_cost": input.new_cost.to_string(),
+                    "adjustment_amount": adjustment_amount.to_string(),
+                    "status": "pending",
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_adjustment_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -1238,11 +1410,13 @@ impl PgCostAccountingRepository {
         id: Uuid,
         approved_by: &str,
     ) -> Result<CostAdjustment> {
+        let id_str = id.to_string();
         let now = Utc::now();
 
         // Only a pending adjustment may be approved. Unguarded, this
         // re-approved an already-applied adjustment, which `apply_adjustment`
         // would then apply to the item cost a second time.
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let rows = sqlx::query(
             "UPDATE cost_adjustments SET status = $1, approved_by = $2, approved_at = $3
              WHERE id = $4 AND status = 'pending'",
@@ -1251,18 +1425,34 @@ impl PgCostAccountingRepository {
         .bind(approved_by)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .rows_affected();
         if rows == 0 {
+            drop(tx);
             return Err(self.adjustment_conflict_async(id, "approved").await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_adjustment.approved",
+                aggregate_type: "cost_adjustment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "adjustment_id": &id_str,
+                    "status": "approved",
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_adjustment_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn apply_adjustment_async(&self, id: Uuid) -> Result<CostAdjustment> {
+        let id_str = id.to_string();
         let now = Utc::now();
 
         // Claim the adjustment and apply the cost change in ONE transaction.
@@ -1302,8 +1492,23 @@ impl PgCostAccountingRepository {
         super::stock_cost::revalue(&mut tx, id, &sku, new_cost, now).await?;
         Self::set_item_cost_tx(
             &mut tx,
-            SetItemCost { sku, standard_cost: Some(new_cost), ..Default::default() },
+            SetItemCost { sku: sku.clone(), standard_cost: Some(new_cost), ..Default::default() },
             now,
+        )
+        .await?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_adjustment.applied",
+                aggregate_type: "cost_adjustment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "adjustment_id": &id_str,
+                    "sku": &sku,
+                    "new_cost": new_cost.to_string(),
+                    "status": "applied",
+                }),
+            },
         )
         .await?;
         tx.commit().await.map_err(map_db_error)?;
@@ -1312,21 +1517,38 @@ impl PgCostAccountingRepository {
     }
 
     pub async fn reject_adjustment_async(&self, id: Uuid) -> Result<CostAdjustment> {
+        let id_str = id.to_string();
         // An applied adjustment is live in the item cost: recording it as
         // "rejected" would make the audit trail contradict the cost record.
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let rows = sqlx::query(
             "UPDATE cost_adjustments SET status = $1
              WHERE id = $2 AND status IN ('pending', 'approved')",
         )
         .bind(CostAdjustmentStatus::Rejected.to_string())
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .rows_affected();
         if rows == 0 {
+            drop(tx);
             return Err(self.adjustment_conflict_async(id, "rejected").await);
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_adjustment.rejected",
+                aggregate_type: "cost_adjustment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "adjustment_id": &id_str,
+                    "status": "rejected",
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_adjustment_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -1511,6 +1733,27 @@ WHERE bc.bom_id = $1",
                 ..Default::default()
             },
             now,
+        )
+        .await?;
+        let rollup_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_rollup.calculated",
+                aggregate_type: "cost_rollup",
+                aggregate_id: &rollup_id_str,
+                payload: serde_json::json!({
+                    "rollup_id": &rollup_id_str,
+                    "sku": sku,
+                    "bom_id": bom_id.map(|id| id.to_string()),
+                    "material_cost": material_cost.to_string(),
+                    "labor_cost": labor_cost.to_string(),
+                    "overhead_cost": overhead_cost.to_string(),
+                    "total_cost": total_cost.to_string(),
+                    "previous_cost": previous_cost.to_string(),
+                    "cost_change": cost_change.to_string(),
+                }),
+            },
         )
         .await?;
         tx.commit().await.map_err(map_db_error)?;

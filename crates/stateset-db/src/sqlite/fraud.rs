@@ -135,11 +135,28 @@ impl FraudRepository for SqliteFraudRepository {
                 ],
             )?;
 
-            tx.query_row(
+            let saved = tx.query_row(
                 "SELECT * FROM fraud_assessments WHERE order_id = ?",
                 [&order_id_str],
                 Self::row_to_assessment,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fraud.assessment_created",
+                    aggregate_type: "fraud_assessment",
+                    aggregate_id: &order_id_str,
+                    payload: serde_json::json!({
+                        "order_id": &order_id_str,
+                        "risk_score": saved.risk_score,
+                        "decision": saved.decision.to_string(),
+                        "signal_count": saved.signals.len(),
+                    }),
+                },
+            )?;
+
+            Ok(saved)
         })
     }
 
@@ -199,7 +216,7 @@ impl FraudRepository for SqliteFraudRepository {
         let now_str = Utc::now().to_rfc3339();
 
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE fraud_assessments SET decision = ?, reviewed_by = ?, review_notes = ?, updated_at = ? WHERE order_id = ?",
                 rusqlite::params![
                     decision.to_string(),
@@ -209,12 +226,32 @@ impl FraudRepository for SqliteFraudRepository {
                     &order_id_str,
                 ],
             )?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row(
+            let updated = tx.query_row(
                 "SELECT * FROM fraud_assessments WHERE order_id = ?",
                 [&order_id_str],
                 Self::row_to_assessment,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fraud.assessment_reviewed",
+                    aggregate_type: "fraud_assessment",
+                    aggregate_id: &order_id_str,
+                    payload: serde_json::json!({
+                        "order_id": &order_id_str,
+                        "decision": updated.decision.to_string(),
+                        "risk_score": updated.risk_score,
+                        "reviewed": true,
+                    }),
+                },
+            )?;
+
+            Ok(updated)
         })
     }
 
@@ -240,7 +277,29 @@ impl FraudRepository for SqliteFraudRepository {
                 ],
             )?;
 
-            tx.query_row("SELECT * FROM fraud_rules WHERE id = ?", [&id_str], Self::row_to_rule)
+            let rule = tx.query_row(
+                "SELECT * FROM fraud_rules WHERE id = ?",
+                [&id_str],
+                Self::row_to_rule,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fraud.rule_created",
+                    aggregate_type: "fraud_rule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rule_id": &id_str,
+                        "signal_type": rule.signal_type.to_string(),
+                        "threshold": rule.threshold,
+                        "action": rule.action.to_string(),
+                        "enabled": rule.enabled,
+                    }),
+                },
+            )?;
+
+            Ok(rule)
         })
     }
 
@@ -291,9 +350,34 @@ impl FraudRepository for SqliteFraudRepository {
 
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row("SELECT * FROM fraud_rules WHERE id = ?", [&id_str], Self::row_to_rule)
+            let rule = tx.query_row(
+                "SELECT * FROM fraud_rules WHERE id = ?",
+                [&id_str],
+                Self::row_to_rule,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fraud.rule_updated",
+                    aggregate_type: "fraud_rule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rule_id": &id_str,
+                        "signal_type": rule.signal_type.to_string(),
+                        "threshold": rule.threshold,
+                        "action": rule.action.to_string(),
+                        "enabled": rule.enabled,
+                    }),
+                },
+            )?;
+
+            Ok(rule)
         })
     }
 
@@ -331,10 +415,24 @@ impl FraudRepository for SqliteFraudRepository {
     }
 
     fn delete_rule(&self, id: FraudRuleId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM fraud_rules WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected = tx.execute("DELETE FROM fraud_rules WHERE id = ?", [&id_str])?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "fraud.rule_deleted",
+                        aggregate_type: "fraud_rule",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "rule_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn get_active_rules(&self) -> Result<Vec<FraudRule>> {

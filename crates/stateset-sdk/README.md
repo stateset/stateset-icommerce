@@ -2,10 +2,17 @@
 
 [![crates.io](https://img.shields.io/crates/v/stateset-sdk.svg)](https://crates.io/crates/stateset-sdk)
 [![docs.rs](https://docs.rs/stateset-sdk/badge.svg)](https://docs.rs/stateset-sdk)
+[![Interactive Playground](https://img.shields.io/badge/Playground-Red--Team%20the%20Agent-10b981)](https://stateset.github.io/stateset-icommerce/)
 
-**Start here.** The Rust facade for StateSet iCommerce — one dependency, one prelude,
-feature-gated access to the commerce engine plus optional sync, crypto, policy, and
-macro surfaces.
+**The SQLite of commerce — written in Rust.** One dependency, one prelude,
+feature-gated access to an embedded commerce & ERP engine (SQLite or PostgreSQL),
+exact 128-bit `Decimal` arithmetic (`12.5 ns`), deny-by-default AI agent policy
+(`3.3 µs`), offline-verifiable SHA-256 receipts, optional FIPS 203/204
+post-quantum crypto (`346 µs` ML-DSA-65 sign), and verifiable event sync.
+
+- **Measured Criterion medians:** `19.0 µs` stock lookup (~52.5k ops/s) · `463 µs` order create (~2,160 orders/s) · `11.08M` events/s
+- **Interactive Playground & 3D Atlas:** [stateset.github.io/stateset-icommerce](https://stateset.github.io/stateset-icommerce/)
+- **Repository:** [github.com/stateset/stateset-icommerce](https://github.com/stateset/stateset-icommerce)
 
 If you're writing Rust against StateSet, add this crate rather than picking sibling
 crates by hand; it pins compatible versions of the whole set for you.

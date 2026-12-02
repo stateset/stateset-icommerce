@@ -172,7 +172,25 @@ impl VendorCreditRepository for SqliteVendorCreditRepository {
                     &now_str,
                 ],
             )?;
-            Self::fetch(tx, &id_str)
+            let created = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vendor_credit.created",
+                    aggregate_type: "vendor_credit",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "number": created.number,
+                        "supplier_id": created.supplier_id,
+                        "vendor_return_id": created.vendor_return_id,
+                        "amount": created.amount.to_string(),
+                        "currency": created.currency.to_string(),
+                        "status": created.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(created)
         })
     }
 
@@ -235,11 +253,12 @@ impl VendorCreditRepository for SqliteVendorCreditRepository {
             )?;
             let new_remaining = credit.remaining - input.amount;
             let new_status = Self::status_for(new_remaining, credit.status);
+            let app_id = VendorCreditApplicationId::new();
             tx.execute(
                 "INSERT INTO vendor_credit_applications (id, vendor_credit_id, target_type, target_id, amount, reversed, created_at)
                  VALUES (?, ?, ?, ?, ?, 0, ?)",
                 rusqlite::params![
-                    VendorCreditApplicationId::new().to_string(),
+                    app_id.to_string(),
                     &id_str,
                     input.target_type.to_string(),
                     input.target_id.to_string(),
@@ -247,11 +266,32 @@ impl VendorCreditRepository for SqliteVendorCreditRepository {
                     &now,
                 ],
             )?;
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE vendor_credits SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vendor_credit.applied",
+                    aggregate_type: "vendor_credit",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "application_id": app_id.to_string(),
+                        "target_type": input.target_type.to_string(),
+                        "target_id": input.target_id,
+                        "amount": input.amount.to_string(),
+                        "remaining": updated.remaining.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -310,15 +350,36 @@ impl VendorCreditRepository for SqliteVendorCreditRepository {
             )?;
             let new_remaining = credit.remaining + amount;
             let new_status = Self::status_for(new_remaining, credit.status);
-            tx.execute(
+            let app_rows = tx.execute(
                 "UPDATE vendor_credit_applications SET reversed = 1 WHERE id = ?",
                 [&app_str],
             )?;
-            tx.execute(
+            let credit_rows = tx.execute(
                 "UPDATE vendor_credits SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if app_rows != 1 || credit_rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vendor_credit.application_reversed",
+                    aggregate_type: "vendor_credit",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "application_id": app_str,
+                        "target_type": target_kind,
+                        "target_id": target_id,
+                        "amount": amount.to_string(),
+                        "remaining": updated.remaining.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -336,11 +397,27 @@ impl VendorCreditRepository for SqliteVendorCreditRepository {
                     "cannot cancel a vendor credit with active applications",
                 ));
             }
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE vendor_credits SET status = 'cancelled', updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &id_str],
             )?;
-            Self::fetch(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let cancelled = Self::fetch(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vendor_credit.cancelled",
+                    aggregate_type: "vendor_credit",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": cancelled.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(cancelled)
         })
     }
 }

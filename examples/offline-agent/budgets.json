@@ -1,0 +1,5 @@
+{
+  "maxNativeBinaryBytes": 50000000,
+  "maxEngineLoadMs": 2000,
+  "note": "Ratchet only downward. Measured on the shipping release-node build (fat LTO, stripped): 43,085,048 bytes, ~120 ms load, ~76 MB RSS after purchase. The debug build is ~300 MB and is never published; never budget against it. Lower these numbers as feature splits land; never raise them to make a regression pass."
+}

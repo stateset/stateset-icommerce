@@ -154,7 +154,11 @@ cargo bench -p stateset-benches
 STATESET_PERF_GATE=1 cargo bench -p stateset-benches
 ```
 
-StateSet ships explicit perf budgets in [`crates/stateset-benches/perf-gates.json`](../../../crates/stateset-benches/perf-gates.json). Those thresholds are what CI treats as the regression guardrail.
+StateSet enforces explicit regression thresholds in
+[`scripts/ci/perf-thresholds.json`](../../../scripts/ci/perf-thresholds.json) via
+`scripts/ci/perf_regression_gate.sh`. See the
+[Benchmarks & Performance Report](benchmarks.md) for measured Criterion medians,
+95% confidence intervals, hardware provenance, and exact reproduction commands.
 
 Every CI run uploads a `perf-regression-<commit>-<attempt>` artifact containing
 the threshold result, raw Criterion median estimates, their SHA-256 digests,

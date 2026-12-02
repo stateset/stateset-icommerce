@@ -357,6 +357,25 @@ impl PgInvoiceRepository {
             .await?;
         }
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.status_changed",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "previous_status": &current,
+                    "status": invoice.status.to_string(),
+                    "total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "currency": invoice.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
     }
@@ -526,9 +545,32 @@ impl PgInvoiceRepository {
         .await
         .map_err(map_db_error)?;
 
+        let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.created",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "customer_id": invoice.customer_id.to_string(),
+                    "order_id": invoice.order_id.map(|oid| oid.to_string()),
+                    "status": invoice.status.to_string(),
+                    "total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "currency": invoice.currency.as_str(),
+                    "item_count": invoice.items.len(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
-        self.get_invoice_with_items(id).await?.ok_or(CommerceError::NotFound)
+        Ok(invoice)
     }
 
     pub async fn get_async(&self, id: Uuid) -> Result<Option<Invoice>> {
@@ -594,6 +636,28 @@ impl PgInvoiceRepository {
         Self::recalculate_tx(&mut tx, id).await?;
 
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.updated",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "status": invoice.status.to_string(),
+                    "subtotal": invoice.subtotal.to_string(),
+                    "discount_amount": invoice.discount_amount.to_string(),
+                    "tax_amount": invoice.tax_amount.to_string(),
+                    "shipping_amount": invoice.shipping_amount.to_string(),
+                    "total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "currency": invoice.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
     }
@@ -763,11 +827,31 @@ impl PgInvoiceRepository {
             .await
             .map_err(map_db_error)?;
 
-        sqlx::query("DELETE FROM invoices WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM invoices WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice row deleted, affected {deleted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.deleted",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -791,8 +875,9 @@ impl PgInvoiceRepository {
 
     pub async fn mark_viewed_async(&self, id: Uuid) -> Result<Invoice> {
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query(
+        let updated = sqlx::query(
             r#"UPDATE invoices SET
                 status = CASE WHEN status = 'sent' THEN 'viewed' ELSE status END,
                 viewed_at = COALESCE(viewed_at, $1),
@@ -802,11 +887,33 @@ impl PgInvoiceRepository {
         .bind(now)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_invoice_with_items(id).await?.ok_or(CommerceError::NotFound)
+        let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.viewed",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "status": invoice.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(invoice)
     }
 
     pub async fn record_payment_async(
@@ -931,20 +1038,18 @@ impl PgInvoiceRepository {
         // Record the idempotency key only once the payment has actually been
         // applied: a rejected payment must not burn the key, so the caller can
         // retry with a corrected amount.
-        {
-            let payment_id = payment.payment_id.unwrap_or_else(Uuid::new_v4);
-            sqlx::query(
-                "INSERT INTO invoice_direct_payments (invoice_id, payment_id, amount, recorded_at)
-                 VALUES ($1, $2, $3, $4)",
-            )
-            .bind(id)
-            .bind(payment_id)
-            .bind(payment.amount)
-            .bind(now)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
+        let payment_id = payment.payment_id.unwrap_or_else(Uuid::new_v4);
+        sqlx::query(
+            "INSERT INTO invoice_direct_payments (invoice_id, payment_id, amount, recorded_at)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(payment_id)
+        .bind(payment.amount)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
 
         // Read the updated invoice back INSIDE the transaction (it sees the
         // uncommitted UPDATE) and return it, so there is no separate post-commit
@@ -956,6 +1061,26 @@ impl PgInvoiceRepository {
         )
         .await?;
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.payment_recorded",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "payment_id": payment_id.to_string(),
+                    "amount": payment.amount.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero).to_string(),
+                    "amount_paid": invoice.amount_paid.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "status": invoice.status.to_string(),
+                    "currency": invoice.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
@@ -1057,10 +1182,32 @@ impl PgInvoiceRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        let created_item: InvoiceItem = row.into();
 
         Self::recalculate_tx(&mut tx, invoice_id).await?;
+        let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), invoice_id).await?;
+        let invoice_id_str = invoice_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.item_added",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &invoice_id_str,
+                    "item_id": created_item.id.to_string(),
+                    "sku": &created_item.sku,
+                    "quantity": created_item.quantity.to_string(),
+                    "unit_price": created_item.unit_price.to_string(),
+                    "line_total": created_item.line_total.to_string(),
+                    "invoice_total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(row.into())
+        Ok(created_item)
     }
 
     pub async fn update_item_async(
@@ -1108,10 +1255,32 @@ impl PgInvoiceRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        let updated_item: InvoiceItem = row.into();
 
         Self::recalculate_tx(&mut tx, invoice_id).await?;
+        let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), invoice_id).await?;
+        let invoice_id_str = invoice_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.item_updated",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &invoice_id_str,
+                    "item_id": updated_item.id.to_string(),
+                    "sku": &updated_item.sku,
+                    "quantity": updated_item.quantity.to_string(),
+                    "unit_price": updated_item.unit_price.to_string(),
+                    "line_total": updated_item.line_total.to_string(),
+                    "invoice_total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(row.into())
+        Ok(updated_item)
     }
 
     pub async fn remove_item_async(&self, item_id: Uuid) -> Result<()> {
@@ -1131,6 +1300,23 @@ impl PgInvoiceRepository {
             .map_err(map_db_error)?;
 
         Self::recalculate_tx(&mut tx, invoice_id).await?;
+        let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), invoice_id).await?;
+        let invoice_id_str = invoice_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.item_removed",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &invoice_id_str,
+                    "item_id": item_id.to_string(),
+                    "invoice_total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -1383,6 +1569,28 @@ impl PgInvoiceRepository {
             .await
             .map_err(map_db_error)?;
 
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &mut tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "invoice.created",
+                    aggregate_type: "invoice",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "invoice_id": &id_str,
+                        "invoice_number": &invoice_number,
+                        "customer_id": input.customer_id.to_string(),
+                        "order_id": input.order_id.map(|oid| oid.to_string()),
+                        "status": InvoiceStatus::Draft.to_string(),
+                        "total": total.to_string(),
+                        "balance_due": balance_due.to_string(),
+                        "currency": currency.as_str(),
+                        "item_count": items.len(),
+                    }),
+                },
+            )
+            .await?;
+
             invoices.push(Invoice {
                 id: id.into(),
                 invoice_number,
@@ -1532,7 +1740,31 @@ impl PgInvoiceRepository {
             .await
             .map_err(map_db_error)?;
 
-            invoices.push(updated_row.into_invoice(items.into_iter().map(|r| r.into()).collect())?);
+            let updated_invoice =
+                updated_row.into_invoice(items.into_iter().map(|r| r.into()).collect())?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &mut tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "invoice.updated",
+                    aggregate_type: "invoice",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "invoice_id": &id_str,
+                        "invoice_number": &updated_invoice.invoice_number,
+                        "status": updated_invoice.status.to_string(),
+                        "subtotal": updated_invoice.subtotal.to_string(),
+                        "discount_amount": updated_invoice.discount_amount.to_string(),
+                        "tax_amount": updated_invoice.tax_amount.to_string(),
+                        "shipping_amount": updated_invoice.shipping_amount.to_string(),
+                        "total": updated_invoice.total.to_string(),
+                        "balance_due": updated_invoice.balance_due.to_string(),
+                        "currency": updated_invoice.currency.as_str(),
+                    }),
+                },
+            )
+            .await?;
+            invoices.push(updated_invoice);
         }
 
         tx.commit().await.map_err(map_db_error)?;
@@ -1542,6 +1774,9 @@ impl PgInvoiceRepository {
     /// Delete multiple invoices in a batch atomically (async, all-or-nothing)
     pub async fn delete_batch_atomic_async(&self, ids: Vec<Uuid>) -> Result<()> {
         validate_batch_size(&ids)?;
+        if ids.is_empty() {
+            return Ok(());
+        }
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         // Verify all invoices are in draft status before deleting. `FOR UPDATE`
@@ -1578,11 +1813,34 @@ impl PgInvoiceRepository {
             .map_err(map_db_error)?;
 
         // Delete invoices
-        sqlx::query("DELETE FROM invoices WHERE id = ANY($1)")
+        let deleted = sqlx::query("DELETE FROM invoices WHERE id = ANY($1)")
             .bind(&ids)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted as usize != statuses.len() {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected {} invoice rows deleted in batch, affected {deleted}",
+                statuses.len()
+            )));
+        }
+
+        for (deleted_id, _) in &statuses {
+            let id_str = deleted_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &mut tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "invoice.deleted",
+                    aggregate_type: "invoice",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "invoice_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())

@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1021,
+  "totalTools": 1025,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1003
+      "count": 1007
     },
     {
       "name": "stateset-scaffold",
@@ -219,7 +219,7 @@
     },
     {
       "name": "payments",
-      "count": 19
+      "count": 20
     },
     {
       "name": "policies",
@@ -323,7 +323,7 @@
     },
     {
       "name": "subscriptions",
-      "count": 17
+      "count": 20
     },
     {
       "name": "supplier_skus",
@@ -401,14 +401,14 @@
     },
     {
       "name": "write",
-      "count": 403
+      "count": 407
     }
   ],
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
     "read": 496,
-    "write": 403
+    "write": 407
   },
   "tools": [
     {
@@ -3301,6 +3301,15 @@
       "permission": "write"
     },
     {
+      "name": "complete_refund",
+      "description": "Record a verified refund as completed, updating payment balances and configured accounting atomically. Does not send funds to a provider.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__complete_refund",
+      "policyDomain": "payments",
+      "permission": "write"
+    },
+    {
       "name": "complete_return",
       "description": "Complete a return and process the refund.",
       "serverName": "stateset-commerce",
@@ -4594,6 +4603,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__enroll_customer",
       "policyDomain": "loyalty",
+      "permission": "write"
+    },
+    {
+      "name": "enroll_paid_membership",
+      "description": "Enroll a paid order in a membership subscription plan once, with externally managed renewals. Requires --apply flag.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__enroll_paid_membership",
+      "policyDomain": "subscriptions",
       "permission": "write"
     },
     {
@@ -7504,6 +7522,15 @@
       "permission": "write"
     },
     {
+      "name": "mark_billing_cycle_paid",
+      "description": "Record settlement for a billing cycle after the payment provider confirms payment. Requires --apply flag.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__mark_billing_cycle_paid",
+      "policyDomain": "subscriptions",
+      "permission": "write"
+    },
+    {
       "name": "mark_cart_ready_for_payment",
       "description": "Mark a cart as ready for payment processing.",
       "serverName": "stateset-commerce",
@@ -7844,6 +7871,15 @@
       "qualifiedName": "mcp__stateset-commerce__record_invoice_payment",
       "policyDomain": "invoices",
       "permission": "admin"
+    },
+    {
+      "name": "record_paid_renewal",
+      "description": "Record a processor-collected renewal payment on an externally billed membership subscription. Requires --apply flag.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__record_paid_renewal",
+      "policyDomain": "subscriptions",
+      "permission": "write"
     },
     {
       "name": "record_payment_obligation_payment",

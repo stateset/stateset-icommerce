@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:13d876cb6e264b18070ab2a10331476b7e989986492e2620895538a1258c34c7",
+  "digest": "sha256:4aa1b8bca14645207ea8ecc3edca8438740d3bb4a01b72df8bdca03543bf0c9a",
   "counts": {
-    "total": 1003,
+    "total": 1007,
     "readOnly": 487,
-    "mutations": 516,
-    "governed": 36,
+    "mutations": 520,
+    "governed": 37,
     "governedComposite": 1,
-    "blocked": 479
+    "blocked": 482
   },
   "entries": [
     {
@@ -2258,6 +2258,13 @@
       "commandType": null
     },
     {
+      "name": "complete_refund",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "payments.complete_refund"
+    },
+    {
       "name": "complete_return",
       "permission": "write",
       "mutation": true,
@@ -3260,6 +3267,13 @@
     },
     {
       "name": "enroll_customer",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "blocked",
+      "commandType": null
+    },
+    {
+      "name": "enroll_paid_membership",
       "permission": "write",
       "mutation": true,
       "disposition": "blocked",
@@ -5527,6 +5541,13 @@
       "commandType": null
     },
     {
+      "name": "mark_billing_cycle_paid",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "blocked",
+      "commandType": null
+    },
+    {
       "name": "mark_cart_ready_for_payment",
       "permission": "write",
       "mutation": true,
@@ -5788,6 +5809,13 @@
     {
       "name": "record_invoice_payment",
       "permission": "admin",
+      "mutation": true,
+      "disposition": "blocked",
+      "commandType": null
+    },
+    {
+      "name": "record_paid_renewal",
+      "permission": "write",
       "mutation": true,
       "disposition": "blocked",
       "commandType": null

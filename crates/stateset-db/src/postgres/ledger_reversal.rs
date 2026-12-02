@@ -71,6 +71,22 @@ return Err(invalid("Journal entry already has a reversal"));
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+    let orig_id_str = id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "ledger.journal_entry_reversed.v1",
+            aggregate_type: "journal_entry",
+            aggregate_id: &orig_id_str,
+            payload: serde_json::json!({
+                "journal_entry_id": &orig_id_str,
+                "reversing_entry_id": reversal.id.to_string(),
+                "reversal_date": date.to_string(),
+                "status": JournalEntryStatus::Reversed.to_string(),
+            }),
+        },
+    )
+    .await?;
     reversal.reversed_entry_id = Some(id);
     Ok(reversal)
 }
@@ -87,7 +103,28 @@ pub(super) async fn reverse_source(
     }
     if let Some((entry, status)) = entries.first() {
         if status == "draft" {
-            sqlx::query("UPDATE gl_journal_entries SET status = 'voided', source_document_key = NULL WHERE id = $1 AND status = 'draft'").bind(*entry).execute(tx.as_mut()).await.map_err(map_db_error)?;
+            let updated = sqlx::query("UPDATE gl_journal_entries SET status = 'voided', source_document_key = NULL WHERE id = $1 AND status = 'draft'").bind(*entry).execute(tx.as_mut()).await.map_err(map_db_error)?.rows_affected();
+            if updated != 1 {
+                return Err(CommerceError::DatabaseError(format!(
+                    "Expected 1 draft gl_journal_entry voided, affected {updated}"
+                )));
+            }
+            let entry_id_str = entry.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ledger.journal_entry_voided.v1",
+                    aggregate_type: "journal_entry",
+                    aggregate_id: &entry_id_str,
+                    payload: serde_json::json!({
+                        "journal_entry_id": &entry_id_str,
+                        "source_document_type": kind,
+                        "source_document_id": id.to_string(),
+                        "status": JournalEntryStatus::Voided.to_string(),
+                    }),
+                },
+            )
+            .await?;
         } else {
             reverse(tx, repo, *entry, date, "system", true).await?;
         }

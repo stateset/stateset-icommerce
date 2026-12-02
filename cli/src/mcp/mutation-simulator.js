@@ -43,7 +43,7 @@ export function createSimulateMutationToolCall({
   return async function simulateMutationToolCall({
     tool,
     params = {},
-    policyDomain = null,
+    policyDomain: _policyDomain = null,
     requestId = null,
     sessionId = null,
     includeHooks = false,
@@ -74,7 +74,7 @@ export function createSimulateMutationToolCall({
     const outcome = await executeToolStepInPlan({
       toolName: targetTool,
       params,
-      policyDomain: policyDomain || inferPolicyDomain(targetTool),
+      policyDomain: inferPolicyDomain(targetTool),
       requestId: simulationRequestId,
       sessionId: simulationSessionId,
       dryRun: true,
@@ -86,7 +86,7 @@ export function createSimulateMutationToolCall({
       generatedAt: new Date().toISOString(),
       source: 'agentic_simulate_mutation',
       targetTool,
-      policyDomain: policyDomain || inferPolicyDomain(targetTool),
+      policyDomain: inferPolicyDomain(targetTool),
       requestId: simulationRequestId,
       sessionId: simulationSessionId,
       runtime,
@@ -106,7 +106,7 @@ export function createSimulateMutationToolCall({
       status: outcome.status,
       requestId: simulationRequestId,
       sessionId: simulationSessionId,
-      policyDomain: policyDomain || inferPolicyDomain(targetTool),
+      policyDomain: inferPolicyDomain(targetTool),
       occurredAt: new Date().toISOString(),
       elapsedMs: outcome.elapsedMs || 0,
       params: compactReplayValue({
@@ -194,7 +194,7 @@ export function createReplayMutationToolCall({
     const replayOutcome = await executeToolStepInPlan({
       toolName: sourceEvent.tool,
       params: sourceEvent.params || {},
-      policyDomain: sourceEvent.policyDomain || inferPolicyDomain(sourceEvent.tool),
+      policyDomain: inferPolicyDomain(sourceEvent.tool),
       requestId: replayRequestId,
       sessionId: replaySessionId,
       dryRun: dryRun !== false,
@@ -222,7 +222,7 @@ export function createReplayMutationToolCall({
       status: replayOutcome.status,
       requestId: replayRequestId,
       sessionId: replaySessionId,
-      policyDomain: sourceEvent.policyDomain || inferPolicyDomain(sourceEvent.tool),
+      policyDomain: inferPolicyDomain(sourceEvent.tool),
       occurredAt: new Date().toISOString(),
       elapsedMs: replayOutcome.elapsedMs || 0,
       params: compactReplayValue({

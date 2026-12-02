@@ -267,6 +267,9 @@ export const TOOL_PERMISSIONS = {
   list_billing_cycles: 'read',
   get_billing_cycle: 'read',
   get_subscription_events: 'read',
+  enroll_paid_membership: 'write',
+  record_paid_renewal: 'write',
+  mark_billing_cycle_paid: 'write',
 
   // Manufacturing / BOM
   list_boms: 'read',
@@ -290,6 +293,7 @@ export const TOOL_PERMISSIONS = {
   mark_failed_payment: 'write',
   cancel_payment: 'delete',
   create_refund: 'write',
+  complete_refund: 'write',
   list_payment_providers: 'read',
   create_payment_intent: 'write',
   get_payment_intent: 'read',

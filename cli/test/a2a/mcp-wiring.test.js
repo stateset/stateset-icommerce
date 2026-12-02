@@ -12,11 +12,16 @@ import { createIntegratedA2AService, initializeServices } from '../../src/a2a/in
 
 function createMockCoreA2A() {
   const payments = [];
+  const paymentsByKey = new Map();
   const quotes = [];
   return {
     pay: async (params) => {
+      if (params.idempotencyKey && paymentsByKey.has(params.idempotencyKey)) {
+        return { success: true, payment: paymentsByKey.get(params.idempotencyKey), idempotent: true };
+      }
       const p = { id: `pay-${Date.now()}`, ...params, status: 'completed' };
       payments.push(p);
+      if (params.idempotencyKey) paymentsByKey.set(params.idempotencyKey, p);
       return { success: true, payment: p };
     },
     acceptQuote: async (quoteId) => {

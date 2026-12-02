@@ -1,5 +1,19 @@
 # StateSet iCommerce Examples
 
+## Flagship Viral & Personal-Agent Demos (Run Locally in Seconds)
+
+| Example | What It Proves | Command |
+| --- | --- | --- |
+| **[Single-File Store](./single-file-store/server.mjs)** | Full Rust + SQLite storefront, atomic stock, SHA-256 receipts, and **100/100 A+ Poppy v1.0** in 1 file | `npm run demo:single-file-store` |
+| **[Personal Agent Commerce](./personal-agent-commerce/demo.mjs)** | Live **Meta Muse** (OAuth 2.0 PKCE + DPoP) + **Instinct** (Streamable HTTP MCP 2026-07-28) + `100/100` Poppy | `npm run demo:personal-agents` |
+| **[Red-Team Trust Kernel CTF](./red-team-challenge/challenge.mjs)** | 6 live attack invariants (prompt injection, oversell, double-spend, cross-tenant, tamper) | `npm run challenge:redteam` |
+| **[3-Second Laptop Benchmark](./benchmarks/laptop-bench.mjs)** | Reproducible exact-decimal, stock, policy & order latency benchmark with `--share` card | `npm run bench:laptop` |
+| **[Universal Poppy Middleware](./poppy-middleware/README.md)** | Zero-dep Express, Cloudflare Workers/Hono, FastAPI (ASGI) & Flask (WSGI) `100/100 A+` kit | `node examples/poppy-middleware/poppy-middleware.mjs --self-test` |
+| **[Python Offline Audit Verifier](./verify-python/verify_audit_bundle.py)** | Zero-dep Python stdlib `sha256-jcs-v1` verifier with byte-for-byte Node & browser parity | `python3 examples/verify-python/verify_audit_bundle.py --self-test` |
+| **[WebGL2 3D Architecture Atlas](./agentic-3d-atlas/index.html)** | Zero-dependency PBR 3D visualization with 6 choreographed agentic commerce flows | `npm run viz:3d` |
+| **[Portable Agent Skill](./agent-skill/SKILL.md)** | Drop-in `SKILL.md` for Claude Code, Cursor, Codex & Windsurf | Copy `examples/agent-skill/SKILL.md` |
+| **[GitHub Actions CI Gates](./github-action-poppy-check/poppy-check.yml)** | Automated Poppy readiness (`--min-score 80 --badge`) & offline SHA-256 audit verification | Copy `.yml` from `github-action-*` |
+
 ## Sequenced multi-agent marketplace
 
 [`sequencer-marketplace/demo.mjs`](sequencer-marketplace/demo.mjs) demonstrates
@@ -9,6 +23,13 @@ shared StateSet Sequencer event board. Every marketplace message is signed.
 The reusable `@stateset/cli/marketplace` bridge turns accepted awards into
 idempotent, policy-governed kernel commands. The demo can run against the real
 sequencer or exercise the complete protocol locally with `--self-test`.
+
+## Governed commerce journeys
+
+[`governed-journeys/demo.mjs`](governed-journeys/demo.mjs) exercises operator-governed
+selling, partial refund settlement, offline tamper-evident `KernelAudit` bundle
+verification, and budgeted buying with simulated restart, aging-hold alerts,
+unified operation inspection, and settlement reconciliation (`npm run test:governed-journeys`).
 
 Complete examples, guides, and scripts for the embedded iCommerce engine.
 

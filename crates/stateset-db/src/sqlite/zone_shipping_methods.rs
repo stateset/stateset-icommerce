@@ -106,11 +106,30 @@ impl ZoneShippingMethodRepository for SqliteZoneShippingMethodRepository {
                 ],
             )?;
 
-            tx.query_row(
+            let method = tx.query_row(
                 "SELECT * FROM zone_shipping_methods WHERE id = ?",
                 [&id_str],
                 Self::row_to_method,
-            )
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "zone_shipping_method.created",
+                    aggregate_type: "zone_shipping_method",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "method_id": &id_str,
+                        "zone_id": method.zone_id.to_string(),
+                        "method_type": method.method_type.to_string(),
+                        "base_rate": method.base_rate.to_string(),
+                        "currency": method.currency.as_str(),
+                        "is_active": method.is_active,
+                    }),
+                },
+            )?;
+
+            Ok(method)
         })
     }
 
@@ -165,10 +184,25 @@ impl ZoneShippingMethodRepository for SqliteZoneShippingMethodRepository {
     }
 
     fn delete(&self, id: ShippingMethodId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM zone_shipping_methods WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected =
+                tx.execute("DELETE FROM zone_shipping_methods WHERE id = ?", [&id_str])?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "zone_shipping_method.deleted",
+                        aggregate_type: "zone_shipping_method",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "method_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn calculate_rates(&self, request: ZoneShippingRateRequest) -> Result<Vec<ZoneShippingRate>> {

@@ -3,6 +3,13 @@ import { performance } from 'node:perf_hooks';
 import { createApiKeyAuth } from '../channels/http-auth.js';
 import { createToolInputSchema } from '../tool-schema.js';
 import { createMuseRequestControls } from './muse-request-controls.js';
+import {
+  buildOAuthProtectedResourceMetadata,
+  buildPoppyManifest,
+  parsePoppySessionHeader,
+  verifyDpopProof,
+} from './poppy.js';
+import { renderOAuthConsentHtml } from './oauth-broker.js';
 
 export const MUSE_DEFAULT_TOOLS = Object.freeze([
   'list_products',
@@ -21,6 +28,11 @@ export function createMuseConnector({
   apiKeys,
   accounts,
   publicUrl,
+  storeName = 'StateSet iCommerce Store',
+  mcpUrl = null,
+  oauthIssuer = null,
+  oauthBroker = null,
+  requireDpop = false,
   allowedHosts = [],
   allowApply = false,
   tools = MUSE_DEFAULT_TOOLS,
@@ -217,6 +229,23 @@ export function createMuseConnector({
       ]),
     ),
   });
+  const effectiveOauthIssuer = oauthIssuer || oauthBroker?.issuer || null;
+  const poppyManifest = buildPoppyManifest({
+    publicUrl: base.origin,
+    organizationName: storeName,
+    openApiPath: '/openapi.json',
+    mcpUrl: mcpUrl || null,
+    oauthIssuer: effectiveOauthIssuer,
+    allowApply: allowApply === true,
+  });
+  const oauthMetadata = effectiveOauthIssuer
+    ? buildOAuthProtectedResourceMetadata({
+        publicUrl: base.origin,
+        oauthIssuer: effectiveOauthIssuer,
+        allowApply: allowApply === true,
+        resourcePath: '/',
+      })
+    : null;
   const openapi = buildOpenapi(selected, allowApply);
   const scopes = new Map(
     configuredAccounts.map((account) => {
@@ -312,20 +341,240 @@ export function createMuseConnector({
         outcome = 'health';
         return json(res, 200, { status: 'ok' });
       }
+      if (req.method === 'GET' && url.pathname === '/.well-known/poppy.json') {
+        if (rateResponse()) return;
+        outcome = 'discovery';
+        return json(res, 200, poppyManifest);
+      }
+      if (
+        oauthMetadata &&
+        req.method === 'GET' &&
+        url.pathname === '/.well-known/oauth-protected-resource'
+      ) {
+        if (rateResponse()) return;
+        outcome = 'discovery';
+        return json(res, 200, oauthMetadata);
+      }
+      if (
+        oauthBroker &&
+        req.method === 'GET' &&
+        url.pathname === '/.well-known/oauth-authorization-server'
+      ) {
+        if (rateResponse()) return;
+        outcome = 'discovery';
+        return json(res, 200, oauthBroker.getServerMetadata());
+      }
+      if (oauthBroker && req.method === 'GET' && url.pathname === '/.well-known/jwks.json') {
+        if (rateResponse()) return;
+        outcome = 'discovery';
+        return json(res, 200, oauthBroker.getJwks());
+      }
+      if (oauthBroker && req.method === 'GET' && url.pathname === '/oauth/authorize') {
+        if (rateResponse()) return;
+        const checked = oauthBroker.validateAuthorizeRequest({
+          responseType: url.searchParams.get('response_type'),
+          clientId: url.searchParams.get('client_id'),
+          redirectUri: url.searchParams.get('redirect_uri'),
+          codeChallenge: url.searchParams.get('code_challenge'),
+          codeChallengeMethod: url.searchParams.get('code_challenge_method'),
+          scope: url.searchParams.get('scope') || 'poppy:read',
+          state: url.searchParams.get('state') || '',
+        });
+        if (!checked.ok) {
+          return json(res, 400, { error: checked.error, error_description: checked.description });
+        }
+        const csrfToken = oauthBroker.createConsentChallenge(checked);
+        outcome = 'oauth_authorize_form';
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Content-Security-Policy':
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+        });
+        res.end(
+          renderOAuthConsentHtml({
+            storeName,
+            clientId: checked.clientId,
+            scopes: checked.scopes,
+            redirectUri: checked.redirectUri,
+            csrfToken,
+            allowApply: allowApply === true,
+          }),
+        );
+        return;
+      }
+      if (oauthBroker && req.method === 'POST' && url.pathname === '/oauth/authorize') {
+        if (rateResponse()) return;
+        let size = 0;
+        const chunks = [];
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > maxBodyBytes) return json(res, 413, { error: 'Request too large' });
+          chunks.push(chunk);
+        }
+        const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        const pending = oauthBroker.consumeConsentChallenge(params.get('csrf_token') || '');
+        if (!pending) {
+          return json(res, 400, {
+            error: 'invalid_request',
+            error_description: 'Invalid or expired consent token',
+          });
+        }
+        const redirectTarget = new URL(pending.redirectUri);
+        if (params.get('decision') !== 'approve') {
+          redirectTarget.searchParams.set('error', 'access_denied');
+          if (pending.state) redirectTarget.searchParams.set('state', pending.state);
+          outcome = 'oauth_authorize_denied';
+          res.writeHead(302, { Location: redirectTarget.toString(), 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+        const operatorKey = params.get('operator_key') || '';
+        const opAuth = auth.authenticate(
+          { headers: { authorization: `Bearer ${operatorKey}` } },
+          url,
+        );
+        if (!opAuth.authenticated) {
+          return json(res, 401, {
+            error: 'access_denied',
+            error_description: 'Invalid operator credential',
+          });
+        }
+        const opScope = scopes.get(opAuth.identity.name);
+        if (pending.scopes.includes('poppy:write') && !opScope?.allowApply) {
+          return json(res, 403, {
+            error: 'invalid_scope',
+            error_description: 'Operator account cannot grant poppy:write',
+          });
+        }
+        const issued = oauthBroker.issueAuthorizationCode({
+          clientId: pending.clientId,
+          redirectUri: pending.redirectUri,
+          codeChallenge: pending.codeChallenge,
+          scope: pending.scopes.join(' '),
+          subject: opAuth.identity.name,
+        });
+        redirectTarget.searchParams.set('code', issued.code);
+        if (pending.state) redirectTarget.searchParams.set('state', pending.state);
+        outcome = 'oauth_authorize_approved';
+        res.writeHead(302, { Location: redirectTarget.toString(), 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      if (
+        oauthBroker &&
+        req.method === 'POST' &&
+        (url.pathname === '/oauth/token' || url.pathname === '/oauth/revoke')
+      ) {
+        if (rateResponse()) return;
+        let size = 0;
+        const chunks = [];
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > maxBodyBytes) return json(res, 413, { error: 'Request too large' });
+          chunks.push(chunk);
+        }
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        const ctype = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        let bodyParams;
+        if (ctype === 'application/x-www-form-urlencoded') {
+          bodyParams = Object.fromEntries(new URLSearchParams(rawBody).entries());
+        } else if (ctype === 'application/json') {
+          try {
+            bodyParams = JSON.parse(rawBody);
+          } catch {
+            return json(res, 400, { error: 'invalid_request' });
+          }
+        } else {
+          return json(res, 415, {
+            error: 'Expected application/x-www-form-urlencoded or application/json',
+          });
+        }
+
+        if (url.pathname === '/oauth/revoke') {
+          oauthBroker.revokeToken(bodyParams.token);
+          outcome = 'oauth_revoke';
+          return json(res, 200, { revoked: true });
+        }
+
+        if (bodyParams.grant_type !== 'authorization_code') {
+          return json(res, 400, { error: 'unsupported_grant_type' });
+        }
+        const exchanged = oauthBroker.exchangeAuthorizationCode({
+          code: bodyParams.code,
+          clientId: bodyParams.client_id,
+          redirectUri: bodyParams.redirect_uri,
+          codeVerifier: bodyParams.code_verifier,
+          dpopHeader: req.headers.dpop || null,
+          tokenUrl: `${base.origin}/oauth/token`,
+        });
+        if (!exchanged.ok) {
+          return json(res, 400, {
+            error: exchanged.error,
+            error_description: exchanged.description,
+          });
+        }
+        outcome = 'oauth_token';
+        return json(res, 200, exchanged.tokenResponse);
+      }
       if (req.method === 'GET' && url.pathname === '/openapi.json' && !req.headers.authorization) {
         if (rateResponse()) return;
         outcome = 'discovery';
         return json(res, 200, openapi);
       }
-      const identity = auth.authenticate(req, url);
+      const poppySession = parsePoppySessionHeader(req.headers['poppy-session']);
+      if (!poppySession.valid) {
+        return json(res, 400, { error: 'Invalid Poppy-Session header' });
+      }
+      let dpopVerified = null;
+      if (req.headers.dpop) {
+        dpopVerified = verifyDpopProof(req.headers.dpop, {
+          method: req.method,
+          url: `${base.origin}${url.pathname}`,
+        });
+        if (!dpopVerified.valid) {
+          return json(res, 401, { error: `Invalid DPoP proof (${dpopVerified.reason})` });
+        }
+      }
+
+      let identity = auth.authenticate(req, url);
+      let oauthScopes = null;
+      if (!identity.authenticated && oauthBroker && typeof req.headers.authorization === 'string') {
+        const authMatch = /^(Bearer|DPoP)\s+([A-Za-z0-9_.-]+)$/i.exec(
+          req.headers.authorization.trim(),
+        );
+        if (authMatch) {
+          const scheme = authMatch[1].toLowerCase();
+          const token = authMatch[2];
+          if (scheme === 'dpop' && !dpopVerified) {
+            return json(res, 401, { error: 'DPoP proof header required for DPoP access token' });
+          }
+          const check = oauthBroker.verifyAccessToken(token, {
+            dpopThumbprint: dpopVerified?.jkt || null,
+          });
+          if (check.valid && scopes.has(check.subject)) {
+            identity = { authenticated: true, identity: { name: check.subject } };
+            oauthScopes = new Set(check.scopes);
+          }
+        }
+      }
+
       if (!identity.authenticated) {
         if (rateResponse()) return;
+        const wwwAuth = oauthMetadata
+          ? `Bearer resource_metadata="${base.origin}/.well-known/oauth-protected-resource"`
+          : 'Bearer';
         return json(
           res,
           401,
           { error: 'Bearer authentication required' },
-          { 'WWW-Authenticate': 'Bearer' },
+          { 'WWW-Authenticate': wwwAuth },
         );
+      }
+      if (requireDpop && !dpopVerified) {
+        return json(res, 401, { error: 'Invalid DPoP proof (missing_dpop_header)' });
       }
       accountId = identity.identity.name;
       if (rateResponse(accountId)) return;
@@ -371,6 +620,9 @@ export function createMuseConnector({
           error: 'Invalid tool arguments',
           issues: validated.error.issues.map(({ path, message }) => ({ path, message })),
         });
+      if (tool.permission !== 'read' && oauthScopes && !oauthScopes.has('poppy:write')) {
+        return json(res, 403, { error: 'OAuth token lacks required poppy:write scope' });
+      }
       if (tool.permission !== 'read' && !scope.allowApply) {
         outcome = 'preview';
         return json(res, 200, {
@@ -432,5 +684,5 @@ export function createMuseConnector({
       }
     }
   };
-  return { handler, openapi, catalog, close: () => controls.close() };
+  return { handler, openapi, catalog, oauthBroker, close: () => controls.close() };
 }

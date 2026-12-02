@@ -60,11 +60,11 @@ describe('A2A batch service', () => {
 
     assert.equal(first.asset, 'BTC');
     assert.equal(first.network, 'bitcoin');
-    assert.equal(first.amount_decimal, 0.01);
+    assert.equal(first.amount_decimal, '0.01');
 
     assert.equal(second.asset, 'ZEC');
     assert.equal(second.network, 'zcash');
-    assert.equal(second.amount_decimal, 1.25);
+    assert.equal(second.amount_decimal, '1.25');
 
     store.close();
   });

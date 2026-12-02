@@ -22,12 +22,19 @@ import {
   computeNodeHash,
   computePayloadPlainHash,
   computeEventSigningHash,
+  generateAgileSigningKeypair,
   generateHybridSigningKeypair,
+  hasNativeAgilePqcSupport,
   hasNativeHybridPqcVerificationSupport,
   hexToBuffer,
+  signEventHashAgile,
   signEventHashHybrid,
 } from '../../src/sync/crypto.js';
-import { SIGNATURE_SCHEME_ED25519_ML_DSA_65 } from '../../src/sync/pqc.js';
+import {
+  SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+  SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
+} from '../../src/sync/pqc.js';
 
 // Node 20 (the supported floor) has no Promise.withResolvers.
 function deferred() {
@@ -1961,6 +1968,108 @@ describe('getAgentSigningKeys', () => {
       },
     );
   });
+
+  it('verifies a hybrid PQ-signed key directory via sequencerPublicKeyBundle', async (t) => {
+    if (!hasNativeHybridPqcVerificationSupport()) {
+      t.skip('native PQC support unavailable');
+      return;
+    }
+
+    const kp = generateHybridSigningKeypair();
+    const body = {
+      agentId: '44444444-4444-4444-4444-444444444444',
+      tenantId: '22222222-2222-2222-2222-222222222222',
+      keys: [{ keyId: 1, algorithm: 'ed25519+mldsa65', publicKey: '0xaa' }],
+      signedAt: new Date().toISOString(),
+    };
+    const preimage = Buffer.concat([
+      Buffer.from('VES_KEYDIR_V1', 'utf8'),
+      Buffer.from(canonicalizeJson(body)),
+    ]);
+    const hash = crypto.createHash('sha256').update(preimage).digest();
+    const sig = signEventHashHybrid(hash, {
+      ed25519PrivateKey: kp.ed25519PrivateKey,
+      mlDsa65Seed: kp.mlDsa65Seed,
+    });
+
+    const client = createSequencerClient({
+      sequencerUrl: 'https://sequencer.example.com',
+      tenantId: body.tenantId,
+      apiKey: 'test',
+      sequencerPublicKeyBundle: {
+        ed25519PublicKey: `0x${kp.ed25519PublicKey.toString('hex')}`,
+        mlDsa65PublicKey: `0x${kp.mlDsa65PublicKey.toString('hex')}`,
+      },
+      securityProfile: 'hybrid',
+    });
+    client._request = async () => ({
+      ...body,
+      directorySignatureScheme: SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+      directorySignatureBundle: {
+        ed25519Signature: `0x${sig.ed25519Signature.toString('hex')}`,
+        mlDsa65Signature: `0x${sig.mlDsa65Signature.toString('hex')}`,
+      },
+    });
+
+    const verified = await client.getAgentSigningKeys(body.agentId);
+    assert.equal(verified.agentId, body.agentId);
+    assert.equal(verified.keys.length, 1);
+
+    // Tampering with ML-DSA component must fail even when Ed25519 is intact.
+    const tamperedPq = Buffer.from(sig.mlDsa65Signature);
+    tamperedPq[0] ^= 0xff;
+    client._request = async () => ({
+      ...body,
+      directorySignatureScheme: SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+      directorySignatureBundle: {
+        ed25519Signature: `0x${sig.ed25519Signature.toString('hex')}`,
+        mlDsa65Signature: `0x${tamperedPq.toString('hex')}`,
+      },
+    });
+    await assert.rejects(
+      () => client.getAgentSigningKeys(body.agentId),
+      (error) => {
+        assert.equal(error.code, 'directory_untrusted');
+        return true;
+      },
+    );
+  });
+
+  it('refuses an unknown PQ directorySignatureScheme without downgrading to Ed25519', async () => {
+    const signingKey = crypto.generateKeyPairSync('ed25519');
+    const sequencerPublicKey = signingKey.publicKey
+      .export({ type: 'spki', format: 'der' })
+      .subarray(-32);
+    const body = {
+      agentId: '44444444-4444-4444-4444-444444444444',
+      tenantId: '22222222-2222-2222-2222-222222222222',
+      keys: [{ keyId: 1, algorithm: 'ed25519', publicKey: '0xaa' }],
+      signedAt: new Date().toISOString(),
+    };
+    const signature = signDirectory(body, signingKey);
+
+    const client = createSequencerClient({
+      sequencerUrl: 'http://localhost:8080',
+      tenantId: body.tenantId,
+      apiKey: 'test',
+      sequencerPublicKey,
+      allowInsecureTransport: true,
+      securityProfile: 'legacy',
+    });
+    client._request = async () => ({
+      ...body,
+      directorySignatureScheme: 99,
+      directorySignature: `0x${signature.toString('hex')}`,
+    });
+
+    await assert.rejects(
+      () => client.getAgentSigningKeys(body.agentId),
+      (error) => {
+        assert.equal(error.code, 'directory_untrusted');
+        return true;
+      },
+    );
+  });
 });
 
 // =============================================================================
@@ -2428,6 +2537,115 @@ describe('SequencerClient — verifyEventSignature', () => {
         mlDsa65PublicKey: hybrid.mlDsa65PublicKey.toString('hex'),
       });
       assert.strictEqual(result, false);
+    },
+  );
+
+  it(
+    'verifies Level 5 (ML-DSA-87) and hash-based (SLH-DSA-SHA2-128s) agile event & receipt signatures without legacy fallback',
+    { skip: !hasNativeAgilePqcSupport() },
+    async () => {
+      const client = new SequencerClient(makeConfig());
+      for (const { alg, scheme, pkField } of [
+        {
+          alg: 'ed25519+mldsa87',
+          scheme: SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+          pkField: 'mlDsa87PublicKey',
+        },
+        {
+          alg: 'ed25519+slh-dsa-sha2-128s',
+          scheme: SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
+          pkField: 'pqSigningPublicKey',
+        },
+      ]) {
+        const kp = generateAgileSigningKeypair(alg);
+        const payloadPlainHash = computePayloadPlainHash({ level: alg });
+        const zeroCipherHash = Buffer.alloc(32, 0);
+        const envelope = makeEnvelope({
+          payload: { level: alg },
+          payloadPlainHash: payloadPlainHash.toString('hex'),
+          payloadCipherHash: zeroCipherHash.toString('hex'),
+          agentSignatureScheme: scheme,
+        });
+        const signingHash = computeEventSigningHash({
+          vesVersion: envelope.vesVersion,
+          tenantId: envelope.tenantId,
+          storeId: envelope.storeId,
+          eventId: envelope.eventId,
+          commandId: null,
+          sourceAgentId: envelope.sourceAgent,
+          agentKeyId: envelope.agentKeyId,
+          entityType: envelope.entityType,
+          entityId: envelope.entityId,
+          eventType: envelope.eventType,
+          baseVersion: null,
+          createdAt: envelope.createdAt,
+          payloadPlainHash,
+          payloadCipherHash: zeroCipherHash,
+        });
+
+        const sig = signEventHashAgile(alg, signingHash, kp);
+        envelope.agentSignature = sig.ed25519Signature.toString('hex');
+        envelope.agentSignatureBundle = {
+          ed25519Signature: sig.ed25519Signature.toString('hex'),
+          pqSignature: sig.pqSignature.toString('hex'),
+        };
+
+        const pubBundle = {
+          ed25519PublicKey: kp.ed25519PublicKey.toString('hex'),
+          [pkField]: kp.pqPublicKey.toString('hex'),
+        };
+
+        assert.strictEqual(client.verifyEventSignature(envelope, pubBundle), true);
+
+        // Receipt verification with the same agile scheme
+        const receiptHash = crypto.randomBytes(32);
+        const receiptSig = signEventHashAgile(alg, receiptHash, kp);
+        const receipt = {
+          receiptHash: receiptHash.toString('hex'),
+          receiptSignatureScheme: scheme,
+          receiptSignatureBundle: {
+            ed25519Signature: receiptSig.ed25519Signature.toString('hex'),
+            pqSignature: receiptSig.pqSignature.toString('hex'),
+          },
+        };
+        assert.strictEqual(client.verifyReceiptSignature(receipt, pubBundle), true);
+        // Must NOT downgrade to Ed25519-only when PQ public key is absent
+        assert.strictEqual(
+          client.verifyReceiptSignature(receipt, kp.ed25519PublicKey.toString('hex')),
+          false,
+        );
+
+        // Sequencer key directory attested with sequencerPublicKeyBundle
+        const body = {
+          agentId: '44444444-4444-4444-4444-444444444444',
+          tenantId: '22222222-2222-2222-2222-222222222222',
+          keys: [{ keyId: 1, algorithm: alg, publicKey: '0xaa', publicKeyBundle: pubBundle }],
+          signedAt: new Date().toISOString(),
+        };
+        const dirPreimage = Buffer.concat([
+          Buffer.from('VES_KEYDIR_V1'),
+          Buffer.from(canonicalizeJson(body)),
+        ]);
+        const dirHash = crypto.createHash('sha256').update(dirPreimage).digest();
+        const dirSig = signEventHashAgile(alg, dirHash, kp);
+        const dirClient = createSequencerClient({
+          sequencerUrl: 'https://sequencer.stateset.io',
+          tenantId: body.tenantId,
+          apiKey: 'test',
+          sequencerPublicKeyBundle: pubBundle,
+          securityProfile: 'hybrid',
+        });
+        dirClient._request = async () => ({
+          ...body,
+          directorySignatureScheme: scheme,
+          directorySignatureBundle: {
+            ed25519Signature: dirSig.ed25519Signature.toString('hex'),
+            pqSignature: dirSig.pqSignature.toString('hex'),
+          },
+        });
+        const verifiedDir = await dirClient.getAgentSigningKeys(body.agentId);
+        assert.strictEqual(verifiedDir.keys.length, 1);
+      }
     },
   );
 });

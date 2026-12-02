@@ -56,7 +56,7 @@ export function createSimulateAgenticPlan({
       .map((step, index) => {
         const resolvedToolName = normalizeToolName(typeof step?.tool === 'string' ? step.tool : '');
         const rawParams = step.params && typeof step.params === 'object' ? step.params : {};
-        const policyDomain = step.policyDomain || inferPolicyDomain(resolvedToolName);
+        const policyDomain = inferPolicyDomain(resolvedToolName);
         return {
           index,
           tool: resolvedToolName,

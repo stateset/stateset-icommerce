@@ -137,7 +137,10 @@ export const AGENTIC_RUNTIME_TOOLS = [
         z.object({
           tool: z.string().describe('Tool name without server prefix'),
           params: z.record(z.string(), z.any()).default({}).describe('Tool parameters'),
-          policyDomain: z.string().optional().describe('Optional override policy domain'),
+          policyDomain: z
+            .string()
+            .optional()
+            .describe('Deprecated; policy domain is derived from the tool'),
         }),
       ),
       slaLevel: z
@@ -169,7 +172,10 @@ export const AGENTIC_RUNTIME_TOOLS = [
     inputSchema: {
       tool: z.string().min(1).describe('Mutating tool name without server prefix'),
       params: z.record(z.string(), z.any()).default({}).describe('Tool parameters'),
-      policyDomain: z.string().optional().describe('Optional override policy domain'),
+      policyDomain: z
+        .string()
+        .optional()
+        .describe('Deprecated; policy domain is derived from the tool'),
       requestId: z.string().optional().describe('Optional correlation id'),
       sessionId: z.string().optional().describe('Optional correlation session id'),
       includeHooks: z
@@ -378,7 +384,10 @@ export const AGENTIC_RUNTIME_TOOLS = [
         z.object({
           tool: z.string().describe('Tool name without server prefix'),
           params: z.record(z.string(), z.any()).default({}).describe('Tool parameters'),
-          policyDomain: z.string().optional().describe('Optional override policy domain'),
+          policyDomain: z
+            .string()
+            .optional()
+            .describe('Deprecated; policy domain is derived from the tool'),
         }),
       ),
       dryRun: z

@@ -129,6 +129,26 @@ pub struct OrderItemOutput {
     pub total_exact: String,
 }
 
+impl TryFrom<stateset_core::OrderItem> for OrderItemOutput {
+    type Error = Error;
+
+    fn try_from(i: stateset_core::OrderItem) -> Result<Self> {
+        let (unit_price, unit_price_exact) = money_pair(i.unit_price, "order item unit price")?;
+        let (total, total_exact) = money_pair(i.total, "order item total")?;
+        Ok(Self {
+            id: i.id.to_string(),
+            sku: i.sku,
+            name: i.name,
+            quantity: i.quantity,
+            shipped_quantity: i.shipped_quantity,
+            unit_price,
+            unit_price_exact,
+            total,
+            total_exact,
+        })
+    }
+}
+
 #[napi(object)]
 #[derive(Serialize, Deserialize, Clone)]
 pub struct OrderAddressOutput {
@@ -267,6 +287,25 @@ pub struct UpdateOrderInput {
     pub billing_address: Option<OrderAddressInput>,
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct CancelOrderInput {
+    pub void_payments: Option<bool>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct RemoveOrderItemInput {
+    pub allow_overpayment: Option<bool>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ShipmentLineInput {
+    pub order_item_id: String,
+    pub quantity: i32,
+}
+
 #[napi]
 pub struct Orders {
     pub(crate) commerce: Handle,
@@ -335,6 +374,25 @@ impl Orders {
     /// Create an order without any floating-point conversion.
     #[napi]
     pub async fn create_exact(&self, input: CreateOrderExactInput) -> Result<OrderOutput> {
+        self.create_exact_order(input, None)
+    }
+
+    /// Reserve inventory and redeem the cart's native coupon under the same transaction.
+    #[napi]
+    pub async fn create_with_coupon_exact(
+        &self,
+        input: CreateOrderExactInput,
+        code: String,
+        discount: String,
+    ) -> Result<OrderOutput> {
+        self.create_exact_order(input, Some((code, discount)))
+    }
+
+    fn create_exact_order(
+        &self,
+        input: CreateOrderExactInput,
+        coupon: Option<(String, String)>,
+    ) -> Result<OrderOutput> {
         let commerce = self.commerce.get()?;
         let customer_id = input
             .customer_id
@@ -365,7 +423,7 @@ impl Orders {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let create = stateset_core::CreateOrder {
+        let mut create = stateset_core::CreateOrder {
             customer_id,
             items,
             currency: parse_optional_currency(input.currency)?,
@@ -376,12 +434,17 @@ impl Orders {
             billing_address,
             ..Default::default()
         };
-        let order = match input.cart_id {
-            Some(cart_id) => commerce.orders().create_from_cart(
-                cart_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid cart UUID"))?,
-                create,
-            ),
-            None => commerce.orders().create(create),
+        let cart = parse_optional_id(input.cart_id, "cart")?;
+        let order = match (cart, coupon) {
+            (Some(cart), Some((code, discount))) => {
+                create.discount_amount = Some(parse_decimal_str(&discount, "coupon discount")?);
+                commerce.orders().create_from_cart_with_coupon(cart, create, &code)
+            }
+            (None, Some(_)) => {
+                return Err(coded(ErrCode::Validation, "A coupon order requires a cart"));
+            }
+            (Some(cart), None) => commerce.orders().create_from_cart(cart, create),
+            (None, None) => commerce.orders().create(create),
         }
         .map_err(|e| wrap(ErrCode::Internal, "Failed to create order", e))?;
         convert_output(order)
@@ -533,5 +596,158 @@ impl Orders {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count orders", e))?;
 
         Ok(count as u32)
+    }
+
+    #[napi]
+    pub async fn list_for_customer(&self, customer_id: String) -> Result<Vec<OrderOutput>> {
+        let commerce = self.commerce.get()?;
+        let id =
+            customer_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let orders = commerce
+            .orders()
+            .list_for_customer(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list orders for customer", e))?;
+        convert_outputs(orders)
+    }
+
+    #[napi]
+    pub async fn delete(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        commerce
+            .orders()
+            .delete(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete order", e))
+    }
+
+    #[napi]
+    pub async fn add_item(
+        &self,
+        order_id: String,
+        item: CreateOrderItemInput,
+    ) -> Result<OrderItemOutput> {
+        let commerce = self.commerce.get()?;
+        let ord_id =
+            order_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let product_id = parse_optional_id(item.product_id, "product")?.unwrap_or_default();
+        let variant_id = parse_optional_id(item.variant_id, "variant")?;
+        let created = commerce
+            .orders()
+            .add_item(
+                ord_id,
+                stateset_core::CreateOrderItem {
+                    product_id,
+                    variant_id,
+                    sku: item.sku,
+                    name: item.name,
+                    quantity: item.quantity,
+                    unit_price: money_input(
+                        item.unit_price_exact.as_deref(),
+                        item.unit_price,
+                        "order item unit price",
+                    )?,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to add order item", e))?;
+        convert_output(created)
+    }
+
+    #[napi]
+    pub async fn remove_item(&self, order_id: String, item_id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let ord_id =
+            order_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let ord_item_id =
+            item_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order item UUID"))?;
+        commerce
+            .orders()
+            .remove_item(ord_id, ord_item_id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to remove order item", e))
+    }
+
+    #[napi]
+    pub async fn remove_item_with(
+        &self,
+        order_id: String,
+        item_id: String,
+        input: Option<RemoveOrderItemInput>,
+    ) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let ord_id =
+            order_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let ord_item_id =
+            item_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order item UUID"))?;
+        let opts = input.unwrap_or_default();
+        commerce
+            .orders()
+            .remove_item_with(
+                ord_id,
+                ord_item_id,
+                stateset_core::RemoveOrderItem {
+                    allow_overpayment: opts.allow_overpayment.unwrap_or(false),
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to remove order item", e))
+    }
+
+    #[napi]
+    pub async fn cancel_with(
+        &self,
+        id: String,
+        input: Option<CancelOrderInput>,
+    ) -> Result<OrderOutput> {
+        let commerce = self.commerce.get()?;
+        let ord_id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let opts = input.unwrap_or_default();
+        let order = commerce
+            .orders()
+            .cancel_with(
+                ord_id,
+                stateset_core::CancelOrder { void_payments: opts.void_payments.unwrap_or(false) },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to cancel order", e))?;
+        convert_output(order)
+    }
+
+    #[napi]
+    pub async fn ship_lines(
+        &self,
+        id: String,
+        tracking_number: Option<String>,
+        lines: Option<Vec<ShipmentLineInput>>,
+    ) -> Result<OrderOutput> {
+        let commerce = self.commerce.get()?;
+        let ord_id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let parsed_lines = lines
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|l| {
+                        let order_item_id = l
+                            .order_item_id
+                            .parse()
+                            .map_err(|_| coded(ErrCode::Validation, "Invalid order item UUID"))?;
+                        Ok(stateset_core::ShipmentLineInput { order_item_id, quantity: l.quantity })
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        let order = commerce
+            .orders()
+            .ship_lines(ord_id, tracking_number.as_deref(), parsed_lines)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to ship order lines", e))?;
+        convert_output(order)
+    }
+
+    #[napi]
+    pub async fn deliver(&self, id: String) -> Result<OrderOutput> {
+        let commerce = self.commerce.get()?;
+        let ord_id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let order = commerce
+            .orders()
+            .deliver(ord_id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to deliver order", e))?;
+        convert_output(order)
     }
 }

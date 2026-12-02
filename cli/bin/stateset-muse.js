@@ -6,6 +6,7 @@ import { loadKernelConfig } from '../src/kernel-config.js';
 import { collectApiKeys } from '../src/mcp/http-api-keys.js';
 import { createMuseConnector, MUSE_DEFAULT_TOOLS } from '../src/connectors/muse.js';
 import { loadMuseAccounts } from '../src/connectors/muse-accounts.js';
+import { createOAuthBroker } from '../src/connectors/oauth-broker.js';
 import { runMain } from '../src/graceful-shutdown.js';
 
 let server;
@@ -20,6 +21,13 @@ runMain(
         port: { type: 'string', default: '8092' },
         db: { type: 'string', default: './store.db' },
         'public-url': { type: 'string' },
+        'store-name': { type: 'string', default: 'StateSet iCommerce Store' },
+        'mcp-url': { type: 'string' },
+        'oauth-issuer': { type: 'string' },
+        'enable-oauth': { type: 'boolean', default: false },
+        'oauth-client-id': { type: 'string', default: 'meta-muse' },
+        'oauth-redirect-uri': { type: 'string', multiple: true },
+        'require-dpop': { type: 'boolean', default: false },
         'allowed-host': { type: 'string', multiple: true },
         'api-key-file': { type: 'string' },
         'accounts-file': { type: 'string' },
@@ -45,6 +53,13 @@ stateset-muse --db ./store.db --api-key-file ./muse-keys.txt
   --host <host>           Bind address (default 127.0.0.1)
   --port <port>           Port (default 8092)
   --public-url <origin>   Public HTTPS origin; local testing defaults to loopback
+  --store-name <name>     Store name advertised in /.well-known/poppy.json
+  --mcp-url <url>         Optional companion Streamable HTTP MCP URL advertised in poppy.json
+  --oauth-issuer <origin> Optional OAuth 2.0 issuer advertised in poppy.json & RFC 9728 metadata
+  --enable-oauth          Enable embedded OAuth 2.0 PKCE + DPoP broker (/oauth/token, JWKS)
+  --oauth-client-id <id>  Registered OAuth client ID (default: meta-muse)
+  --oauth-redirect-uri <u Allowed OAuth redirect URI (repeatable; default https://muse.ai/oauth/callback)
+  --require-dpop          Require RFC 9449 DPoP proof JWT on authenticated tool calls
   --allowed-host <host>  Additional reverse-proxy Host hostname (repeatable)
   --api-key-file <path>  Keys, one per line; or STATESET_MUSE_API_KEYS (comma-separated)
   --accounts-file <path> Named accounts with key files, tool scopes and write permissions
@@ -111,13 +126,35 @@ Writes preview by default. Public Muse directory availability requires Meta revi
       allowApply: values.apply,
       kernel,
     });
+    const resolvedPublicUrl = values['public-url'] || `http://127.0.0.1:${port}`;
+    const oauthBroker = values['enable-oauth']
+      ? createOAuthBroker({
+          issuer: values['oauth-issuer'] || resolvedPublicUrl,
+          audience: resolvedPublicUrl,
+          allowApply: values.apply,
+          clients: [
+            {
+              clientId: values['oauth-client-id'],
+              redirectUris:
+                values['oauth-redirect-uri']?.length > 0
+                  ? values['oauth-redirect-uri']
+                  : ['https://muse.ai/oauth/callback', 'https://app.instinct.com/oauth/callback'],
+            },
+          ],
+        })
+      : null;
     connector = createMuseConnector({
       toolkit,
       apiKeys,
       accounts,
       tools,
       allowApply: values.apply,
-      publicUrl: values['public-url'] || `http://127.0.0.1:${port}`,
+      publicUrl: resolvedPublicUrl,
+      storeName: values['store-name'],
+      mcpUrl: values['mcp-url'] || null,
+      oauthIssuer: values['oauth-issuer'] || null,
+      oauthBroker,
+      requireDpop: values['require-dpop'],
       allowedHosts: values['allowed-host'] || [],
       ...requestControls,
       onAudit: values['quiet-audit']

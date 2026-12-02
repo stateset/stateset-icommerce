@@ -17,13 +17,13 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use stateset_core::{
-    AddCartItem, BatchResult, Cart, CartAddress, CartFilter, CartId, CartItem, CartPaymentStatus,
-    CartRepository, CartStatus, CartX402Payment, CheckoutResult, CommerceError, CreateCart,
-    CreateOrder, CreateOrderItem, CurrencyCode, CustomerId, OrderId, OrderStatus, PaymentStatus,
-    ProductId, Result, SetCartPayment, SetCartShipping, SetCartX402Payment, ShippingRate,
-    UpdateCart, UpdateCartItem, X402AwaitingSettlementData, X402CheckoutResult,
-    X402IntentCreatedData, X402IntentStatus, X402PaymentRequiredData, validate_batch_size,
-    validate_currency_code, validate_email, validate_price,
+    AddCartItem, BatchResult, Cart, CartAddress, CartFilter, CartId, CartItem, CartRepository,
+    CartStatus, CartX402Payment, CheckoutResult, CommerceError, CreateCart, CreateOrder,
+    CreateOrderItem, CurrencyCode, CustomerId, OrderId, OrderStatus, PaymentStatus, ProductId,
+    Result, SetCartPayment, SetCartShipping, SetCartX402Payment, ShippingRate, UpdateCart,
+    UpdateCartItem, X402AwaitingSettlementData, X402CheckoutResult, X402IntentCreatedData,
+    X402IntentStatus, X402PaymentRequiredData, validate_batch_size, validate_currency_code,
+    validate_email, validate_price,
 };
 use uuid::Uuid;
 
@@ -385,20 +385,26 @@ impl SqliteCartRepository {
         let derived = self.derive_discount(conn, &cart)?;
         let grand_total = derived.grand_total(&cart);
 
-        conn.execute(
-            "UPDATE carts SET subtotal = ?, tax_amount = ?, discount_amount = ?,
-             discount_description = ?, grand_total = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                subtotal.to_string(),
-                cart.tax_amount.to_string(),
-                derived.amount.to_string(),
-                derived.description,
-                grand_total.to_string(),
-                Utc::now().to_rfc3339(),
-                cart_id.to_string()
-            ],
-        )
-        .map_err(map_db_error)?;
+        let rows = conn
+            .execute(
+                "UPDATE carts SET subtotal = ?, tax_amount = ?, discount_amount = ?,
+                 discount_description = ?, grand_total = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![
+                    subtotal.to_string(),
+                    cart.tax_amount.to_string(),
+                    derived.amount.to_string(),
+                    derived.description,
+                    grand_total.to_string(),
+                    Utc::now().to_rfc3339(),
+                    cart_id.to_string()
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row updated during total recalculation, affected {rows}"
+            )));
+        }
 
         Ok(())
     }
@@ -447,6 +453,25 @@ impl CartRepository for SqliteCartRepository {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let cart = self.create_in_tx(&tx, input)?;
+        let cart_id_str = cart.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carts.created.v1",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id_str,
+                payload: serde_json::json!({
+                    "cart_id": cart_id_str,
+                    "cart_number": &cart.cart_number,
+                    "customer_id": cart.customer_id.map(|id| id.to_string()),
+                    "currency": cart.currency.as_str(),
+                    "item_count": cart.items.len(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(cart)
     }
@@ -553,20 +578,49 @@ impl CartRepository for SqliteCartRepository {
         let sql = format!("UPDATE carts SET {} WHERE id = ?", updates.join(", "));
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
-        {
-            let mut conn = self.conn()?;
-            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-            let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
-            if rows == 0 {
-                return Err(CommerceError::NotFound);
-            }
-            // A discount / coupon written here must land in grand_total too:
-            // never store a discount the totals do not reflect.
-            self.update_cart_totals(&tx, id)?;
-            tx.commit().map_err(map_db_error)?;
+        let id_str = id.to_string();
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if rows != 1 {
+            let exists: bool = tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)", [&id_str], |row| {
+                    row.get(0)
+                })
+                .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 cart row updated, affected {rows}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
         }
+        // A discount / coupon written here must land in grand_total too:
+        // never store a discount the totals do not reflect.
+        self.update_cart_totals(&tx, id)?;
+        let cart = Self::load_cart_in_tx(&tx, id)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.updated",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "customer_id": cart.customer_id.map(|cid| cid.to_string()),
+                    "status": cart.status.to_string(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "discount_amount": cart.discount_amount.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                    "currency": cart.currency.as_str(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
 
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(cart)
     }
 
     fn list(&self, filter: CartFilter) -> Result<Vec<Cart>> {
@@ -637,9 +691,34 @@ impl CartRepository for SqliteCartRepository {
     fn delete(&self, id: CartId) -> Result<()> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        tx.execute("DELETE FROM cart_items WHERE cart_id = ?", [id.to_string()])
+        let id_str = id.to_string();
+        let existed: bool = tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)", [&id_str], |row| {
+                row.get(0)
+            })
             .map_err(map_db_error)?;
-        tx.execute("DELETE FROM carts WHERE id = ?", [id.to_string()]).map_err(map_db_error)?;
+        tx.execute("DELETE FROM cart_items WHERE cart_id = ?", [&id_str]).map_err(map_db_error)?;
+        let deleted =
+            tx.execute("DELETE FROM carts WHERE id = ?", [&id_str]).map_err(map_db_error)?;
+        if existed && deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row deleted, affected {deleted}"
+            )));
+        }
+        if deleted == 1 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.deleted",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -648,6 +727,26 @@ impl CartRepository for SqliteCartRepository {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let result = self.add_item_in_tx(&tx, cart_id, item)?;
+        let cart = Self::load_cart_in_tx(&tx, cart_id)?;
+        let cart_id_str = cart_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carts.item_added.v1",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id_str,
+                payload: serde_json::json!({
+                    "cart_id": cart_id_str,
+                    "item_id": result.id.to_string(),
+                    "sku": &result.sku,
+                    "quantity": result.quantity,
+                    "unit_price": result.unit_price.to_string(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(result)
     }
@@ -719,7 +818,12 @@ impl CartRepository for SqliteCartRepository {
         let sql = format!("UPDATE cart_items SET {} WHERE id = ?", updates.join(", "));
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
-        tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        let updated = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart_item row updated, affected {updated}"
+            )));
+        }
 
         // Recalculate item total
         let (qty, unit_price, discount, tax): (i32, String, String, String) = tx
@@ -737,87 +841,51 @@ impl CartRepository for SqliteCartRepository {
             parse_decimal_err(&tax, "cart_item", "tax_amount")?,
         );
 
-        tx.execute(
-            "UPDATE cart_items SET total = ? WHERE id = ?",
-            rusqlite::params![total.to_string(), item_id.to_string()],
-        )
-        .map_err(map_db_error)?;
+        let total_updated = tx
+            .execute(
+                "UPDATE cart_items SET total = ? WHERE id = ?",
+                rusqlite::params![total.to_string(), item_id.to_string()],
+            )
+            .map_err(map_db_error)?;
+        if total_updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart_item row updated for total, affected {total_updated}"
+            )));
+        }
 
         // Update cart totals
         self.update_cart_totals(&tx, cart_uuid)?;
+        let cart = Self::load_cart_in_tx(&tx, cart_uuid)?;
 
         // Return updated item
         let item = tx
-            .query_row("SELECT * FROM cart_items WHERE id = ?", [item_id.to_string()], |row| {
-                let metadata: Option<String> = row.get("metadata")?;
-                Ok(CartItem {
-                    id: parse_uuid_row(&row.get::<_, String>("id")?, "cart_item", "id")?,
-                    cart_id: CartId::from(parse_uuid_row(
-                        &row.get::<_, String>("cart_id")?,
-                        "cart_item",
-                        "cart_id",
-                    )?),
-                    product_id: parse_uuid_opt_row(
-                        row.get::<_, Option<String>>("product_id")?,
-                        "cart_item",
-                        "product_id",
-                    )?
-                    .map(ProductId::from),
-                    variant_id: parse_uuid_opt_row(
-                        row.get::<_, Option<String>>("variant_id")?,
-                        "cart_item",
-                        "variant_id",
-                    )?,
-                    sku: row.get("sku")?,
-                    name: row.get("name")?,
-                    description: row.get("description")?,
-                    image_url: row.get("image_url")?,
-                    quantity: row.get("quantity")?,
-                    unit_price: parse_decimal_row(
-                        &row.get::<_, String>("unit_price")?,
-                        "cart_item",
-                        "unit_price",
-                    )?,
-                    original_price: parse_decimal_opt_row(
-                        row.get::<_, Option<String>>("original_price")?,
-                        "cart_item",
-                        "original_price",
-                    )?,
-                    discount_amount: parse_decimal_row(
-                        &row.get::<_, String>("discount_amount")?,
-                        "cart_item",
-                        "discount_amount",
-                    )?,
-                    tax_amount: parse_decimal_row(
-                        &row.get::<_, String>("tax_amount")?,
-                        "cart_item",
-                        "tax_amount",
-                    )?,
-                    total: parse_decimal_row(
-                        &row.get::<_, String>("total")?,
-                        "cart_item",
-                        "total",
-                    )?,
-                    weight: parse_decimal_opt_row(
-                        row.get::<_, Option<String>>("weight")?,
-                        "cart_item",
-                        "weight",
-                    )?,
-                    requires_shipping: row.get::<_, i32>("requires_shipping")? == 1,
-                    metadata: parse_json_opt_row(metadata, "cart_item", "metadata")?,
-                    created_at: parse_datetime_row(
-                        &row.get::<_, String>("created_at")?,
-                        "cart_item",
-                        "created_at",
-                    )?,
-                    updated_at: parse_datetime_row(
-                        &row.get::<_, String>("updated_at")?,
-                        "cart_item",
-                        "updated_at",
-                    )?,
-                })
-            })
+            .query_row(
+                "SELECT * FROM cart_items WHERE id = ?",
+                [item_id.to_string()],
+                Self::row_to_cart_item,
+            )
             .map_err(map_db_error)?;
+
+        let cart_id_str = cart_uuid.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.item_updated",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id_str,
+                payload: serde_json::json!({
+                    "cart_id": cart_id_str,
+                    "item_id": item.id.to_string(),
+                    "sku": &item.sku,
+                    "quantity": item.quantity,
+                    "unit_price": item.unit_price.to_string(),
+                    "total": item.total.to_string(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -837,11 +905,33 @@ impl CartRepository for SqliteCartRepository {
             )
             .map_err(map_db_error)?;
 
-        tx.execute("DELETE FROM cart_items WHERE id = ?", [item_id.to_string()])
+        let deleted = tx
+            .execute("DELETE FROM cart_items WHERE id = ?", [item_id.to_string()])
             .map_err(map_db_error)?;
+        if deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart_item row deleted, affected {deleted}"
+            )));
+        }
 
         let cart_uuid = CartId::from(parse_uuid(&cart_id, "cart_item", "cart_id")?);
         self.update_cart_totals(&tx, cart_uuid)?;
+        let cart = Self::load_cart_in_tx(&tx, cart_uuid)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.item_removed",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id,
+                payload: serde_json::json!({
+                    "cart_id": cart_id,
+                    "item_id": item_id.to_string(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
 
         Ok(())
@@ -866,32 +956,101 @@ impl CartRepository for SqliteCartRepository {
     fn clear_items(&self, cart_id: CartId) -> Result<()> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        tx.execute("DELETE FROM cart_items WHERE cart_id = ?", [cart_id.to_string()])
+        let cart_id_str = cart_id.to_string();
+        let existing_count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM cart_items WHERE cart_id = ?", [&cart_id_str], |row| {
+                row.get(0)
+            })
             .map_err(map_db_error)?;
+        let deleted = tx
+            .execute("DELETE FROM cart_items WHERE cart_id = ?", [&cart_id_str])
+            .map_err(map_db_error)?;
+        if deleted as i64 != existing_count {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected {existing_count} cart_item rows deleted, affected {deleted}"
+            )));
+        }
         self.update_cart_totals(&tx, cart_id)?;
+        let cart = Self::load_cart_in_tx(&tx, cart_id)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.items_cleared",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id_str,
+                payload: serde_json::json!({
+                    "cart_id": cart_id_str,
+                    "removed_count": deleted,
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
 
     fn set_shipping_address(&self, id: CartId, address: CartAddress) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            Self::set_shipping_address_in_tx(tx, id, &address).map_err(to_sql_err)
+            let cart = Self::set_shipping_address_in_tx(tx, id, &address).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "carts.shipping_address_set.v1",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "country": &address.country,
+                        "postal_code": &address.postal_code,
+                    }),
+                },
+            )?;
+            Ok(cart)
         })
     }
 
     fn set_billing_address(&self, id: CartId, address: CartAddress) -> Result<Cart> {
         let address_json = serde_json::to_string(&address).unwrap_or_default();
+        let id_str = id.to_string();
 
-        {
-            let conn = self.conn()?;
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute(
                 "UPDATE carts SET billing_address = ?, billing_same_as_shipping = 0, updated_at = ? WHERE id = ?",
-                rusqlite::params![address_json, Utc::now().to_rfc3339(), id.to_string()],
-            )
-            .map_err(map_db_error)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+                rusqlite::params![&address_json, Utc::now().to_rfc3339(), &id_str],
+            )?;
+            if rows != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(to_sql_err(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 cart row updated for billing address, affected {rows}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                }));
+            }
+            let cart = Self::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.billing_address_set",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "country": &address.country,
+                        "postal_code": &address.postal_code,
+                    }),
+                },
+            )?;
+            Ok(cart)
+        })
     }
 
     /// Set the cart's shipping address, method and charge.
@@ -906,29 +1065,54 @@ impl CartRepository for SqliteCartRepository {
     fn set_shipping(&self, id: CartId, shipping: SetCartShipping) -> Result<Cart> {
         let address_json = serde_json::to_string(&shipping.shipping_address).unwrap_or_default();
         let shipping_amount = shipping.shipping_amount.unwrap_or_default();
+        let id_str = id.to_string();
 
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let cart = Self::load_cart_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
         cart.ensure_money_settable("shipping", shipping_amount)?;
-        tx.execute(
-            "UPDATE carts SET shipping_address = ?, shipping_method = ?, shipping_carrier = ?,
-             shipping_amount = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                address_json,
-                shipping.shipping_method,
-                shipping.shipping_carrier,
-                shipping_amount.to_string(),
-                Utc::now().to_rfc3339(),
-                id.to_string()
-            ],
-        )
-        .map_err(map_db_error)?;
+        let rows = tx
+            .execute(
+                "UPDATE carts SET shipping_address = ?, shipping_method = ?, shipping_carrier = ?,
+                 shipping_amount = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![
+                    address_json,
+                    shipping.shipping_method,
+                    shipping.shipping_carrier,
+                    shipping_amount.to_string(),
+                    Utc::now().to_rfc3339(),
+                    &id_str
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row updated for shipping, affected {rows}"
+            )));
+        }
         // Reprice inside the same transaction, under the same lock.
         self.update_cart_totals(&tx, id)?;
+        let updated = Self::load_cart_in_tx(&tx, id)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.shipping_set",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "shipping_method": &updated.shipping_method,
+                    "shipping_carrier": &updated.shipping_carrier,
+                    "shipping_amount": updated.shipping_amount.to_string(),
+                    "grand_total": updated.grand_total.to_string(),
+                    "currency": updated.currency.as_str(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
 
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(updated)
     }
 
     fn get_shipping_rates(&self, _id: CartId) -> Result<Vec<ShippingRate>> {
@@ -969,31 +1153,79 @@ impl CartRepository for SqliteCartRepository {
     }
 
     fn set_payment(&self, id: CartId, payment: SetCartPayment) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            Self::set_payment_in_tx(tx, id, &payment).map_err(to_sql_err)
+            let cart = Self::set_payment_in_tx(tx, id, &payment).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "carts.payment_method_set.v1",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "payment_method": &payment.payment_method,
+                        "payment_status": cart.payment_status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(cart)
         })
     }
 
     fn set_x402_payment(&self, id: CartId, payment: SetCartX402Payment) -> Result<Cart> {
-        let conn = self.conn()?;
+        let id_str = id.to_string();
+        let network_str = payment.network.to_string();
+        let asset_str = payment.asset.to_string().to_lowercase();
+        let status_str = X402IntentStatus::Created.to_string();
 
-        conn.execute(
-            "UPDATE carts SET
-                x402_payer_address = ?, x402_network = ?, x402_asset = ?,
-                x402_status = ?, payment_method = 'x402', updated_at = ?
-             WHERE id = ?",
-            rusqlite::params![
-                payment.payer_address,
-                payment.network.to_string(),
-                payment.asset.to_string().to_lowercase(),
-                X402IntentStatus::Created.to_string(),
-                Utc::now().to_rfc3339(),
-                id.to_string()
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute(
+                "UPDATE carts SET
+                    x402_payer_address = ?, x402_network = ?, x402_asset = ?,
+                    x402_status = ?, payment_method = 'x402', updated_at = ?
+                 WHERE id = ?",
+                rusqlite::params![
+                    &payment.payer_address,
+                    &network_str,
+                    &asset_str,
+                    &status_str,
+                    Utc::now().to_rfc3339(),
+                    &id_str
+                ],
+            )?;
+            if rows != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(to_sql_err(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 cart row updated for x402 payment, affected {rows}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                }));
+            }
+            let cart = Self::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.x402_payment_set",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "payment_method": "x402",
+                        "network": &network_str,
+                        "asset": &asset_str,
+                        "status": &status_str,
+                    }),
+                },
+            )?;
+            Ok(cart)
+        })
     }
 
     fn complete_with_x402(&self, id: CartId, payee_address: &str) -> Result<X402CheckoutResult> {
@@ -1128,23 +1360,66 @@ impl CartRepository for SqliteCartRepository {
     /// repriced in the same `BEGIN IMMEDIATE` transaction — see
     /// `Self::apply_discount_in_tx`.
     fn apply_discount(&self, id: CartId, coupon_code: &str) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            self.apply_discount_in_tx(tx, id, coupon_code).map_err(to_sql_err)
+            let cart = self.apply_discount_in_tx(tx, id, coupon_code).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "carts.coupon_applied.v1",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "coupon_code": &cart.coupon_code,
+                        "discount_amount": cart.discount_amount.to_string(),
+                        "grand_total": cart.grand_total.to_string(),
+                    }),
+                },
+            )?;
+            Ok(cart)
         })
     }
 
     fn remove_discount(&self, id: CartId) -> Result<Cart> {
-        {
-            let conn = self.conn()?;
-            conn.execute(
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute(
                 "UPDATE carts SET coupon_code = NULL, discount_amount = '0', discount_description = NULL,
-             updated_at = ? WHERE id = ?",
-                rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
-            )
-            .map_err(map_db_error)?;
-        }
-
-        self.recalculate(id)
+                 updated_at = ? WHERE id = ?",
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
+            )?;
+            if rows != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(to_sql_err(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 cart row updated removing discount, affected {rows}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                }));
+            }
+            self.update_cart_totals(tx, id).map_err(to_sql_err)?;
+            let cart = Self::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.discount_removed",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "subtotal": cart.subtotal.to_string(),
+                        "grand_total": cart.grand_total.to_string(),
+                    }),
+                },
+            )?;
+            Ok(cart)
+        })
     }
 
     /// Move a cart to `ready_for_payment`.
@@ -1157,6 +1432,7 @@ impl CartRepository for SqliteCartRepository {
     /// `expire` committing in between was overwritten and a cart the shopper
     /// had killed came back as `ready_for_payment`.
     fn mark_ready_for_payment(&self, id: CartId) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
             let cart = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
@@ -1171,9 +1447,9 @@ impl CartRepository for SqliteCartRepository {
             let rows = tx.execute(
                 "UPDATE carts SET status = 'ready_for_payment', updated_at = ?
                  WHERE id = ? AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-                rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
             )?;
-            if rows == 0 {
+            if rows != 1 {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
                     CommerceError::Conflict(
                         "Cart is no longer in a state that can be marked ready for payment"
@@ -1182,13 +1458,28 @@ impl CartRepository for SqliteCartRepository {
                 )));
             }
 
-            Self::load_cart_with_conn(tx, id)
+            let updated = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.status_changed",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "previous_status": cart.status.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
     fn begin_checkout(&self, id: CartId) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
             let cart = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
@@ -1214,18 +1505,32 @@ impl CartRepository for SqliteCartRepository {
             let rows = tx.execute(
                 "UPDATE carts SET status = 'payment_pending', updated_at = ?
                  WHERE id = ? AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-                rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
             )?;
-            if rows == 0 {
+            if rows != 1 {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
                     CommerceError::Conflict(
                         "Cart is no longer in a state that can begin checkout".to_string(),
                     ),
                 )));
             }
-            Self::load_cart_with_conn(tx, id)
+            let updated = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.status_changed",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "previous_status": cart.status.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
@@ -1242,6 +1547,7 @@ impl CartRepository for SqliteCartRepository {
     }
 
     fn cancel(&self, id: CartId) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
             let cart = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
@@ -1262,22 +1568,37 @@ impl CartRepository for SqliteCartRepository {
             let rows = tx.execute(
                 "UPDATE carts SET status = 'cancelled', updated_at = ?
                  WHERE id = ? AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-                rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
             )?;
-            if rows == 0 {
+            if rows != 1 {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
                     CommerceError::Conflict(
                         "Cart is no longer in a state that can be cancelled".to_string(),
                     ),
                 )));
             }
-            Self::load_cart_with_conn(tx, id)
+            let updated = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.status_changed",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "previous_status": cart.status.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
     fn abandon(&self, id: CartId) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
             let cart = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
@@ -1301,22 +1622,37 @@ impl CartRepository for SqliteCartRepository {
             let rows = tx.execute(
                 "UPDATE carts SET status = 'abandoned', updated_at = ?
                  WHERE id = ? AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-                rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
             )?;
-            if rows == 0 {
+            if rows != 1 {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
                     CommerceError::Conflict(
                         "Cart is no longer in a state that can be abandoned".to_string(),
                     ),
                 )));
             }
-            Self::load_cart_with_conn(tx, id)
+            let updated = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.status_changed",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "previous_status": cart.status.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
     fn expire(&self, id: CartId) -> Result<Cart> {
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
             let cart = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
@@ -1340,60 +1676,139 @@ impl CartRepository for SqliteCartRepository {
             let rows = tx.execute(
                 "UPDATE carts SET status = 'expired', updated_at = ?
                  WHERE id = ? AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-                rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
             )?;
-            if rows == 0 {
+            if rows != 1 {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
                     CommerceError::Conflict(
                         "Cart is no longer in a state that can be expired".to_string(),
                     ),
                 )));
             }
-            Self::load_cart_with_conn(tx, id)
+            let updated = Self::load_cart_with_conn(tx, id)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.status_changed",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "previous_status": cart.status.to_string(),
+                        "status": updated.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(updated)
         })
     }
 
     fn reserve_inventory(&self, id: CartId) -> Result<Cart> {
         let reservation_expires = Utc::now() + Duration::minutes(15);
+        let reservation_expires_str = reservation_expires.to_rfc3339();
+        let id_str = id.to_string();
 
-        {
-            let conn = self.conn()?;
-            conn.execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute(
                 "UPDATE carts SET inventory_reserved = 1, reservation_expires_at = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![
-                    reservation_expires.to_rfc3339(),
-                    Utc::now().to_rfc3339(),
-                    id.to_string()
-                ],
-            )
-            .map_err(map_db_error)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+                rusqlite::params![&reservation_expires_str, Utc::now().to_rfc3339(), &id_str],
+            )?;
+            if rows != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(to_sql_err(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 cart row updated reserving inventory, affected {rows}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                }));
+            }
+            let cart = Self::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.inventory_reserved",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "inventory_reserved": true,
+                        "reservation_expires_at": &reservation_expires_str,
+                    }),
+                },
+            )?;
+            Ok(cart)
+        })
     }
 
     fn release_inventory(&self, id: CartId) -> Result<Cart> {
-        {
-            let conn = self.conn()?;
-            conn.execute(
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute(
                 "UPDATE carts SET inventory_reserved = 0, reservation_expires_at = NULL, updated_at = ? WHERE id = ?",
-                rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
-            )
-            .map_err(map_db_error)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
+            )?;
+            if rows != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(to_sql_err(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 cart row updated releasing inventory, affected {rows}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                }));
+            }
+            let cart = Self::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.inventory_released",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "inventory_reserved": false,
+                    }),
+                },
+            )?;
+            Ok(cart)
+        })
     }
 
     fn recalculate(&self, id: CartId) -> Result<Cart> {
-        {
-            let conn = self.conn()?;
-            self.update_cart_totals(&conn, id)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            self.update_cart_totals(tx, id).map_err(to_sql_err)?;
+            let cart = Self::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.recalculated",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "subtotal": cart.subtotal.to_string(),
+                        "tax_amount": cart.tax_amount.to_string(),
+                        "shipping_amount": cart.shipping_amount.to_string(),
+                        "discount_amount": cart.discount_amount.to_string(),
+                        "grand_total": cart.grand_total.to_string(),
+                        "currency": cart.currency.as_str(),
+                    }),
+                },
+            )?;
+            Ok(cart)
+        })
     }
 
     /// Set the cart's tax amount.
@@ -1409,6 +1824,22 @@ impl CartRepository for SqliteCartRepository {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let cart = self.set_tax_in_tx(&tx, id, tax_amount)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.tax_set",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "tax_amount": cart.tax_amount.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                    "currency": cart.currency.as_str(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(cart)
     }
@@ -1418,17 +1849,47 @@ impl CartRepository for SqliteCartRepository {
     }
 
     fn get_expired(&self) -> Result<Vec<Cart>> {
-        let now = Utc::now();
+        let now_str = Utc::now().to_rfc3339();
 
-        // Also mark expired carts
-        {
-            let conn = self.conn()?;
-            conn.execute(
-                "UPDATE carts SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at < ?",
-                [now.to_rfc3339()],
-            )
-            .map_err(map_db_error)?;
-        }
+        // Also mark expired carts atomically with outbox evidence.
+        with_immediate_transaction(&self.pool, |tx| {
+            let expired_ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM carts WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at < ?",
+                )?;
+                stmt.query_map([&now_str], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            if !expired_ids.is_empty() {
+                let updated = tx.execute(
+                    "UPDATE carts SET status = 'expired', updated_at = ?
+                     WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at < ?",
+                    rusqlite::params![&now_str, &now_str],
+                )?;
+                if updated != expired_ids.len() {
+                    return Err(to_sql_err(CommerceError::DatabaseError(format!(
+                        "Expected {} expired carts updated, affected {updated}",
+                        expired_ids.len()
+                    ))));
+                }
+                for cart_id_str in &expired_ids {
+                    super::kernel_outbox::record_outbox_fact(
+                        tx,
+                        crate::kernel_outbox::RecordedFact {
+                            event_type: "cart.status_changed",
+                            aggregate_type: "cart",
+                            aggregate_id: cart_id_str,
+                            payload: serde_json::json!({
+                                "cart_id": cart_id_str,
+                                "previous_status": "active",
+                                "status": "expired",
+                            }),
+                        },
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
 
         self.list(CartFilter { status: Some(CartStatus::Expired), ..Default::default() })
     }
@@ -1482,114 +1943,26 @@ impl CartRepository for SqliteCartRepository {
         let mut results = Vec::with_capacity(inputs.len());
 
         for input in inputs {
-            let id = CartId::new();
-            let cart_number = Self::generate_cart_number();
-            let now = Utc::now();
-            let currency = resolve_currency_with_conn(input.currency, &tx)?;
-
-            let expires_at = input.expires_in_minutes.map(|mins| now + Duration::minutes(mins));
-
-            let shipping_address_json = input
-                .shipping_address
-                .as_ref()
-                .map(|a| serde_json::to_string(a).unwrap_or_default());
-            let billing_address_json = input
-                .billing_address
-                .as_ref()
-                .map(|a| serde_json::to_string(a).unwrap_or_default());
-            let metadata_json =
-                input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default());
-
-            tx.execute(
-                "INSERT INTO carts (id, cart_number, customer_id, status, currency,
-                                   subtotal, tax_amount, shipping_amount, discount_amount, grand_total,
-                                   customer_email, customer_name, shipping_address, billing_address,
-                                   notes, metadata, expires_at, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    id.to_string(),
-                    &cart_number,
-                    input.customer_id.map(|c| c.to_string()),
-                    "active",
-                    &currency,
-                    "0",
-                    "0",
-                    "0",
-                    "0",
-                    "0",
-                    &input.customer_email,
-                    &input.customer_name,
-                    &shipping_address_json,
-                    &billing_address_json,
-                    &input.notes,
-                    &metadata_json,
-                    expires_at.map(|e| e.to_rfc3339()),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
+            let cart = self.create_in_tx(&tx, input)?;
+            let cart_id_str = cart.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "carts.created.v1",
+                    aggregate_type: "cart",
+                    aggregate_id: &cart_id_str,
+                    payload: serde_json::json!({
+                        "cart_id": cart_id_str,
+                        "cart_number": &cart.cart_number,
+                        "customer_id": cart.customer_id.map(|id| id.to_string()),
+                        "currency": cart.currency.as_str(),
+                        "item_count": cart.items.len(),
+                        "subtotal": cart.subtotal.to_string(),
+                        "grand_total": cart.grand_total.to_string(),
+                    }),
+                },
             )
             .map_err(map_db_error)?;
-
-            // Add initial items if provided, through the same money
-            // validation and line guard `create` runs — this batch path used
-            // to reach `add_item_internal` unguarded too.
-            let mut items = vec![];
-            if let Some(input_items) = &input.items {
-                for item_input in input_items {
-                    validate_add_item_money(currency, item_input)?;
-                    guard_cart_line_with_conn(
-                        &tx,
-                        item_input.variant_id,
-                        &item_input.sku,
-                        item_input.unit_price,
-                    )?;
-                    let item = self.add_item_internal(&tx, id, item_input.clone())?;
-                    items.push(item);
-                }
-                self.update_cart_totals(&tx, id)?;
-            }
-
-            let mut cart = Cart {
-                id,
-                cart_number,
-                customer_id: input.customer_id,
-                status: CartStatus::Active,
-                currency,
-                items,
-                subtotal: Decimal::ZERO,
-                tax_amount: Decimal::ZERO,
-                shipping_amount: Decimal::ZERO,
-                discount_amount: Decimal::ZERO,
-                grand_total: Decimal::ZERO,
-                customer_email: input.customer_email,
-                customer_phone: None,
-                customer_name: input.customer_name,
-                shipping_address: input.shipping_address,
-                billing_address: input.billing_address,
-                billing_same_as_shipping: true,
-                fulfillment_type: None,
-                shipping_method: None,
-                shipping_carrier: None,
-                estimated_delivery: None,
-                payment_method: None,
-                payment_token: None,
-                payment_status: CartPaymentStatus::None,
-                coupon_code: None,
-                discount_description: None,
-                order_id: None,
-                order_number: None,
-                notes: input.notes,
-                metadata: input.metadata,
-                inventory_reserved: false,
-                reservation_expires_at: None,
-                expires_at,
-                completed_at: None,
-                x402_payment: None,
-                created_at: now,
-                updated_at: now,
-            };
-
-            cart.recalculate_totals();
             results.push(cart);
         }
 
@@ -1685,16 +2058,49 @@ impl CartRepository for SqliteCartRepository {
             let sql = format!("UPDATE carts SET {} WHERE id = ?", update_parts.join(", "));
             let params_refs: Vec<&dyn rusqlite::ToSql> =
                 params.iter().map(std::convert::AsRef::as_ref).collect();
+            let id_str = id.to_string();
             let rows_affected = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
 
-            if rows_affected == 0 {
-                return Err(CommerceError::NotFound);
+            if rows_affected != 1 {
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)",
+                        [&id_str],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_db_error)?;
+                return Err(if exists {
+                    CommerceError::DatabaseError(format!(
+                        "Expected 1 cart row updated in batch, affected {rows_affected}"
+                    ))
+                } else {
+                    CommerceError::NotFound
+                });
             }
 
             // Fetch the updated cart
             let cart = tx
-                .query_row("SELECT * FROM carts WHERE id = ?", [id.to_string()], Self::row_to_cart)
+                .query_row("SELECT * FROM carts WHERE id = ?", [&id_str], Self::row_to_cart)
                 .map_err(map_db_error)?;
+
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.updated",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                        "customer_id": cart.customer_id.map(|cid| cid.to_string()),
+                        "status": cart.status.to_string(),
+                        "subtotal": cart.subtotal.to_string(),
+                        "discount_amount": cart.discount_amount.to_string(),
+                        "grand_total": cart.grand_total.to_string(),
+                        "currency": cart.currency.as_str(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
 
             results.push(cart);
         }
@@ -1740,13 +2146,42 @@ impl CartRepository for SqliteCartRepository {
         let params = uuid_params(&raw_ids);
         let params_refs = params_refs(&params);
 
+        let existing_ids: Vec<String> = {
+            let sql = format!("SELECT id FROM carts WHERE id IN ({placeholders})");
+            let mut stmt = tx.prepare(&sql).map_err(map_db_error)?;
+            let rows =
+                stmt.query_map(params_refs.as_slice(), |row| row.get(0)).map_err(map_db_error)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db_error)?
+        };
+
         // Delete cart items first
         let sql = format!("DELETE FROM cart_items WHERE cart_id IN ({placeholders})");
         tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
 
         // Delete carts
         let sql = format!("DELETE FROM carts WHERE id IN ({placeholders})");
-        tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        let deleted = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if deleted != existing_ids.len() {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected {} cart rows deleted in batch, affected {deleted}",
+                existing_ids.len()
+            )));
+        }
+
+        for id_str in &existing_ids {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.deleted",
+                    aggregate_type: "cart",
+                    aggregate_id: id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
 
         tx.commit().map_err(map_db_error)?;
         Ok(())
@@ -1824,35 +2259,41 @@ impl SqliteCartRepository {
         let metadata_json =
             input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default());
 
-        tx.execute(
-            "INSERT INTO carts (id, cart_number, customer_id, status, currency,
-                               subtotal, tax_amount, shipping_amount, discount_amount, grand_total,
-                               customer_email, customer_name, shipping_address, billing_address,
-                               notes, metadata, expires_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                &cart_number,
-                input.customer_id.map(|c| c.to_string()),
-                "active",
-                &currency,
-                "0",
-                "0",
-                "0",
-                "0",
-                "0",
-                &input.customer_email,
-                &input.customer_name,
-                &shipping_address_json,
-                &billing_address_json,
-                &input.notes,
-                &metadata_json,
-                expires_at.map(|e| e.to_rfc3339()),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO carts (id, cart_number, customer_id, status, currency,
+                                   subtotal, tax_amount, shipping_amount, discount_amount, grand_total,
+                                   customer_email, customer_name, shipping_address, billing_address,
+                                   notes, metadata, expires_at, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    id.to_string(),
+                    &cart_number,
+                    input.customer_id.map(|c| c.to_string()),
+                    "active",
+                    &currency,
+                    "0",
+                    "0",
+                    "0",
+                    "0",
+                    "0",
+                    &input.customer_email,
+                    &input.customer_name,
+                    &shipping_address_json,
+                    &billing_address_json,
+                    &input.notes,
+                    &metadata_json,
+                    expires_at.map(|e| e.to_rfc3339()),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row inserted, affected {inserted}"
+            )));
+        }
 
         // Add initial items if provided
         if let Some(input_items) = &input.items {
@@ -1911,14 +2352,26 @@ impl SqliteCartRepository {
         address: &CartAddress,
     ) -> Result<Cart> {
         let address_json = serde_json::to_string(address).unwrap_or_default();
+        let id_str = id.to_string();
         let rows = tx
             .execute(
                 "UPDATE carts SET shipping_address = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![address_json, Utc::now().to_rfc3339(), id.to_string()],
+                rusqlite::params![address_json, Utc::now().to_rfc3339(), &id_str],
             )
             .map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::NotFound);
+        if rows != 1 {
+            let exists: bool = tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)", [&id_str], |row| {
+                    row.get(0)
+                })
+                .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 cart row updated for shipping address, affected {rows}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
         }
         Self::load_cart_in_tx(tx, id)
     }
@@ -1933,6 +2386,7 @@ impl SqliteCartRepository {
             .billing_address
             .as_ref()
             .map(|addr| serde_json::to_string(addr).unwrap_or_default());
+        let id_str = id.to_string();
         let rows = tx
             .execute(
                 "UPDATE carts SET payment_method = ?, payment_token = ?, payment_status = 'method_selected',
@@ -1942,12 +2396,23 @@ impl SqliteCartRepository {
                     payment.payment_token,
                     billing_json,
                     Utc::now().to_rfc3339(),
-                    id.to_string()
+                    &id_str
                 ],
             )
             .map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::NotFound);
+        if rows != 1 {
+            let exists: bool = tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM carts WHERE id = ?)", [&id_str], |row| {
+                    row.get(0)
+                })
+                .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 cart row updated for payment method, affected {rows}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
         }
         Self::load_cart_in_tx(tx, id)
     }
@@ -1975,19 +2440,25 @@ impl SqliteCartRepository {
         let discount_amount = coupon_discount_amount(&promotion, &cart);
         let discount_description = Some(promotion.name);
 
-        tx.execute(
-            "UPDATE carts SET coupon_code = ?, discount_amount = ?, discount_description = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                // Persist the canonical (uppercased) code: checkout consumes
-                // the coupon by this value and codes are stored uppercased.
-                coupon_code.to_uppercase(),
-                discount_amount.to_string(),
-                discount_description,
-                Utc::now().to_rfc3339(),
-                id.to_string()
-            ],
-        )
-        .map_err(map_db_error)?;
+        let rows = tx
+            .execute(
+                "UPDATE carts SET coupon_code = ?, discount_amount = ?, discount_description = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![
+                    // Persist the canonical (uppercased) code: checkout consumes
+                    // the coupon by this value and codes are stored uppercased.
+                    coupon_code.to_uppercase(),
+                    discount_amount.to_string(),
+                    discount_description,
+                    Utc::now().to_rfc3339(),
+                    id.to_string()
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row updated applying discount, affected {rows}"
+            )));
+        }
 
         // Reprice (grand_total reflects the new discount) under the same lock.
         self.update_cart_totals(tx, id)?;
@@ -2006,11 +2477,17 @@ impl SqliteCartRepository {
     ) -> Result<Cart> {
         let cart = Self::load_cart_in_tx(tx, id)?;
         cart.ensure_money_settable("tax", tax_amount)?;
-        tx.execute(
-            "UPDATE carts SET tax_amount = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![tax_amount.to_string(), Utc::now().to_rfc3339(), id.to_string()],
-        )
-        .map_err(map_db_error)?;
+        let rows = tx
+            .execute(
+                "UPDATE carts SET tax_amount = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![tax_amount.to_string(), Utc::now().to_rfc3339(), id.to_string()],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row updated setting tax, affected {rows}"
+            )));
+        }
         // Reprice inside the same transaction, under the same lock.
         self.update_cart_totals(tx, id)?;
         Self::load_cart_in_tx(tx, id)
@@ -2035,35 +2512,41 @@ impl SqliteCartRepository {
         let metadata_json =
             item.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default());
 
-        conn.execute(
-            "INSERT INTO cart_items (id, cart_id, product_id, variant_id, sku, name, description,
-                                     image_url, quantity, unit_price, original_price, discount_amount,
-                                     tax_amount, total, weight, requires_shipping, metadata,
-                                     created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                item_id.to_string(),
-                cart_id.to_string(),
-                item.product_id.map(|p| p.to_string()),
-                item.variant_id.map(|v| v.to_string()),
-                item.sku,
-                item.name,
-                item.description,
-                item.image_url,
-                item.quantity,
-                item.unit_price.to_string(),
-                item.original_price.map(|p| p.to_string()),
-                "0",
-                "0",
-                total.to_string(),
-                item.weight.map(|w| w.to_string()),
-                i32::from(requires_shipping),
-                metadata_json,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
+        let inserted = conn
+            .execute(
+                "INSERT INTO cart_items (id, cart_id, product_id, variant_id, sku, name, description,
+                                         image_url, quantity, unit_price, original_price, discount_amount,
+                                         tax_amount, total, weight, requires_shipping, metadata,
+                                         created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    item_id.to_string(),
+                    cart_id.to_string(),
+                    item.product_id.map(|p| p.to_string()),
+                    item.variant_id.map(|v| v.to_string()),
+                    item.sku,
+                    item.name,
+                    item.description,
+                    item.image_url,
+                    item.quantity,
+                    item.unit_price.to_string(),
+                    item.original_price.map(|p| p.to_string()),
+                    "0",
+                    "0",
+                    total.to_string(),
+                    item.weight.map(|w| w.to_string()),
+                    i32::from(requires_shipping),
+                    metadata_json,
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart_item row inserted, affected {inserted}"
+            )));
+        }
 
         Ok(CartItem {
             id: item_id,

@@ -95,8 +95,13 @@ impl PgPriceLevelRepository {
     /// Create a price level (async)
     pub async fn create_async(&self, input: CreatePriceLevel) -> Result<PriceLevel> {
         let id = PriceLevelId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
+        let adj_type_str = input.adjustment_type.to_string();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+        let currency_str = currency.to_string();
 
         sqlx::query(
             "INSERT INTO price_levels (id, name, code, description, adjustment_type, adjustment_value, currency, is_active, created_at, updated_at)
@@ -106,15 +111,40 @@ impl PgPriceLevelRepository {
         .bind(&input.name)
         .bind(&input.code)
         .bind(&input.description)
-        .bind(input.adjustment_type.to_string())
+        .bind(&adj_type_str)
         .bind(input.adjustment_value)
-        .bind(currency.to_string())
+        .bind(&currency_str)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_level.created",
+                aggregate_type: "price_level",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_level_id": &id_str,
+                    "code": &input.code,
+                    "adjustment_type": &adj_type_str,
+                    "adjustment_value": input.adjustment_value.to_string(),
+                    "currency": &currency_str,
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, PriceLevelRow>("SELECT * FROM price_levels WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_level(row)
     }
 
     /// Get a price level by ID (async)
@@ -128,30 +158,66 @@ impl PgPriceLevelRepository {
         id: PriceLevelId,
         input: UpdatePriceLevel,
     ) -> Result<PriceLevel> {
-        let existing = self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
         let now = Utc::now();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existing_row = sqlx::query_as::<_, PriceLevelRow>(
+            "SELECT * FROM price_levels WHERE id = $1 FOR UPDATE",
+        )
+        .bind(Uuid::from(id))
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_level(existing_row)?;
 
         let name = input.name.unwrap_or(existing.name);
         let description = input.description.or(existing.description);
         let adjustment_type = input.adjustment_type.unwrap_or(existing.adjustment_type);
         let adjustment_value = input.adjustment_value.unwrap_or(existing.adjustment_value);
         let is_active = input.is_active.unwrap_or(existing.is_active);
+        let adj_type_str = adjustment_type.to_string();
 
         sqlx::query(
             "UPDATE price_levels SET name = $1, description = $2, adjustment_type = $3, adjustment_value = $4, is_active = $5, updated_at = $6 WHERE id = $7",
         )
         .bind(&name)
         .bind(&description)
-        .bind(adjustment_type.to_string())
+        .bind(&adj_type_str)
         .bind(adjustment_value)
         .bind(is_active)
         .bind(now)
         .bind(Uuid::from(id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_level.updated",
+                aggregate_type: "price_level",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_level_id": &id_str,
+                    "code": &existing.code,
+                    "adjustment_type": &adj_type_str,
+                    "adjustment_value": adjustment_value.to_string(),
+                    "is_active": is_active,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, PriceLevelRow>("SELECT * FROM price_levels WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_level(row)
     }
 
     /// List price levels (async)
@@ -181,17 +247,36 @@ impl PgPriceLevelRepository {
 
     /// Delete a price level and its entries (async)
     pub async fn delete_async(&self, id: PriceLevelId) -> Result<()> {
+        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query("DELETE FROM price_level_entries WHERE price_level_id = $1")
+        let entries_deleted =
+            sqlx::query("DELETE FROM price_level_entries WHERE price_level_id = $1")
+                .bind(Uuid::from(id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        let levels_deleted = sqlx::query("DELETE FROM price_levels WHERE id = $1")
             .bind(Uuid::from(id))
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
-        sqlx::query("DELETE FROM price_levels WHERE id = $1")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if levels_deleted > 0 || entries_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_level.deleted",
+                    aggregate_type: "price_level",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_level_id": &id_str,
+                        "entries_deleted": entries_deleted,
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -203,7 +288,10 @@ impl PgPriceLevelRepository {
         product_id: ProductId,
         price: Decimal,
     ) -> Result<PriceLevelEntry> {
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO price_level_entries (price_level_id, product_id, price, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $4)
@@ -215,32 +303,68 @@ impl PgPriceLevelRepository {
         .bind(Uuid::from(product_id))
         .bind(price)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_level.entry_set",
+                aggregate_type: "price_level",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_level_id": &id_str,
+                    "product_id": &product_str,
+                    "price": price.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         let row = sqlx::query_as::<_, PriceLevelEntryRow>(
             "SELECT * FROM price_level_entries WHERE price_level_id = $1 AND product_id = $2",
         )
         .bind(Uuid::from(id))
         .bind(Uuid::from(product_id))
-        .fetch_optional(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_entry(row))
     }
 
     /// Remove a per-product entry from a level (async)
     pub async fn delete_entry_async(&self, id: PriceLevelId, product_id: ProductId) -> Result<()> {
-        sqlx::query(
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query(
             "DELETE FROM price_level_entries WHERE price_level_id = $1 AND product_id = $2",
         )
         .bind(Uuid::from(id))
         .bind(Uuid::from(product_id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_level.entry_deleted",
+                    aggregate_type: "price_level",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_level_id": &id_str,
+                        "product_id": &product_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 

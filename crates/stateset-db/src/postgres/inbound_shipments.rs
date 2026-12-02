@@ -234,6 +234,19 @@ impl PgInboundShipmentRepository {
                 CommerceError::NotFound
             });
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.status_changed",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
         let shipment = Self::load_full_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(shipment)
@@ -284,6 +297,25 @@ impl PgInboundShipmentRepository {
             .await
             .map_err(map_db_error)?;
         }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.created",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "number": &number,
+                    "supplier_id": input.supplier_id.to_string(),
+                    "purchase_order_id": input.purchase_order_id.map(|p| p.to_string()),
+                    "warehouse_id": input.warehouse_id.map(|w| w.to_string()),
+                    "status": "pending",
+                    "item_count": input.items.len(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -421,6 +453,23 @@ impl PgInboundShipmentRepository {
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.line_received",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "item_id": item_id.to_string(),
+                    "quantity": quantity.to_string(),
+                    "new_received": new_received.to_string(),
+                    "status": derived.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.require_full(id).await
@@ -450,6 +499,20 @@ impl PgInboundShipmentRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.cancelled",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "previous_status": status.to_string(),
+                    "status": "cancelled",
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.require_full(id).await
     }

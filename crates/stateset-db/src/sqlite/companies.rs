@@ -182,7 +182,27 @@ impl CompanyRepository for SqliteCompanyRepository {
                     &now_str,
                 ],
             )?;
-            tx.query_row("SELECT * FROM companies WHERE id = ?", [&id_str], Self::row_to_company)
+            let company = tx.query_row(
+                "SELECT * FROM companies WHERE id = ?",
+                [&id_str],
+                Self::row_to_company,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "company.created",
+                    aggregate_type: "company",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "reference": company.reference,
+                        "currency": company.currency.to_string(),
+                        "payment_terms_days": company.payment_terms_days,
+                        "status": company.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(company)
         })
     }
 
@@ -206,34 +226,42 @@ impl CompanyRepository for SqliteCompanyRepository {
         with_immediate_transaction(&self.pool, |tx| {
             let mut sets = vec!["updated_at = ?".to_string()];
             let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
+            let mut updated_fields: Vec<&'static str> = Vec::new();
 
             if let Some(ref name) = input.name {
                 sets.push("name = ?".into());
                 params.push(Box::new(name.clone()));
+                updated_fields.push("name");
             }
             if let Some(ref reference) = input.reference {
                 sets.push("reference = ?".into());
                 params.push(Box::new(reference.clone()));
+                updated_fields.push("reference");
             }
             if let Some(ref email) = input.email {
                 sets.push("email = ?".into());
                 params.push(Box::new(email.clone()));
+                updated_fields.push("email");
             }
             if let Some(ref phone) = input.phone {
                 sets.push("phone = ?".into());
                 params.push(Box::new(phone.clone()));
+                updated_fields.push("phone");
             }
             if let Some(currency) = input.currency {
                 sets.push("currency = ?".into());
                 params.push(Box::new(currency.to_string()));
+                updated_fields.push("currency");
             }
             if let Some(terms) = input.payment_terms_days {
                 sets.push("payment_terms_days = ?".into());
                 params.push(Box::new(terms));
+                updated_fields.push("payment_terms_days");
             }
             if let Some(status) = input.status {
                 sets.push("status = ?".into());
                 params.push(Box::new(status.to_string()));
+                updated_fields.push("status");
             }
             if let Some(ref tags) = input.tags {
                 let json = serde_json::to_string(tags).map_err(|e| {
@@ -243,6 +271,7 @@ impl CompanyRepository for SqliteCompanyRepository {
                 })?;
                 sets.push("tags = ?".into());
                 params.push(Box::new(json));
+                updated_fields.push("tags");
             }
             if let Some(ref metadata) = input.metadata {
                 let json = serde_json::to_string(metadata).map_err(|e| {
@@ -252,15 +281,39 @@ impl CompanyRepository for SqliteCompanyRepository {
                 })?;
                 sets.push("metadata = ?".into());
                 params.push(Box::new(json));
+                updated_fields.push("metadata");
             }
 
             let sql = format!("UPDATE companies SET {} WHERE id = ?", sets.join(", "));
             params.push(Box::new(id_str.clone()));
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let rows = tx.execute(&sql, param_refs.as_slice())?;
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row("SELECT * FROM companies WHERE id = ?", [&id_str], Self::row_to_company)
+            let company = tx.query_row(
+                "SELECT * FROM companies WHERE id = ?",
+                [&id_str],
+                Self::row_to_company,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "company.updated",
+                    aggregate_type: "company",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "currency": company.currency.to_string(),
+                        "payment_terms_days": company.payment_terms_days,
+                        "status": company.status.to_string(),
+                        "updated_fields": updated_fields,
+                    }),
+                },
+            )?;
+            Ok(company)
         })
     }
 
@@ -295,10 +348,24 @@ impl CompanyRepository for SqliteCompanyRepository {
     }
 
     fn delete(&self, id: CompanyId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM companies WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let rows = tx.execute("DELETE FROM companies WHERE id = ?", [&id_str])?;
+            if rows > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "company.deleted",
+                        aggregate_type: "company",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "id": id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn list_addresses(&self, id: CompanyId) -> Result<Vec<CompanyShippingAddress>> {
@@ -355,7 +422,25 @@ impl CompanyRepository for SqliteCompanyRepository {
                     &now_str,
                 ],
             )?;
-            tx.query_row("SELECT * FROM contacts WHERE id = ?", [&id_str], Self::row_to_contact)
+            let contact = tx.query_row(
+                "SELECT * FROM contacts WHERE id = ?",
+                [&id_str],
+                Self::row_to_contact,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "contact.created",
+                    aggregate_type: "contact",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "company_ids": contact.company_ids,
+                        "is_active": contact.is_active,
+                    }),
+                },
+            )?;
+            Ok(contact)
         })
     }
 

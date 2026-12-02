@@ -19,7 +19,7 @@ Machine-readable output lives at `artifacts/compatibility/workspace-inventory.js
 | Rust crates in workspace | 23 |
 | Binding crates in workspace | 8 |
 | Excluded local binding manifests | 2 |
-| CLI binaries | 56 |
+| CLI binaries | 67 |
 | CLI optional dependencies | 12 |
 | Admin local embedded binding | `file:../bindings/node` |
 
@@ -80,9 +80,9 @@ workspace membership because they require host runtimes or headers.
 
 | Metric | Value |
 | --- | --- |
-| Top-level source groups | 109 |
-| Tool modules | 99 |
-| A2A modules | 62 |
+| Top-level source groups | 114 |
+| Tool modules | 100 |
+| A2A modules | 78 |
 | JS dependencies | 14 |
 | Optional integrations | 12 |
 
@@ -90,33 +90,34 @@ workspace membership because they require host runtimes or headers.
 
 | Group | Files |
 | --- | --- |
-| `tools` | 99 |
+| `tools` | 100 |
 | `commands` | 90 |
-| `a2a` | 62 |
-| `mcp` | 36 |
+| `a2a` | 78 |
+| `mcp` | 39 |
 | `channels` | 29 |
 | `sync` | 26 |
-| `simulation` | 21 |
-| `adapters` | 20 |
+| `adapters` | 23 |
+| `simulation` | 22 |
 | `utils` | 17 |
 | `harness` | 14 |
 | `chains` | 10 |
 | `x402` | 10 |
+| `connectors` | 6 |
 | `knowledge` | 6 |
 | `memory` | 6 |
 | `skills` | 5 |
 | `treasury` | 5 |
-| `connectors` | 4 |
+| `compliance` | 4 |
+| `migrate` | 4 |
 | `providers` | 4 |
+| `approvals` | 3 |
 | `autonomous` | 3 |
-| `compliance` | 3 |
 | `heartbeat` | 3 |
 | `mpp` | 3 |
 | `plugins` | 3 |
 | `policies` | 3 |
 | `voice` | 3 |
 | `workflows` | 3 |
-| `approvals` | 2 |
 | `coverage` | 2 |
 | `marketplace` | 2 |
 | `teams` | 2 |
@@ -146,12 +147,15 @@ workspace membership because they require host runtimes or headers.
 | `conversation-history.js` | 1 |
 | `credentials.js` | 1 |
 | `database.js` | 1 |
+| `db` | 1 |
+| `dev-stack.js` | 1 |
 | `discord` | 1 |
 | `doctor-checks.js` | 1 |
 | `dry-run.js` | 1 |
 | `env.js` | 1 |
 | `erc8004` | 1 |
 | `errors.js` | 1 |
+| `evals` | 1 |
 | `google-chat` | 1 |
 | `graceful-shutdown.js` | 1 |
 | `harness-hooks.js` | 1 |
@@ -190,6 +194,7 @@ workspace membership because they require host runtimes or headers.
 | `signal` | 1 |
 | `slack` | 1 |
 | `standalone.js` | 1 |
+| `studio` | 1 |
 | `suggestions.js` | 1 |
 | `telegram` | 1 |
 | `telemetry.js` | 1 |

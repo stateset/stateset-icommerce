@@ -102,6 +102,34 @@ pub struct CreateGlAccountInput {
 }
 
 #[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdateGlAccountInput {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub parent_account_id: Option<String>,
+    #[napi(ts_type = "GlAccountStatusInput")]
+    pub status: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct GlAccountBatchErrorOutput {
+    pub index: u32,
+    pub id: Option<String>,
+    pub error: String,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct GlAccountBatchResultOutput {
+    pub succeeded: Vec<GlAccountOutput>,
+    pub failed: Vec<GlAccountBatchErrorOutput>,
+    pub total_attempted: u32,
+    pub success_count: u32,
+    pub failure_count: u32,
+}
+
+#[napi(object)]
 #[derive(Serialize, Deserialize, Clone)]
 pub struct GlAccountOutput {
     pub id: String,
@@ -635,6 +663,12 @@ impl GeneralLedger {
         convert_outputs(accounts)
     }
 
+    /// Detect idempotent merchant-event support before posting through this binding.
+    #[napi]
+    pub fn supports_external_event_ids(&self) -> bool {
+        true
+    }
+
     /// Create a balanced draft or post it atomically using a trusted host identity.
     #[napi]
     pub async fn create_journal_entry(
@@ -674,13 +708,14 @@ impl GeneralLedger {
                 ));
             }
         };
+        let external_id = parse_optional_id(i.external_event_id, "external journal event")?;
         let input = stateset_core::CreateJournalEntry {
             entry_date: gl_workflow_date(&i.entry_date)?,
             entry_type: parse_optional_enum(i.entry_type, "entry type")?,
             description: i.description,
             lines,
-            source_document_type: None,
-            source_document_id: None,
+            source_document_type: external_id.map(|_| "merchant_event".into()),
+            source_document_id: external_id,
             auto_post: i.auto_post,
             fx,
         };
@@ -992,6 +1027,312 @@ impl GeneralLedger {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to close month", e))?;
         Ok(report.into())
     }
+
+    /// Update a GL account.
+    #[napi]
+    pub async fn update_account(
+        &self,
+        id: String,
+        input: UpdateGlAccountInput,
+    ) -> Result<GlAccountOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid account UUID"))?;
+        let account = commerce
+            .general_ledger()
+            .update_account(
+                uuid,
+                stateset_core::UpdateGlAccount {
+                    name: input.name,
+                    description: input.description,
+                    parent_account_id: parse_optional_id(
+                        input.parent_account_id,
+                        "parent account",
+                    )?,
+                    status: parse_optional_enum(input.status, "account status")?,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update account", e))?;
+        convert_output(account)
+    }
+
+    /// Delete a GL account (only when it has no transactions).
+    #[napi]
+    pub async fn delete_account(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid account UUID"))?;
+        commerce
+            .general_ledger()
+            .delete_account(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete account", e))
+    }
+
+    /// Get the full GL account hierarchy.
+    #[napi]
+    pub async fn get_account_hierarchy(&self) -> Result<Vec<GlAccountOutput>> {
+        let commerce = self.commerce.get()?;
+        let accounts = commerce
+            .general_ledger()
+            .get_account_hierarchy()
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get account hierarchy", e))?;
+        convert_outputs(accounts)
+    }
+
+    /// Create multiple GL accounts in a batch.
+    #[napi]
+    pub async fn create_accounts_batch(
+        &self,
+        inputs: Vec<CreateGlAccountInput>,
+    ) -> Result<GlAccountBatchResultOutput> {
+        let commerce = self.commerce.get()?;
+        let mut core_inputs = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            core_inputs.push(stateset_core::CreateGlAccount {
+                account_number: input.account_number,
+                name: input.name,
+                description: input.description,
+                account_type: parse_account_type(&input.account_type)?,
+                account_sub_type: None,
+                parent_account_id: None,
+                is_header: None,
+                is_posting: Some(true),
+                currency: parse_optional_currency(input.currency)?,
+            });
+        }
+        let batch = commerce
+            .general_ledger()
+            .create_accounts_batch(core_inputs)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to create accounts batch", e))?;
+        let succeeded = convert_outputs(batch.succeeded)?;
+        let failed = batch
+            .failed
+            .into_iter()
+            .map(|err| GlAccountBatchErrorOutput {
+                index: u32::try_from(err.index).unwrap_or(u32::MAX),
+                id: err.id,
+                error: err.error,
+            })
+            .collect();
+        Ok(GlAccountBatchResultOutput {
+            succeeded,
+            failed,
+            total_attempted: u32::try_from(batch.total_attempted).unwrap_or(u32::MAX),
+            success_count: u32::try_from(batch.success_count).unwrap_or(u32::MAX),
+            failure_count: u32::try_from(batch.failure_count).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Fetch multiple GL accounts by IDs.
+    #[napi]
+    pub async fn get_accounts_batch(&self, ids: Vec<String>) -> Result<Vec<GlAccountOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuids: Vec<uuid::Uuid> = ids
+            .into_iter()
+            .map(|s| s.parse().map_err(|_| coded(ErrCode::Validation, "Invalid account UUID")))
+            .collect::<Result<_>>()?;
+        let accounts = commerce
+            .general_ledger()
+            .get_accounts_batch(uuids)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get accounts batch", e))?;
+        convert_outputs(accounts)
+    }
+
+    /// Get the current open accounting period.
+    #[napi]
+    pub async fn get_current_period(&self) -> Result<Option<GlPeriodOutput>> {
+        let commerce = self.commerce.get()?;
+        let period = commerce
+            .general_ledger()
+            .get_current_period()
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get current period", e))?;
+        Ok(period.map(Into::into))
+    }
+
+    /// Get the accounting period covering an ISO date (`YYYY-MM-DD`).
+    #[napi]
+    pub async fn get_period_for_date(&self, date: String) -> Result<Option<GlPeriodOutput>> {
+        let commerce = self.commerce.get()?;
+        let parsed = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+            .map_err(|_| coded(ErrCode::Validation, "Invalid date format"))?;
+        let period = commerce
+            .general_ledger()
+            .get_period_for_date(parsed)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get period for date", e))?;
+        Ok(period.map(Into::into))
+    }
+
+    /// Run period close (generate closing entry and close the period).
+    #[napi]
+    pub async fn run_period_close(
+        &self,
+        period_id: String,
+        closed_by: String,
+    ) -> Result<JournalEntryOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            period_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid period UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .run_period_close(uuid, &closed_by)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to run period close", e))?;
+        Ok(entry.into())
+    }
+
+    /// Get a journal entry by entry number.
+    #[napi]
+    pub async fn get_journal_entry_by_number(
+        &self,
+        number: String,
+    ) -> Result<Option<JournalEntryOutput>> {
+        let commerce = self.commerce.get()?;
+        let entry = commerce
+            .general_ledger()
+            .get_journal_entry_by_number(&number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get journal entry by number", e))?;
+        Ok(entry.map(Into::into))
+    }
+
+    /// Get all lines for a journal entry.
+    #[napi]
+    pub async fn get_journal_entry_lines(
+        &self,
+        journal_entry_id: String,
+    ) -> Result<Vec<JournalEntryLineOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid = journal_entry_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid journal entry UUID"))?;
+        let lines = commerce
+            .general_ledger()
+            .get_journal_entry_lines(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get journal entry lines", e))?;
+        Ok(lines.into_iter().map(Into::into).collect())
+    }
+
+    /// Get journal entry lines for an account with optional filtering.
+    #[napi]
+    pub async fn get_account_transactions(
+        &self,
+        account_id: String,
+        filter: Option<JournalEntryFilterInput>,
+    ) -> Result<Vec<JournalEntryLineOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            account_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid account UUID"))?;
+        let core_filter = match filter {
+            Some(f) => f.try_into()?,
+            None => stateset_core::JournalEntryFilter::default(),
+        };
+        let lines = commerce
+            .general_ledger()
+            .get_account_transactions(uuid, core_filter)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get account transactions", e))?;
+        Ok(lines.into_iter().map(Into::into).collect())
+    }
+
+    /// Auto-post a customer invoice (debit AR, credit Revenue).
+    #[napi]
+    pub async fn auto_post_invoice(&self, invoice_id: String) -> Result<JournalEntryOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            invoice_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid invoice UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .auto_post_invoice(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to auto-post invoice", e))?;
+        Ok(entry.into())
+    }
+
+    /// Auto-post a received payment (debit Cash, credit AR).
+    #[napi]
+    pub async fn auto_post_payment_received(
+        &self,
+        payment_id: String,
+    ) -> Result<JournalEntryOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            payment_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid payment UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .auto_post_payment_received(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to auto-post payment received", e))?;
+        Ok(entry.into())
+    }
+
+    /// Auto-post a supplier bill (debit Inventory/Expense, credit AP).
+    #[napi]
+    pub async fn auto_post_bill(&self, bill_id: String) -> Result<JournalEntryOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            bill_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid bill UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .auto_post_bill(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to auto-post bill", e))?;
+        Ok(entry.into())
+    }
+
+    /// Auto-post a supplier bill payment (debit AP, credit Cash).
+    #[napi]
+    pub async fn auto_post_bill_payment(&self, payment_id: String) -> Result<JournalEntryOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            payment_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid payment UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .auto_post_bill_payment(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to auto-post bill payment", e))?;
+        Ok(entry.into())
+    }
+
+    /// Auto-post inventory cost (COGS on sale).
+    #[napi]
+    pub async fn auto_post_inventory_cost(
+        &self,
+        cost_transaction_id: String,
+    ) -> Result<Option<JournalEntryOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid = cost_transaction_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid cost transaction UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .auto_post_inventory_cost(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to auto-post inventory cost", e))?;
+        Ok(entry.map(Into::into))
+    }
+
+    /// Auto-post a customer credit memo.
+    #[napi]
+    pub async fn auto_post_credit_memo(
+        &self,
+        credit_memo_id: String,
+    ) -> Result<JournalEntryOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid = credit_memo_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid credit memo UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .auto_post_credit_memo(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to auto-post credit memo", e))?;
+        Ok(entry.into())
+    }
+
+    /// Auto-post a bad-debt write-off.
+    #[napi]
+    pub async fn auto_post_write_off(&self, write_off_id: String) -> Result<JournalEntryOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid = write_off_id
+            .parse()
+            .map_err(|_| coded(ErrCode::Validation, "Invalid write-off UUID"))?;
+        let entry = commerce
+            .general_ledger()
+            .auto_post_write_off(uuid)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to auto-post write-off", e))?;
+        Ok(entry.into())
+    }
 }
 
 #[napi(object)]
@@ -1141,6 +1482,8 @@ impl From<stateset_core::CloseMonthReport> for CloseMonthReportOutput {
 #[napi(object)]
 #[derive(Serialize, Deserialize, Clone)]
 pub struct CreateJournalEntryInput {
+    /// Merchant event identifier for retry-safe journal posting.
+    pub external_event_id: Option<String>,
     pub entry_date: String,
     pub entry_type: Option<String>,
     pub description: String,

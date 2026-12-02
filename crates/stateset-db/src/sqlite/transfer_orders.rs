@@ -297,6 +297,25 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
                 )?;
             }
 
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "transfer_order.created",
+                    aggregate_type: "transfer_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "number": &number,
+                        "source_warehouse_id": input.source_warehouse_id.to_string(),
+                        "destination_warehouse_id": input.destination_warehouse_id.to_string(),
+                        "source_location_id": input.source_location_id,
+                        "destination_location_id": input.destination_location_id,
+                        "status": "draft",
+                        "item_count": input.items.len(),
+                    }),
+                },
+            )?;
+
             Self::load_full(tx, &id_str)
         })
     }
@@ -377,6 +396,20 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
             tx.execute(
                 "UPDATE transfer_orders SET status = 'in_transit', shipped_at = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &now, &id_str],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "transfer_order.shipped",
+                    aggregate_type: "transfer_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "number": &order.number,
+                        "status": "in_transit",
+                        "item_count": order.items.len(),
+                    }),
+                },
             )?;
             Self::load_full(tx, &id_str)
         })
@@ -465,6 +498,21 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
                 "UPDATE transfer_orders SET status = ?, received_at = COALESCE(?, received_at), updated_at = ? WHERE id = ?",
                 rusqlite::params![derived.to_string(), received_at, &now, &id_str],
             )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "transfer_order.line_received",
+                    aggregate_type: "transfer_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "item_id": &item_str,
+                        "quantity": quantity.to_string(),
+                        "new_received": new_received.to_string(),
+                        "status": derived.to_string(),
+                    }),
+                },
+            )?;
             Self::load_full(tx, &id_str)
         })
     }
@@ -515,6 +563,25 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
                 }
             }
             tx.execute("UPDATE transfer_orders SET status = 'received', received_at = ?1, updated_at = ?1 WHERE id = ?2", rusqlite::params![now, id_str])?;
+            let shortage_lines = order
+                .items
+                .iter()
+                .filter(|item| item.quantity_shipped > item.quantity_received)
+                .count();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "transfer_order.receiving_completed",
+                    aggregate_type: "transfer_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "number": &order.number,
+                        "status": "received",
+                        "shortage_lines": shortage_lines,
+                    }),
+                },
+            )?;
             Self::load_full(tx, &id_str)
         })
     }
@@ -544,6 +611,19 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
             tx.execute(
                 "UPDATE transfer_orders SET status = 'cancelled', updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &id_str],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "transfer_order.cancelled",
+                    aggregate_type: "transfer_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "previous_status": &status,
+                        "status": "cancelled",
+                    }),
+                },
             )?;
             Self::load_full(tx, &id_str)
         })

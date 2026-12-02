@@ -117,7 +117,13 @@ const [
   readFile(sharedKernelOutboxPath, 'utf8'),
   readFile(sqliteOutboxPath, 'utf8'),
   readFile(postgresOutboxPath, 'utf8'),
-  readFile(testsPath, 'utf8'),
+  Promise.all([
+    readFile(testsPath, 'utf8'),
+    readFile(
+      path.join(root, 'crates/stateset-db/tests/sqlite_kernel_refund_completion.rs'),
+      'utf8',
+    ),
+  ]).then((sources) => sources.join('\n')),
   readFile(postgresTestsPath, 'utf8'),
   readFile(docsPath, 'utf8'),
   readFile(embeddedKernelPath, 'utf8'),
@@ -250,7 +256,14 @@ for (const token of [
   if (!embeddedKernel.includes(token))
     errors.push(`embedded kernel dispatcher is missing ${token}`);
 }
-if (!nodeToolkit.includes('KERNEL_CAPABILITY_BY_TOOL')) {
+const nodeToolCapabilities = await readFile(
+  path.join(root, 'cli/src/mcp/tool-capabilities.js'),
+  'utf8',
+);
+if (
+  !nodeToolkit.includes('capabilityAllowsTool(raw, capabilities)') ||
+  !nodeToolCapabilities.includes('capabilities.has(KERNEL_CAPABILITY_BY_TOOL[name])')
+) {
   errors.push('Node agent toolkit does not capability-scope governed commands');
 }
 if (!nodeKernelExecution.includes('executeKernelCommand')) {
@@ -273,7 +286,7 @@ if (
 if (!mcpPlanExecutor.includes('executeGovernedTool')) {
   errors.push('MCP direct and plan execution do not cross the governed command boundary');
 }
-if (!mcpServer.includes('new A2AStore({ dbPath })')) {
+if (!/new A2AStore\(\{\s*dbPath\s*[,}]/.test(mcpServer)) {
   errors.push('MCP A2A runtime is not using the commerce database');
 }
 for (const projection of ['a2a_market_quotes', 'a2a_runtime_agent_cards', 'a2a_escrows']) {

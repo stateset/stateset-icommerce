@@ -1,0 +1,68 @@
+name: Deploy Interactive Playground & 3D Atlas
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/pages.yml'
+      - 'playground/**'
+      - 'examples/agentic-3d-atlas/**'
+      - 'docs/assets/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Assemble static playground & 3D atlas bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Assemble site output
+        run: |
+          mkdir -p _site/atlas _site/assets
+          cp playground/index.html playground/styles.css playground/app.js playground/verifier.js _site/
+          cp examples/agentic-3d-atlas/index.html \
+             examples/agentic-3d-atlas/styles.css \
+             examples/agentic-3d-atlas/app.js \
+             examples/agentic-3d-atlas/data.js \
+             examples/agentic-3d-atlas/engine.js \
+             examples/agentic-3d-atlas/geometry.js \
+             examples/agentic-3d-atlas/math.js \
+             examples/agentic-3d-atlas/shaders.js \
+             _site/atlas/
+          cp docs/assets/*.svg docs/assets/*.png _site/assets/
+          touch _site/.nojekyll
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

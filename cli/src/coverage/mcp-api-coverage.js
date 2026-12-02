@@ -139,6 +139,7 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
     methodToTools: {
       create: ['create_order'],
       createExact: ['create_order'],
+      createWithCouponExact: ['create_order'],
       get: ['get_order', 'explain_order'],
       getByNumber: ['get_order'],
       list: ['list_orders', 'explain_order'],
@@ -280,6 +281,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
       reopenPeriod: ['reopen_gl_period'],
       reverseJournalEntry: ['reverse_journal_entry'],
       setAutoPostingConfig: ['set_gl_posting_config'],
+      // Capability probe for the idempotent external-event write path.
+      supportsExternalEventIds: ['create_journal_entry'],
     },
   },
   AccountsPayable: {
@@ -333,6 +336,9 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Payments: {
     tools: [...paymentTools, ...explainTools],
+    // Operator-owned server-side card routing accepts processor API secrets
+    // and must never be exposed as a model-callable MCP tool.
+    excludedMethods: ['routeCard'],
     methodToTools: {
       create: ['create_payment'],
       createExact: ['create_payment'],
@@ -493,6 +499,9 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
       listBillingCycles: ['list_billing_cycles'],
       getBillingCycle: ['get_billing_cycle'],
       getEvents: ['get_subscription_events'],
+      enrollPaidMembership: ['enroll_paid_membership'],
+      markCyclePaid: ['mark_billing_cycle_paid'],
+      recordPaidRenewal: ['record_paid_renewal'],
     },
   },
   Promotions: {
@@ -770,6 +779,9 @@ export function buildMcpApiCoverage() {
   getterNames.delete('events');
   // A value getter (whether `close()` has run), not a sub-API.
   getterNames.delete('isClosed');
+  // Full-store kernel receipt audit export is an operator-only API, not an
+  // automatically exposed MCP tool domain.
+  getterNames.delete('kernelAudit');
 
   const getters = [...getterNames].sort().map((getter) => {
     const moduleName = COMMERCE_GETTER_TO_MODULE[getter] ?? null;
@@ -792,10 +804,17 @@ export function buildMcpApiCoverage() {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([className, coverage]) => {
       const bindingMethods = [...getBindingClassMethodNames(source, className)].sort();
+      const excludedMethods = new Set(coverage.excludedMethods ?? []);
+      const auditedBindingMethods = bindingMethods.filter((method) => !excludedMethods.has(method));
       const mappedMethods = Object.keys(coverage.methodToTools).sort();
       const exportedToolNames = new Set(coverage.tools.map((tool) => tool.name));
-      const uncoveredMethods = bindingMethods.filter((method) => !coverage.methodToTools[method]);
-      const staleMappedMethods = mappedMethods.filter((method) => !bindingMethods.includes(method));
+      const uncoveredMethods = auditedBindingMethods.filter(
+        (method) => !coverage.methodToTools[method],
+      );
+      const staleMappedMethods = [
+        ...mappedMethods.filter((method) => !auditedBindingMethods.includes(method)),
+        ...[...excludedMethods].filter((method) => !bindingMethods.includes(method)),
+      ].sort();
       const invalidToolReferences = mappedMethods.flatMap((method) =>
         (coverage.methodToTools[method] ?? [])
           .filter((toolName) => !exportedToolNames.has(toolName))
@@ -804,8 +823,8 @@ export function buildMcpApiCoverage() {
 
       return {
         className,
-        methodCount: bindingMethods.length,
-        mappedMethodCount: bindingMethods.length - uncoveredMethods.length,
+        methodCount: auditedBindingMethods.length,
+        mappedMethodCount: auditedBindingMethods.length - uncoveredMethods.length,
         uncoveredMethods,
         staleMappedMethods,
         invalidToolReferences,

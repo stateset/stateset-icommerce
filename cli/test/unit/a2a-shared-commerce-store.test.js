@@ -68,7 +68,7 @@ describe('A2A shared commerce storage', () => {
     const escrow = store.createEscrow({
       buyer_address: '0xbuyer',
       seller_address: '0xseller',
-      amount: 100,
+      amount: 1_000_000,
       amount_decimal: '1.00',
       expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
@@ -77,6 +77,6 @@ describe('A2A shared commerce storage', () => {
     assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM agent_cards').get().n, 0);
     assert.equal(store.getQuote(quote.id).buyer_address, '0xbuyer');
     assert.equal(store.getAgent(agent.id).wallet_address, '0xseller');
-    assert.equal(store.getEscrow(escrow.id).amount_decimal, '1.00');
+    assert.equal(store.getEscrow(escrow.id).amount_decimal, '1');
   });
 });

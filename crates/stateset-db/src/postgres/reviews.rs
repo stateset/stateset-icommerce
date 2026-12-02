@@ -68,8 +68,10 @@ impl PgReviewRepository {
 
     async fn create_async(&self, input: CreateReview) -> Result<Review> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO reviews (id, product_id, customer_id, rating, title, body, status, verified_purchase, helpful_count, report_count, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, 0, 0, $8, $9)",
@@ -83,10 +85,29 @@ impl PgReviewRepository {
         .bind(input.verified_purchase)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "review.created",
+                aggregate_type: "review",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "review_id": &id_str,
+                    "product_id": input.product_id.to_string(),
+                    "customer_id": input.customer_id.to_string(),
+                    "rating": input.rating,
+                    "status": "pending",
+                    "verified_purchase": input.verified_purchase,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -157,9 +178,41 @@ impl PgReviewRepository {
 
         q = q.bind(id);
 
-        q.execute(&self.pool).await.map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = q.execute(tx.as_mut()).await.map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, ReviewRow>(
+            "SELECT id, product_id, customer_id, rating, title, body, status, verified_purchase, helpful_count, report_count, created_at, updated_at
+             FROM reviews WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let review = Self::row_to_review(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "review.updated",
+                aggregate_type: "review",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "review_id": &id_str,
+                    "product_id": review.product_id.to_string(),
+                    "rating": review.rating,
+                    "status": review.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(review)
     }
 
     async fn list_async(&self, filter: ReviewFilter) -> Result<Vec<Review>> {
@@ -220,11 +273,28 @@ impl PgReviewRepository {
     }
 
     async fn delete_async(&self, id: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM reviews WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM reviews WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "review.deleted",
+                    aggregate_type: "review",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "review_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -271,27 +341,61 @@ impl PgReviewRepository {
 
     async fn mark_helpful_async(&self, id: Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query(
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query(
             "UPDATE reviews SET helpful_count = helpful_count + 1, updated_at = $1 WHERE id = $2",
         )
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "review.marked_helpful",
+                    aggregate_type: "review",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "review_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
     async fn mark_reported_async(&self, id: Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query(
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query(
             "UPDATE reviews SET report_count = report_count + 1, updated_at = $1 WHERE id = $2",
         )
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "review.marked_reported",
+                    aggregate_type: "review",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "review_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 }

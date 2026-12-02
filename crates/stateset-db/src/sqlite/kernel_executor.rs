@@ -54,12 +54,13 @@ use crate::kernel::plans::payments::{
 };
 use crate::kernel::plans::returns::transition_return_guard;
 use crate::kernel::plans::storefront::{
-    DomainOutcome, PAYMENT_UNVERSIONED, RETURN_TRACKING_UNVERSIONED, SealDecision,
-    StorefrontAggregate, add_cart_item_guard, add_return_tracking_guard, apply_cart_coupon_guard,
-    calculate_cart_tax_guard, cart_tax_request, complete_payment_guard, create_cart_guard,
-    create_customer_guard, create_return_guard, create_shipment_guard, domain_rejection,
-    order_status_refuses_shipment, outcome, redact_payment_token, refuse_recapture, seal_decision,
-    set_cart_payment_method_guard, set_cart_shipping_address_guard, tax_basis, tax_basis_changed,
+    DomainOutcome, PAYMENT_UNVERSIONED, REFUND_UNVERSIONED, RETURN_TRACKING_UNVERSIONED,
+    SealDecision, StorefrontAggregate, add_cart_item_guard, add_return_tracking_guard,
+    apply_cart_coupon_guard, calculate_cart_tax_guard, cart_tax_request, complete_payment_guard,
+    complete_refund_guard, create_cart_guard, create_customer_guard, create_return_guard,
+    create_shipment_guard, domain_rejection, order_status_refuses_shipment, outcome,
+    redact_payment_token, refuse_recapture, seal_decision, set_cart_payment_method_guard,
+    set_cart_shipping_address_guard, tax_basis, tax_basis_changed,
 };
 use crate::kernel::receipt::{
     attach_command_context, checkout_error_code, preview_receipt, principal_kind_name,
@@ -82,20 +83,20 @@ use stateset_core::{
     A2ADisputeStatus, A2AEscrow, A2AEscrowStatus, BillingCycleStatus, ChargeSubscription,
     CheckoutResult, CommandEnvelope, CommerceError, CommitCheckout, ConfirmInventoryReservation,
     CreateA2AEscrow, CreateInventoryItem, CreatePayment, CreateProduct, CreateRefund,
-    DisputeA2AEscrow, EconomicBudget, EconomicBudgetStatus, ExecutionMode, ExecutionReceipt,
-    ExecutionStatus, FileA2ADispute, FulfillmentStatus, FundA2AEscrow, InventoryItem,
-    InventoryReservation, JournalEntry, JournalEntryStatus, KernelPolicy, Money, Order,
-    OrderStatus, Payment, PaymentTransactionStatus, PostJournalEntry, Product, ProductId,
-    ProductStatus, Refund, RefundA2AEscrow, RefundStatus, ReleaseA2AEscrow,
-    ReleaseInventoryReservation, ReservationStatus, ReserveInventory, ResolveA2ADispute, Result,
-    RetryDisposition, Return, SettleX402Intent, ShipOrderCommand, SubmitA2ADisputeEvidence,
-    SubscriptionCharge, SubscriptionStatus, TransitionOrder, TransitionReturn, Validate,
-    X402IntentStatus, X402PaymentIntent,
+    DisputeA2AEscrow, EconomicBudget, EconomicBudgetCommitment, EconomicBudgetFilter,
+    EconomicBudgetStatus, ExecutionMode, ExecutionReceipt, ExecutionStatus, FileA2ADispute,
+    FulfillmentStatus, FundA2AEscrow, InventoryItem, InventoryReservation, JournalEntry,
+    JournalEntryStatus, KernelPolicy, Money, Order, OrderStatus, Payment, PaymentTransactionStatus,
+    PostJournalEntry, Product, ProductId, ProductStatus, Refund, RefundA2AEscrow, RefundStatus,
+    ReleaseA2AEscrow, ReleaseInventoryReservation, ReservationStatus, ReserveInventory,
+    ResolveA2ADispute, Result, RetryDisposition, Return, SettleX402Intent, ShipOrderCommand,
+    SubmitA2ADisputeEvidence, SubscriptionCharge, SubscriptionStatus, TransitionOrder,
+    TransitionReturn, Validate, X402IntentStatus, X402PaymentIntent,
 };
 use stateset_core::{
     AddCartItemCommand, AddReturnTracking, ApplyCartCoupon, CalculateCartTax, Cart, CartRepository,
-    CartTaxCalculated, CompletePayment, CreateCart, CreateCustomer, CreateReturn, CreateShipment,
-    Customer, SetCartPaymentMethod, SetCartShippingAddress, Shipment, UpdateReturn,
+    CartTaxCalculated, CompletePayment, CompleteRefund, CreateCart, CreateCustomer, CreateReturn,
+    CreateShipment, Customer, SetCartPaymentMethod, SetCartShippingAddress, Shipment, UpdateReturn,
 };
 use uuid::Uuid;
 
@@ -129,6 +130,7 @@ const SET_CART_PAYMENT_METHOD_COMMAND: &str = "carts.payment_method.set";
 const APPLY_CART_COUPON_COMMAND: &str = "carts.coupon.apply";
 const CALCULATE_CART_TAX_COMMAND: &str = "carts.tax.calculate";
 const COMPLETE_PAYMENT_COMMAND: &str = "payments.complete";
+const COMPLETE_REFUND_COMMAND: &str = "payments.complete_refund";
 const CREATE_SHIPMENT_COMMAND: &str = "shipments.create";
 const CREATE_RETURN_COMMAND: &str = "returns.create";
 const ADD_RETURN_TRACKING_COMMAND: &str = "returns.tracking.add";
@@ -206,6 +208,76 @@ fn seal_storefront_step<C: Serialize, T: Serialize>(
 type EconomicBudgetSqliteRow =
     (String, String, Option<String>, Option<String>, String, String, String, String, String);
 
+fn budget_snapshot_from_sqlite_row(
+    row: EconomicBudgetSqliteRow,
+) -> rusqlite::Result<BudgetSnapshot> {
+    let (
+        budget_id,
+        principal_id,
+        tenant_id,
+        store_id,
+        limit,
+        committed,
+        currency,
+        valid_from,
+        expires_at,
+    ) = row;
+    Ok(BudgetSnapshot {
+        budget_id,
+        principal_id,
+        tenant_id,
+        store_id,
+        limit: limit.parse().map_err(|error| {
+            to_sql_err(CommerceError::DatabaseError(format!(
+                "invalid economic budget limit: {error}"
+            )))
+        })?,
+        committed: committed.parse().map_err(|error| {
+            to_sql_err(CommerceError::DatabaseError(format!(
+                "invalid economic budget committed amount: {error}"
+            )))
+        })?,
+        currency: currency.parse().map_err(|error| {
+            to_sql_err(CommerceError::DatabaseError(format!(
+                "invalid economic budget currency: {error}"
+            )))
+        })?,
+        valid_from: chrono::DateTime::parse_from_rfc3339(&valid_from)
+            .map_err(|error| {
+                to_sql_err(CommerceError::DatabaseError(format!(
+                    "invalid economic budget valid_from: {error}"
+                )))
+            })?
+            .with_timezone(&Utc),
+        expires_at: chrono::DateTime::parse_from_rfc3339(&expires_at)
+            .map_err(|error| {
+                to_sql_err(CommerceError::DatabaseError(format!(
+                    "invalid economic budget expires_at: {error}"
+                )))
+            })?
+            .with_timezone(&Utc),
+    })
+}
+
+fn budget_status_from_snapshot(snapshot: BudgetSnapshot) -> rusqlite::Result<EconomicBudgetStatus> {
+    let available = snapshot.limit.checked_sub(snapshot.committed).ok_or_else(|| {
+        to_sql_err(CommerceError::DatabaseError("economic budget balance overflow".into()))
+    })?;
+    Ok(EconomicBudgetStatus {
+        budget: EconomicBudget {
+            budget_id: snapshot.budget_id,
+            principal_id: snapshot.principal_id,
+            tenant_id: snapshot.tenant_id,
+            store_id: snapshot.store_id,
+            limit: Money::new(snapshot.limit, snapshot.currency).to_wire(),
+            valid_from: snapshot.valid_from,
+            expires_at: snapshot.expires_at,
+        },
+        committed: Money::new(snapshot.committed, snapshot.currency).to_wire(),
+        available: Money::new(available, snapshot.currency).to_wire(),
+    })
+}
+
 fn budget_snapshot_tx(
     connection: &rusqlite::Connection,
     budget_id: &str,
@@ -231,82 +303,14 @@ fn budget_snapshot_tx(
             },
         )
         .optional()?;
-    row.map(
-        |(
-            budget_id,
-            principal_id,
-            tenant_id,
-            store_id,
-            limit,
-            committed,
-            currency,
-            valid_from,
-            expires_at,
-        )| {
-            Ok(BudgetSnapshot {
-                budget_id,
-                principal_id,
-                tenant_id,
-                store_id,
-                limit: limit.parse().map_err(|error| {
-                    to_sql_err(CommerceError::DatabaseError(format!(
-                        "invalid economic budget limit: {error}"
-                    )))
-                })?,
-                committed: committed.parse().map_err(|error| {
-                    to_sql_err(CommerceError::DatabaseError(format!(
-                        "invalid economic budget committed amount: {error}"
-                    )))
-                })?,
-                currency: currency.parse().map_err(|error| {
-                    to_sql_err(CommerceError::DatabaseError(format!(
-                        "invalid economic budget currency: {error}"
-                    )))
-                })?,
-                valid_from: chrono::DateTime::parse_from_rfc3339(&valid_from)
-                    .map_err(|error| {
-                        to_sql_err(CommerceError::DatabaseError(format!(
-                            "invalid economic budget valid_from: {error}"
-                        )))
-                    })?
-                    .with_timezone(&Utc),
-                expires_at: chrono::DateTime::parse_from_rfc3339(&expires_at)
-                    .map_err(|error| {
-                        to_sql_err(CommerceError::DatabaseError(format!(
-                            "invalid economic budget expires_at: {error}"
-                        )))
-                    })?
-                    .with_timezone(&Utc),
-            })
-        },
-    )
-    .transpose()
+    row.map(budget_snapshot_from_sqlite_row).transpose()
 }
 
 fn budget_status_tx(
     connection: &rusqlite::Connection,
     budget_id: &str,
 ) -> rusqlite::Result<Option<EconomicBudgetStatus>> {
-    budget_snapshot_tx(connection, budget_id)?
-        .map(|snapshot| {
-            let available = snapshot.limit.checked_sub(snapshot.committed).ok_or_else(|| {
-                to_sql_err(CommerceError::DatabaseError("economic budget balance overflow".into()))
-            })?;
-            Ok(EconomicBudgetStatus {
-                budget: EconomicBudget {
-                    budget_id: snapshot.budget_id,
-                    principal_id: snapshot.principal_id,
-                    tenant_id: snapshot.tenant_id,
-                    store_id: snapshot.store_id,
-                    limit: Money::new(snapshot.limit, snapshot.currency).to_wire(),
-                    valid_from: snapshot.valid_from,
-                    expires_at: snapshot.expires_at,
-                },
-                committed: Money::new(snapshot.committed, snapshot.currency).to_wire(),
-                available: Money::new(available, snapshot.currency).to_wire(),
-            })
-        })
-        .transpose()
+    budget_snapshot_tx(connection, budget_id)?.map(budget_status_from_snapshot).transpose()
 }
 
 /// Exact units a cart would move through checkout, summed over its lines.
@@ -405,7 +409,7 @@ impl SqliteKernelExecutor {
                     budget.budget_id
                 ))));
             }
-            tx.execute(
+            let rows = tx.execute(
                 "INSERT INTO kernel_economic_budgets (
                     budget_id, principal_id, tenant_id, store_id, limit_amount,
                     committed_amount, currency, valid_from, expires_at, created_at, updated_at
@@ -423,6 +427,29 @@ impl SqliteKernelExecutor {
                     now.to_rfc3339(),
                 ],
             )?;
+            if rows != 1 {
+                return Err(to_sql_err(CommerceError::DatabaseError(
+                    "economic budget insert affected unexpected row count".into(),
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "kernel.economic_budget_provisioned",
+                    aggregate_type: "economic_budget",
+                    aggregate_id: &budget.budget_id,
+                    payload: serde_json::json!({
+                        "budget_id": budget.budget_id,
+                        "principal_id": budget.principal_id,
+                        "tenant_id": budget.tenant_id,
+                        "store_id": budget.store_id,
+                        "limit_amount": limit.amount().to_string(),
+                        "currency": limit.currency(),
+                        "valid_from": budget.valid_from.to_rfc3339(),
+                        "expires_at": budget.expires_at.to_rfc3339(),
+                    }),
+                },
+            )?;
             budget_status_tx(tx, &budget.budget_id)?.ok_or_else(|| {
                 to_sql_err(CommerceError::DatabaseError(
                     "provisioned economic budget disappeared".into(),
@@ -437,6 +464,129 @@ impl SqliteKernelExecutor {
             self.pool.get().map_err(|error| CommerceError::DatabaseError(error.to_string()))?;
         budget_status_tx(&connection, budget_id)
             .map_err(|error| CommerceError::DatabaseError(error.to_string()))
+    }
+
+    /// List operator-provisioned economic budgets matching an optional filter.
+    pub fn list_economic_budgets(
+        &self,
+        filter: &EconomicBudgetFilter,
+    ) -> Result<Vec<EconomicBudgetStatus>> {
+        let connection =
+            self.pool.get().map_err(|error| CommerceError::DatabaseError(error.to_string()))?;
+        let mut clauses: Vec<&str> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(principal_id) = &filter.principal_id {
+            clauses.push("principal_id = ?");
+            values.push(rusqlite::types::Value::Text(principal_id.clone()));
+        }
+        if let Some(tenant_id) = &filter.tenant_id {
+            clauses.push("tenant_id = ?");
+            values.push(rusqlite::types::Value::Text(tenant_id.clone()));
+        }
+        if let Some(store_id) = &filter.store_id {
+            clauses.push("store_id = ?");
+            values.push(rusqlite::types::Value::Text(store_id.clone()));
+        }
+        if let Some(currency) = &filter.currency {
+            clauses.push("UPPER(currency) = UPPER(?)");
+            values.push(rusqlite::types::Value::Text(currency.clone()));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", clauses.join(" AND "))
+        };
+        let limit = i64::from(filter.limit.unwrap_or(100).clamp(1, 1000));
+        values.push(rusqlite::types::Value::Integer(limit));
+        let sql = format!(
+            "SELECT budget_id, principal_id, tenant_id, store_id, limit_amount,
+                    committed_amount, currency, valid_from, expires_at
+             FROM kernel_economic_budgets
+             {where_sql}ORDER BY created_at DESC, budget_id ASC LIMIT ?"
+        );
+        let mut stmt = connection.prepare(&sql).map_err(map_db_error)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
+            })
+            .map_err(map_db_error)?;
+        let mut statuses = Vec::new();
+        for row in rows {
+            let snapshot = budget_snapshot_from_sqlite_row(row.map_err(map_db_error)?)
+                .map_err(map_db_error)?;
+            statuses.push(budget_status_from_snapshot(snapshot).map_err(map_db_error)?);
+        }
+        Ok(statuses)
+    }
+
+    /// List immutable debit commitments recorded against one economic budget.
+    pub fn list_economic_budget_commitments(
+        &self,
+        budget_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<EconomicBudgetCommitment>> {
+        let connection =
+            self.pool.get().map_err(|error| CommerceError::DatabaseError(error.to_string()))?;
+        let limit = i64::from(limit.unwrap_or(100).clamp(1, 1000));
+        let mut stmt = connection
+            .prepare(
+                "SELECT command_id, idempotency_key, budget_id, amount, currency, created_at
+                 FROM kernel_budget_commitments
+                 WHERE budget_id = ?
+                 ORDER BY created_at DESC, command_id ASC LIMIT ?",
+            )
+            .map_err(map_db_error)?;
+        let rows = stmt
+            .query_map(params![budget_id, limit], |row| {
+                let command_id_raw: String = row.get(0)?;
+                let idempotency_key: String = row.get(1)?;
+                let budget_id: String = row.get(2)?;
+                let amount_raw: String = row.get(3)?;
+                let currency_raw: String = row.get(4)?;
+                let created_at_raw: String = row.get(5)?;
+                let command_id = Uuid::parse_str(&command_id_raw).map_err(|error| {
+                    to_sql_err(CommerceError::DatabaseError(format!(
+                        "invalid budget commitment command_id: {error}"
+                    )))
+                })?;
+                let amount: rust_decimal::Decimal = amount_raw.parse().map_err(|error| {
+                    to_sql_err(CommerceError::DatabaseError(format!(
+                        "invalid budget commitment amount: {error}"
+                    )))
+                })?;
+                let currency: stateset_core::CurrencyCode =
+                    currency_raw.parse().map_err(|error| {
+                        to_sql_err(CommerceError::DatabaseError(format!(
+                            "invalid budget commitment currency: {error}"
+                        )))
+                    })?;
+                let created_at = chrono::DateTime::parse_from_rfc3339(&created_at_raw)
+                    .map_err(|error| {
+                        to_sql_err(CommerceError::DatabaseError(format!(
+                            "invalid budget commitment created_at: {error}"
+                        )))
+                    })?
+                    .with_timezone(&Utc);
+                Ok(EconomicBudgetCommitment {
+                    command_id,
+                    idempotency_key,
+                    budget_id,
+                    amount: Money::new(amount, currency).to_wire(),
+                    created_at,
+                })
+            })
+            .map_err(map_db_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_db_error)
     }
 
     /// Preview or atomically create a SKU master, initial exact quantity,
@@ -4462,6 +4612,54 @@ impl SqliteKernelExecutor {
                         CartTaxCalculated { cart, calculation },
                         input.cart_id.to_string(),
                         "carts.tax_calculated.v1",
+                        payload,
+                    )
+                },
+            )
+        })
+    }
+
+    /// Record a refund settlement with balances, journals, outbox and receipt.
+    pub fn execute_complete_refund(
+        &self,
+        command: &CommandEnvelope<CompleteRefund>,
+    ) -> Result<ExecutionReceipt<Refund>> {
+        let input = &command.payload;
+        let run = CommandRun::prepare(
+            command,
+            input,
+            &self.policy,
+            EnvelopeGuard::unversioned(COMPLETE_REFUND_COMMAND, REFUND_UNVERSIONED),
+            "refund",
+        )?
+        .then_guard(|_| complete_refund_guard(input));
+        let request_hash = run.request_hash.clone();
+        with_immediate_transaction(&self.pool, |tx| {
+            if let Some(receipt) = settled_receipt_tx(tx, command, &run, &request_hash, "refund")? {
+                return Ok(receipt);
+            }
+            seal_storefront_step(
+                tx,
+                &run,
+                &request_hash,
+                StorefrontAggregate::Refund,
+                Some(input.refund_id.to_string()),
+                |tx| {
+                    let (refund, previous) =
+                        super::payments::complete_refund_tx(tx, input.refund_id, Utc::now())
+                            .map_err(super::payments::map_refund_completion_error)?;
+                    let previous = previous.ok_or_else(|| {
+                        CommerceError::NotPermitted("refund is already completed".into())
+                    })?;
+                    let payload = serde_json::json!({
+                        "refund_id": refund.id, "payment_id": refund.payment_id,
+                        "amount": refund.amount.to_string(), "currency": refund.currency,
+                        "previous_status": previous, "status": refund.status,
+                    });
+                    outcome(
+                        refund,
+                        input.refund_id.to_string(),
+                        "payments.refund_completed.v1",
                         payload,
                     )
                 },

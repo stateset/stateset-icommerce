@@ -365,7 +365,10 @@ impl PgX402PaymentIntentRepository {
         input: &CreateX402PaymentIntent,
         row: NewIntentRow,
     ) -> std::result::Result<(), sqlx::Error> {
-        sqlx::query(
+        let id_str = row.id.to_string();
+        let asset_str = input.asset.to_string().to_lowercase();
+        let network_str = input.network.to_string();
+        let rows = sqlx::query(
             r#"
             INSERT INTO x402_payment_intents (
                 id, version, status, payer_address, payee_address, amount, amount_decimal,
@@ -389,8 +392,8 @@ impl PgX402PaymentIntentRepository {
         .bind(&input.payee_address)
         .bind(row.amount)
         .bind(row.amount_decimal)
-        .bind(input.asset.to_string().to_lowercase())
-        .bind(input.network.to_string())
+        .bind(&asset_str)
+        .bind(&network_str)
         .bind(row.chain_id)
         .bind(row.token_address)
         .bind(row.created_at_unix)
@@ -412,9 +415,39 @@ impl PgX402PaymentIntentRepository {
         // New intents are `created`, which claims the cart/order.
         .bind(input.cart_id.map(|id| id.to_string()))
         .bind(input.order_id.map(|id| id.to_string()))
-        .execute(conn)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        if rows != 1 {
+            return Err(sqlx::Error::Protocol(
+                "x402_payment_intents insert affected unexpected row count".to_string(),
+            ));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            conn,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.created",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "payer_address": input.payer_address,
+                    "payee_address": input.payee_address,
+                    "amount": input.amount,
+                    "amount_decimal": row.amount_decimal.to_string(),
+                    "asset": asset_str,
+                    "network": network_str,
+                    "nonce": row.nonce as u64,
+                    "cart_id": input.cart_id.map(|v| v.to_string()),
+                    "order_id": input.order_id.map(|v| v.to_string()),
+                    "invoice_id": input.invoice_id.map(|v| v.to_string()),
+                    "merchant_id": input.merchant_id,
+                }),
+            },
+        )
         .await
         .map(|_| ())
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))
     }
 
     /// The first intent still claiming `column = value`, if any.
@@ -671,11 +704,11 @@ impl PgX402PaymentIntentRepository {
             ));
         }
 
-        sqlx::query(
-            "UPDATE x402_payment_intents SET status = $1, signing_hash = $2, payer_signature_scheme = $3, payer_signature = $4, payer_public_key = $5, payer_signature_bundle = $6, payer_public_key_bundle = $7, updated_at = $8 WHERE id = $9",
+        let affected = sqlx::query(
+            "UPDATE x402_payment_intents SET status = $1, signing_hash = $2, payer_signature_scheme = $3, payer_signature = $4, payer_public_key = $5, payer_signature_bundle = $6, payer_public_key_bundle = $7, updated_at = $8 WHERE id = $9 AND status = $10",
         )
         .bind(X402IntentStatus::Signed.to_string())
-        .bind(signing_hash)
+        .bind(&signing_hash)
         .bind(signature_scheme.to_string())
         .bind(signature)
         .bind(public_key)
@@ -683,9 +716,28 @@ impl PgX402PaymentIntentRepository {
         .bind(public_key_bundle_json)
         .bind(Utc::now())
         .bind(id)
+        .bind(X402IntentStatus::Created.to_string())
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        Self::check_transition(id, affected, "sign")?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.signed",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "signature_scheme": signature_scheme.to_string(),
+                    "signing_hash": signing_hash,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -719,6 +771,22 @@ impl PgX402PaymentIntentRepository {
         .map_err(map_db_error)?
         .rows_affected();
         Self::check_transition(id, affected, "sequence")?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.sequenced",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "sequence_number": sequence_number,
+                    "batch_id": batch_id.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -766,6 +834,22 @@ impl PgX402PaymentIntentRepository {
         .map_err(map_db_error)?
         .rows_affected();
         Self::check_transition(id, affected, "batch")?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.batched",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "batch_merkle_root": inclusion.merkle_root.trim(),
+                    "inclusion_proof_len": inclusion.inclusion_proof.len(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -822,6 +906,23 @@ impl PgX402PaymentIntentRepository {
         .rows_affected();
         Self::check_transition(id, affected, "settle")?;
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.settled",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                    "tx_hash": tx_hash,
+                    "block_number": block_number,
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -848,6 +949,21 @@ impl PgX402PaymentIntentRepository {
         .rows_affected();
         Self::check_transition(id, affected, "fail")?;
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.failed",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": expected.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -870,6 +986,21 @@ impl PgX402PaymentIntentRepository {
         .map_err(map_db_error)?
         .rows_affected();
         Self::check_transition(id, affected, "expire")?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.expired",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -898,6 +1029,21 @@ impl PgX402PaymentIntentRepository {
         .map_err(map_db_error)?
         .rows_affected();
         Self::check_transition(id, affected, "cancel")?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.cancelled",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -1067,6 +1213,7 @@ impl PgX402PaymentIntentRepository {
 
     pub async fn expire_stale_intents_async(&self) -> Result<u64> {
         let now_unix = Utc::now().timestamp();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         // `Sequenced` intents whose window closed can no longer settle (see
         // `mark_settled_async`), so the sweeper expires them too. `Batched` is
@@ -1082,11 +1229,30 @@ impl PgX402PaymentIntentRepository {
         .bind(X402IntentStatus::Signed.to_string())
         .bind(X402IntentStatus::Sequenced.to_string())
         .bind(now_unix)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        Ok(result.rows_affected())
+        let count = result.rows_affected();
+        if count > 0 {
+            let agg_id = format!("sweep:{now_unix}");
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "x402_intent.stale_expired",
+                    aggregate_type: "x402_payment_intent",
+                    aggregate_id: &agg_id,
+                    payload: serde_json::json!({
+                        "expired_count": count,
+                        "cutoff_unix": now_unix,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(count)
     }
 
     pub async fn create_batch_async(

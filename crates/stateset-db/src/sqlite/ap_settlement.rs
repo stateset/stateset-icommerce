@@ -74,7 +74,7 @@ pub(super) fn bill_credits(tx: &rusqlite::Connection, bill: Uuid) -> DbResult<De
     })
 }
 
-pub(super) fn resolve_dispute(tx: &rusqlite::Connection, bill: Uuid) -> DbResult<()> {
+pub(super) fn resolve_dispute(tx: &rusqlite::Transaction<'_>, bill: Uuid) -> DbResult<()> {
     let (status, previous, paid, due) = tx.query_row(
         "SELECT status,disputed_from_status,amount_paid,amount_due FROM ap_bills WHERE id=?1",
         rusqlite::params![(bill).to_string()],
@@ -105,6 +105,22 @@ pub(super) fn resolve_dispute(tx: &rusqlite::Connection, bill: Uuid) -> DbResult
     } else {
         &previous
     };
-    tx.execute("UPDATE ap_bills SET status=?1, disputed_from_status=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?2", rusqlite::params![restored, (bill).to_string()])?;
+    let rows = tx.execute("UPDATE ap_bills SET status=?1, disputed_from_status=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?2", rusqlite::params![restored, (bill).to_string()])?;
+    if rows != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let bill_str = bill.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "bill.dispute_resolved",
+            aggregate_type: "bill",
+            aggregate_id: &bill_str,
+            payload: serde_json::json!({
+                "id": bill_str,
+                "status": restored,
+            }),
+        },
+    )?;
     Ok(())
 }

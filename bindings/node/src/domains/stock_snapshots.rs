@@ -90,6 +90,53 @@ impl From<stateset_core::StockSnapshot> for StockSnapshotOutput {
     }
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct InventoryAgingBucketOutput {
+    pub label: String,
+    pub min_days: i64,
+    pub max_days: Option<i64>,
+    /// Exact decimal string
+    pub quantity: String,
+    /// Exact decimal string
+    pub value: String,
+}
+
+impl From<stateset_core::InventoryAgingBucket> for InventoryAgingBucketOutput {
+    fn from(b: stateset_core::InventoryAgingBucket) -> Self {
+        Self {
+            label: b.label,
+            min_days: b.min_days,
+            max_days: b.max_days,
+            quantity: b.quantity.to_string(),
+            value: b.value.to_string(),
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct InventoryAgingReportOutput {
+    /// ISO YYYY-MM-DD date
+    pub as_of: String,
+    pub buckets: Vec<InventoryAgingBucketOutput>,
+    /// Exact decimal string
+    pub total_quantity: String,
+    /// Exact decimal string
+    pub total_value: String,
+}
+
+impl From<stateset_core::InventoryAgingReport> for InventoryAgingReportOutput {
+    fn from(r: stateset_core::InventoryAgingReport) -> Self {
+        Self {
+            as_of: r.as_of.to_string(),
+            buckets: r.buckets.into_iter().map(Into::into).collect(),
+            total_quantity: r.total_quantity.to_string(),
+            total_value: r.total_value.to_string(),
+        }
+    }
+}
+
 #[napi]
 pub struct StockSnapshots {
     pub(crate) commerce: Handle,
@@ -178,5 +225,17 @@ impl StockSnapshots {
             .stock_snapshots()
             .delete(uuid.into())
             .map_err(|e| wrap(ErrCode::Internal, "Failed to delete stock snapshot", e))
+    }
+
+    /// Compute inventory aging buckets as of an ISO `YYYY-MM-DD` date.
+    #[napi]
+    pub async fn inventory_aging(&self, as_of: String) -> Result<InventoryAgingReportOutput> {
+        let commerce = self.commerce.get()?;
+        let date = parse_naive_date(&as_of, "as_of")?;
+        let report = commerce
+            .stock_snapshots()
+            .inventory_aging(date)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to compute inventory aging", e))?;
+        Ok(report.into())
     }
 }

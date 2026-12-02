@@ -695,6 +695,354 @@ impl AccountsPayable {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to three-way match bill", e))?;
         Ok(result.into())
     }
+
+    #[napi]
+    pub async fn update_bill(&self, id: String, input: UpdateBillInput) -> Result<BillOutput> {
+        let commerce = self.commerce.get()?;
+        let bill = commerce
+            .accounts_payable()
+            .update_bill(
+                ap_workflow_id(&id)?,
+                stateset_core::UpdateBill {
+                    due_date: parse_optional_datetime(input.due_date, "due date")?,
+                    payment_terms: input.payment_terms,
+                    reference_number: input.reference_number,
+                    memo: input.memo,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update bill", e))?;
+        convert_output(bill)
+    }
+
+    #[napi]
+    pub async fn delete_bill(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .accounts_payable()
+            .delete_bill(ap_workflow_id(&id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete bill", e))
+    }
+
+    #[napi]
+    pub async fn add_bill_item(
+        &self,
+        bill_id: String,
+        item: CreateBillItemInput,
+    ) -> Result<BillItemOutput> {
+        let commerce = self.commerce.get()?;
+        let created = commerce
+            .accounts_payable()
+            .add_bill_item(ap_workflow_id(&bill_id)?, item.try_into()?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to add bill item", e))?;
+        convert_output(created)
+    }
+
+    #[napi]
+    pub async fn remove_bill_item(&self, item_id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .accounts_payable()
+            .remove_bill_item(ap_workflow_id(&item_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to remove bill item", e))
+    }
+
+    #[napi]
+    pub async fn get_payment_by_number(&self, number: String) -> Result<Option<BillPaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let payment = commerce
+            .accounts_payable()
+            .get_payment_by_number(&number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get bill payment by number", e))?;
+        Ok(payment.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn list_payments(
+        &self,
+        filter: Option<BillPaymentFilterInput>,
+    ) -> Result<Vec<BillPaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let filter: stateset_core::BillPaymentFilter = filter.unwrap_or_default().try_into()?;
+        let payments = commerce
+            .accounts_payable()
+            .list_payments(filter)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list bill payments", e))?;
+        Ok(payments.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn clear_payment(&self, id: String) -> Result<BillPaymentOutput> {
+        let commerce = self.commerce.get()?;
+        let payment = commerce
+            .accounts_payable()
+            .clear_payment(ap_workflow_id(&id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to clear bill payment", e))?;
+        Ok(payment.into())
+    }
+
+    #[napi]
+    pub async fn get_payment_allocations(
+        &self,
+        payment_id: String,
+    ) -> Result<Vec<PaymentAllocationOutput>> {
+        let commerce = self.commerce.get()?;
+        let rows = commerce
+            .accounts_payable()
+            .get_payment_allocations(ap_workflow_id(&payment_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get payment allocations", e))?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn get_payments_for_bill(&self, bill_id: String) -> Result<Vec<BillPaymentOutput>> {
+        let commerce = self.commerce.get()?;
+        let rows = commerce
+            .accounts_payable()
+            .get_payments_for_bill(ap_workflow_id(&bill_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get payments for bill", e))?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn count_payments(&self, filter: Option<BillPaymentFilterInput>) -> Result<u32> {
+        let commerce = self.commerce.get()?;
+        let filter: stateset_core::BillPaymentFilter = filter.unwrap_or_default().try_into()?;
+        let count = commerce
+            .accounts_payable()
+            .count_payments(filter)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to count bill payments", e))?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    #[napi]
+    pub async fn pay_bill(&self, bill_id: String, input: PayBillInput) -> Result<BillOutput> {
+        let commerce = self.commerce.get()?;
+        let payment_method =
+            parse_optional_enum(input.payment_method, "payment method")?.unwrap_or_default();
+        let bill = commerce
+            .accounts_payable()
+            .pay_bill(
+                ap_workflow_id(&bill_id)?,
+                stateset_core::PayBill {
+                    amount: parse_decimal_str(&input.amount, "payment amount")?,
+                    payment_method,
+                    reference_number: input.reference_number,
+                    memo: input.memo,
+                    payment_date: parse_optional_datetime(input.payment_date, "payment date")?,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to pay bill", e))?;
+        convert_output(bill)
+    }
+
+    #[napi]
+    pub async fn get_payment_run_bills(&self, run_id: String) -> Result<Vec<BillOutput>> {
+        let commerce = self.commerce.get()?;
+        let bills = commerce
+            .accounts_payable()
+            .get_payment_run_bills(ap_workflow_id(&run_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get payment run bills", e))?;
+        convert_outputs(bills)
+    }
+
+    #[napi]
+    pub async fn get_supplier_summary(
+        &self,
+        supplier_id: String,
+    ) -> Result<Option<SupplierApSummaryOutput>> {
+        let commerce = self.commerce.get()?;
+        let summary = commerce
+            .accounts_payable()
+            .get_supplier_summary(ap_workflow_id(&supplier_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get supplier AP summary", e))?;
+        Ok(summary.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn create_bills_batch(
+        &self,
+        inputs: Vec<CreateBillInput>,
+    ) -> Result<BillBatchResultOutput> {
+        let commerce = self.commerce.get()?;
+        let core_inputs: Vec<stateset_core::CreateBill> = inputs
+            .into_iter()
+            .map(|input| {
+                let supplier_id = input
+                    .supplier_id
+                    .parse()
+                    .map_err(|_| coded(ErrCode::Validation, "Invalid supplier UUID"))?;
+                let due_date = chrono::DateTime::parse_from_rfc3339(&input.due_date)
+                    .map_err(|_| coded(ErrCode::Validation, "Invalid due date format"))?
+                    .with_timezone(&chrono::Utc);
+                Ok(stateset_core::CreateBill {
+                    created_by: input.created_by,
+                    bill_number: None,
+                    supplier_id,
+                    purchase_order_id: parse_optional_id(
+                        input.purchase_order_id,
+                        "purchase order",
+                    )?,
+                    bill_date: None,
+                    due_date,
+                    payment_terms: input.payment_terms,
+                    currency: parse_optional_enum(input.currency, "currency")?,
+                    reference_number: input.reference_number,
+                    memo: input.notes,
+                    items: input
+                        .items
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(TryInto::try_into)
+                        .collect::<Result<Vec<_>>>()?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let batch = commerce
+            .accounts_payable()
+            .create_bills_batch(core_inputs)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to create bills batch", e))?;
+        Ok(BillBatchResultOutput {
+            succeeded: convert_outputs(batch.succeeded)?,
+            failed: batch
+                .failed
+                .into_iter()
+                .map(|err| BillBatchErrorOutput {
+                    index: u32::try_from(err.index).unwrap_or(u32::MAX),
+                    id: err.id,
+                    error: err.error,
+                })
+                .collect(),
+            total_attempted: u32::try_from(batch.total_attempted).unwrap_or(u32::MAX),
+            success_count: u32::try_from(batch.success_count).unwrap_or(u32::MAX),
+            failure_count: u32::try_from(batch.failure_count).unwrap_or(u32::MAX),
+        })
+    }
+
+    #[napi]
+    pub async fn get_bills_batch(&self, ids: Vec<String>) -> Result<Vec<BillOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuids: Vec<uuid::Uuid> =
+            ids.iter().map(|s| ap_workflow_id(s)).collect::<Result<Vec<_>>>()?;
+        let bills = commerce
+            .accounts_payable()
+            .get_bills_batch(uuids)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get bills batch", e))?;
+        convert_outputs(bills)
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdateBillInput {
+    /// RFC 3339 timestamp
+    pub due_date: Option<String>,
+    pub payment_terms: Option<String>,
+    pub reference_number: Option<String>,
+    pub memo: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct BillPaymentFilterInput {
+    pub supplier_id: Option<String>,
+    pub status: Option<String>,
+    pub payment_method: Option<String>,
+    /// RFC 3339 timestamp
+    pub from_date: Option<String>,
+    /// RFC 3339 timestamp
+    pub to_date: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+impl TryFrom<BillPaymentFilterInput> for stateset_core::BillPaymentFilter {
+    type Error = Error;
+
+    fn try_from(f: BillPaymentFilterInput) -> Result<Self> {
+        Ok(Self {
+            supplier_id: parse_optional_id(f.supplier_id, "supplier")?,
+            status: parse_optional_enum(f.status, "payment status")?,
+            payment_method: parse_optional_enum(f.payment_method, "payment method")?,
+            from_date: parse_optional_datetime(f.from_date, "from date")?,
+            to_date: parse_optional_datetime(f.to_date, "to date")?,
+            limit: f.limit,
+            offset: f.offset,
+        })
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PayBillInput {
+    /// Exact decimal string
+    pub amount: String,
+    pub payment_method: Option<String>,
+    pub reference_number: Option<String>,
+    pub memo: Option<String>,
+    /// RFC 3339 timestamp
+    pub payment_date: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PaymentAllocationOutput {
+    pub id: String,
+    pub payment_id: String,
+    pub bill_id: String,
+    pub amount: String,
+    pub created_at: String,
+}
+
+impl From<stateset_core::PaymentAllocation> for PaymentAllocationOutput {
+    fn from(v: stateset_core::PaymentAllocation) -> Self {
+        Self {
+            id: v.id.to_string(),
+            payment_id: v.payment_id.to_string(),
+            bill_id: v.bill_id.to_string(),
+            amount: v.amount.to_string(),
+            created_at: v.created_at.to_rfc3339(),
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct SupplierApSummaryOutput {
+    pub supplier_id: String,
+    pub supplier_name: Option<String>,
+    pub total_outstanding: String,
+    pub total_overdue: String,
+    pub bill_count: i32,
+}
+
+impl From<stateset_core::SupplierApSummary> for SupplierApSummaryOutput {
+    fn from(v: stateset_core::SupplierApSummary) -> Self {
+        Self {
+            supplier_id: v.supplier_id.to_string(),
+            supplier_name: v.supplier_name,
+            total_outstanding: v.total_outstanding.to_string(),
+            total_overdue: v.total_overdue.to_string(),
+            bill_count: v.bill_count,
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct BillBatchErrorOutput {
+    pub index: u32,
+    pub id: Option<String>,
+    pub error: String,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct BillBatchResultOutput {
+    pub succeeded: Vec<BillOutput>,
+    pub failed: Vec<BillBatchErrorOutput>,
+    pub total_attempted: u32,
+    pub success_count: u32,
+    pub failure_count: u32,
 }
 
 fn ap_workflow_input<T: serde::de::DeserializeOwned>(value: impl Serialize) -> Result<T> {

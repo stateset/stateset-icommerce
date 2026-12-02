@@ -236,19 +236,58 @@ impl PgCurrencyRepository {
         .await
         .map_err(map_db_error)?;
 
+        let saved = Self::row_to_exchange_rate(row)?;
+        let rate_id = saved.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.exchange_rate_set",
+                aggregate_type: "exchange_rate",
+                aggregate_id: &rate_id,
+                payload: serde_json::json!({
+                    "rate_id": &rate_id,
+                    "base_currency": saved.base_currency.code(),
+                    "quote_currency": saved.quote_currency.code(),
+                    "rate": saved.rate.to_string(),
+                    "source": &saved.source,
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
-        Self::row_to_exchange_rate(row)
+        Ok(saved)
     }
 
     /// Delete rate (async)
     pub async fn delete_rate_async(&self, id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let result = sqlx::query("DELETE FROM exchange_rates WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-        if result.rows_affected() == 0 { Err(CommerceError::NotFound) } else { Ok(()) }
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.exchange_rate_deleted",
+                aggregate_type: "exchange_rate",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rate_id": &id_str,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
     }
 
     /// Convert currency (async)
@@ -371,10 +410,26 @@ impl PgCurrencyRepository {
         .bind(settings.base_currency.code())
         .bind(enabled_json)
         .bind(settings.auto_convert)
-        .bind(rounding_str)
+        .bind(&rounding_str)
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.settings_updated",
+                aggregate_type: "currency_settings",
+                aggregate_id: "default",
+                payload: serde_json::json!({
+                    "base_currency": settings.base_currency.code(),
+                    "enabled_currency_count": settings.enabled_currencies.len(),
+                    "auto_convert": settings.auto_convert,
+                    "rounding_mode": &rounding_str,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         self.get_settings_async().await
@@ -446,7 +501,26 @@ impl PgCurrencyRepository {
             .await
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-            results.push(Self::row_to_exchange_rate(row)?);
+            let saved = Self::row_to_exchange_rate(row)?;
+            let rate_id = saved.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.exchange_rate_set",
+                    aggregate_type: "exchange_rate",
+                    aggregate_id: &rate_id,
+                    payload: serde_json::json!({
+                        "rate_id": &rate_id,
+                        "base_currency": saved.base_currency.code(),
+                        "quote_currency": saved.quote_currency.code(),
+                        "rate": saved.rate.to_string(),
+                        "source": &saved.source,
+                    }),
+                },
+            )
+            .await?;
+
+            results.push(saved);
         }
 
         tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
@@ -461,15 +535,11 @@ impl PgCurrencyRepository {
         let mut result = BatchResult::with_capacity(ids.len());
 
         for (index, id) in ids.into_iter().enumerate() {
-            match sqlx::query("DELETE FROM exchange_rates WHERE id = $1")
-                .bind(id)
-                .execute(&self.pool)
-                .await
-            {
-                Ok(r) if r.rows_affected() > 0 => {
+            match self.delete_rate_async(id).await {
+                Ok(()) => {
                     result.record_success(id);
                 }
-                Ok(_) => {
+                Err(CommerceError::NotFound) => {
                     result.failed.push(BatchError {
                         index,
                         id: Some(id.to_string()),
@@ -517,6 +587,20 @@ impl PgCurrencyRepository {
                 // Rollback happens automatically when tx is dropped
                 return Err(CommerceError::NotFound);
             }
+
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.exchange_rate_deleted",
+                    aggregate_type: "exchange_rate",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rate_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
         }
 
         tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;

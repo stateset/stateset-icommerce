@@ -4,9 +4,10 @@
 #[path = "inventory_formal_tests.rs"]
 mod formal_tests;
 
-use super::kernel_outbox::append_kernel_event_tx;
+use super::kernel_outbox::{append_kernel_event_tx, record_outbox_fact};
 use super::map_db_error;
 use crate::KernelOutboxEvent;
+use crate::kernel_outbox::RecordedFact;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::FromRow;
@@ -406,10 +407,11 @@ impl PgInventoryRepository {
                 expected_version: current_version,
             });
         }
-        sqlx::query(
+        let tx_row: (i64,) = sqlx::query_as(
             "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity,
                  reference_type, reference_id, reason, created_at)
-             VALUES ($1, $2, 'shipment', $3, $4, $5, $6, $7)",
+             VALUES ($1, $2, 'shipment', $3, $4, $5, $6, $7)
+             RETURNING id",
         )
         .bind(item_id)
         .bind(location_id)
@@ -418,9 +420,31 @@ impl PgInventoryRepository {
         .bind(reference_id)
         .bind(reason)
         .bind(now)
-        .execute(tx.as_mut())
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        let item_id_str = item_id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "inventory.consumed",
+                aggregate_type: "inventory_item",
+                aggregate_id: &item_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": tx_row.0,
+                    "item_id": item_id,
+                    "sku": sku,
+                    "location_id": location_id,
+                    "quantity": (-quantity).to_string(),
+                    "quantity_on_hand": new_on_hand.to_string(),
+                    "quantity_available": (new_on_hand - allocated).to_string(),
+                    "balance_version": current_version + 1,
+                    "reference_type": reference_type,
+                    "reference_id": reference_id,
+                }),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -761,6 +785,30 @@ impl PgInventoryRepository {
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let item_id_str = item_id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "inventory.adjusted",
+                aggregate_type: "inventory_item",
+                aggregate_id: &item_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": tx_row.0,
+                    "item_id": item_id,
+                    "sku": input.sku,
+                    "location_id": location_id,
+                    "transaction_type": transaction_type.to_string(),
+                    "quantity": input.quantity.to_string(),
+                    "quantity_on_hand": new_on_hand.to_string(),
+                    "quantity_available": new_available.to_string(),
+                    "balance_version": current_version + 1,
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id,
+                }),
+            },
+        )
+        .await?;
 
         Ok(InventoryTransaction {
             id: tx_row.0,
@@ -1521,6 +1569,25 @@ impl PgInventoryRepository {
             .map_err(map_db_error)?;
         }
 
+        let unit_of_measure = input.unit_of_measure.unwrap_or_else(|| "EA".to_string());
+        let item_id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "inventory_item.created",
+                aggregate_type: "inventory_item",
+                aggregate_id: &item_id_str,
+                payload: serde_json::json!({
+                    "item_id": id,
+                    "sku": input.sku,
+                    "unit_of_measure": unit_of_measure,
+                    "location_id": location_id,
+                    "initial_quantity": initial_qty.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(InventoryItem {
@@ -1528,7 +1595,7 @@ impl PgInventoryRepository {
             sku: input.sku,
             name: input.name,
             description: input.description,
-            unit_of_measure: input.unit_of_measure.unwrap_or_else(|| "EA".to_string()),
+            unit_of_measure,
             is_active: true,
             created_at: now,
             updated_at: now,
@@ -1832,6 +1899,7 @@ impl PgInventoryRepository {
         &self,
         transaction: InventoryTransaction,
     ) -> Result<InventoryTransaction> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row: (i64,) = sqlx::query_as(
             r#"
             INSERT INTO inventory_transactions (
@@ -1857,9 +1925,30 @@ impl PgInventoryRepository {
         .bind(transaction.reason.clone())
         .bind(transaction.created_by.clone())
         .bind(transaction.created_at)
-        .fetch_one(&self.pool)
+        .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let item_id_str = transaction.item_id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "inventory_transaction.recorded",
+                aggregate_type: "inventory_item",
+                aggregate_id: &item_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": row.0,
+                    "item_id": transaction.item_id,
+                    "location_id": transaction.location_id,
+                    "transaction_type": transaction.transaction_type.to_string(),
+                    "quantity": transaction.quantity.to_string(),
+                    "reference_type": transaction.reference_type,
+                    "reference_id": transaction.reference_id,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(InventoryTransaction { id: row.0, ..transaction })
     }
@@ -1963,12 +2052,31 @@ impl PgInventoryRepository {
                 sqlx::query("INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reason, created_at) VALUES ($1, $2, 'receipt', $3, 'Initial stock', $4)").bind(id).bind(location_id).bind(initial_qty).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
             }
 
+            let unit_of_measure = input.unit_of_measure.unwrap_or_else(|| "EA".to_string());
+            let item_id_str = id.to_string();
+            record_outbox_fact(
+                tx.as_mut(),
+                RecordedFact {
+                    event_type: "inventory_item.created",
+                    aggregate_type: "inventory_item",
+                    aggregate_id: &item_id_str,
+                    payload: serde_json::json!({
+                        "item_id": id,
+                        "sku": input.sku,
+                        "unit_of_measure": unit_of_measure,
+                        "location_id": location_id,
+                        "initial_quantity": initial_qty.to_string(),
+                    }),
+                },
+            )
+            .await?;
+
             items.push(InventoryItem {
                 id,
                 sku: input.sku,
                 name: input.name,
                 description: input.description,
-                unit_of_measure: input.unit_of_measure.unwrap_or_else(|| "EA".to_string()),
+                unit_of_measure,
                 is_active: true,
                 created_at: now,
                 updated_at: now,

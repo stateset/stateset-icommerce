@@ -122,6 +122,9 @@ function makeCommerce(overrides = {}) {
       listBillingCycles: async () => [makeCycle()],
       getBillingCycle: async (id) => (id === MISSING_ID ? null : makeCycle({ id })),
       getEvents: async () => [makeEvent()],
+      enrollPaidMembership: async (paymentId, planId) => makeSub({ planId, paymentId }),
+      recordPaidRenewal: async () => makeCycle({ status: 'paid' }),
+      markCyclePaid: async (id) => makeCycle({ id, status: 'paid' }),
       ...overrides,
     },
   };
@@ -132,9 +135,9 @@ function makeCommerce(overrides = {}) {
 // ---------------------------------------------------------------------------
 
 describe('Subscription Tools — structure', () => {
-  it('exports an array of 17 tools', () => {
+  it('exports an array of 20 tools', () => {
     assert.ok(Array.isArray(subscriptionTools));
-    assert.strictEqual(subscriptionTools.length, 17);
+    assert.strictEqual(subscriptionTools.length, 20);
   });
 
   it('every tool has name, handler, permission, and inputSchema', () => {
@@ -831,5 +834,96 @@ describe('get_subscription_events', () => {
       result.events.map((e) => e.id),
       ['e1', 'e2'],
     );
+  });
+});
+
+describe('enroll_paid_membership', () => {
+  const tool = findTool('enroll_paid_membership');
+  const PAY_ID = '550e8400-e29b-41d4-a716-446655440010';
+  const PLAN_UUID = '550e8400-e29b-41d4-a716-446655440011';
+
+  it('requires --apply before enrolling', async () => {
+    const result = await tool.handler({
+      commerce: makeCommerce(),
+      params: { paymentId: PAY_ID, planId: PLAN_UUID },
+      allowApply: false,
+    });
+    assert.strictEqual(result.success, false);
+    assert.deepStrictEqual(result.wouldEnroll, { paymentId: PAY_ID, planId: PLAN_UUID });
+  });
+
+  it('enrolls paid membership when allowApply is true', async () => {
+    const result = await tool.handler({
+      commerce: makeCommerce(),
+      params: { paymentId: PAY_ID, planId: PLAN_UUID },
+      allowApply: true,
+    });
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.subscription.planId, PLAN_UUID);
+  });
+});
+
+describe('record_paid_renewal', () => {
+  const tool = findTool('record_paid_renewal');
+  const SUB_UUID = '550e8400-e29b-41d4-a716-446655440020';
+  const PAY_ID = '550e8400-e29b-41d4-a716-446655440021';
+
+  it('requires --apply before recording renewal', async () => {
+    const result = await tool.handler({
+      commerce: makeCommerce(),
+      params: {
+        subscriptionId: SUB_UUID,
+        paymentId: PAY_ID,
+        invoiceKey: 'inv_123',
+        periodStart: '2026-04-01T00:00:00Z',
+        periodEnd: '2026-05-01T00:00:00Z',
+        tax: '1.50',
+      },
+      allowApply: false,
+    });
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.wouldRecord.invoiceKey, 'inv_123');
+  });
+
+  it('records paid renewal when allowApply is true', async () => {
+    const result = await tool.handler({
+      commerce: makeCommerce(),
+      params: {
+        subscriptionId: SUB_UUID,
+        paymentId: PAY_ID,
+        invoiceKey: 'inv_123',
+        periodStart: '2026-04-01T00:00:00Z',
+        periodEnd: '2026-05-01T00:00:00Z',
+        tax: '1.50',
+      },
+      allowApply: true,
+    });
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.billingCycle.status, 'paid');
+  });
+});
+
+describe('mark_billing_cycle_paid', () => {
+  const tool = findTool('mark_billing_cycle_paid');
+  const CYCLE_UUID = '550e8400-e29b-41d4-a716-446655440030';
+
+  it('requires --apply before settling cycle', async () => {
+    const result = await tool.handler({
+      commerce: makeCommerce(),
+      params: { cycleId: CYCLE_UUID },
+      allowApply: false,
+    });
+    assert.strictEqual(result.success, false);
+    assert.deepStrictEqual(result.wouldMarkPaid, { cycleId: CYCLE_UUID });
+  });
+
+  it('marks billing cycle paid when allowApply is true', async () => {
+    const result = await tool.handler({
+      commerce: makeCommerce(),
+      params: { cycleId: CYCLE_UUID },
+      allowApply: true,
+    });
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.billingCycle.status, 'paid');
   });
 });

@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::{
     map_db_error, parse_date_row, parse_datetime_opt_row, parse_datetime_row,
     parse_decimal_opt_row, parse_decimal_row, parse_enum_row, parse_json_opt_row, parse_json_row,
-    parse_uuid_opt_row, parse_uuid_row,
+    parse_uuid_opt_row, parse_uuid_row, with_immediate_transaction,
 };
 
 /// Upper-case, trimmed form of a jurisdiction/country/state code — the
@@ -245,32 +245,50 @@ impl SqliteTaxRepository {
     /// are normalised to upper case so lookups are case-insensitive.
     pub fn create_jurisdiction(&self, input: CreateTaxJurisdiction) -> Result<TaxJurisdiction> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let code = normalize_code(&input.code);
+        let country_code = normalize_code(&input.country_code);
+        let state_code = input.state_code.as_deref().map(normalize_code);
         let postal_codes_json = serde_json::to_string(&input.postal_codes)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        conn.execute(
-            "INSERT INTO tax_jurisdictions (id, parent_id, name, code, level, country_code, state_code, county, city, postal_codes, active, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            params![
-                id.to_string(),
-                input.parent_id.map(|id| id.to_string()),
-                input.name,
-                normalize_code(&input.code),
-                input.level.to_string(),
-                normalize_code(&input.country_code),
-                input.state_code.as_deref().map(normalize_code),
-                input.county,
-                input.city,
-                postal_codes_json,
-                now.to_rfc3339(),
-                now.to_rfc3339()
-            ],
-        ).map_err(map_db_error)?;
-
-        drop(conn);
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO tax_jurisdictions (id, parent_id, name, code, level, country_code, state_code, county, city, postal_codes, active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                params![
+                    &id_str,
+                    input.parent_id.map(|id| id.to_string()),
+                    &input.name,
+                    &code,
+                    input.level.to_string(),
+                    &country_code,
+                    &state_code,
+                    &input.county,
+                    &input.city,
+                    &postal_codes_json,
+                    now.to_rfc3339(),
+                    now.to_rfc3339()
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.jurisdiction_created",
+                    aggregate_type: "tax_jurisdiction",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "jurisdiction_id": &id_str,
+                        "code": &code,
+                        "level": input.level.to_string(),
+                        "country_code": &country_code,
+                        "state_code": &state_code,
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
 
         self.get_jurisdiction(id)?.ok_or(CommerceError::NotFound)
     }
@@ -534,34 +552,52 @@ impl SqliteTaxRepository {
     /// Create a new tax rate
     pub fn create_rate(&self, input: CreateTaxRate) -> Result<TaxRate> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        conn.execute(
-            "INSERT INTO tax_rates (id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority, threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            params![
-                id.to_string(),
-                input.jurisdiction_id.to_string(),
-                input.tax_type.to_string(),
-                input.product_category.to_string(),
-                input.rate.to_string(),
-                input.name,
-                input.description,
-                i32::from(input.is_compound),
-                input.priority,
-                input.threshold_min.map(|d| d.to_string()),
-                input.threshold_max.map(|d| d.to_string()),
-                input.fixed_amount.map(|d| d.to_string()),
-                input.effective_from.to_string(),
-                input.effective_to.map(|d| d.to_string()),
-                now.to_rfc3339(),
-                now.to_rfc3339()
-            ],
-        ).map_err(map_db_error)?;
-
-        drop(conn);
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO tax_rates (id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority, threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                params![
+                    &id_str,
+                    input.jurisdiction_id.to_string(),
+                    input.tax_type.to_string(),
+                    input.product_category.to_string(),
+                    input.rate.to_string(),
+                    &input.name,
+                    &input.description,
+                    i32::from(input.is_compound),
+                    input.priority,
+                    input.threshold_min.map(|d| d.to_string()),
+                    input.threshold_max.map(|d| d.to_string()),
+                    input.fixed_amount.map(|d| d.to_string()),
+                    input.effective_from.to_string(),
+                    input.effective_to.map(|d| d.to_string()),
+                    now.to_rfc3339(),
+                    now.to_rfc3339()
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.rate_created",
+                    aggregate_type: "tax_rate",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rate_id": &id_str,
+                        "jurisdiction_id": input.jurisdiction_id.to_string(),
+                        "tax_type": input.tax_type.to_string(),
+                        "product_category": input.product_category.to_string(),
+                        "rate": input.rate.to_string(),
+                        "is_compound": input.is_compound,
+                        "priority": input.priority,
+                        "effective_from": input.effective_from.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
 
         self.get_rate(id)?.ok_or(CommerceError::NotFound)
     }
@@ -745,18 +781,33 @@ impl SqliteTaxRepository {
     ///
     /// Returns [`CommerceError::NotFound`] if no exemption has `id`.
     pub fn verify_exemption(&self, id: Uuid, verified: bool) -> Result<TaxExemption> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let id_str = id.to_string();
         let now = Utc::now();
         let verified_at = if verified { Some(now.to_rfc3339()) } else { None };
-        let changed = conn
-            .execute(
+        with_immediate_transaction(&self.pool, |tx| {
+            let changed = tx.execute(
                 "UPDATE tax_exemptions SET verified = ?1, verified_at = ?2, updated_at = ?3 WHERE id = ?4",
-                rusqlite::params![i32::from(verified), verified_at, now.to_rfc3339(), id.to_string()],
-            )
-            .map_err(map_db_error)?;
-        if changed == 0 {
-            return Err(CommerceError::NotFound);
-        }
+                rusqlite::params![i32::from(verified), &verified_at, now.to_rfc3339(), &id_str],
+            )?;
+            if changed == 0 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::NotFound,
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.exemption_verification_updated",
+                    aggregate_type: "tax_exemption",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "exemption_id": &id_str,
+                        "verified": verified,
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
         self.get_exemption(id)?.ok_or(CommerceError::NotFound)
     }
 
@@ -764,6 +815,7 @@ impl SqliteTaxRepository {
     /// honoured by tax calculation until [`Self::verify_exemption`] is called.
     pub fn create_exemption(&self, input: CreateTaxExemption) -> Result<TaxExemption> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
         let jurisdiction_ids_json = serde_json::to_string(
@@ -784,28 +836,44 @@ impl SqliteTaxRepository {
         )
         .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        conn.execute(
-            "INSERT INTO tax_exemptions (id, customer_id, exemption_type, certificate_number, issuing_authority, jurisdiction_ids, exempt_categories, effective_from, expires_at, verified, notes, active, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)",
-            params![
-                id.to_string(),
-                input.customer_id.to_string(),
-                input.exemption_type.to_string(),
-                input.certificate_number,
-                input.issuing_authority,
-                jurisdiction_ids_json,
-                categories_json,
-                input.effective_from.to_string(),
-                input.expires_at.map(|d| d.to_string()),
-                input.notes,
-                now.to_rfc3339(),
-                now.to_rfc3339()
-            ],
-        ).map_err(map_db_error)?;
-
-        drop(conn);
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO tax_exemptions (id, customer_id, exemption_type, certificate_number, issuing_authority, jurisdiction_ids, exempt_categories, effective_from, expires_at, verified, notes, active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)",
+                params![
+                    &id_str,
+                    input.customer_id.to_string(),
+                    input.exemption_type.to_string(),
+                    &input.certificate_number,
+                    &input.issuing_authority,
+                    &jurisdiction_ids_json,
+                    &categories_json,
+                    input.effective_from.to_string(),
+                    input.expires_at.map(|d| d.to_string()),
+                    &input.notes,
+                    now.to_rfc3339(),
+                    now.to_rfc3339()
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.exemption_created",
+                    aggregate_type: "tax_exemption",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "exemption_id": &id_str,
+                        "customer_id": input.customer_id.to_string(),
+                        "exemption_type": input.exemption_type.to_string(),
+                        "jurisdiction_count": input.jurisdiction_ids.len(),
+                        "exempt_category_count": input.exempt_categories.len(),
+                        "effective_from": input.effective_from.to_string(),
+                        "verified": false,
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
 
         self.get_exemption(id)?.ok_or(CommerceError::NotFound)
     }
@@ -892,7 +960,6 @@ impl SqliteTaxRepository {
                 message: "must be between 0 and 28".into(),
             });
         }
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
         let origin_address_json = settings
             .origin_address
@@ -903,41 +970,66 @@ impl SqliteTaxRepository {
 
         let calc_method = settings.calculation_method.to_string();
         let compound_method = settings.compound_method.to_string();
+        let default_product_category = settings.default_product_category.to_string();
 
-        conn.execute(
-            "INSERT INTO tax_settings (id, enabled, calculation_method, compound_method, tax_shipping, tax_handling, tax_gift_wrap, origin_address, default_product_category, rounding_mode, decimal_places, validate_addresses, tax_provider, provider_credentials, updated_at)
-             VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-             ON CONFLICT (id) DO UPDATE SET
-                enabled = excluded.enabled,
-                calculation_method = excluded.calculation_method,
-                compound_method = excluded.compound_method,
-                tax_shipping = excluded.tax_shipping,
-                tax_handling = excluded.tax_handling,
-                tax_gift_wrap = excluded.tax_gift_wrap,
-                origin_address = excluded.origin_address,
-                default_product_category = excluded.default_product_category,
-                rounding_mode = excluded.rounding_mode,
-                decimal_places = excluded.decimal_places,
-                validate_addresses = excluded.validate_addresses,
-                tax_provider = excluded.tax_provider,
-                provider_credentials = excluded.provider_credentials,
-                updated_at = excluded.updated_at",
-            params![
-                i32::from(settings.enabled),
-                calc_method,
-                compound_method,
-                i32::from(settings.tax_shipping),
-                i32::from(settings.tax_handling),
-                i32::from(settings.tax_gift_wrap),
-                origin_address_json,
-                settings.default_product_category.to_string(),
-                settings.rounding_mode,
-                settings.decimal_places,
-                i32::from(settings.validate_addresses),
-                settings.tax_provider,
-                settings.provider_credentials
-            ],
-        ).map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO tax_settings (id, enabled, calculation_method, compound_method, tax_shipping, tax_handling, tax_gift_wrap, origin_address, default_product_category, rounding_mode, decimal_places, validate_addresses, tax_provider, provider_credentials, updated_at)
+                 VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                 ON CONFLICT (id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    calculation_method = excluded.calculation_method,
+                    compound_method = excluded.compound_method,
+                    tax_shipping = excluded.tax_shipping,
+                    tax_handling = excluded.tax_handling,
+                    tax_gift_wrap = excluded.tax_gift_wrap,
+                    origin_address = excluded.origin_address,
+                    default_product_category = excluded.default_product_category,
+                    rounding_mode = excluded.rounding_mode,
+                    decimal_places = excluded.decimal_places,
+                    validate_addresses = excluded.validate_addresses,
+                    tax_provider = excluded.tax_provider,
+                    provider_credentials = excluded.provider_credentials,
+                    updated_at = excluded.updated_at",
+                params![
+                    i32::from(settings.enabled),
+                    &calc_method,
+                    &compound_method,
+                    i32::from(settings.tax_shipping),
+                    i32::from(settings.tax_handling),
+                    i32::from(settings.tax_gift_wrap),
+                    &origin_address_json,
+                    &default_product_category,
+                    &settings.rounding_mode,
+                    settings.decimal_places,
+                    i32::from(settings.validate_addresses),
+                    &settings.tax_provider,
+                    &settings.provider_credentials
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.settings_updated",
+                    aggregate_type: "tax_settings",
+                    aggregate_id: "default",
+                    payload: serde_json::json!({
+                        "enabled": settings.enabled,
+                        "calculation_method": &calc_method,
+                        "compound_method": &compound_method,
+                        "tax_shipping": settings.tax_shipping,
+                        "tax_handling": settings.tax_handling,
+                        "tax_gift_wrap": settings.tax_gift_wrap,
+                        "default_product_category": &default_product_category,
+                        "rounding_mode": &settings.rounding_mode,
+                        "decimal_places": settings.decimal_places,
+                        "validate_addresses": settings.validate_addresses,
+                        "tax_provider": &settings.tax_provider,
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
 
         self.get_settings()
     }
@@ -1020,8 +1112,7 @@ impl SqliteTaxRepository {
         address: &TaxAddress,
         currency: &str,
     ) -> Result<()> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
+        let calc_id_str = result.id.to_string();
         let address_json = serde_json::to_string(address)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let line_items_json = serde_json::to_string(&result.line_item_taxes)
@@ -1035,30 +1126,54 @@ impl SqliteTaxRepository {
             .transpose()
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        conn.execute(
-            "INSERT INTO tax_calculations (id, order_id, cart_id, customer_id, subtotal, total_tax, shipping_tax, total, currency, shipping_address, line_items, tax_breakdown, exemptions_applied, exemption_details, is_estimate, calculated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                result.id.to_string(),
-                order_id.map(|id| id.to_string()),
-                cart_id.map(|id| id.to_string()),
-                customer_id.map(|id| id.to_string()),
-                result.subtotal.to_string(),
-                result.total_tax.to_string(),
-                result.shipping_tax.to_string(),
-                result.total.to_string(),
-                currency,
-                address_json,
-                line_items_json,
-                breakdown_json,
-                i32::from(result.exemptions_applied),
-                exemption_json,
-                i32::from(result.is_estimate),
-                result.calculated_at.to_rfc3339()
-            ],
-        ).map_err(map_db_error)?;
-
-        Ok(())
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO tax_calculations (id, order_id, cart_id, customer_id, subtotal, total_tax, shipping_tax, total, currency, shipping_address, line_items, tax_breakdown, exemptions_applied, exemption_details, is_estimate, calculated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    &calc_id_str,
+                    order_id.map(|id| id.to_string()),
+                    cart_id.map(|id| id.to_string()),
+                    customer_id.map(|id| id.to_string()),
+                    result.subtotal.to_string(),
+                    result.total_tax.to_string(),
+                    result.shipping_tax.to_string(),
+                    result.total.to_string(),
+                    currency,
+                    &address_json,
+                    &line_items_json,
+                    &breakdown_json,
+                    i32::from(result.exemptions_applied),
+                    &exemption_json,
+                    i32::from(result.is_estimate),
+                    result.calculated_at.to_rfc3339()
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.calculation_saved",
+                    aggregate_type: "tax_calculation",
+                    aggregate_id: &calc_id_str,
+                    payload: serde_json::json!({
+                        "calculation_id": &calc_id_str,
+                        "order_id": order_id.map(|id| id.to_string()),
+                        "cart_id": cart_id.map(|id| id.to_string()),
+                        "customer_id": customer_id.map(|id| id.to_string()),
+                        "subtotal": result.subtotal.to_string(),
+                        "total_tax": result.total_tax.to_string(),
+                        "shipping_tax": result.shipping_tax.to_string(),
+                        "total": result.total.to_string(),
+                        "currency": currency,
+                        "country": normalize_code(&address.country),
+                        "state": address.state.as_deref().map(normalize_code),
+                        "exemptions_applied": result.exemptions_applied,
+                        "is_estimate": result.is_estimate,
+                    }),
+                },
+            )?;
+            Ok(())
+        })
     }
 }
 

@@ -1,0 +1,561 @@
+//! Governed kernel commands, economic budgets, read-only audit verification,
+//! autonomous economic agent runtime, and engine introspection FFI for Go.
+
+use super::*;
+use serde::Serialize;
+use std::cell::RefCell;
+
+thread_local! {
+    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn clear_last_error() {
+    LAST_ERROR.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
+pub(crate) fn set_last_error(message: impl Into<String>) {
+    LAST_ERROR.with(|slot| {
+        *slot.borrow_mut() = Some(message.into());
+    });
+}
+
+pub(crate) fn json_result<T: Serialize>(result: Result<T, String>) -> *mut c_char {
+    match result {
+        Ok(value) => match serde_json::to_string(&value) {
+            Ok(json) => {
+                clear_last_error();
+                string_to_cstr(json)
+            }
+            Err(error) => {
+                set_last_error(format!("JSON serialization failed: {error}"));
+                ptr::null_mut()
+            }
+        },
+        Err(error) => {
+            set_last_error(error);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Return the most recent error recorded on the calling thread, or null if none.
+/// Caller must free the returned string with `stateset_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_last_error() -> *mut c_char {
+    LAST_ERROR.with(|slot| match slot.borrow().as_deref() {
+        Some(msg) => string_to_cstr(msg.to_owned()),
+        None => ptr::null_mut(),
+    })
+}
+
+#[derive(Serialize)]
+struct RedSnapshotDto {
+    requests: u64,
+    errors: u64,
+    duration_total_ms: f64,
+    error_rate: f64,
+    avg_duration_ms: f64,
+    p50_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+}
+
+#[derive(Serialize)]
+struct MetricsSnapshotDto {
+    enabled: bool,
+    orders_created: u64,
+    customers_created: u64,
+    products_created: u64,
+    returns_requested: u64,
+    carts_created: u64,
+    cart_checkouts_completed: u64,
+    shipments_created: u64,
+    shipments_delivered: u64,
+    subscriptions_created: u64,
+    payments_completed: u64,
+    inventory_adjustments: u64,
+    a2a_quotes_created: u64,
+    a2a_purchases_created: u64,
+    x402_intents_created: u64,
+    x402_intents_settled: u64,
+    policy_evaluations: u64,
+    policy_denials: u64,
+    agent_registrations: u64,
+    webhook_deliveries: u64,
+    webhook_failures: u64,
+    order_amount_total: f64,
+    payment_amount_total: f64,
+    inventory_delta_total: f64,
+    red_global: RedSnapshotDto,
+}
+
+impl From<stateset_embedded::MetricsSnapshot> for MetricsSnapshotDto {
+    fn from(m: stateset_embedded::MetricsSnapshot) -> Self {
+        Self {
+            enabled: m.enabled,
+            orders_created: m.orders_created,
+            customers_created: m.customers_created,
+            products_created: m.products_created,
+            returns_requested: m.returns_requested,
+            carts_created: m.carts_created,
+            cart_checkouts_completed: m.cart_checkouts_completed,
+            shipments_created: m.shipments_created,
+            shipments_delivered: m.shipments_delivered,
+            subscriptions_created: m.subscriptions_created,
+            payments_completed: m.payments_completed,
+            inventory_adjustments: m.inventory_adjustments,
+            a2a_quotes_created: m.a2a_quotes_created,
+            a2a_purchases_created: m.a2a_purchases_created,
+            x402_intents_created: m.x402_intents_created,
+            x402_intents_settled: m.x402_intents_settled,
+            policy_evaluations: m.policy_evaluations,
+            policy_denials: m.policy_denials,
+            agent_registrations: m.agent_registrations,
+            webhook_deliveries: m.webhook_deliveries,
+            webhook_failures: m.webhook_failures,
+            order_amount_total: m.order_amount_total,
+            payment_amount_total: m.payment_amount_total,
+            inventory_delta_total: m.inventory_delta_total,
+            red_global: RedSnapshotDto {
+                requests: m.red_global.requests,
+                errors: m.red_global.errors,
+                duration_total_ms: m.red_global.duration_total_ms,
+                error_rate: m.red_global.error_rate,
+                avg_duration_ms: m.red_global.avg_duration_ms,
+                p50_ms: m.red_global.p50_ms,
+                p95_ms: m.red_global.p95_ms,
+                p99_ms: m.red_global.p99_ms,
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CommerceHealthDto {
+    healthy: bool,
+    backend: String,
+    database_reachable: bool,
+    database_error: Option<String>,
+    metrics: MetricsSnapshotDto,
+    event_subscribers: usize,
+    checked_at: String,
+}
+
+fn backend_name(backend: stateset_embedded::CommerceBackend) -> String {
+    match backend {
+        stateset_embedded::CommerceBackend::Sqlite => "sqlite".to_owned(),
+        stateset_embedded::CommerceBackend::Postgres => "postgres".to_owned(),
+        stateset_embedded::CommerceBackend::External => "external".to_owned(),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+impl From<stateset_embedded::CommerceHealth> for CommerceHealthDto {
+    fn from(h: stateset_embedded::CommerceHealth) -> Self {
+        Self {
+            healthy: h.healthy,
+            backend: backend_name(h.backend),
+            database_reachable: h.database_reachable,
+            database_error: h.database_error,
+            metrics: h.metrics.into(),
+            event_subscribers: h.event_subscribers,
+            checked_at: h.checked_at.to_rfc3339(),
+        }
+    }
+}
+
+// =============================================================================
+// Governed Kernel Commands & Economic Budgets
+// =============================================================================
+
+/// Execute a versioned commerce kernel command under host-supplied policy.
+/// Returns durable receipt JSON, or null on error (call `stateset_last_error`).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_execute_kernel_command(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let cmd_str = cstr_to_string(command_json).ok_or("Missing kernel command JSON")?;
+        let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+        let command: serde_json::Value = serde_json::from_str(&cmd_str)
+            .map_err(|e| format!("Invalid kernel command JSON: {e}"))?;
+        let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+            .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce
+                .execute_kernel_command(command, policy)
+                .map_err(|e| format!("Kernel execution failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+/// Provision an immutable, durable monetary authority budget for governed commands.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_provision_economic_budget(
+    handle: *mut CommerceHandle,
+    budget_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::EconomicBudgetStatus, String> {
+        let raw = cstr_to_string(budget_json).ok_or("Missing economic budget JSON")?;
+        let budget: stateset_core::EconomicBudget =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid economic budget JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce
+                .provision_economic_budget(&budget)
+                .map_err(|e| format!("Budget provisioning failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+/// Read exact committed and available balances for a durable budget.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_economic_budget_status(
+    handle: *mut CommerceHandle,
+    budget_id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Option<stateset_core::EconomicBudgetStatus>, String> {
+        let id = cstr_to_opt_string(budget_id).ok_or("Missing budget_id")?;
+        use_handle(handle, |commerce| {
+            commerce.economic_budget_status(&id).map_err(|e| format!("Budget lookup failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+/// List durable economic budgets matching an optional JSON filter (empty/null = all).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_list_economic_budgets(
+    handle: *mut CommerceHandle,
+    filter_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Vec<stateset_core::EconomicBudgetStatus>, String> {
+        let filter: stateset_core::EconomicBudgetFilter = match cstr_to_opt_string(filter_json) {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
+                .map_err(|e| format!("Invalid economic budget filter JSON: {e}"))?,
+            _ => stateset_core::EconomicBudgetFilter::default(),
+        };
+        use_handle(handle, |commerce| {
+            commerce
+                .list_economic_budgets(&filter)
+                .map_err(|e| format!("Budget listing failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+/// List immutable debit commitments recorded against one economic budget.
+/// Pass `limit <= 0` for the default limit.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_list_economic_budget_commitments(
+    handle: *mut CommerceHandle,
+    budget_id: *const c_char,
+    limit: c_int,
+) -> *mut c_char {
+    let result = (|| -> Result<Vec<stateset_core::EconomicBudgetCommitment>, String> {
+        let id = cstr_to_opt_string(budget_id).ok_or("Missing budget_id")?;
+        let limit_opt = if limit > 0 { Some(limit as u32) } else { None };
+        use_handle(handle, |commerce| {
+            commerce
+                .list_economic_budget_commitments(&id, limit_opt)
+                .map_err(|e| format!("Budget commitment lookup failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+// =============================================================================
+// Engine Introspection & Cart Tax / Promotions
+// =============================================================================
+
+/// Return the active database backend name (`"sqlite"`, `"postgres"`, or `"external"`).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_backend(handle: *mut CommerceHandle) -> *mut c_char {
+    match use_handle(handle, |commerce| Ok(backend_name(commerce.backend()))) {
+        Ok(name) => {
+            clear_last_error();
+            string_to_cstr(name)
+        }
+        Err(error) => {
+            set_last_error(error);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Run a lightweight, non-mutating engine health check and return JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_health_check(handle: *mut CommerceHandle) -> *mut c_char {
+    let result =
+        use_handle(handle, |commerce| Ok(CommerceHealthDto::from(commerce.health_check())));
+    json_result(result)
+}
+
+/// Capture a point-in-time snapshot of engine counters and RED latency metrics as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_metrics_snapshot(handle: *mut CommerceHandle) -> *mut c_char {
+    let result =
+        use_handle(handle, |commerce| Ok(MetricsSnapshotDto::from(commerce.metrics_snapshot())));
+    json_result(result)
+}
+
+/// Calculate tax for a cart using its items and shipping address, returning JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_calculate_cart_tax(
+    handle: *mut CommerceHandle,
+    cart_id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::TaxCalculationResult, String> {
+        let raw_id = cstr_to_opt_string(cart_id).ok_or("Missing cart_id")?;
+        let uuid: uuid::Uuid = raw_id.parse().map_err(|_| "Invalid cart UUID".to_owned())?;
+        use_handle(handle, |commerce| {
+            commerce
+                .calculate_cart_tax(uuid)
+                .map_err(|e| format!("Failed to calculate cart tax: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+/// Evaluate and apply active promotions/coupons to a cart, returning JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_apply_cart_promotions(
+    handle: *mut CommerceHandle,
+    cart_id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::ApplyPromotionsResult, String> {
+        let raw_id = cstr_to_opt_string(cart_id).ok_or("Missing cart_id")?;
+        let uuid: uuid::Uuid = raw_id.parse().map_err(|_| "Invalid cart UUID".to_owned())?;
+        use_handle(handle, |commerce| {
+            commerce
+                .apply_cart_promotions(uuid)
+                .map_err(|e| format!("Failed to apply cart promotions: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+// =============================================================================
+// Read-Only Kernel Audit Verification & Portable Bundle Export
+// =============================================================================
+
+/// Verify the live receipt hash chain and return verification JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_chain(handle: *mut CommerceHandle) -> *mut c_char {
+    let result = use_handle(handle, |commerce| {
+        let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+        audit.verify_chain().map_err(|e| e.to_string())
+    });
+    json_result(result)
+}
+
+/// Export a chain checkpoint as JSON for independent retention.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_checkpoint(handle: *mut CommerceHandle) -> *mut c_char {
+    let result = use_handle(handle, |commerce| {
+        let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+        audit.checkpoint().map_err(|e| e.to_string())
+    });
+    json_result(result)
+}
+
+/// Export an Ed25519-signed chain checkpoint as JSON for independent verification.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_signed_checkpoint(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    key_id: *const c_char,
+    private_key: *const u8,
+    private_key_len: usize,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let key_label = cstr_to_string(key_id).ok_or("Missing key_id")?;
+        if private_key.is_null() || private_key_len != 32 {
+            return Err(format!(
+                "private_key must be exactly 32 raw Ed25519 seed bytes (got {private_key_len})"
+            ));
+        }
+        // SAFETY: Caller passes a valid pointer to at least `private_key_len` (32) bytes.
+        let key_slice = unsafe { std::slice::from_raw_parts(private_key, private_key_len) };
+        let mut key = [0u8; 32];
+        key.copy_from_slice(key_slice);
+        use_handle(handle, |commerce| {
+            let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+            audit.signed_checkpoint(signer, key_label, &key).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Compare a retained checkpoint JSON against the live chain.
+/// Returns 1 when valid, 0 when mismatch, -1 on error (call `stateset_last_error`).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_checkpoint(
+    handle: *mut CommerceHandle,
+    checkpoint_json: *const c_char,
+) -> c_int {
+    let result = (|| -> Result<bool, String> {
+        let raw = cstr_to_string(checkpoint_json).ok_or("Missing audit checkpoint JSON")?;
+        let checkpoint = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid audit checkpoint JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+            audit.verify_checkpoint(&checkpoint).map_err(|e| e.to_string())
+        })
+    })();
+    match result {
+        Ok(true) => {
+            clear_last_error();
+            1
+        }
+        Ok(false) => {
+            clear_last_error();
+            0
+        }
+        Err(error) => {
+            set_last_error(error);
+            -1
+        }
+    }
+}
+
+/// Export the verified chain and checkpoint as a portable JSON bundle.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_export_bundle(handle: *mut CommerceHandle) -> *mut c_char {
+    let result = use_handle(handle, |commerce| {
+        let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+        audit.export_bundle().map_err(|e| e.to_string())
+    });
+    json_result(result)
+}
+
+/// Verify an exported audit bundle JSON offline (no Commerce handle required).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_bundle(bundle_json: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(bundle_json).ok_or("Missing audit bundle JSON")?;
+        let bundle =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid audit bundle JSON: {e}"))?;
+        stateset_embedded::KernelAudit::verify_bundle(&bundle).map_err(|e| e.to_string())
+    })();
+    json_result(result)
+}
+
+// =============================================================================
+// Autonomous Economic Agent Runtime
+// =============================================================================
+
+fn parse_agent_and_authority(
+    agent_json: *const c_char,
+    authority_json: *const c_char,
+) -> Result<(stateset_core::EconomicAgent, stateset_core::EconomicAuthority), String> {
+    let agent_raw = cstr_to_string(agent_json).ok_or("Missing economic agent JSON")?;
+    let auth_raw = cstr_to_string(authority_json).ok_or("Missing economic authority JSON")?;
+    let agent: stateset_core::EconomicAgent = serde_json::from_str(&agent_raw)
+        .map_err(|e| format!("Invalid economic agent JSON: {e}"))?;
+    let authority: stateset_core::EconomicAuthority = serde_json::from_str(&auth_raw)
+        .map_err(|e| format!("Invalid economic authority JSON: {e}"))?;
+    Ok((agent, authority))
+}
+
+/// Validate an economic agent identity and operator-owned authority against the
+/// commerce engine. Returns 0 on success, -1 on error (call `stateset_last_error`).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_agent_validate(
+    handle: *mut CommerceHandle,
+    agent_json: *const c_char,
+    authority_json: *const c_char,
+) -> c_int {
+    let result = (|| -> Result<(), String> {
+        let (agent, authority) = parse_agent_and_authority(agent_json, authority_json)?;
+        use_handle(handle, |commerce| {
+            let _runtime = commerce
+                .agent(agent, &authority)
+                .map_err(|e| format!("Invalid economic agent or authority: {e}"))?;
+            Ok(())
+        })
+    })();
+    match result {
+        Ok(()) => {
+            clear_last_error();
+            0
+        }
+        Err(error) => {
+            set_last_error(error);
+            -1
+        }
+    }
+}
+
+/// Return the validated canonical identity JSON for a bound economic agent runtime.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_agent_identity(
+    handle: *mut CommerceHandle,
+    agent_json: *const c_char,
+    authority_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::EconomicAgent, String> {
+        let (agent, authority) = parse_agent_and_authority(agent_json, authority_json)?;
+        use_handle(handle, |commerce| {
+            let runtime = commerce
+                .agent(agent, &authority)
+                .map_err(|e| format!("Failed to initialize agent runtime: {e}"))?;
+            Ok(runtime.identity().clone())
+        })
+    })();
+    json_result(result)
+}
+
+/// Preview one canonical economic intent through the governed kernel without mutating state.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_agent_preview_intent(
+    handle: *mut CommerceHandle,
+    agent_json: *const c_char,
+    authority_json: *const c_char,
+    intent_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let (agent, authority) = parse_agent_and_authority(agent_json, authority_json)?;
+        let intent_raw = cstr_to_string(intent_json).ok_or("Missing economic intent JSON")?;
+        let intent: stateset_core::EconomicIntent = serde_json::from_str(&intent_raw)
+            .map_err(|e| format!("Invalid economic intent JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            let runtime = commerce
+                .agent(agent, &authority)
+                .map_err(|e| format!("Failed to initialize agent runtime: {e}"))?;
+            runtime
+                .preview_intent(&intent)
+                .map_err(|e| format!("Economic intent preview failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+/// Apply one canonical economic intent through the governed kernel, returning durable receipt JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_agent_apply_intent(
+    handle: *mut CommerceHandle,
+    agent_json: *const c_char,
+    authority_json: *const c_char,
+    intent_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let (agent, authority) = parse_agent_and_authority(agent_json, authority_json)?;
+        let intent_raw = cstr_to_string(intent_json).ok_or("Missing economic intent JSON")?;
+        let intent: stateset_core::EconomicIntent = serde_json::from_str(&intent_raw)
+            .map_err(|e| format!("Invalid economic intent JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            let runtime = commerce
+                .agent(agent, &authority)
+                .map_err(|e| format!("Failed to initialize agent runtime: {e}"))?;
+            runtime.apply_intent(&intent).map_err(|e| format!("Economic intent apply failed: {e}"))
+        })
+    })();
+    json_result(result)
+}

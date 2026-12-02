@@ -68,7 +68,7 @@ export function createExecuteToolStepInPlan({
   const executeToolStepInPlan = async ({
     toolName,
     params,
-    policyDomain,
+    policyDomain: _policyDomain,
     requestId,
     sessionId,
     dryRun,
@@ -79,7 +79,7 @@ export function createExecuteToolStepInPlan({
   }) => {
     const startedAt = Date.now();
     const resolvedToolName = normalizeToolName(toolName);
-    const effectivePolicyDomain = policyDomain || inferPolicyDomain(resolvedToolName);
+    const effectivePolicyDomain = inferPolicyDomain(resolvedToolName);
     const baseMeta = getToolRuntimeMeta(resolvedToolName);
     if (baseMeta.permission === 'unknown') {
       return {

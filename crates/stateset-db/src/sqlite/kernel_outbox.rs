@@ -1,8 +1,8 @@
 use crate::kernel::SealedAuditEntry;
 use crate::kernel_outbox::{
-    KernelAuditCheckpoint, KernelAuditVerification, KernelOutboxEvent, KernelOutboxHealth,
-    KernelReceiptRecord, audit_checkpoint_hash_is_valid, build_audit_checkpoint,
-    receipt_audit_hash,
+    KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint, KernelAuditVerification,
+    KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord, audit_checkpoint_hash_is_valid,
+    build_audit_bundle, build_audit_checkpoint, receipt_audit_hash,
 };
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -429,6 +429,51 @@ impl SqliteKernelOutboxRepository {
         })
     }
 
+    /// Export the full audit chain as a portable bundle that any party can
+    /// verify offline with `verify_audit_bundle`. Read-only; refuses to
+    /// export an invalid chain.
+    pub fn export_audit_bundle(&self) -> Result<KernelAuditBundle> {
+        let verification = self.verify_audit_chain()?;
+        if !verification.valid {
+            return Err(CommerceError::ValidationError(
+                "cannot export an invalid kernel audit chain".into(),
+            ));
+        }
+        let conn =
+            self.pool.get().map_err(|error| CommerceError::DatabaseError(error.to_string()))?;
+        let mut statement = conn
+            .prepare(
+                "SELECT sequence, request_hash, previous_audit_hash, audit_hash, receipt
+                 FROM kernel_receipt_audit_log ORDER BY sequence",
+            )
+            .map_err(map_db_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(map_db_error)?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (sequence, request_hash, previous_audit_hash, audit_hash, receipt_json) =
+                row.map_err(map_db_error)?;
+            entries.push(KernelAuditBundleEntry {
+                sequence,
+                request_hash,
+                previous_audit_hash,
+                audit_hash,
+                receipt: serde_json::from_str(&receipt_json)
+                    .map_err(|error| CommerceError::DatabaseError(error.to_string()))?,
+            });
+        }
+        build_audit_bundle(entries, &verification).map_err(CommerceError::ValidationError)
+    }
+
     /// Create a portable checkpoint for publication outside this database.
     pub fn audit_checkpoint(&self) -> Result<KernelAuditCheckpoint> {
         build_audit_checkpoint(&self.verify_audit_chain()?).map_err(CommerceError::ValidationError)
@@ -769,5 +814,9 @@ impl crate::kernel::KernelAuditChain for SqliteKernelOutboxRepository {
 
     fn verify_checkpoint(&self, checkpoint: &KernelAuditCheckpoint) -> Result<bool> {
         Self::verify_audit_checkpoint(self, checkpoint)
+    }
+
+    fn export_bundle(&self) -> Result<crate::kernel_outbox::KernelAuditBundle> {
+        Self::export_audit_bundle(self)
     }
 }

@@ -205,6 +205,7 @@ export interface PurchaseRecoveryResult {
 }
 export class SqlitePurchaseStore {
   constructor(db: { prepare: Function; transaction: Function; exec: Function });
+  readonly budgets: import('./economic-budget').SqliteBudgetStore;
   provisionBudget(scope: string, budget: PurchaseBudget): PurchaseBudgetStatus;
   budget(scope: string, id: string): PurchaseBudgetStatus;
   get(id: string): PurchaseOperation | null;

@@ -1,6 +1,9 @@
 //! SQLite implementation of the topology snapshot repository
 
-use super::{map_db_error, parse_datetime_row, parse_enum_row, parse_json_row, parse_uuid_row};
+use super::{
+    map_db_error, parse_datetime_row, parse_enum_row, parse_json_row, parse_uuid_row,
+    with_immediate_transaction,
+};
 use chrono::Utc;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -54,31 +57,48 @@ impl TopologySnapshotRepository for SqliteTopologySnapshotRepository {
         let id_str = id.to_string();
         let now = Utc::now().to_rfc3339();
         let health = input.derive_health();
+        let health_str = health.to_string();
         let signals_json = serde_json::to_string(&input.signals)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO topology_snapshots (id, channels_total, channels_active, warehouses_total, products_total, open_orders, health, signals, captured_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                &id_str,
-                input.channels_total as i64,
-                input.channels_active as i64,
-                input.warehouses_total as i64,
-                input.products_total as i64,
-                input.open_orders as i64,
-                health.to_string(),
-                &signals_json,
-                &now,
-            ],
-        )
-        .map_err(map_db_error)?;
-        conn.query_row(
-            "SELECT * FROM topology_snapshots WHERE id = ?",
-            [&id_str],
-            Self::row_to_snapshot,
-        )
-        .map_err(map_db_error)
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO topology_snapshots (id, channels_total, channels_active, warehouses_total, products_total, open_orders, health, signals, captured_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    input.channels_total as i64,
+                    input.channels_active as i64,
+                    input.warehouses_total as i64,
+                    input.products_total as i64,
+                    input.open_orders as i64,
+                    &health_str,
+                    &signals_json,
+                    &now,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "topology_snapshot.captured",
+                    aggregate_type: "topology_snapshot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "snapshot_id": &id_str,
+                        "channels_total": input.channels_total,
+                        "channels_active": input.channels_active,
+                        "warehouses_total": input.warehouses_total,
+                        "products_total": input.products_total,
+                        "open_orders": input.open_orders,
+                        "health": &health_str,
+                    }),
+                },
+            )?;
+            tx.query_row(
+                "SELECT * FROM topology_snapshots WHERE id = ?",
+                [&id_str],
+                Self::row_to_snapshot,
+            )
+        })
     }
 
     fn get(&self, id: TopologySnapshotId) -> Result<Option<TopologySnapshot>> {
@@ -129,10 +149,24 @@ impl TopologySnapshotRepository for SqliteTopologySnapshotRepository {
     }
 
     fn delete(&self, id: TopologySnapshotId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM topology_snapshots WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted = tx.execute("DELETE FROM topology_snapshots WHERE id = ?", [&id_str])?;
+            if deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "topology_snapshot.deleted",
+                        aggregate_type: "topology_snapshot",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "snapshot_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 

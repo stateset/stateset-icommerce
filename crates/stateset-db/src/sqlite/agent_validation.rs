@@ -74,29 +74,56 @@ impl AgentValidationRepository for SqliteAgentValidationRepository {
         &self,
         input: CreateAgentValidationRequest,
     ) -> Result<AgentValidationRequest> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = Utc::now();
         let request_hash = input.request_hash.clone();
 
-        conn.execute(
-            "INSERT INTO agent_validation_requests (
-                request_hash, agent_registry, agent_id, validator_address, request_uri, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                request_hash,
-                input.agent_registry,
-                input.agent_id,
-                input.validator_address,
-                input.request_uri,
-                now.to_rfc3339(),
-            ],
+        let rows = tx
+            .execute(
+                "INSERT INTO agent_validation_requests (
+                    request_hash, agent_registry, agent_id, validator_address, request_uri, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &request_hash,
+                    &input.agent_registry,
+                    &input.agent_id,
+                    &input.validator_address,
+                    &input.request_uri,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "agent_validation_requests insert affected unexpected row count".to_string(),
+            ));
+        }
+
+        let created = tx
+            .query_row(
+                "SELECT * FROM agent_validation_requests WHERE request_hash = ?",
+                [&request_hash],
+                Self::row_to_request,
+            )
+            .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_validation.requested",
+                aggregate_type: "agent_validation",
+                aggregate_id: &request_hash,
+                payload: serde_json::json!({
+                    "request_hash": request_hash,
+                    "agent_registry": created.agent_registry,
+                    "agent_id": created.agent_id,
+                    "validator_address": created.validator_address,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        let mut stmt = conn
-            .prepare("SELECT * FROM agent_validation_requests WHERE request_hash = ?")
-            .map_err(map_db_error)?;
-        stmt.query_row([request_hash], Self::row_to_request).map_err(map_db_error)
+        tx.commit().map_err(map_db_error)?;
+        Ok(created)
     }
 
     fn respond_validation(
@@ -110,11 +137,13 @@ impl AgentValidationRepository for SqliteAgentValidationRepository {
             ));
         }
 
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = Utc::now();
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
 
-        let request: AgentValidationRequest = conn
+        let request: AgentValidationRequest = tx
             .query_row(
                 "SELECT * FROM agent_validation_requests WHERE request_hash = ?",
                 [request_hash],
@@ -124,31 +153,60 @@ impl AgentValidationRepository for SqliteAgentValidationRepository {
             .map_err(map_db_error)?
             .ok_or(CommerceError::NotFound)?;
 
-        conn.execute(
-            "INSERT INTO agent_validation_responses (
-                id, request_hash, agent_registry, agent_id, validator_address,
-                response, response_uri, response_hash, tag, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                request_hash,
-                request.agent_registry,
-                request.agent_id,
-                request.validator_address,
-                i64::from(input.response),
-                input.response_uri,
-                input.response_hash,
-                input.tag,
-                now.to_rfc3339(),
-            ],
+        let rows = tx
+            .execute(
+                "INSERT INTO agent_validation_responses (
+                    id, request_hash, agent_registry, agent_id, validator_address,
+                    response, response_uri, response_hash, tag, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    request_hash,
+                    &request.agent_registry,
+                    &request.agent_id,
+                    &request.validator_address,
+                    i64::from(input.response),
+                    &input.response_uri,
+                    &input.response_hash,
+                    &input.tag,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "agent_validation_responses insert affected unexpected row count".to_string(),
+            ));
+        }
+
+        let created = tx
+            .query_row(
+                "SELECT * FROM agent_validation_responses WHERE id = ?",
+                [&id_str],
+                Self::row_to_response,
+            )
+            .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_validation.responded",
+                aggregate_type: "agent_validation",
+                aggregate_id: request_hash,
+                payload: serde_json::json!({
+                    "response_id": id_str,
+                    "request_hash": request_hash,
+                    "agent_registry": created.agent_registry,
+                    "agent_id": created.agent_id,
+                    "validator_address": created.validator_address,
+                    "response": created.response,
+                    "response_hash": created.response_hash,
+                    "tag": created.tag,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        let mut stmt = conn
-            .prepare("SELECT * FROM agent_validation_responses WHERE id = ?")
-            .map_err(map_db_error)?;
-
-        stmt.query_row([id.to_string()], Self::row_to_response).map_err(map_db_error)
+        tx.commit().map_err(map_db_error)?;
+        Ok(created)
     }
 
     fn get_validation_status(&self, request_hash: &str) -> Result<Option<AgentValidationStatus>> {

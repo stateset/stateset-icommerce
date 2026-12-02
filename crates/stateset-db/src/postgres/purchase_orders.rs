@@ -296,13 +296,6 @@ impl PgPurchaseOrderRepository {
         Ok(map)
     }
 
-    async fn recalculate_totals_async(&self, po_id: Uuid) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::locked_status(&mut tx, po_id).await?;
-        Self::recalculate_totals_on(tx.as_mut(), po_id).await?;
-        tx.commit().await.map_err(map_db_error)
-    }
-
     async fn recalculate_totals_on(conn: &mut sqlx::PgConnection, po_id: Uuid) -> Result<()> {
         let subtotal: Option<Decimal> = sqlx::query_scalar(
             "SELECT COALESCE(SUM(line_total), 0) FROM purchase_order_items WHERE purchase_order_id = $1"
@@ -344,7 +337,8 @@ impl PgPurchaseOrderRepository {
         let now = Utc::now();
         let code = input.supplier_code.unwrap_or_else(generate_supplier_code);
 
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
 
         sqlx::query(
             "INSERT INTO suppliers (id, supplier_code, name, contact_name, email, phone, website,
@@ -373,9 +367,25 @@ impl PgPurchaseOrderRepository {
         .bind(&input.notes)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier.created",
+                aggregate_type: "supplier",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "supplier_code": &code,
+                    "currency": currency.as_str(),
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_supplier_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -402,8 +412,18 @@ impl PgPurchaseOrderRepository {
     }
 
     pub async fn update_supplier_async(&self, id: Uuid, input: UpdateSupplier) -> Result<Supplier> {
-        let supplier = self.get_supplier_async(id).await?.ok_or(CommerceError::NotFound)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let row =
+            sqlx::query_as::<_, SupplierRow>("SELECT * FROM suppliers WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let supplier = Self::row_to_supplier(row)?;
         let now = Utc::now();
+        let new_currency = input.currency.unwrap_or(supplier.currency);
+        let new_active = input.is_active.unwrap_or(supplier.is_active);
 
         sqlx::query(
             "UPDATE suppliers SET name = $1, contact_name = $2, email = $3, phone = $4, website = $5,
@@ -423,16 +443,32 @@ impl PgPurchaseOrderRepository {
         .bind(input.country.or(supplier.country))
         .bind(input.tax_id.or(supplier.tax_id))
         .bind(input.payment_terms.unwrap_or(supplier.payment_terms).to_string())
-        .bind(input.currency.unwrap_or(supplier.currency).as_str())
+        .bind(new_currency.as_str())
         .bind(input.lead_time_days.or(supplier.lead_time_days))
         .bind(input.minimum_order.or(supplier.minimum_order))
-        .bind(input.is_active.unwrap_or(supplier.is_active))
+        .bind(new_active)
         .bind(input.notes.or(supplier.notes))
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier.updated",
+                aggregate_type: "supplier",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "supplier_code": supplier.supplier_code,
+                    "currency": new_currency.as_str(),
+                    "is_active": new_active,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_supplier_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -476,12 +512,31 @@ impl PgPurchaseOrderRepository {
     }
 
     pub async fn delete_supplier_async(&self, id: Uuid) -> Result<()> {
-        sqlx::query("UPDATE suppliers SET is_active = false, updated_at = $1 WHERE id = $2")
-            .bind(Utc::now())
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query(
+            "UPDATE suppliers SET is_active = false, updated_at = $1 WHERE id = $2 AND is_active = true",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "supplier.deactivated",
+                    aggregate_type: "supplier",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "is_active": false,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -565,9 +620,34 @@ impl PgPurchaseOrderRepository {
             .map_err(map_db_error)?;
         }
 
+        Self::recalculate_totals_on(tx.as_mut(), id).await?;
+        let (total,): (Decimal,) =
+            sqlx::query_as("SELECT total FROM purchase_orders WHERE id = $1")
+                .bind(id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.created",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "po_number": &po_number,
+                    "supplier_id": input.supplier_id.to_string(),
+                    "status": PurchaseOrderStatus::Draft.to_string(),
+                    "currency": input.currency.unwrap_or(supplier.currency).as_str(),
+                    "total": total.to_string(),
+                    "item_count": input.items.len(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
-        self.recalculate_totals_async(id).await?;
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -611,7 +691,16 @@ impl PgPurchaseOrderRepository {
         id: Uuid,
         input: UpdatePurchaseOrder,
     ) -> Result<PurchaseOrder> {
-        let po = self.get_async(id).await?.ok_or(CommerceError::NotFound)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let row = sqlx::query_as::<_, PurchaseOrderRow>(
+            "SELECT * FROM purchase_orders WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let po = Self::row_to_po(row, Vec::new())?;
         let now = Utc::now();
 
         sqlx::query(
@@ -635,11 +724,33 @@ impl PgPurchaseOrderRepository {
         .bind(input.supplier_reference.or(po.supplier_reference))
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.recalculate_totals_async(id).await?;
+        Self::recalculate_totals_on(tx.as_mut(), id).await?;
+        let (total,): (Decimal,) =
+            sqlx::query_as("SELECT total FROM purchase_orders WHERE id = $1")
+                .bind(id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.updated",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "po_number": &po.po_number,
+                    "status": po.status.to_string(),
+                    "total": total.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -762,11 +873,25 @@ impl PgPurchaseOrderRepository {
             .await
             .map_err(map_db_error)?;
 
-        sqlx::query("DELETE FROM purchase_orders WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM purchase_orders WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if deleted.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.deleted",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -865,6 +990,20 @@ impl PgPurchaseOrderRepository {
         if result.rows_affected() == 0 {
             return Err(Self::transition_conflict(id, current, status));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -901,6 +1040,20 @@ impl PgPurchaseOrderRepository {
         if result.rows_affected() == 0 {
             return Err(Self::transition_conflict(id, current, target));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": target.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -930,6 +1083,20 @@ impl PgPurchaseOrderRepository {
         if result.rows_affected() == 0 {
             return Err(Self::transition_conflict(id, current, target));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": target.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -963,6 +1130,20 @@ impl PgPurchaseOrderRepository {
         if result.rows_affected() == 0 {
             return Err(Self::transition_conflict(id, current, target));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": target.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
@@ -1081,6 +1262,20 @@ impl PgPurchaseOrderRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.received",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": new_status.to_string(),
+                    "item_count": items.len(),
+                }),
+            },
+        )
+        .await?;
 
         Ok(())
     }
@@ -1137,6 +1332,23 @@ impl PgPurchaseOrderRepository {
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.item_added",
+                aggregate_type: "purchase_order",
+                aggregate_id: &po_id.to_string(),
+                payload: serde_json::json!({
+                    "id": po_id.to_string(),
+                    "item_id": row.id.to_string(),
+                    "sku": &row.sku,
+                    "quantity_ordered": row.quantity_ordered.to_string(),
+                    "unit_cost": row.unit_cost.to_string(),
+                    "line_total": row.line_total.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_item(row))
@@ -1190,6 +1402,23 @@ impl PgPurchaseOrderRepository {
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.item_updated",
+                aggregate_type: "purchase_order",
+                aggregate_id: &po_id.to_string(),
+                payload: serde_json::json!({
+                    "id": po_id.to_string(),
+                    "item_id": row.id.to_string(),
+                    "sku": &row.sku,
+                    "quantity_ordered": row.quantity_ordered.to_string(),
+                    "unit_cost": row.unit_cost.to_string(),
+                    "line_total": row.line_total.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_item(row))
@@ -1205,13 +1434,28 @@ impl PgPurchaseOrderRepository {
                 .map_err(map_db_error)?;
         Self::require_editable(&mut tx, po_id).await?;
 
-        sqlx::query("DELETE FROM purchase_order_items WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM purchase_order_items WHERE id = $1")
             .bind(item_id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
         Self::recalculate_totals_on(tx.as_mut(), po_id).await?;
+        if deleted.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.item_removed",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &po_id.to_string(),
+                    payload: serde_json::json!({
+                        "id": po_id.to_string(),
+                        "item_id": item_id.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -1443,6 +1687,24 @@ impl PgPurchaseOrderRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.created",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "po_number": &po_number,
+                        "supplier_id": input.supplier_id.to_string(),
+                        "status": PurchaseOrderStatus::Draft.to_string(),
+                        "currency": input.currency.unwrap_or(currency).as_str(),
+                        "total": total.to_string(),
+                        "item_count": input.items.len(),
+                    }),
+                },
+            )
+            .await?;
 
             created_ids.push(id);
         }
@@ -1561,6 +1823,21 @@ impl PgPurchaseOrderRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.updated",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "po_number": &existing.po_number,
+                        "status": &existing.status,
+                        "total": total.to_string(),
+                    }),
+                },
+            )
+            .await?;
 
             updated_ids.push(id);
         }
@@ -1638,6 +1915,20 @@ impl PgPurchaseOrderRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        for (po_id, _) in &statuses {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purchase_order.deleted",
+                    aggregate_type: "purchase_order",
+                    aggregate_id: &po_id.to_string(),
+                    payload: serde_json::json!({
+                        "id": po_id.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())

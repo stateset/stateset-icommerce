@@ -1,0 +1,26 @@
+# Render Blueprint — 1-Click Hosted Personal Agent Sandbox (Meta Muse + Instinct)
+#
+# Point Render at this blueprint (`cli/deploy/personal-agents/render.yaml`).
+# Writes remain preview-only by default; update PUBLIC_URL to your Render HTTPS URL.
+
+services:
+  - type: web
+    name: stateset-personal-agent-sandbox
+    runtime: docker
+    dockerfilePath: ./cli/deploy/personal-agents/Dockerfile
+    dockerContext: ./cli/deploy/personal-agents
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: DB_PATH
+        value: "/tmp/stateset-sandbox.db"
+      - key: STORE_NAME
+        value: "StateSet iCommerce Personal Agent Sandbox"
+      - key: PUBLIC_URL
+        sync: false
+      - key: SANDBOX_API_KEY
+        generateValue: true

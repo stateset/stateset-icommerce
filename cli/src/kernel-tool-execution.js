@@ -10,6 +10,7 @@ export const KERNEL_CAPABILITY_BY_TOOL = Object.freeze({
   a2a_submit_evidence: 'a2a.dispute.evidence.submit',
   create_payment: 'payments.create',
   create_refund: 'payments.create_refund',
+  complete_refund: 'payments.complete_refund',
   create_inventory_item: 'inventory.item.create',
   reserve_inventory: 'inventory.reserve',
   confirm_reservation: 'inventory.reservation.confirm',
@@ -80,6 +81,7 @@ const LEGACY_ENTITY_KEY_BY_TOOL = Object.freeze({
   create_cart: 'cart',
   set_cart_shipping_address: 'cart',
   complete_payment: 'payment',
+  complete_refund: 'refund',
   create_shipment: 'shipment',
   create_return: 'return',
   add_return_tracking: 'return',
@@ -193,6 +195,8 @@ function payloadFor(toolName, params, issuedAt = new Date(), actorAddress = null
         reason: params.reason || null,
         idempotency_key: params.idempotencyKey || null,
       };
+    case 'complete_refund':
+      return { refund_id: params.refundId };
     case 'reserve_inventory':
       return {
         sku: params.sku,
@@ -441,6 +445,15 @@ function normalizePrincipal(principal) {
   };
 }
 
+/**
+ * Meta-orchestrator tools that never mutate commerce tables directly; every
+ * nested step they invoke is dispatched back through `executeGovernedTool`
+ * under the exact same strict kernel configuration and policy.
+ */
+const KERNEL_META_ORCHESTRATOR_TOOLS = Object.freeze(
+  new Set(['agentic_execute_plan', 'agentic_replay_mutation']),
+);
+
 /** Build an executor whose policy and identity are closed over host config. */
 export function createKernelToolExecutor({ commerce, kernel, allowApply, agentConfig = null }) {
   const kernelConfig = isPlainObject(kernel) ? kernel : null;
@@ -448,6 +461,9 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
     const issuedAt = new Date();
     const commandType = KERNEL_CAPABILITY_BY_TOOL[toolName];
     if (!commandType) {
+      if (KERNEL_META_ORCHESTRATOR_TOOLS.has(toolName)) {
+        return null;
+      }
       if (
         kernelConfig &&
         kernelConfig.strict !== false &&

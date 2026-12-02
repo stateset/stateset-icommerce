@@ -223,6 +223,40 @@ describe('parseProductCsv', () => {
     assert.equal(batches[0].records.length, 2);
     assert.equal(batches[1].records.length, 1);
   });
+
+  it('strips UTF-8 BOM, handles multiline quoted HTML, skips image-only continuation rows, and composes multi-option titles', async () => {
+    const tmpFile = path.join(os.tmpdir(), `shopify-realworld-${Date.now()}.csv`);
+    const csv =
+      '\uFEFF' +
+      [
+        'Handle,Title,Body (HTML),Option1 Value,Option2 Value,Option3 Value,Variant SKU,Variant Price,Image Src,Status',
+        'merino-tee,Merino Tee,"<p>Line 1</p>\n<p>Line 2, ""quoted""</p>",Medium,Charcoal,,TEE-M-CHAR,49.95,https://cdn.example/1.jpg,active',
+        'merino-tee,,,Large,Charcoal,,TEE-L-CHAR,49.95,https://cdn.example/2.jpg,',
+        'merino-tee,,,,,,,,https://cdn.example/gallery-only.jpg,',
+        'merino-tee,,,,,,,,https://cdn.example/gallery-only-2.jpg,',
+      ].join('\n');
+    fs.writeFileSync(tmpFile, csv, 'utf-8');
+
+    try {
+      const batches = [];
+      for await (const batch of parseProductCsv(tmpFile, 100)) {
+        batches.push(batch);
+      }
+      assert.equal(batches.length, 1);
+      assert.equal(batches[0].records.length, 1);
+      const [product] = batches[0].records;
+      assert.equal(product.handle, 'merino-tee');
+      assert.equal(product.title, 'Merino Tee');
+      assert.equal(product.body_html, '<p>Line 1</p>\n<p>Line 2, "quoted"</p>');
+      assert.equal(product.variants.length, 2);
+      assert.equal(product.variants[0].title, 'Medium / Charcoal');
+      assert.equal(product.variants[0].sku, 'TEE-M-CHAR');
+      assert.equal(product.variants[1].title, 'Large / Charcoal');
+      assert.equal(product.variants[1].sku, 'TEE-L-CHAR');
+    } finally {
+      fs.unlinkSync(tmpFile);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

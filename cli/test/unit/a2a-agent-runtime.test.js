@@ -45,8 +45,18 @@ function createMockCommerce() {
   const a2aStore = {
     // Quotes
     createQuote: (q) => {
-      quotes.set(q.id, { ...q });
-      return { ...q };
+      // Match the numeric defaults supplied by A2AStore.createQuote.
+      const stored = {
+        subtotal: 0,
+        fees: 0,
+        tax: 0,
+        total: 0,
+        total_decimal: 0,
+        asset: 'USDC',
+        ...q,
+      };
+      quotes.set(q.id, stored);
+      return { ...stored };
     },
     getQuote: (id) => quotes.get(id) || null,
     updateQuote: (id, u) => {
@@ -289,6 +299,23 @@ describe('AgentRuntime — Budget', () => {
     assert.ok(rt.canAfford(999999));
   });
 
+  it('keeps string spend and one-unit budget boundaries exact', () => {
+    const rt = createRuntime({
+      budget: {
+        daily: '1000000000000000000.000000000000000003',
+        startingBalance: '1000000000000000000.000000000000000003',
+      },
+    });
+    rt.recordSpend('1000000000000000000.000000000000000001');
+    rt.recordSpend('0.000000000000000001');
+    assert.equal(rt.getBudget().spentToday, '1000000000000000000.000000000000000002');
+    assert.equal(rt.getBudget().remainingDaily, '0.000000000000000001');
+    assert.equal(rt.getBudget().balance, '0.000000000000000001');
+    assert.equal(rt.canAfford('0.000000000000000001'), true);
+    assert.equal(rt.canAfford('0.000000000000000002'), false);
+    assert.throws(() => rt.recordSpend('-1'), /nonnegative/);
+  });
+
   it('respects perTransaction limit', () => {
     const rt = createRuntime({ budget: { perTransaction: 100 } });
     assert.ok(rt.canAfford(100));
@@ -324,16 +351,16 @@ describe('AgentRuntime — Budget', () => {
     rt.recordSpend(100);
     rt.recordSpend(50);
     const b = rt.getBudget();
-    assert.equal(b.spentToday, 150);
-    assert.equal(b.spentThisMonth, 150);
-    assert.equal(b.remainingDaily, 850);
+    assert.equal(b.spentToday, '150');
+    assert.equal(b.spentThisMonth, '150');
+    assert.equal(b.remainingDaily, '850');
   });
 
   it('recordSpend stores history with metadata', () => {
     const rt = createRuntime({ budget: { daily: 1000 } });
     rt.recordSpend(75, { type: 'test', vendor: 'acme' });
     const b = rt.getBudget();
-    assert.equal(b.spentToday, 75);
+    assert.equal(b.spentToday, '75');
   });
 
   it('emits budget:warning at 80% daily', () => {
@@ -342,7 +369,7 @@ describe('AgentRuntime — Budget', () => {
     rt.on('budget:warning', (data) => {
       warned = true;
       assert.equal(data.type, 'daily');
-      assert.equal(data.limit, 100);
+      assert.equal(data.limit, '100');
     });
     rt.recordSpend(81);
     assert.ok(warned);
@@ -353,13 +380,13 @@ describe('AgentRuntime — Budget', () => {
       budget: { perTransaction: 100, daily: 500, monthly: 2000, startingBalance: 1000 },
     });
     const b = rt.getBudget();
-    assert.equal(b.perTransaction, 100);
-    assert.equal(b.daily, 500);
-    assert.equal(b.monthly, 2000);
-    assert.equal(b.balance, 1000);
-    assert.equal(b.spentToday, 0);
-    assert.equal(b.remainingDaily, 500);
-    assert.equal(b.remainingMonthly, 2000);
+    assert.equal(b.perTransaction, '100');
+    assert.equal(b.daily, '500');
+    assert.equal(b.monthly, '2000');
+    assert.equal(b.balance, '1000');
+    assert.equal(b.spentToday, '0');
+    assert.equal(b.remainingDaily, '500');
+    assert.equal(b.remainingMonthly, '2000');
   });
 
   it('multiple limits work together', () => {

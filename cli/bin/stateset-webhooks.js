@@ -24,9 +24,18 @@ const __dirname = dirname(__filename);
 const { values: args } = parseArgs({
   options: {
     port: { type: 'string', short: 'p', default: '3000' },
-    'stripe-secret': { type: 'string', default: '' },
-    'shopify-secret': { type: 'string', default: '' },
-    'woocommerce-secret': { type: 'string', default: '' },
+    'stripe-secret': { type: 'string', default: process.env.STRIPE_WEBHOOK_SECRET || '' },
+    'stripe-api-key': { type: 'string', default: process.env.STRIPE_SECRET_KEY || '' },
+    'stripe-account-id': { type: 'string', default: process.env.STRIPE_ACCOUNT_ID || '' },
+    'live-rail': { type: 'boolean', default: false },
+    'no-gl-reconcile': { type: 'boolean', default: false },
+    'inbox-db': { type: 'string', default: '' },
+    'shopify-secret': { type: 'string', default: process.env.SHOPIFY_WEBHOOK_SECRET || '' },
+    'woocommerce-secret': {
+      type: 'string',
+      default: process.env.WOOCOMMERCE_WEBHOOK_SECRET || '',
+    },
+    'max-body-bytes': { type: 'string', default: String(1024 * 1024) },
     db: { type: 'string', default: './store.db' },
     help: { type: 'boolean', short: 'h', default: false },
     version: { type: 'boolean', short: 'v', default: false },
@@ -44,15 +53,22 @@ Usage:
 
 Options:
   -p, --port <port>               HTTP port (default: 3000)
-  --stripe-secret <secret>        Stripe webhook signing secret (whsec_...)
-  --shopify-secret <secret>       Shopify webhook signing secret (shpss_...)
-  --woocommerce-secret <secret>   WooCommerce webhook signing secret
+  --stripe-secret <secret>        Stripe webhook signing secret (or STRIPE_WEBHOOK_SECRET)
+  --stripe-api-key <key>          Stripe API key for --live-rail (or STRIPE_SECRET_KEY)
+  --stripe-account-id <acct>      Optional Stripe Connect account ID (or STRIPE_ACCOUNT_ID)
+  --live-rail                     Use StripeLiveRail (durable SQLite inbox + double-entry GL)
+  --no-gl-reconcile               Disable automatic GL posting when --live-rail is set
+  --inbox-db <path>               SQLite path for durable Stripe inbox (default: <db>.stripe-inbox.db)
+  --shopify-secret <secret>       Shopify webhook signing secret (or SHOPIFY_WEBHOOK_SECRET)
+  --woocommerce-secret <secret>   WooCommerce webhook signing secret (or WOOCOMMERCE_WEBHOOK_SECRET)
+  --max-body-bytes <bytes>        Max request body size in bytes (default: 1048576)
   --db <path>                     Database path (default: ./store.db)
   -h, --help                      Show this help
   -v, --version                   Show version
 
 Endpoints:
   POST /webhooks/stripe           Stripe webhook events
+  GET  /reconcile/stripe          Subledger <-> GL reconciliation report (--live-rail only)
   POST /webhooks/shopify          Shopify webhook events
   POST /webhooks/woocommerce      WooCommerce webhook events
   GET  /health                    Health check
@@ -72,10 +88,38 @@ const PORT = parseInt(args.port, 10) || 3000;
 
 // Lazy-load adapters and commerce only when needed
 let stripeHandlers = null;
+let stripeLiveRail = null;
 let shopifyHandlers = null;
 let woocommerceHandlers = null;
 
 async function initAdapters() {
+  if (args['live-rail']) {
+    if (!args['stripe-secret']) {
+      console.error(
+        '[webhooks] --live-rail requires --stripe-secret or STRIPE_WEBHOOK_SECRET (fail-closed)',
+      );
+      process.exit(2);
+    }
+    const { Commerce: EmbeddedCommerce } = await import('@stateset/embedded');
+    const { StripeLiveRail } = await import('../src/adapters/stripe/live-rail.js');
+    const embedded = new EmbeddedCommerce(args.db);
+    const inboxPath = args['inbox-db'] || `${args.db}.stripe-inbox.db`;
+    stripeLiveRail = new StripeLiveRail({
+      commerce: embedded,
+      config: {
+        apiKey: args['stripe-api-key'] || undefined,
+        webhookSecret: args['stripe-secret'],
+        stripeAccountId: args['stripe-account-id'] || undefined,
+      },
+      store: inboxPath,
+      autoReconcileGl: !args['no-gl-reconcile'],
+    });
+    console.log(
+      `[webhooks] StripeLiveRail enabled (durable inbox: ${inboxPath}, GL reconcile: ${!args['no-gl-reconcile']})`,
+    );
+    return embedded;
+  }
+
   // Import commerce engine
   const Commerce = (await import('../src/commerce.js')).default;
   const { IdMapStore } = await import('../src/adapters/id-map-store.js');
@@ -120,15 +164,50 @@ async function initAdapters() {
   return commerce;
 }
 
+const MAX_BODY_BYTES = Math.max(1024, parseInt(args['max-body-bytes'], 10) || 1024 * 1024);
+
 /**
- * Read full request body as string.
+ * Read full request body as string with a strict byte limit.
  */
-function readBody(req) {
+function readBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
+    const contentLength = Number.parseInt(req.headers?.['content-length'], 10);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      const err = new Error(`Payload too large (limit ${maxBytes} bytes)`);
+      err.statusCode = 413;
+      req.destroy();
+      reject(err);
+      return;
+    }
+
     const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-    req.on('error', reject);
+    let totalBytes = 0;
+    let settled = false;
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        const err = new Error(`Payload too large (limit ${maxBytes} bytes)`);
+        err.statusCode = 413;
+        req.destroy();
+        reject(err);
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf-8'));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -151,11 +230,27 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, {
       status: 'ok',
       adapters: {
-        stripe: !!stripeHandlers,
+        stripe: !!(stripeHandlers || stripeLiveRail),
+        stripeLiveRail: !!stripeLiveRail,
         shopify: !!shopifyHandlers,
         woocommerce: !!woocommerceHandlers,
       },
     });
+  }
+
+  // Stripe subledger <-> General Ledger tie-out (--live-rail)
+  if (url.pathname === '/reconcile/stripe' && req.method === 'GET') {
+    if (!stripeLiveRail) {
+      return sendJson(res, 503, { error: 'StripeLiveRail is not enabled (pass --live-rail)' });
+    }
+    try {
+      const asOfDate = url.searchParams.get('asOfDate') || undefined;
+      const currency = url.searchParams.get('currency') || 'USD';
+      const report = await stripeLiveRail.reconcile({ asOfDate, currency });
+      return sendJson(res, 200, report);
+    } catch (error) {
+      return sendJson(res, 500, { error: error.message });
+    }
   }
 
   // Only accept POST to webhook endpoints
@@ -163,11 +258,30 @@ async function handleRequest(req, res) {
     return sendJson(res, 405, { error: 'Method not allowed' });
   }
 
-  const rawBody = await readBody(req);
+  let rawBody;
+  try {
+    rawBody = await readBody(req);
+  } catch (error) {
+    if (error?.statusCode === 413) {
+      return sendJson(res, 413, { error: 'Payload too large', maxBytes: MAX_BODY_BYTES });
+    }
+    return sendJson(res, 400, { error: 'Failed to read request body' });
+  }
 
   try {
     // Stripe webhooks
     if (url.pathname === '/webhooks/stripe') {
+      if (stripeLiveRail) {
+        const sig = req.headers['stripe-signature'];
+        try {
+          const outcome = await stripeLiveRail.processWebhook(rawBody, sig);
+          return sendJson(res, 200, { received: true, ...outcome });
+        } catch (error) {
+          const statusCode = error?.statusCode || 500;
+          return sendJson(res, statusCode, { error: error.message });
+        }
+      }
+
       if (!stripeHandlers) {
         return sendJson(res, 503, { error: 'Stripe adapter not configured' });
       }
@@ -248,7 +362,10 @@ server.listen(PORT, () => {
   console.log(`[webhooks] Listening on port ${PORT}`);
   console.log(`[webhooks] Database: ${args.db}`);
   console.log(`[webhooks] Endpoints:`);
-  if (stripeHandlers) console.log(`  POST http://localhost:${PORT}/webhooks/stripe`);
+  if (stripeHandlers || stripeLiveRail) {
+    console.log(`  POST http://localhost:${PORT}/webhooks/stripe`);
+  }
+  if (stripeLiveRail) console.log(`  GET  http://localhost:${PORT}/reconcile/stripe`);
   if (shopifyHandlers) console.log(`  POST http://localhost:${PORT}/webhooks/shopify`);
   if (woocommerceHandlers) console.log(`  POST http://localhost:${PORT}/webhooks/woocommerce`);
   console.log(`  GET  http://localhost:${PORT}/health`);
@@ -258,6 +375,9 @@ server.listen(PORT, () => {
 function shutdown(signal) {
   console.log(`\n[webhooks] ${signal} received, shutting down...`);
   server.close(() => {
+    if (stripeLiveRail) {
+      stripeLiveRail.close();
+    }
     if (commerce && typeof commerce.close === 'function') {
       commerce.close();
     }

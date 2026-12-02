@@ -507,6 +507,23 @@ impl PgLotRepository {
             now,
         )
         .await?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.quarantined",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_quarantined": available.to_string(),
+                    "status": "quarantine",
+                }),
+            },
+        )
+        .await?;
         Ok(available)
     }
 
@@ -559,6 +576,23 @@ impl PgLotRepository {
             false,
             &format!("Lot {} released from quarantine", lot.lot_number),
             now,
+        )
+        .await?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.quarantine_released",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_released": quarantined.to_string(),
+                    "status": "active",
+                }),
+            },
         )
         .await?;
         Ok(quarantined)
@@ -646,6 +680,25 @@ impl PgLotRepository {
             under_quarantine,
             &format!("Lot {} reservation released: {reason}", lot.lot_number),
             now,
+        )
+        .await?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.released",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": row.lot_id.to_string(),
+                    "sku": lot.sku,
+                    "quantity": row.quantity.to_string(),
+                    "reference_type": row.reference_type,
+                    "reference_id": row.reference_id.to_string(),
+                    "under_quarantine": under_quarantine,
+                }),
+            },
         )
         .await?;
 
@@ -808,6 +861,27 @@ impl PgLotRepository {
             now,
         )
         .await?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.created",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_produced": lot.quantity_produced.to_string(),
+                    "initial_location_id": input.initial_location_id,
+                    "supplier_id": lot.supplier_id.map(|v| v.to_string()),
+                    "work_order_id": lot.work_order_id.map(|v| v.to_string()),
+                    "purchase_order_id": lot.purchase_order_id.map(|v| v.to_string()),
+                    "status": "active",
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -866,6 +940,8 @@ impl PgLotRepository {
             }
         }
 
+        let final_status = input.status.unwrap_or(lot.status);
+        let final_cost = input.cost_per_unit.or(lot.cost_per_unit);
         sqlx::query(
             r#"
             UPDATE lots SET
@@ -890,6 +966,24 @@ impl PgLotRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.updated",
+                aggregate_type: "lot",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "lot_id": id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "status": final_status.to_string(),
+                    "cost_per_unit": final_cost.map(|v| v.to_string()),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -934,10 +1028,11 @@ impl PgLotRepository {
 
     /// Delete a lot that never moved (at most the creation receipt).
     ///
-    /// The row is locked and the history checked inside the same transaction
-    /// as the delete: reading on the pool and then deleting would let a
-    /// concurrent `consume` slip a transaction in between and lose it to the
-    /// `ON DELETE CASCADE`.
+    /// The row is locked, the history checked, the creation transaction cleared
+    /// (since `lot_transactions.lot_id` does not `ON DELETE CASCADE`), and the
+    /// lot removed inside one transaction. If any reservation, stock hold,
+    /// serial, or return still references the lot, `DELETE FROM lots` rejects
+    /// with a foreign-key error and rolls back the whole transaction.
     pub async fn delete_async(&self, id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query("SELECT 1 FROM lots WHERE id = $1 FOR UPDATE")
@@ -959,11 +1054,30 @@ impl PgLotRepository {
             ));
         }
 
-        sqlx::query("DELETE FROM lots WHERE id = $1")
+        sqlx::query("DELETE FROM lot_transactions WHERE lot_id = $1")
             .bind(id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+
+        let res = sqlx::query("DELETE FROM lots WHERE id = $1")
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "lot.deleted",
+                    aggregate_type: "lot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "lot_id": id_str }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
@@ -1015,6 +1129,25 @@ impl PgLotRepository {
             false,
             &format!("Lot {} adjusted: {}", lot.lot_number, input.reason),
             Utc::now(),
+        )
+        .await?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.adjusted",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity_change": input.quantity_change.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "location_id": input.location_id,
+                }),
+            },
         )
         .await?;
 
@@ -1082,6 +1215,28 @@ impl PgLotRepository {
                 lot.lot_number, input.reference_type, input.reference_id
             ),
             now,
+        )
+        .await?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.consumed",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity": input.quantity.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "location_id": input.location_id,
+                }),
+            },
         )
         .await?;
 
@@ -1170,6 +1325,26 @@ impl PgLotRepository {
                 lot.lot_number, input.reference_type, input.reference_id
             ),
             now,
+        )
+        .await?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.created",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot.id.to_string(),
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity": input.quantity.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "expires_at": expires_at.map(|d| d.to_rfc3339()),
+                }),
+            },
         )
         .await?;
 
@@ -1294,6 +1469,28 @@ impl PgLotRepository {
             now,
         )
         .await?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.confirmed",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot.id.to_string(),
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity": row.quantity.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "reference_type": row.reference_type,
+                    "reference_id": row.reference_id.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -1336,6 +1533,25 @@ impl PgLotRepository {
             Some(input.to_location_id),
             input.reason.as_deref(),
             input.performed_by.as_deref(),
+        )
+        .await?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.transferred",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "from_location_id": input.from_location_id,
+                    "to_location_id": input.to_location_id,
+                    "quantity": input.quantity.to_string(),
+                }),
+            },
         )
         .await?;
 
@@ -1457,6 +1673,24 @@ impl PgLotRepository {
             None,
             Some(&format!("Split from lot {}", original.lot_number)),
             None,
+        )
+        .await?;
+        let new_lot_id_str = new_lot_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.split",
+                aggregate_type: "lot",
+                aggregate_id: &new_lot_id_str,
+                payload: serde_json::json!({
+                    "source_lot_id": input.lot_id.to_string(),
+                    "new_lot_id": new_lot_id_str,
+                    "new_lot_number": new_lot_number,
+                    "sku": original.sku,
+                    "quantity": input.quantity.to_string(),
+                    "source_remaining": new_remaining.to_string(),
+                }),
+            },
         )
         .await?;
 
@@ -1635,6 +1869,23 @@ impl PgLotRepository {
             None,
         )
         .await?;
+        let new_lot_id_str = new_lot_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.merged",
+                aggregate_type: "lot",
+                aggregate_id: &new_lot_id_str,
+                payload: serde_json::json!({
+                    "new_lot_id": new_lot_id_str,
+                    "new_lot_number": new_lot_number,
+                    "sku": sku,
+                    "source_lot_count": lots_to_consume.len(),
+                    "total_quantity": total_quantity.to_string(),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -1748,6 +1999,7 @@ impl PgLotRepository {
     pub async fn add_certificate_async(&self, input: AddLotCertificate) -> Result<LotCertificate> {
         let id = Uuid::new_v4();
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             r#"
@@ -1767,9 +2019,26 @@ impl PgLotRepository {
         .bind(input.expires_at)
         .bind(&input.notes)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        let lot_id_str = input.lot_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_certificate.added",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "certificate_id": id.to_string(),
+                    "lot_id": lot_id_str,
+                    "certificate_type": input.certificate_type.to_string(),
+                    "certificate_number": input.certificate_number,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(LotCertificate {
             id,
@@ -1802,11 +2071,26 @@ impl PgLotRepository {
     }
 
     pub async fn delete_certificate_async(&self, certificate_id: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM lot_certificates WHERE id = $1")
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM lot_certificates WHERE id = $1")
             .bind(certificate_id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let cert_id_str = certificate_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "lot_certificate.deleted",
+                    aggregate_type: "lot_certificate",
+                    aggregate_id: &cert_id_str,
+                    payload: serde_json::json!({ "certificate_id": cert_id_str }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(())
     }
@@ -1887,6 +2171,7 @@ impl PgLotRepository {
                 continue; // Moved on concurrently.
             }
             // Expired units are no longer sellable: hold them in inventory.
+            let quarantined_qty = lot.quantity_remaining - lot.quantity_reserved;
             super::stock_lot::allocate(
                 &mut tx,
                 &lot,
@@ -1895,6 +2180,23 @@ impl PgLotRepository {
                 false,
                 &format!("Lot {} expired", lot.lot_number),
                 now,
+            )
+            .await?;
+            let lot_id_str = lot.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "lot.expired",
+                    aggregate_type: "lot",
+                    aggregate_id: &lot_id_str,
+                    payload: serde_json::json!({
+                        "lot_id": lot_id_str,
+                        "lot_number": lot.lot_number,
+                        "sku": lot.sku,
+                        "quantity_quarantined": quarantined_qty.to_string(),
+                        "status": "expired",
+                    }),
+                },
             )
             .await?;
             flipped += 1;

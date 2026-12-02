@@ -48,7 +48,7 @@ test('descriptor generation is deterministic and matches the committed catalog',
   assert.match(run.stdout, /tool-descriptors\.json: \d+ tools/)
 })
 
-test('the catalog covers every Commerce getter and skips internals', async () => {
+test('the catalog covers agent APIs and excludes operator audit methods', async () => {
   const { loadToolDescriptors } = await import('../native-toolkit.mjs')
   const { meta, tools } = loadToolDescriptors()
   const getters = commerceGetters()
@@ -56,7 +56,11 @@ test('the catalog covers every Commerce getter and skips internals', async () =>
 
   const modules = new Set(tools.map((tool) => tool.module))
   for (const getter of getters) {
-    assert.ok(modules.has(getter), `no tools generated for commerce.${getter}`)
+    if (getter === 'kernelAudit') {
+      assert.ok(!modules.has(getter), 'full-store audit data must require explicit operator access')
+    } else {
+      assert.ok(modules.has(getter), `no tools generated for commerce.${getter}`)
+    }
   }
   assert.deepEqual(
     meta.modules.map((module) => module.getter).sort(),
@@ -85,6 +89,8 @@ test('the catalog covers every Commerce getter and skips internals', async () =>
   // Live handles are not tools; the generator says so.
   assert.ok(!names.includes('events.subscribe'))
   assert.ok(meta.warnings.some((warning) => warning.startsWith('events.subscribe:')))
+  // Operator-owned processor-secret card routing must never become an agent tool.
+  assert.ok(!names.includes('payments.routeCard'))
 
   // The read-only heuristic and its overrides are explicit.
   const byName = new Map(tools.map((tool) => [tool.name, tool]))

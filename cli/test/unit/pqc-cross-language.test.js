@@ -10,6 +10,27 @@
 
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  computePayloadAad,
+  decryptPayloadAgile,
+  encryptPayloadAgile,
+  hasNativeAgilePqcSupport,
+  signBatchCommitmentRoot,
+  verifyBatchCommitmentRoot,
+  verifyAgileSigningPop,
+} from '../../src/sync/crypto.js';
+import { AgentKeyManager } from '../../src/sync/keys.js';
+import {
+  KEY_ALGORITHM_ED25519_ML_DSA_87,
+  KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S,
+  KEY_ALGORITHM_X25519_ML_KEM_1024,
+} from '../../src/sync/pqc.js';
+
+const require = createRequire(import.meta.url);
 
 // Known-answer constants matching Rust `stateset_crypto::pqc` test vectors.
 const TEST_VECTOR_SIGNING_SEED = Buffer.from(
@@ -27,7 +48,6 @@ let native = null;
 
 function loadNative() {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('@stateset/embedded');
   } catch {
     return null;
@@ -176,18 +196,16 @@ describe('PQC cross-language test vectors', () => {
       assert.equal(encrypted.payloadPlainHash.length, 32);
       assert.equal(encrypted.payloadCipherHash.length, 32);
 
-      // Update AAD with correct plain hash for decryption
-      aadParams.payloadPlainHash = encrypted.payloadPlainHash;
-      const reEncrypted = native.vesHybridEncryptPayload(payload, aadParams, [
-        { kid: 1, x25519PublicKey: rk.x25519PublicKey, mlKem768PublicKey: rk.mlKem768PublicKey },
-      ]);
-
+      const payloadAad = computePayloadAad({
+        ...aadParams,
+        payloadPlainHash: encrypted.payloadPlainHash,
+      });
       const decrypted = native.vesHybridDecryptPayload(
-        reEncrypted.payloadEncryptedJson,
-        reEncrypted.payloadCipherHash, // use as AAD placeholder
+        encrypted.payloadEncryptedJson,
+        payloadAad,
         1,
         { x25519PrivateKey: rk.x25519PrivateKey, mlKem768Seed: rk.mlKem768Seed },
-        reEncrypted.payloadPlainHash,
+        encrypted.payloadPlainHash,
       );
 
       const parsed = JSON.parse(decrypted);
@@ -202,16 +220,10 @@ describe('PQC cross-language test vectors', () => {
       // produces the same ML-DSA-65 public key every time.
       // The Rust test `test_vector_ml_dsa_public_key_deterministic` verifies
       // the same property in Rust.
-      //
-      // True cross-language comparison requires exporting the public key from
-      // one side and verifying in the other, which is done at the NAPI FFI
-      // boundary (the Rust code runs identically in both contexts).
       if (!native?.vesHybridGenerateSigningKeypair) {
         return;
       }
 
-      // The NAPI bindings use random seeds, so we verify structural
-      // invariants rather than bit-exact values here.
       const kp = native.vesHybridGenerateSigningKeypair();
       assert.equal(
         kp.mlDsa65PublicKey.length,
@@ -219,6 +231,143 @@ describe('PQC cross-language test vectors', () => {
         'ML-DSA-65 public key should be 1952 bytes',
       );
       assert.equal(kp.mlDsa65Seed.length, 32, 'ML-DSA-65 seed should be 32 bytes');
+      assert.equal(TEST_VECTOR_SIGNING_SEED.length, 32);
+      assert.equal(TEST_VECTOR_MESSAGE_HASH.length, 32);
+    });
+  });
+
+  describe('agile Level 5 and FIPS 205 SLH-DSA sync integration', () => {
+    it('generates Level 5 signing/encryption keys and verifies agile PoP via AgentKeyManager', async () => {
+      if (!hasNativeAgilePqcSupport()) {
+        return;
+      }
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stateset-l5-keys-'));
+      try {
+        const manager = new AgentKeyManager(tmpDir, {
+          securityProfile: 'hybrid',
+          pqcSecurityLevel: 'level5',
+        });
+        const agentId = '550e8400-e29b-41d4-a716-446655440055';
+        const signingKey = await manager.generateSigningKey(agentId);
+        assert.equal(signingKey.keyAlgorithm, KEY_ALGORITHM_ED25519_ML_DSA_87);
+        assert.equal(signingKey.publicKeyBundle.pqSigningPublicKey.length, 2592);
+
+        const exported = await manager.exportSigningPublicKey(agentId, signingKey.keyId);
+        assert.equal(exported.keyAlgorithm, KEY_ALGORITHM_ED25519_ML_DSA_87);
+        assert.ok(exported.proofOfPossessionBundle?.pqPop);
+        assert.equal(
+          verifyAgileSigningPop(
+            'ed25519+mldsa87',
+            {
+              ed25519Signature: exported.proofOfPossessionBundle.ed25519Pop,
+              pqSignature: exported.proofOfPossessionBundle.pqPop,
+            },
+            exported.publicKeyBundle,
+          ),
+          true,
+        );
+
+        const encKey = await manager.generateEncryptionKey(agentId);
+        assert.equal(encKey.keyAlgorithm, KEY_ALGORITHM_X25519_ML_KEM_1024);
+        assert.equal(encKey.publicKeyBundle.pqEncryptionPublicKey.length, 1568);
+
+        const payload = { order_id: 'ORD-L5-SYNC', total: '249.50' };
+        const aadParams = {
+          vesVersion: 1,
+          tenantId: '550e8400-e29b-41d4-a716-446655440000',
+          storeId: '550e8400-e29b-41d4-a716-446655440001',
+          eventId: '550e8400-e29b-41d4-a716-446655440002',
+          sourceAgentId: agentId,
+          agentKeyId: signingKey.keyId,
+          entityType: 'order',
+          entityId: 'ord_l5_sync',
+          eventType: 'order.created',
+          createdAt: '2026-11-30T00:00:00Z',
+        };
+        const encrypted = encryptPayloadAgile(payload, aadParams, [
+          {
+            kid: encKey.keyId,
+            algorithm: 'x25519+mlkem1024',
+            x25519PublicKey: encKey.publicKeyBundle.x25519PublicKey,
+            pqPublicKey: encKey.publicKeyBundle.pqEncryptionPublicKey,
+          },
+        ]);
+        const payloadAad = computePayloadAad({
+          ...aadParams,
+          payloadPlainHash: encrypted.payloadPlainHash,
+        });
+        const decrypted = decryptPayloadAgile(
+          encrypted.payloadEncrypted,
+          payloadAad,
+          encKey.keyId,
+          {
+            algorithm: 'x25519+mlkem1024',
+            x25519PrivateKey: encKey.privateKeyBundle.x25519PrivateKey,
+            pqSeed: encKey.privateKeyBundle.pqSeed,
+          },
+          encrypted.payloadPlainHash,
+        );
+        assert.deepEqual(decrypted, payload);
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('generates FIPS 205 SLH-DSA keys, exports valid PoP, and signs hash-based batch roots', async () => {
+      if (!hasNativeAgilePqcSupport()) {
+        return;
+      }
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stateset-slh-keys-'));
+      try {
+        const manager = new AgentKeyManager(tmpDir, {
+          securityProfile: 'hybrid',
+          pqcSecurityLevel: 'slh-dsa',
+        });
+        const agentId = '550e8400-e29b-41d4-a716-446655440066';
+        const signingKey = await manager.generateSigningKey(agentId);
+        assert.equal(signingKey.keyAlgorithm, KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S);
+        assert.equal(signingKey.publicKeyBundle.pqSigningPublicKey.length, 32);
+
+        const exported = await manager.exportSigningPublicKey(agentId, signingKey.keyId);
+        assert.equal(
+          verifyAgileSigningPop(
+            'ed25519+slh-dsa-sha2-128s',
+            {
+              ed25519Signature: exported.proofOfPossessionBundle.ed25519Pop,
+              pqSignature: exported.proofOfPossessionBundle.pqPop,
+            },
+            exported.publicKeyBundle,
+          ),
+          true,
+        );
+
+        const batchParams = {
+          tenantId: '550e8400-e29b-41d4-a716-446655440000',
+          storeId: '550e8400-e29b-41d4-a716-446655440001',
+          batchId: '550e8400-e29b-41d4-a716-446655440077',
+          merkleRoot: Buffer.alloc(32, 0xcd),
+          startSequence: 1,
+          endSequence: 128,
+          eventCount: 128,
+        };
+        const rootSig = signBatchCommitmentRoot(
+          batchParams,
+          'ed25519+slh-dsa-sha2-128s',
+          signingKey.privateKeyBundle,
+        );
+        assert.equal(
+          verifyBatchCommitmentRoot(
+            batchParams,
+            'ed25519+slh-dsa-sha2-128s',
+            rootSig,
+            signingKey.publicKeyBundle,
+            { requireHashBased: true },
+          ),
+          true,
+        );
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 });

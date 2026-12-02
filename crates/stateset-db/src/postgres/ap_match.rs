@@ -81,6 +81,25 @@ pub(super) async fn approve(
     }
     let recorded =
         serde_json::to_string(&result).map_err(|_| conflict("Unable to record approval match"))?;
-    sqlx::query("UPDATE ap_bills SET status='approved',approval_match=$2,match_override_reason=$3,updated_at=$4,approved_by=$5 WHERE id=$1").bind(bill).bind(recorded).bind(override_reason.map(str::trim)).bind(chrono::Utc::now()).bind(actor).execute(tx.as_mut()).await.map_err(map_db_error)?;
+    let updated = sqlx::query("UPDATE ap_bills SET status='approved',approval_match=$2,match_override_reason=$3,updated_at=$4,approved_by=$5 WHERE id=$1").bind(bill).bind(recorded).bind(override_reason.map(str::trim)).bind(chrono::Utc::now()).bind(actor).execute(tx.as_mut()).await.map_err(map_db_error)?;
+    if updated.rows_affected() != 1 {
+        return Err(CommerceError::NotFound);
+    }
+    let bill_str = bill.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx.as_mut(),
+        crate::kernel_outbox::RecordedFact {
+            event_type: "bill.approved",
+            aggregate_type: "bill",
+            aggregate_id: &bill_str,
+            payload: serde_json::json!({
+                "id": bill_str,
+                "status": "approved",
+                "match_status": format!("{:?}", result.match_status),
+                "has_override": override_reason.is_some(),
+            }),
+        },
+    )
+    .await?;
     Ok(())
 }

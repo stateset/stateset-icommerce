@@ -170,6 +170,42 @@ pub struct UpdateShipmentInput {
     pub notes: Option<String>,
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct AddShipmentEventInput {
+    pub event_type: String,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    /// Optional RFC 3339 timestamp; defaults to now.
+    pub event_time: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ShipmentEventOutput {
+    pub id: String,
+    pub shipment_id: String,
+    pub event_type: String,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    pub event_time: String,
+    pub created_at: String,
+}
+
+impl From<stateset_core::ShipmentEvent> for ShipmentEventOutput {
+    fn from(e: stateset_core::ShipmentEvent) -> Self {
+        Self {
+            id: e.id.to_string(),
+            shipment_id: e.shipment_id.to_string(),
+            event_type: e.event_type,
+            location: e.location,
+            description: e.description,
+            event_time: e.event_time.to_rfc3339(),
+            created_at: e.created_at.to_rfc3339(),
+        }
+    }
+}
+
 // N-API converts i32 directly with JavaScript ToInt32 semantics, which can
 // truncate fractions or wrap large values into a valid current version. Keep
 // the original number until it has passed these checks.
@@ -285,10 +321,14 @@ impl Shipments {
         let commerce = self.commerce.get()?;
         let id =
             shipment_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
-        let item = commerce
-            .shipments()
-            .add_item_with_version(id, input.try_into()?, shipment_version(expected_version)?)
-            .map_err(|e| wrap(ErrCode::Internal, "Failed to add shipment item", e))?;
+        let item_input = input.try_into()?;
+        let item = match shipment_version(expected_version)? {
+            Some(version) => {
+                commerce.shipments().add_item_with_version(id, item_input, Some(version))
+            }
+            None => commerce.shipments().add_item(id, item_input),
+        }
+        .map_err(|e| wrap(ErrCode::Internal, "Failed to add shipment item", e))?;
         Ok(item.into())
     }
 
@@ -300,10 +340,11 @@ impl Shipments {
         let id = item_id
             .parse()
             .map_err(|_| coded(ErrCode::Validation, "Invalid shipment item UUID"))?;
-        commerce
-            .shipments()
-            .remove_item_with_version(id, shipment_version(expected_version)?)
-            .map_err(|e| wrap(ErrCode::Internal, "Failed to remove shipment item", e))
+        match shipment_version(expected_version)? {
+            Some(version) => commerce.shipments().remove_item_with_version(id, Some(version)),
+            None => commerce.shipments().remove_item(id),
+        }
+        .map_err(|e| wrap(ErrCode::Internal, "Failed to remove shipment item", e))
     }
 
     /// Update shipment metadata and status through the native repository.
@@ -442,6 +483,16 @@ impl Shipments {
         Ok(shipment.into())
     }
 
+    /// Alias for `deliver` matching the canonical `spec.yaml` method name (`mark_delivered`).
+    #[napi]
+    pub async fn mark_delivered(
+        &self,
+        id: String,
+        expected_version: Option<f64>,
+    ) -> Result<ShipmentOutput> {
+        self.deliver(id, expected_version).await
+    }
+
     /// Cancel a shipment; optional expectedVersion must be an integer from 1 to 2147483647.
     #[napi]
     pub async fn cancel(
@@ -484,5 +535,150 @@ impl Shipments {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count shipments", e))?;
 
         Ok(count as u32)
+    }
+
+    #[napi]
+    pub async fn get_by_number(&self, shipment_number: String) -> Result<Option<ShipmentOutput>> {
+        let commerce = self.commerce.get()?;
+        let shipment = commerce
+            .shipments()
+            .get_by_number(&shipment_number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get shipment by number", e))?;
+        Ok(shipment.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn get_by_tracking(&self, tracking_number: String) -> Result<Option<ShipmentOutput>> {
+        let commerce = self.commerce.get()?;
+        let shipment = commerce
+            .shipments()
+            .get_by_tracking(&tracking_number)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get shipment by tracking number", e))?;
+        Ok(shipment.map(Into::into))
+    }
+
+    #[napi]
+    pub async fn for_order(&self, order_id: String) -> Result<Vec<ShipmentOutput>> {
+        let commerce = self.commerce.get()?;
+        let id = order_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid order UUID"))?;
+        let shipments = commerce
+            .shipments()
+            .for_order(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list shipments for order", e))?;
+        Ok(shipments.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn get_items(&self, shipment_id: String) -> Result<Vec<ShipmentItemOutput>> {
+        let commerce = self.commerce.get()?;
+        let id =
+            shipment_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let items = commerce
+            .shipments()
+            .get_items(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get shipment items", e))?;
+        Ok(items.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn add_event(
+        &self,
+        shipment_id: String,
+        input: AddShipmentEventInput,
+    ) -> Result<ShipmentEventOutput> {
+        let commerce = self.commerce.get()?;
+        let id =
+            shipment_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let event = commerce
+            .shipments()
+            .add_event(
+                id,
+                stateset_core::AddShipmentEvent {
+                    event_type: input.event_type,
+                    location: input.location,
+                    description: input.description,
+                    event_time: parse_optional_datetime(input.event_time, "shipment event time")?,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to add shipment event", e))?;
+        Ok(event.into())
+    }
+
+    #[napi]
+    pub async fn get_events(&self, shipment_id: String) -> Result<Vec<ShipmentEventOutput>> {
+        let commerce = self.commerce.get()?;
+        let id =
+            shipment_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let events = commerce
+            .shipments()
+            .get_events(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get shipment events", e))?;
+        Ok(events.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn mark_processing(&self, id: String) -> Result<ShipmentOutput> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let shipment = commerce
+            .shipments()
+            .mark_processing(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark shipment processing", e))?;
+        Ok(shipment.into())
+    }
+
+    #[napi]
+    pub async fn mark_ready(&self, id: String) -> Result<ShipmentOutput> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let shipment = commerce
+            .shipments()
+            .mark_ready(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark shipment ready", e))?;
+        Ok(shipment.into())
+    }
+
+    #[napi]
+    pub async fn mark_in_transit(&self, id: String) -> Result<ShipmentOutput> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let shipment = commerce
+            .shipments()
+            .mark_in_transit(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark shipment in transit", e))?;
+        Ok(shipment.into())
+    }
+
+    #[napi]
+    pub async fn mark_out_for_delivery(&self, id: String) -> Result<ShipmentOutput> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let shipment = commerce
+            .shipments()
+            .mark_out_for_delivery(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark shipment out for delivery", e))?;
+        Ok(shipment.into())
+    }
+
+    #[napi]
+    pub async fn mark_failed(&self, id: String) -> Result<ShipmentOutput> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let shipment = commerce
+            .shipments()
+            .mark_failed(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to mark shipment failed", e))?;
+        Ok(shipment.into())
+    }
+
+    #[napi]
+    pub async fn hold(&self, id: String) -> Result<ShipmentOutput> {
+        let commerce = self.commerce.get()?;
+        let id = id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid shipment UUID"))?;
+        let shipment = commerce
+            .shipments()
+            .hold(id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to hold shipment", e))?;
+        Ok(shipment.into())
     }
 }

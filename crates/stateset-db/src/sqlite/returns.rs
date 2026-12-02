@@ -32,7 +32,7 @@
 //!   restore lot on-hand in the same transaction as the stock effect.
 
 use super::bins::{find_disposition_bin_tx, smuggle};
-use super::kernel_outbox::append_kernel_event_tx;
+use super::kernel_outbox::{append_kernel_event_tx, record_outbox_fact};
 use super::parse_helpers::{parse_decimal, parse_enum, parse_uuid};
 use super::payments::{
     create_refund_in_tx, open_captures_for_order_conn, refundable_remaining_in_tx,
@@ -43,6 +43,7 @@ use super::{
     with_immediate_transaction,
 };
 use crate::KernelOutboxEvent;
+use crate::kernel_outbox::RecordedFact;
 use crate::rules::returns::same_return_request;
 use chrono::{DateTime, Utc};
 use r2d2::Pool;
@@ -598,8 +599,28 @@ fn delete_return_tx(tx: &rusqlite::Transaction<'_>, id: Uuid) -> rusqlite::Resul
         return Ok(());
     };
     existing.check_deletable().map_err(smuggle)?;
-    tx.execute("DELETE FROM return_items WHERE return_id = ?1", [&id_str])?;
-    tx.execute("DELETE FROM returns WHERE id = ?1", [&id_str])?;
+    let removed_items = tx.execute("DELETE FROM return_items WHERE return_id = ?1", [&id_str])?;
+    let deleted = tx.execute("DELETE FROM returns WHERE id = ?1", [&id_str])?;
+    if deleted != 1 {
+        return Err(smuggle(CommerceError::DatabaseError(format!(
+            "return {id} delete affected {deleted} rows, expected 1"
+        ))));
+    }
+    record_outbox_fact(
+        tx,
+        RecordedFact {
+            event_type: "return.deleted",
+            aggregate_type: "return",
+            aggregate_id: &id_str,
+            payload: serde_json::json!({
+                "return_id": id_str,
+                "order_id": existing.order_id.to_string(),
+                "customer_id": existing.customer_id.to_string(),
+                "previous_status": existing.status.to_string(),
+                "removed_item_count": removed_items,
+            }),
+        },
+    )?;
     Ok(())
 }
 
@@ -1258,7 +1279,7 @@ impl ReturnRepository for SqliteReturnRepository {
                     smuggle(CommerceError::DatabaseError(format!("Cannot encode serial_ids: {e}")))
                 })?)
             };
-            tx.execute(
+            let updated_rows = tx.execute(
                 "UPDATE return_items SET disposition = ?1, disposition_at = ?2, disposition_by = ?3,
                         lot_id = ?4, serial_ids = ?5
                  WHERE id = ?6",
@@ -1270,6 +1291,30 @@ impl ReturnRepository for SqliteReturnRepository {
                     serial_ids_json,
                     item_id.to_string()
                 ],
+            )?;
+            if updated_rows != 1 {
+                return Err(smuggle(CommerceError::DatabaseError(format!(
+                    "return item {item_id} disposition update affected {updated_rows} rows, expected 1"
+                ))));
+            }
+            let return_id_str = return_id.to_string();
+            record_outbox_fact(
+                tx,
+                RecordedFact {
+                    event_type: "return_item.dispositioned",
+                    aggregate_type: "return",
+                    aggregate_id: &return_id_str,
+                    payload: serde_json::json!({
+                        "return_id": return_id_str,
+                        "return_item_id": item_id.to_string(),
+                        "sku": item.sku,
+                        "quantity": item.quantity,
+                        "disposition": input.disposition.to_string(),
+                        "warehouse_id": warehouse_id,
+                        "lot_id": input.lot_id.map(|id| id.to_string()),
+                        "serial_count": input.serial_ids.len(),
+                    }),
+                },
             )?;
             tx.query_row(
                 &format!("SELECT {RETURN_ITEM_COLUMNS} FROM return_items WHERE id = ?1"),

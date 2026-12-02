@@ -188,6 +188,19 @@ impl PurgatoryRepository for SqlitePurgatoryRepository {
                     ],
                 )?;
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purgatory_order.ingested",
+                    aggregate_type: "purgatory_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "purgatory_order_id": &id_str,
+                        "channel_id": input.channel_id.map(|c| c.to_string()),
+                        "item_count": input.items.len(),
+                    }),
+                },
+            )?;
             Self::load_full(tx, &id_str)
         })
     }
@@ -268,9 +281,27 @@ impl PurgatoryRepository for SqlitePurgatoryRepository {
                     params.iter().map(|p| p.as_ref()).collect();
                 tx.execute(&sql, param_refs.as_slice())?;
             }
-            tx.execute(
+            let updated_order = tx.execute(
                 "UPDATE purgatory_orders SET updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &id_str],
+            )?;
+            if updated_order == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purgatory_order.line_mapped",
+                    aggregate_type: "purgatory_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "purgatory_order_id": &id_str,
+                        "line_id": &line_str,
+                        "product_id": input.product_id.map(|p| p.to_string()),
+                        "ignore_item": input.ignore_item,
+                        "non_physical": input.non_physical,
+                    }),
+                },
             )?;
             Self::load_full(tx, &id_str)
         })
@@ -298,6 +329,19 @@ impl PurgatoryRepository for SqlitePurgatoryRepository {
                 "UPDATE purgatory_orders SET is_posted = 1, hold_reason = NULL, updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &id_str],
             )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purgatory_order.posted",
+                    aggregate_type: "purgatory_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "purgatory_order_id": &id_str,
+                        "channel_id": order.channel_id.map(|c| c.to_string()),
+                        "item_count": order.items.len(),
+                    }),
+                },
+            )?;
             Self::load_full(tx, &id_str)
         })
     }
@@ -305,8 +349,26 @@ impl PurgatoryRepository for SqlitePurgatoryRepository {
     fn delete(&self, id: PurgatoryOrderId) -> Result<()> {
         let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute("DELETE FROM purgatory_line_items WHERE purgatory_order_id = ?", [&id_str])?;
-            tx.execute("DELETE FROM purgatory_orders WHERE id = ?", [&id_str])?;
+            let lines_deleted = tx.execute(
+                "DELETE FROM purgatory_line_items WHERE purgatory_order_id = ?",
+                [&id_str],
+            )?;
+            let orders_deleted =
+                tx.execute("DELETE FROM purgatory_orders WHERE id = ?", [&id_str])?;
+            if orders_deleted > 0 || lines_deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "purgatory_order.deleted",
+                        aggregate_type: "purgatory_order",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "purgatory_order_id": &id_str,
+                            "lines_deleted": lines_deleted,
+                        }),
+                    },
+                )?;
+            }
             Ok(())
         })
     }

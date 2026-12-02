@@ -125,36 +125,65 @@ impl AgentReputationRepository for SqliteAgentReputationRepository {
         let agent_id = input.agent_id.clone();
         let client_address = input.client_address.clone();
 
+        let id_str = id.to_string();
         let next_index = with_immediate_transaction(&self.pool, |tx| {
             let next_index: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(feedback_index), 0) + 1
                  FROM agent_feedback
                  WHERE agent_registry = ? AND agent_id = ? AND client_address = ?",
-                rusqlite::params![agent_registry, agent_id, client_address],
+                rusqlite::params![&agent_registry, &agent_id, &client_address],
                 |row| row.get(0),
             )?;
 
-            tx.execute(
+            let rows = tx.execute(
                 "INSERT INTO agent_feedback (
                     id, agent_registry, agent_id, client_address, feedback_index,
                     value, value_decimals, tag1, tag2, endpoint, feedback_uri, feedback_hash,
                     is_revoked, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
                 rusqlite::params![
-                    id.to_string(),
-                    input.agent_registry,
-                    input.agent_id,
-                    input.client_address,
+                    &id_str,
+                    &input.agent_registry,
+                    &input.agent_id,
+                    &input.client_address,
                     next_index,
                     value_i64,
                     i64::from(input.value_decimals),
-                    input.tag1,
-                    input.tag2,
-                    input.endpoint,
-                    input.feedback_uri,
-                    input.feedback_hash,
+                    &input.tag1,
+                    &input.tag2,
+                    &input.endpoint,
+                    &input.feedback_uri,
+                    &input.feedback_hash,
                     now.to_rfc3339(),
                 ],
+            )?;
+            if rows != 1 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::DatabaseError(
+                        "agent_feedback insert affected unexpected row count".to_string(),
+                    ),
+                )));
+            }
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_feedback.recorded",
+                    aggregate_type: "agent_feedback",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": input.agent_registry,
+                        "agent_id": input.agent_id,
+                        "client_address": input.client_address,
+                        "feedback_index": next_index as u64,
+                        "value": value_i64,
+                        "value_decimals": input.value_decimals,
+                        "tag1": input.tag1,
+                        "tag2": input.tag2,
+                        "feedback_hash": input.feedback_hash,
+                    }),
+                },
             )?;
 
             Ok(next_index as u64)
@@ -171,8 +200,9 @@ impl AgentReputationRepository for SqliteAgentReputationRepository {
         client_address: &str,
         feedback_index: u64,
     ) -> Result<AgentFeedback> {
-        let conn = self.conn()?;
-        let rows = conn
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let rows = tx
             .execute(
                 "UPDATE agent_feedback SET is_revoked = 1, revoked_at = ?
                  WHERE agent_registry = ? AND agent_id = ? AND client_address = ? AND feedback_index = ?",
@@ -190,8 +220,33 @@ impl AgentReputationRepository for SqliteAgentReputationRepository {
             return Err(CommerceError::NotFound);
         }
 
-        self.read_feedback(agent_registry, agent_id, client_address, feedback_index)?
-            .ok_or(CommerceError::NotFound)
+        let updated = tx
+            .query_row(
+                "SELECT * FROM agent_feedback
+                 WHERE agent_registry = ? AND agent_id = ? AND client_address = ? AND feedback_index = ?",
+                rusqlite::params![agent_registry, agent_id, client_address, feedback_index as i64],
+                Self::row_to_feedback,
+            )
+            .map_err(map_db_error)?;
+        let id_str = updated.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_feedback.revoked",
+                aggregate_type: "agent_feedback",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "agent_registry": agent_registry,
+                    "agent_id": agent_id,
+                    "client_address": client_address,
+                    "feedback_index": feedback_index,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(updated)
     }
 
     fn read_feedback(
@@ -350,18 +405,20 @@ impl AgentReputationRepository for SqliteAgentReputationRepository {
     }
 
     fn append_response(&self, input: CreateAgentFeedbackResponse) -> Result<AgentFeedbackResponse> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
-        let feedback_exists: Option<i64> = conn
+        let feedback_exists: Option<i64> = tx
             .query_row(
                 "SELECT 1 FROM agent_feedback
                  WHERE agent_registry = ? AND agent_id = ? AND client_address = ? AND feedback_index = ?",
                 rusqlite::params![
-                    input.agent_registry,
-                    input.agent_id,
-                    input.client_address,
+                    &input.agent_registry,
+                    &input.agent_id,
+                    &input.client_address,
                     input.feedback_index as i64,
                 ],
                 |row| row.get(0),
@@ -373,30 +430,58 @@ impl AgentReputationRepository for SqliteAgentReputationRepository {
             return Err(CommerceError::NotFound);
         }
 
-        conn.execute(
-            "INSERT INTO agent_feedback_responses (
-                id, agent_registry, agent_id, client_address, feedback_index,
-                responder_address, response_uri, response_hash, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                input.agent_registry,
-                input.agent_id,
-                input.client_address,
-                input.feedback_index as i64,
-                input.responder_address,
-                input.response_uri,
-                input.response_hash,
-                now.to_rfc3339(),
-            ],
+        let rows = tx
+            .execute(
+                "INSERT INTO agent_feedback_responses (
+                    id, agent_registry, agent_id, client_address, feedback_index,
+                    responder_address, response_uri, response_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &input.agent_registry,
+                    &input.agent_id,
+                    &input.client_address,
+                    input.feedback_index as i64,
+                    &input.responder_address,
+                    &input.response_uri,
+                    &input.response_hash,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "agent_feedback_responses insert affected unexpected row count".to_string(),
+            ));
+        }
+
+        let created = tx
+            .query_row(
+                "SELECT * FROM agent_feedback_responses WHERE id = ?",
+                [&id_str],
+                Self::row_to_response,
+            )
+            .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_feedback.response_appended",
+                aggregate_type: "agent_feedback_response",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "agent_registry": created.agent_registry,
+                    "agent_id": created.agent_id,
+                    "client_address": created.client_address,
+                    "feedback_index": created.feedback_index,
+                    "responder_address": created.responder_address,
+                    "response_hash": created.response_hash,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        let mut stmt = conn
-            .prepare("SELECT * FROM agent_feedback_responses WHERE id = ?")
-            .map_err(map_db_error)?;
-
-        stmt.query_row([id.to_string()], Self::row_to_response).map_err(map_db_error)
+        tx.commit().map_err(map_db_error)?;
+        Ok(created)
     }
 
     fn get_response_count(

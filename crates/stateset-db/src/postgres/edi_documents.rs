@@ -74,24 +74,52 @@ impl PgEdiDocumentRepository {
     /// Create / ingest an EDI document (async); status starts as `pending`.
     pub async fn create_async(&self, input: CreateEdiDocument) -> Result<EdiDocument> {
         let id = EdiDocumentId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
+        let direction_str = input.direction.to_string();
+        let has_payload = input.payload.is_some();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO edi_documents (id, document_type, direction, status, partner, reference, payload, created_at, updated_at)
              VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7, $7)",
         )
         .bind(Uuid::from(id))
         .bind(&input.document_type)
-        .bind(input.direction.to_string())
+        .bind(&direction_str)
         .bind(&input.partner)
         .bind(&input.reference)
         .bind(&input.payload)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "edi_document.created",
+                aggregate_type: "edi_document",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "document_id": &id_str,
+                    "document_type": &input.document_type,
+                    "direction": &direction_str,
+                    "status": "pending",
+                    "has_payload": has_payload,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, EdiDocumentRow>("SELECT * FROM edi_documents WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_doc(row)
     }
 
     /// Get a document by ID (async)
@@ -152,28 +180,60 @@ impl PgEdiDocumentRepository {
         status: EdiStatus,
         error_message: Option<String>,
     ) -> Result<EdiDocument> {
+        let id_str = id.to_string();
         let now = Utc::now();
+        let status_str = status.to_string();
+        let has_error = error_message.is_some();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let changed = sqlx::query(
             "UPDATE edi_documents SET status = $1, error_message = $2, updated_at = $3
              WHERE id = $4 AND status NOT IN ('processed', 'acknowledged')",
         )
-        .bind(status.to_string())
+        .bind(&status_str)
         .bind(&error_message)
         .bind(now)
         .bind(Uuid::from(id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
         if changed.rows_affected() == 0 {
-            let current = self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)?;
+            let current: Option<String> =
+                sqlx::query_scalar("SELECT status FROM edi_documents WHERE id = $1")
+                    .bind(Uuid::from(id))
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            let current = current.ok_or(CommerceError::NotFound)?;
             return Err(CommerceError::Conflict(format!(
-                "Cannot update an EDI document in terminal status {}",
-                current.status
+                "Cannot update an EDI document in terminal status {current}"
             )));
         }
 
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "edi_document.status_changed",
+                aggregate_type: "edi_document",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "document_id": &id_str,
+                    "status": &status_str,
+                    "has_error": has_error,
+                }),
+            },
+        )
+        .await?;
+
+        let row = sqlx::query_as::<_, EdiDocumentRow>("SELECT * FROM edi_documents WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        tx.commit().await.map_err(map_db_error)?;
+
+        Self::row_to_doc(row)
     }
 
     /// Aggregate summary (counts by status and type) across all documents (async)

@@ -96,6 +96,21 @@ pub(super) fn apply_payment(
         let id = Uuid::new_v4();
         tx.execute("INSERT INTO ar_payment_applications (id,payment_id,invoice_id,applied_amount,applied_date,created_at) VALUES (?1,?2,?3,?4,?5,?5)", rusqlite::params![(id).to_string(), (input.payment_id).to_string(), (app.invoice_id).to_string(), (app.amount).to_string(), now.to_rfc3339()])?;
         super::accounts_receivable::SqliteAccountsReceivableRepository::recalculate_invoice_with_conn(tx, app.invoice_id.into()).map_err(super::bins::smuggle)?;
+        let invoice_str = app.invoice_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_payment.applied",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_str,
+                payload: serde_json::json!({
+                    "application_id": id,
+                    "payment_id": input.payment_id,
+                    "invoice_id": app.invoice_id,
+                    "applied_amount": app.amount.to_string(),
+                }),
+            },
+        )?;
         result.push((
             index,
             ArPaymentApplication {
@@ -147,15 +162,32 @@ pub(super) fn unapply_payment(
         |r| super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id"),
     )?;
     tx.execute("INSERT INTO ar_reversed_payment_applications(id,payment_id,invoice_id,applied_amount,applied_date,reversed_at) SELECT id,payment_id,invoice_id,applied_amount,applied_date,?2 FROM ar_payment_applications WHERE id=?1", rusqlite::params![(application_id).to_string(), chrono::Utc::now().to_rfc3339()])?;
-    tx.execute(
+    let rows = tx.execute(
         "DELETE FROM ar_payment_applications WHERE id=?1",
         rusqlite::params![(application_id).to_string()],
     )?;
+    if rows != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
     super::accounts_receivable::SqliteAccountsReceivableRepository::recalculate_invoice_with_conn(
         tx,
         invoice_id.into(),
     )
     .map_err(super::bins::smuggle)?;
+    let invoice_str = invoice_id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "ar_payment.unapplied",
+            aggregate_type: "invoice",
+            aggregate_id: &invoice_str,
+            payload: serde_json::json!({
+                "application_id": application_id,
+                "payment_id": payment_id,
+                "invoice_id": invoice_id,
+            }),
+        },
+    )?;
     Ok(())
 }
 

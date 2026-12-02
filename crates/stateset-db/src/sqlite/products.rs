@@ -1,10 +1,12 @@
 //! SQLite product repository implementation
 
+use super::kernel_outbox::record_outbox_fact;
 use super::{
     ConflictValues, build_in_clause, escape_like, json1_available, map_db_error, map_db_error_with,
     params_refs, parse_datetime_row, parse_decimal_opt_row, parse_decimal_row, parse_enum_row,
     parse_json_opt_row, parse_json_row, parse_uuid_row, uuid_params,
 };
+use crate::kernel_outbox::RecordedFact;
 use chrono::Utc;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -332,26 +334,34 @@ impl SqliteProductRepository {
         let attributes_json = serde_json::to_string(&attributes).unwrap_or_default();
         let seo_json = seo.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default());
 
-        tx.execute(
-            "INSERT INTO products (id, name, slug, description, status, product_type, attributes, seo, created_at, updated_at)
+        let inserted = tx
+            .execute(
+                "INSERT INTO products (id, name, slug, description, status, product_type, attributes, seo, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                &name,
-                &slug,
-                &description,
-                ProductStatus::Draft.to_string(),
-                product_type.to_string(),
-                attributes_json,
-                seo_json,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(|e| map_db_error_with(e, ConflictValues::slug(&slug)))?;
+                rusqlite::params![
+                    id.to_string(),
+                    &name,
+                    &slug,
+                    &description,
+                    ProductStatus::Draft.to_string(),
+                    product_type.to_string(),
+                    attributes_json,
+                    seo_json,
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(|e| map_db_error_with(e, ConflictValues::slug(&slug)))?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product {id} insert affected {inserted} rows, expected 1"
+            )));
+        }
 
         // Create variants inline if provided (using the same connection)
+        let mut variant_count: usize = 0;
         if let Some(variants) = &input.variants {
+            variant_count = variants.len();
             for (i, variant) in variants.iter().enumerate() {
                 let variant_id = Uuid::new_v4();
 
@@ -372,31 +382,55 @@ impl SqliteProductRepository {
                     serde_json::to_string(&variant.options.clone().unwrap_or_default())
                         .unwrap_or_default();
 
-                tx.execute(
-                    "INSERT INTO product_variants (id, product_id, sku, name, price, compare_at_price, cost,
+                let variant_inserted = tx
+                    .execute(
+                        "INSERT INTO product_variants (id, product_id, sku, name, price, compare_at_price, cost,
                                                    barcode, weight, weight_unit, options, is_default, is_active,
                                                    created_at, updated_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                    rusqlite::params![
-                        variant_id.to_string(),
-                        id.to_string(),
-                        &variant.sku,
-                        variant.name.as_ref().unwrap_or(&variant.sku),
-                        variant.price.to_string(),
-                        variant.compare_at_price.map(|d| d.to_string()),
-                        variant.cost.map(|d| d.to_string()),
-                        &variant.barcode,
-                        variant.weight.map(|d| d.to_string()),
-                        &variant.weight_unit,
-                        options_json,
-                        i32::from(variant.is_default.unwrap_or(i == 0)), // First variant is default
-                        now.to_rfc3339(),
-                        now.to_rfc3339(),
-                    ],
-                )
-                .map_err(|e| map_db_error_with(e, ConflictValues::sku(&variant.sku)))?;
+                        rusqlite::params![
+                            variant_id.to_string(),
+                            id.to_string(),
+                            &variant.sku,
+                            variant.name.as_ref().unwrap_or(&variant.sku),
+                            variant.price.to_string(),
+                            variant.compare_at_price.map(|d| d.to_string()),
+                            variant.cost.map(|d| d.to_string()),
+                            &variant.barcode,
+                            variant.weight.map(|d| d.to_string()),
+                            &variant.weight_unit,
+                            options_json,
+                            i32::from(variant.is_default.unwrap_or(i == 0)), // First variant is default
+                            now.to_rfc3339(),
+                            now.to_rfc3339(),
+                        ],
+                    )
+                    .map_err(|e| map_db_error_with(e, ConflictValues::sku(&variant.sku)))?;
+                if variant_inserted != 1 {
+                    return Err(CommerceError::DatabaseError(format!(
+                        "product variant {variant_id} insert affected {variant_inserted} rows, expected 1"
+                    )));
+                }
             }
         }
+
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "product.created",
+                aggregate_type: "product",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "product_id": id_str,
+                    "slug": slug,
+                    "product_type": product_type.to_string(),
+                    "status": ProductStatus::Draft.to_string(),
+                    "variant_count": variant_count,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         Ok(Product {
             id,
@@ -441,10 +475,12 @@ impl SqliteProductRepository {
 
         let mut updates = vec!["updated_at = ?"];
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.to_rfc3339())];
+        let mut fields: Vec<&'static str> = Vec::new();
 
         if let Some(name) = &input.name {
             updates.push("name = ?");
             params.push(Box::new(name.clone()));
+            fields.push("name");
         }
         if let Some(slug) = &input.slug {
             let existing_id: Option<String> = tx
@@ -458,10 +494,12 @@ impl SqliteProductRepository {
             }
             updates.push("slug = ?");
             params.push(Box::new(slug.clone()));
+            fields.push("slug");
         }
         if let Some(description) = &input.description {
             updates.push("description = ?");
             params.push(Box::new(description.clone()));
+            fields.push("description");
         }
         if let Some(status) = input.status {
             current_status.ensure_can_transition_to(status)?;
@@ -474,14 +512,17 @@ impl SqliteProductRepository {
             }
             updates.push("status = ?");
             params.push(Box::new(status.to_string()));
+            fields.push("status");
         }
         if let Some(attributes) = &input.attributes {
             updates.push("attributes = ?");
             params.push(Box::new(serde_json::to_string(attributes).unwrap_or_default()));
+            fields.push("attributes");
         }
         if let Some(seo) = &input.seo {
             updates.push("seo = ?");
             params.push(Box::new(serde_json::to_string(seo).unwrap_or_default()));
+            fields.push("seo");
         }
 
         updates.push("version = version + 1");
@@ -507,13 +548,36 @@ impl SqliteProductRepository {
             });
         }
 
-        tx.query_row("SELECT * FROM products WHERE id = ?", [id.to_string()], Self::row_to_product)
+        let updated = tx
+            .query_row(
+                "SELECT * FROM products WHERE id = ?",
+                [id.to_string()],
+                Self::row_to_product,
+            )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => {
                     CommerceError::ProductNotFound(id.into_uuid())
                 }
                 e => map_db_error(e),
-            })
+            })?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "product.updated",
+                aggregate_type: "product",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "product_id": id_str,
+                    "previous_status": current_status.to_string(),
+                    "status": updated.status.to_string(),
+                    "version": current_version + 1,
+                    "fields": fields,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
     }
 
     /// Append the shared [`ProductFilter`] predicates — everything except
@@ -616,9 +680,30 @@ impl SqliteProductRepository {
             return Ok(());
         }
         product_reference_counts(tx, id)?.ensure_none("archive", &format!("product {id}"))?;
-        tx.execute(
-            "UPDATE products SET status = 'archived', updated_at = ?, version = version + 1 WHERE id = ?",
-            rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
+        let id_str = id.to_string();
+        let updated = tx
+            .execute(
+                "UPDATE products SET status = 'archived', updated_at = ?, version = version + 1 WHERE id = ?",
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
+            )
+            .map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product {id} archive affected {updated} rows, expected 1"
+            )));
+        }
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "product.archived",
+                aggregate_type: "product",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "product_id": id_str,
+                    "previous_status": status,
+                    "status": ProductStatus::Archived.to_string(),
+                }),
+            },
         )
         .map_err(map_db_error)?;
         Ok(())
@@ -763,29 +848,52 @@ impl ProductRepository for SqliteProductRepository {
 
         let options_json = serde_json::to_string(&options).unwrap_or_default();
 
-        tx.execute(
-            "INSERT INTO product_variants (id, product_id, sku, name, price, compare_at_price, cost,
+        let inserted = tx
+            .execute(
+                "INSERT INTO product_variants (id, product_id, sku, name, price, compare_at_price, cost,
                                            barcode, weight, weight_unit, options, is_default, is_active,
                                            created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                product_id.to_string(),
-                &sku,
-                &name,
-                variant.price.to_string(),
-                variant.compare_at_price.map(|d| d.to_string()),
-                variant.cost.map(|d| d.to_string()),
-                &variant.barcode,
-                variant.weight.map(|d| d.to_string()),
-                &variant.weight_unit,
-                options_json,
-                i32::from(variant.is_default.unwrap_or(false)),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
+                rusqlite::params![
+                    id.to_string(),
+                    product_id.to_string(),
+                    &sku,
+                    &name,
+                    variant.price.to_string(),
+                    variant.compare_at_price.map(|d| d.to_string()),
+                    variant.cost.map(|d| d.to_string()),
+                    &variant.barcode,
+                    variant.weight.map(|d| d.to_string()),
+                    &variant.weight_unit,
+                    options_json,
+                    i32::from(variant.is_default.unwrap_or(false)),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(|e| map_db_error_with(e, ConflictValues::sku(&sku)))?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product variant {id} insert affected {inserted} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            &tx,
+            RecordedFact {
+                event_type: "product_variant.created",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": product_id.to_string(),
+                    "sku": sku,
+                    "price": variant.price.to_string(),
+                    "is_default": variant.is_default.unwrap_or(false),
+                }),
+            },
         )
-        .map_err(|e| map_db_error_with(e, ConflictValues::sku(&sku)))?;
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -914,6 +1022,24 @@ impl ProductRepository for SqliteProductRepository {
                 rusqlite::Error::QueryReturnedNoRows => CommerceError::ProductVariantNotFound(id),
                 e => map_db_error(e),
             })?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            &tx,
+            RecordedFact {
+                event_type: "product_variant.updated",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": updated.product_id.to_string(),
+                    "previous_sku": current_sku,
+                    "sku": updated.sku,
+                    "price": updated.price.to_string(),
+                    "version": current_version + 1,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -922,16 +1048,16 @@ impl ProductRepository for SqliteProductRepository {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
-        let row: Option<(String, i32)> = tx
+        let row: Option<(String, String, i32)> = tx
             .query_row(
-                "SELECT sku, is_active FROM product_variants WHERE id = ?",
+                "SELECT product_id, sku, is_active FROM product_variants WHERE id = ?",
                 [id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(map_db_error)?;
         // Deleting an unknown or already-inactive variant is a no-op.
-        let Some((sku, is_active)) = row else {
+        let Some((product_id, sku, is_active)) = row else {
             return Ok(());
         };
         if is_active == 0 {
@@ -941,9 +1067,30 @@ impl ProductRepository for SqliteProductRepository {
         sku_reference_counts_for(&tx, &sku)?
             .ensure_none("delete", &format!("variant {id} (SKU {sku})"))?;
 
-        tx.execute(
-            "UPDATE product_variants SET is_active = 0, updated_at = ?, version = version + 1 WHERE id = ?",
-            rusqlite::params![Utc::now().to_rfc3339(), id.to_string()],
+        let id_str = id.to_string();
+        let updated = tx
+            .execute(
+                "UPDATE product_variants SET is_active = 0, updated_at = ?, version = version + 1 WHERE id = ?",
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
+            )
+            .map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product variant {id} delete affected {updated} rows, expected 1"
+            )));
+        }
+        record_outbox_fact(
+            &tx,
+            RecordedFact {
+                event_type: "product_variant.deleted",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": product_id,
+                    "sku": sku,
+                }),
+            },
         )
         .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;

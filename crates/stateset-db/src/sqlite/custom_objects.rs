@@ -1,6 +1,8 @@
 //! SQLite custom objects repository implementation
 
-use super::{map_db_error, parse_datetime_row, parse_json_row, parse_uuid_row};
+use super::{
+    map_db_error, parse_datetime_row, parse_json_row, parse_uuid_row, with_immediate_transaction,
+};
 use chrono::Utc;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -142,11 +144,12 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
             ))
         })?;
 
+        let id_str = id.to_string();
         tx.execute(
             "INSERT INTO custom_object_types (id, handle, display_name, description, fields_json, created_at, updated_at, version)
              VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
             rusqlite::params![
-                id.to_string(),
+                &id_str,
                 &input.handle,
                 &input.display_name,
                 &description,
@@ -154,6 +157,22 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
                 now.to_rfc3339(),
                 now.to_rfc3339()
             ],
+        )
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object_type.created",
+                aggregate_type: "custom_object_type",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "type_id": &id_str,
+                    "handle": &input.handle,
+                    "field_count": input.fields.len(),
+                    "version": 1,
+                }),
+            },
         )
         .map_err(map_db_error)?;
 
@@ -205,7 +224,7 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
             .optional()
             .map_err(map_db_error)?;
 
-        let (current_version, _handle, current_display_name, current_description, current_fields) =
+        let (current_version, handle, current_display_name, current_description, current_fields) =
             match existing {
                 Some(v) => v,
                 None => return Err(CommerceError::NotFound),
@@ -264,6 +283,22 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
             });
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object_type.updated",
+                aggregate_type: "custom_object_type",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "type_id": &id_str,
+                    "handle": &handle,
+                    "version": current_version + 1,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
         tx.commit().map_err(map_db_error)?;
 
         // Re-read for authoritative values.
@@ -302,14 +337,25 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
     }
 
     fn delete_type(&self, id: Uuid) -> Result<()> {
-        let conn = self.conn()?;
-        let deleted = conn
-            .execute("DELETE FROM custom_object_types WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        if deleted == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted = tx.execute("DELETE FROM custom_object_types WHERE id = ?", [&id_str])?;
+            if deleted == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "custom_object_type.deleted",
+                    aggregate_type: "custom_object_type",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "type_id": &id_str,
+                    }),
+                },
+            )?;
+            Ok(())
+        })
     }
 
     // ------------------------------------------------------------------------
@@ -362,11 +408,12 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
             CommerceError::DatabaseError(format!("Failed to serialize custom_object.values: {e}"))
         })?;
 
+        let id_str = id.to_string();
         tx.execute(
             "INSERT INTO custom_object_records (id, type_id, handle, owner_type, owner_id, values_json, created_at, updated_at, version)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
             rusqlite::params![
-                id.to_string(),
+                &id_str,
                 ty.id.to_string(),
                 input.handle.as_deref(),
                 input.owner_type.as_deref(),
@@ -375,6 +422,25 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
                 now.to_rfc3339(),
                 now.to_rfc3339()
             ],
+        )
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object.created",
+                aggregate_type: "custom_object",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "object_id": &id_str,
+                    "type_id": ty.id.to_string(),
+                    "type_handle": &ty.handle,
+                    "handle": &input.handle,
+                    "owner_type": &input.owner_type,
+                    "owner_id": &input.owner_id,
+                    "version": 1,
+                }),
+            },
         )
         .map_err(map_db_error)?;
 
@@ -556,6 +622,26 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
             });
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object.updated",
+                aggregate_type: "custom_object",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "object_id": &id_str,
+                    "type_id": ty.id.to_string(),
+                    "type_handle": &type_handle,
+                    "handle": &next_handle,
+                    "owner_type": &next_owner_type,
+                    "owner_id": &next_owner_id,
+                    "version": current_version + 1,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
         tx.commit().map_err(map_db_error)?;
 
         self.get_object(id)?.ok_or(CommerceError::NotFound)
@@ -618,13 +704,25 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
     }
 
     fn delete_object(&self, id: Uuid) -> Result<()> {
-        let conn = self.conn()?;
-        let deleted = conn
-            .execute("DELETE FROM custom_object_records WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        if deleted == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted =
+                tx.execute("DELETE FROM custom_object_records WHERE id = ?", [&id_str])?;
+            if deleted == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "custom_object.deleted",
+                    aggregate_type: "custom_object",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "object_id": &id_str,
+                    }),
+                },
+            )?;
+            Ok(())
+        })
     }
 }

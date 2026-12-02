@@ -140,6 +140,13 @@ describe('cost-budget · resolveCostBudgetLimit', () => {
   it('uppercases token symbol for lookup', () => {
     assert.equal(resolveCostBudgetLimit(budget, 'SOLANA', 'usdc'), 100);
   });
+
+  it('matches normalized exact and wildcard limits regardless of chain casing', () => {
+    const normalized = normalizeCostBudget({ 'base:usdc': 1, 'base:*': 2, USDC: 10, '*': 20 });
+    assert.equal(resolveCostBudgetLimit(normalized, 'base', 'usdc'), 1);
+    assert.equal(resolveCostBudgetLimit(normalized, ' Base ', 'DAI'), 2);
+    assert.equal(resolveCostBudgetLimit(normalized, 'solana', 'USDC'), 10);
+  });
 });
 
 describe('cost-budget · createCostSummary', () => {

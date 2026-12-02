@@ -383,6 +383,11 @@ export const generalLedgerTools = withPolicyDomain('general_ledger', [
     description: 'Create a balanced journal draft or post it atomically with exact decimal lines.',
     permission: 'admin',
     inputSchema: {
+      externalEventId: z
+        .string()
+        .uuid()
+        .optional()
+        .describe('Optional stable UUID for retry-safe external merchant events'),
       entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       entryType: z.enum(['standard', 'adjusting', 'closing', 'reversing', 'opening']).optional(),
       description: z.string().min(1),

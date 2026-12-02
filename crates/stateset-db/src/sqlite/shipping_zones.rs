@@ -83,7 +83,30 @@ impl ShippingZoneRepository for SqliteShippingZoneRepository {
                 ],
             )?;
 
-            tx.query_row("SELECT * FROM shipping_zones WHERE id = ?", [&id_str], Self::row_to_zone)
+            let zone = tx.query_row(
+                "SELECT * FROM shipping_zones WHERE id = ?",
+                [&id_str],
+                Self::row_to_zone,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "shipping_zone.created",
+                    aggregate_type: "shipping_zone",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "zone_id": &id_str,
+                        "country_count": zone.countries.len(),
+                        "region_count": zone.regions.len(),
+                        "postal_code_count": zone.postal_codes.len(),
+                        "priority": zone.priority,
+                        "is_active": zone.is_active,
+                    }),
+                },
+            )?;
+
+            Ok(zone)
         })
     }
 
@@ -153,9 +176,35 @@ impl ShippingZoneRepository for SqliteShippingZoneRepository {
 
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
+            let changed = tx.execute(&sql, param_refs.as_slice())?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
 
-            tx.query_row("SELECT * FROM shipping_zones WHERE id = ?", [&id_str], Self::row_to_zone)
+            let zone = tx.query_row(
+                "SELECT * FROM shipping_zones WHERE id = ?",
+                [&id_str],
+                Self::row_to_zone,
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "shipping_zone.updated",
+                    aggregate_type: "shipping_zone",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "zone_id": &id_str,
+                        "country_count": zone.countries.len(),
+                        "region_count": zone.regions.len(),
+                        "postal_code_count": zone.postal_codes.len(),
+                        "priority": zone.priority,
+                        "is_active": zone.is_active,
+                    }),
+                },
+            )?;
+
+            Ok(zone)
         })
     }
 
@@ -190,10 +239,24 @@ impl ShippingZoneRepository for SqliteShippingZoneRepository {
     }
 
     fn delete(&self, id: ShippingZoneId) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM shipping_zones WHERE id = ?", [id.to_string()])
-            .map_err(map_db_error)?;
-        Ok(())
+        let id_str = id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let affected = tx.execute("DELETE FROM shipping_zones WHERE id = ?", [&id_str])?;
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "shipping_zone.deleted",
+                        aggregate_type: "shipping_zone",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "zone_id": &id_str,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn find_matching_zones(

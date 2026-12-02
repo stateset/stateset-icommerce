@@ -327,6 +327,7 @@ fulfilment, return and refund — without any legacy write:
 | `add_return_tracking` | `returns.tracking.add` | return update to `in_transit` |
 | `approve_return` … `complete_return` | `returns.transition` | return state machine |
 | `create_refund` | `payments.create_refund` | refund create |
+| `complete_refund` | `payments.complete_refund` | verified refund completion, capture-capacity recheck, payment/order balances and configured GL posting |
 
 Each storefront command runs the same repository function the ungoverned API
 uses, on the kernel's transaction and inside a savepoint: a business refusal
@@ -339,6 +340,14 @@ sealed receipt together. Both backends take that decision in one place
 (`kernel::plans::storefront::seal_decision`). `carts.tax.calculate` prices the
 tax before taking the cart lock and refuses (`commerce.conflict`, retry after
 conflict) if the cart's tax basis changed before the write.
+
+`payments.complete_refund` records settlement of an existing refund; it does
+not call a payment provider or verify a remote refund. Operators must verify
+settlement before granting or invoking this capability. Completion rechecks
+the payment's remaining captured amount and currency under the write lock.
+The refund, payment/order projection, configured GL posting, event, receipt
+and audit entry commit together. Replaying the same command returns its
+original receipt; a different command cannot complete the same refund again.
 
 Promotions and coupons are merchant configuration, not agent actions:
 `create_promotion`, `activate_promotion` and `create_coupon` stay outside the

@@ -123,6 +123,8 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ("sqlite/a2a_messaging.rs", "conditions.join(\" AND \")"),
     ("sqlite/serials.rs", "{where_clause}"),
     ("sqlite/bins.rs", "warehouse_bins{clauses}"),
+    ("sqlite/kernel_executor.rs", "clauses.join(\" AND \")"),
+    ("sqlite/kernel_executor.rs", "FROM kernel_economic_budgets"),
     // -- {table} from in-crate literals / fixed arrays / const-fn maps --
     ("sqlite/carts.rs", "FROM {table} WHERE id = ?"),
     ("sqlite/fulfillment.rs", "FROM {table} WHERE id = ?1"),

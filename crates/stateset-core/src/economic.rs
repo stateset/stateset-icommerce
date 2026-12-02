@@ -595,6 +595,31 @@ pub struct EconomicSettlement {
     pub status: String,
 }
 
+/// First-class tax & jurisdiction evidence bound into a portable economic receipt.
+///
+/// Carried inside the canonical signing payload so buyer, merchant, settler,
+/// and accounting systems can verify tax collected per jurisdiction without
+/// trusting mutable external records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EconomicTaxEvidence {
+    /// ISO 3166-1 / subdivision jurisdiction code (e.g. `"US-CA"`, `"DE"`, `"EU-IE"`).
+    pub jurisdiction: String,
+    /// Exact tax collected in fiat money or non-fiat asset units.
+    pub tax_collected: AuthorityAmount,
+    /// Optional taxable base amount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taxable_amount: Option<AuthorityAmount>,
+    /// Effective tax rate in basis points (e.g. `825` = 8.25%).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_rate_bps: Option<u32>,
+    /// Optional merchant or buyer tax registration ID (e.g. VAT/EIN/GST number).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_id: Option<String>,
+    /// Optional external tax engine / filing reference (e.g. Stripe Tax calc id, Avalara code).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reporting_reference: Option<String>,
+}
+
 /// One independently verifiable signature over an economic receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EconomicReceiptSignature {
@@ -632,6 +657,9 @@ pub struct EconomicReceipt {
     pub decision: Option<PolicyDecisionEvidence>,
     pub result_hash: Option<String>,
     pub settlement: Option<EconomicSettlement>,
+    /// Optional tax & jurisdiction evidence cryptographically bound into the receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax: Option<EconomicTaxEvidence>,
     pub audit_hash: Option<String>,
     pub timestamp: DateTime<Utc>,
     #[serde(default)]
@@ -665,6 +693,7 @@ impl EconomicReceipt {
             decision: receipt.policy.clone(),
             result_hash,
             settlement: None,
+            tax: None,
             audit_hash: receipt.audit_hash.clone(),
             timestamp: receipt.completed_at,
             signatures: Vec::new(),
@@ -674,6 +703,12 @@ impl EconomicReceipt {
     #[must_use]
     pub fn with_settlement(mut self, settlement: EconomicSettlement) -> Self {
         self.settlement = Some(settlement);
+        self
+    }
+
+    #[must_use]
+    pub fn with_tax(mut self, tax: EconomicTaxEvidence) -> Self {
+        self.tax = Some(tax);
         self
     }
 
@@ -822,6 +857,38 @@ impl EconomicReceipt {
                 AuthorityAmount::Asset(wire) => {
                     wire.validate()?;
                 }
+            }
+        }
+        if let Some(tax) = &self.tax {
+            if tax.jurisdiction.trim().is_empty() {
+                return Err(KernelContractError::MissingField("receipt.tax.jurisdiction"));
+            }
+            if let Some(bps) = tax.tax_rate_bps {
+                if bps > 10_000 {
+                    return Err(KernelContractError::InvalidField(
+                        "receipt.tax.tax_rate_bps",
+                        "tax rate basis points must be <= 10000".into(),
+                    ));
+                }
+            }
+            let check_amount = |field: &'static str, amt: &AuthorityAmount| match amt {
+                AuthorityAmount::Money(wire) => {
+                    let money = Money::try_from(wire.clone()).map_err(|error| {
+                        KernelContractError::InvalidField(field, error.to_string())
+                    })?;
+                    if money.is_negative() {
+                        return Err(KernelContractError::InvalidField(
+                            field,
+                            "tax amounts cannot be negative".into(),
+                        ));
+                    }
+                    Ok(())
+                }
+                AuthorityAmount::Asset(wire) => wire.validate().map(|_| ()),
+            };
+            check_amount("receipt.tax.tax_collected", &tax.tax_collected)?;
+            if let Some(taxable) = &tax.taxable_amount {
+                check_amount("receipt.tax.taxable_amount", taxable)?;
             }
         }
         Ok(())
@@ -975,6 +1042,50 @@ mod tests {
 
         receipt.settlement.as_mut().expect("settlement").transaction_id = "0xtampered".into();
         assert!(!receipt.verify_signatures(&keys));
+    }
+
+    #[test]
+    fn economic_receipt_binds_tax_evidence_into_signature_and_rejects_tampering() {
+        let agent = agent();
+        let command = agent.command("payments.create", "pay-tax-1", Value::Null);
+        let execution = ExecutionReceipt::succeeded(&command, serde_json::json!({"id": "p-1"}));
+
+        let without_tax = EconomicReceipt::from_execution(&execution).expect("receipt");
+        let raw_json = serde_json::to_string(&without_tax).expect("serialize");
+        assert!(
+            !raw_json.contains("\"tax\""),
+            "omitting tax must keep legacy JSON wire shape unchanged"
+        );
+
+        let mut with_tax = without_tax.with_tax(EconomicTaxEvidence {
+            jurisdiction: "US-CA".into(),
+            tax_collected: AuthorityAmount::Money(MoneyWire::from(Money::new(
+                Decimal::new(825, 2),
+                CurrencyCode::USD,
+            ))),
+            taxable_amount: Some(AuthorityAmount::Money(MoneyWire::from(Money::new(
+                Decimal::new(10000, 2),
+                CurrencyCode::USD,
+            )))),
+            tax_rate_bps: Some(825),
+            tax_id: Some("US-CA-94-1234567".into()),
+            reporting_reference: Some("taxcalc_stripe_123".into()),
+        });
+
+        let key = SigningKey::from_bytes(&[11_u8; 32]);
+        with_tax.sign("agent:merchant", "merchant-tax-key", &key).expect("sign with tax");
+        let keys = BTreeMap::from([("merchant-tax-key".into(), key.verifying_key().to_bytes())]);
+        assert!(with_tax.verify_signatures(&keys));
+
+        // Tampering with jurisdiction or collected tax invalidates the signature.
+        let mut tampered_jurisdiction = with_tax.clone();
+        tampered_jurisdiction.tax.as_mut().unwrap().jurisdiction = "US-OR".into();
+        assert!(!tampered_jurisdiction.verify_signatures(&keys));
+
+        // Invalid BPS fails validation at sign time.
+        let mut invalid_bps = with_tax.clone();
+        invalid_bps.tax.as_mut().unwrap().tax_rate_bps = Some(10_001);
+        assert!(invalid_bps.sign("agent:merchant", "merchant-tax-key", &key).is_err());
     }
 
     #[test]

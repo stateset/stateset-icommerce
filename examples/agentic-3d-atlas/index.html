@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StateSet iCommerce — 3D Agentic Commerce Architecture Atlas</title>
+    <meta
+      name="description"
+      content="Interactive zero-dependency WebGL2 PBR 3D architecture atlas of StateSet iCommerce: Embedded Trust Kernel, MCP Tool Spire, Autonomous Agent Hive, A2A x402 Settlement Citadel, and Budget Recovery Vault."
+    />
+    <meta property="og:title" content="StateSet iCommerce — 3D Agentic Commerce Architecture Atlas" />
+    <meta
+      property="og:description"
+      content="Fly through 7 sculptural monuments and 6 live choreographed agentic commerce scenarios in zero-dependency WebGL2 PBR."
+    />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:image"
+      content="https://stateset.github.io/stateset-icommerce/assets/social-preview.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="StateSet iCommerce — 3D Agentic Commerce Architecture Atlas"
+    />
+    <meta
+      name="twitter:description"
+      content="Fly through 7 sculptural monuments and 6 live choreographed agentic commerce scenarios in zero-dependency WebGL2 PBR."
+    />
+    <meta
+      name="twitter:image"
+      content="https://stateset.github.io/stateset-icommerce/assets/social-preview.png"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpolygon points='12,2 21,7 21,17 12,22 3,17 3,7' fill='%23070c16' stroke='%2310e8a8' stroke-width='2'/%3E%3Cpolygon points='12,7 17,10 17,14 12,17 7,14 7,10' fill='%2338bdf8'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <canvas id="viewport" aria-label="StateSet iCommerce Interactive 3D Visualization"></canvas>
+    <div id="labels-layer"></div>
+
+    <button id="hud-restore-btn" class="icon-btn primary" type="button">Show HUD (H)</button>
+
+    <div id="hud">
+      <!-- Top Command Bar -->
+      <header class="glass-panel topbar">
+        <div class="brand-group">
+          <div class="brand-emblem" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <polygon
+                points="12,2 21,7 21,17 12,22 3,17 3,7"
+                stroke="#10e8a8"
+                stroke-width="1.8"
+                fill="rgba(16,232,168,0.12)"
+              />
+              <polygon points="12,6.5 17,9.5 17,14.5 12,17.5 7,14.5 7,9.5" fill="#38bdf8" opacity="0.85" />
+            </svg>
+          </div>
+          <div class="brand-title">
+            <h1>
+              STATESET iCOMMERCE <span class="ver-pill" id="engine-version">v1.40.1</span>
+              <a
+                href="../"
+                style="margin-left: 8px; font-size: 11px; color: #10e8a8; text-decoration: none; font-weight: 600"
+                >← Interactive Lab</a
+              >
+            </h1>
+            <div class="brand-sub">
+              Embedded Agentic Commerce Engine · Interactive 3D PBR Architecture &amp; Kernel Telemetry
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-switcher" role="group" aria-label="Execution Mode">
+          <button class="mode-btn" data-mode="preview" type="button">
+            <span class="dot"></span>PREVIEW DEFAULT
+          </button>
+          <button class="mode-btn active" data-mode="strict" type="button">
+            <span class="dot"></span>--APPLY STRICT
+          </button>
+          <button class="mode-btn" data-mode="crash" type="button">
+            <span class="dot"></span>CRASH DRILL
+          </button>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="tele-chip">
+            <span class="k">MCP Surface</span>
+            <span class="v" id="stat-mcp">1,007 Tools</span>
+          </div>
+          <div class="tele-divider"></div>
+          <div class="tele-chip">
+            <span class="k">Kernel Gate</span>
+            <span class="v" id="stat-governed">37 Governed</span>
+          </div>
+          <div class="tele-divider"></div>
+          <div class="tele-chip">
+            <span class="k">Audit Chain</span>
+            <span class="v" id="stat-chain">4 Sealed</span>
+          </div>
+          <div class="tele-divider"></div>
+          <div class="tele-chip">
+            <span class="k">Render</span>
+            <span class="v" id="stat-fps">60 FPS</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- Left Rail: Choreographed Agentic Commerce Scenarios & Visual Lab Controls -->
+      <aside class="left-rail">
+        <section class="glass-panel panel-section grow">
+          <div class="panel-header">
+            <span class="panel-title">Agentic Flows</span>
+            <span class="panel-badge">6 LIVE SCENARIOS</span>
+          </div>
+          <div class="scroll-body" id="scenarios-list"></div>
+        </section>
+
+        <section class="glass-panel panel-section">
+          <div class="panel-header">
+            <span class="panel-title">Optics &amp; Layers</span>
+            <span class="panel-badge">WEBGL2 PBR</span>
+          </div>
+          <div class="controls-grid">
+            <div class="theme-row" id="theme-buttons">
+              <button class="chip-btn active" data-theme="obsidian" type="button">Obsidian</button>
+              <button class="chip-btn" data-theme="optics" type="button">Optics</button>
+              <button class="chip-btn" data-theme="foundry" type="button">Foundry</button>
+            </div>
+            <div class="toggles-grid" id="layer-toggles">
+              <button class="chip-btn active" data-layer="shield" type="button">Shield</button>
+              <button class="chip-btn active" data-layer="conduits" type="button">Conduits</button>
+              <button class="chip-btn active" data-layer="auditRing" type="button">Audit Ring</button>
+              <button class="chip-btn active" data-layer="agentFleet" type="button">20 Agents</button>
+              <button class="chip-btn active" data-layer="labels" type="button">3D Labels</button>
+              <button class="chip-btn active" id="btn-orbit" type="button">Auto Orbit</button>
+            </div>
+            <div class="slider-row">
+              <span>HDR Bloom</span>
+              <input id="bloom-slider" type="range" min="0" max="160" value="100" />
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Stage: Compact Active Scenario Narrative & Quick Camera Stations -->
+      <main class="center-stage">
+        <div class="narrative-banner" id="narrative-banner">
+          <div class="narrative-head">
+            <span class="narrative-step-tag" id="nar-step">SCENARIO · STEP 1 / 4</span>
+            <span class="decision-pill ALLOW" id="nar-decision">ALLOW · --APPLY</span>
+          </div>
+          <div class="narrative-title" id="nar-title">Governed Storefront Checkout</div>
+          <div class="narrative-text" id="nar-text">
+            Select any 3D monument to inspect its Rust crates, MCP tool tiers, and strict policy invariants — or play a live multi-agent transaction flow.
+          </div>
+        </div>
+
+        <div class="quick-stations" id="quick-stations"></div>
+      </main>
+
+      <!-- Right Deep-Dive Agentic Commerce Inspector -->
+      <aside class="glass-panel right-inspector">
+        <div class="inspector-hero">
+          <span class="inspector-cat" id="insp-cat">Core Authority</span>
+          <h2 class="inspector-name" id="insp-name">Embedded Kernel &amp; Audit Vault</h2>
+          <div class="inspector-sub" id="insp-sub">
+            Rust Engine · SQLite WAL · Strict Policy Gate · Hash-Chained Receipts
+          </div>
+        </div>
+
+        <div class="tabs-bar" role="tablist">
+          <button class="tab-btn active" data-tab="arch" type="button">Architecture</button>
+          <button class="tab-btn" data-tab="audit" type="button">Audit Chain</button>
+          <button class="tab-btn" data-tab="budget" type="button">Budget</button>
+          <button class="tab-btn" data-tab="payload" type="button">MCP / TX</button>
+        </div>
+
+        <div class="inspector-body" id="inspector-body"></div>
+      </aside>
+
+      <!-- Bottom Playback & Telemetry Bar -->
+      <footer class="glass-panel bottombar">
+        <div class="playback-controls">
+          <button class="icon-btn primary" id="btn-play" type="button">▶ Play Flow</button>
+          <button class="icon-btn" id="btn-step" type="button">Step →</button>
+          <button class="icon-btn" id="btn-reset" type="button">Reset View</button>
+          <button class="icon-btn" id="btn-hud" type="button">Cinema (H)</button>
+        </div>
+
+        <div class="step-track" id="step-track"></div>
+
+        <div class="hints-strip">
+          <span><span class="kbd">Drag</span> Orbit</span>
+          <span><span class="kbd">Scroll</span> Zoom</span>
+          <span><span class="kbd">1–7</span> Focus</span>
+          <span><span class="kbd">Space</span> Play/Pause</span>
+        </div>
+      </footer>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

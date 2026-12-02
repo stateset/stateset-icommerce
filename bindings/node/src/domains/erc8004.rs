@@ -356,6 +356,50 @@ impl From<stateset_core::ValidationSummary> for ValidationSummaryOutput {
     }
 }
 
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CreateAgentFeedbackResponseInput {
+    pub agent_registry: String,
+    pub agent_id: String,
+    pub client_address: String,
+    /// Feedback index as a decimal string
+    pub feedback_index: String,
+    pub responder_address: String,
+    pub response_uri: String,
+    pub response_hash: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct AgentFeedbackResponseOutput {
+    pub id: String,
+    pub agent_registry: String,
+    pub agent_id: String,
+    pub client_address: String,
+    /// Feedback index as a decimal string
+    pub feedback_index: String,
+    pub responder_address: String,
+    pub response_uri: String,
+    pub response_hash: Option<String>,
+    pub created_at: String,
+}
+
+impl From<stateset_core::AgentFeedbackResponse> for AgentFeedbackResponseOutput {
+    fn from(r: stateset_core::AgentFeedbackResponse) -> Self {
+        Self {
+            id: r.id.to_string(),
+            agent_registry: r.agent_registry,
+            agent_id: r.agent_id,
+            client_address: r.client_address,
+            feedback_index: r.feedback_index.to_string(),
+            responder_address: r.responder_address,
+            response_uri: r.response_uri,
+            response_hash: r.response_hash,
+            created_at: r.created_at.to_rfc3339(),
+        }
+    }
+}
+
 #[napi]
 pub struct Erc8004 {
     pub(crate) commerce: Handle,
@@ -740,6 +784,155 @@ impl Erc8004 {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to get validation summary", e))?;
         Ok(summary.into())
     }
+
+    /// Set or update an agent identity metadata entry (raw bytes).
+    #[napi]
+    pub async fn set_identity_metadata(
+        &self,
+        agent_registry: String,
+        agent_id: String,
+        metadata_key: String,
+        metadata_value: napi::bindgen_prelude::Buffer,
+    ) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .erc8004()
+            .set_identity_metadata(
+                &agent_registry,
+                &agent_id,
+                stateset_core::AgentMetadataEntry {
+                    metadata_key,
+                    metadata_value: metadata_value.to_vec(),
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to set identity metadata", e))
+    }
+
+    /// Get an agent identity metadata value by key.
+    #[napi]
+    pub async fn get_identity_metadata(
+        &self,
+        agent_registry: String,
+        agent_id: String,
+        metadata_key: String,
+    ) -> Result<Option<napi::bindgen_prelude::Buffer>> {
+        let commerce = self.commerce.get()?;
+        let value = commerce
+            .erc8004()
+            .get_identity_metadata(&agent_registry, &agent_id, &metadata_key)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get identity metadata", e))?;
+        Ok(value.map(napi::bindgen_prelude::Buffer::from))
+    }
+
+    /// Delete an agent identity metadata entry.
+    #[napi]
+    pub async fn delete_identity_metadata(
+        &self,
+        agent_registry: String,
+        agent_id: String,
+        metadata_key: String,
+    ) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .erc8004()
+            .delete_identity_metadata(&agent_registry, &agent_id, &metadata_key)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete identity metadata", e))
+    }
+
+    /// Append a response to an existing feedback entry.
+    #[napi]
+    pub async fn append_feedback_response(
+        &self,
+        input: CreateAgentFeedbackResponseInput,
+    ) -> Result<AgentFeedbackResponseOutput> {
+        let commerce = self.commerce.get()?;
+        let response = commerce
+            .erc8004()
+            .append_feedback_response(stateset_core::CreateAgentFeedbackResponse {
+                agent_registry: input.agent_registry,
+                agent_id: input.agent_id,
+                client_address: input.client_address,
+                feedback_index: parse_u64_str(&input.feedback_index, "feedback_index")?,
+                responder_address: input.responder_address,
+                response_uri: input.response_uri,
+                response_hash: input.response_hash,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to append feedback response", e))?;
+        Ok(response.into())
+    }
+
+    /// Count responses to a feedback entry, optionally restricted to specific responders.
+    #[napi]
+    pub async fn feedback_response_count(
+        &self,
+        agent_registry: String,
+        agent_id: String,
+        client_address: String,
+        feedback_index: String,
+        responders: Option<Vec<String>>,
+    ) -> Result<String> {
+        let commerce = self.commerce.get()?;
+        let index = parse_u64_str(&feedback_index, "feedback_index")?;
+        let count = commerce
+            .erc8004()
+            .feedback_response_count(&agent_registry, &agent_id, &client_address, index, responders)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to count feedback responses", e))?;
+        Ok(count.to_string())
+    }
+
+    /// List distinct client addresses that have left feedback for an agent.
+    #[napi]
+    pub async fn feedback_clients(
+        &self,
+        agent_registry: String,
+        agent_id: String,
+    ) -> Result<Vec<String>> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .erc8004()
+            .feedback_clients(&agent_registry, &agent_id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list feedback clients", e))
+    }
+
+    /// Get the last feedback index submitted by a client for an agent (as decimal string).
+    #[napi]
+    pub async fn last_feedback_index(
+        &self,
+        agent_registry: String,
+        agent_id: String,
+        client_address: String,
+    ) -> Result<String> {
+        let commerce = self.commerce.get()?;
+        let idx = commerce
+            .erc8004()
+            .last_feedback_index(&agent_registry, &agent_id, &client_address)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get last feedback index", e))?;
+        Ok(idx.to_string())
+    }
+
+    /// List validation request hashes associated with an agent.
+    #[napi]
+    pub async fn agent_validations(
+        &self,
+        agent_registry: String,
+        agent_id: String,
+    ) -> Result<Vec<String>> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .erc8004()
+            .agent_validations(&agent_registry, &agent_id)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list agent validations", e))
+    }
+
+    /// List validation request hashes assigned to a validator address.
+    #[napi]
+    pub async fn validator_requests(&self, validator_address: String) -> Result<Vec<String>> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .erc8004()
+            .validator_requests(&validator_address)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to list validator requests", e))
+    }
 }
 
 pub(crate) fn build_agent_identity_filter(
@@ -830,6 +1023,15 @@ pub struct ExportOptionsInput {
 #[napi(object)]
 #[derive(Debug, Clone)]
 pub struct ExportReportOutput {
+    pub counts: Vec<DomainCountOutput>,
+    pub total: u32,
+}
+
+/// Result of an in-memory structured export (JSON envelope string + counts).
+#[napi(object)]
+#[derive(Debug, Clone)]
+pub struct ExportAllOutput {
+    pub data: String,
     pub counts: Vec<DomainCountOutput>,
     pub total: u32,
 }
@@ -992,14 +1194,94 @@ impl Maintenance {
         Ok(ExportReportOutput { total: report.total as u32, counts: domain_counts(report.counts) })
     }
 
-    /// Alias of `export`.
+    /// Write a structured JSON export to `path` (using engine defaults when `options` is omitted).
     #[napi]
     pub async fn export_to_file(
         &self,
         path: String,
         options: Option<ExportOptionsInput>,
     ) -> Result<ExportReportOutput> {
-        self.export(path, options).await
+        if options.is_some() {
+            return self.export(path, options).await;
+        }
+        let commerce = self.commerce.get()?;
+        let report = commerce
+            .maintenance()
+            .export_to_file(&path)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to export data", e))?;
+        Ok(ExportReportOutput { total: report.total as u32, counts: domain_counts(report.counts) })
+    }
+
+    /// Export all portable domains to an in-memory JSON envelope string.
+    #[napi]
+    pub async fn export_all(&self, options: Option<ExportOptionsInput>) -> Result<ExportAllOutput> {
+        let commerce = self.commerce.get()?;
+        let mut export_options = stateset_embedded::maintenance::ExportOptions::default();
+        if let Some(o) = options {
+            if let Some(domains) = o.domains {
+                export_options.domains = domains;
+            }
+            if let Some(page_size) = o.page_size.filter(|p| *p > 0) {
+                export_options.page_size = page_size;
+            }
+            if let Some(pretty) = o.pretty {
+                export_options.pretty = pretty;
+            }
+        }
+        let mut buf = Vec::new();
+        let report = commerce
+            .maintenance()
+            .export_all(&mut buf, &export_options)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to export data", e))?;
+        let data = String::from_utf8(buf)
+            .map_err(|e| wrap(ErrCode::Internal, "Export output was not valid UTF-8", e))?;
+        Ok(ExportAllOutput {
+            data,
+            total: report.total as u32,
+            counts: domain_counts(report.counts),
+        })
+    }
+
+    /// Import portable domains from an in-memory JSON envelope string.
+    #[napi]
+    pub async fn import_all(
+        &self,
+        data: String,
+        options: Option<ImportOptionsInput>,
+    ) -> Result<ImportReportOutput> {
+        let commerce = self.commerce.get()?;
+        let mut import_options = stateset_embedded::maintenance::ImportOptions::default();
+        if let Some(o) = options {
+            if let Some(domains) = o.domains {
+                import_options.domains = domains;
+            }
+            if let Some(policy) = o.on_conflict {
+                import_options.on_conflict = match policy.as_str() {
+                    "skip" => stateset_embedded::maintenance::ConflictPolicy::Skip,
+                    "fail" => stateset_embedded::maintenance::ConflictPolicy::Fail,
+                    other => {
+                        return Err(coded(
+                            ErrCode::Validation,
+                            format!("Invalid onConflict '{}': expected 'skip' or 'fail'", other),
+                        ));
+                    }
+                };
+            }
+            if let Some(dry_run) = o.dry_run {
+                import_options.dry_run = dry_run;
+            }
+        }
+        let mut cursor = std::io::Cursor::new(data.as_bytes());
+        let report = commerce
+            .maintenance()
+            .import_all(&mut cursor, &import_options)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to import data", e))?;
+        Ok(ImportReportOutput {
+            created: domain_counts(report.created),
+            skipped: domain_counts(report.skipped),
+            unsupported_domains: report.unsupported_domains,
+            total_created: report.total_created as u32,
+        })
     }
 
     /// Read a structured JSON export from `path` and replay it.

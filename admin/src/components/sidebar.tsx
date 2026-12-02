@@ -37,9 +37,13 @@ export const navigation = [
   // Finance section: /finance redirects to /finance/ledger; the ledger,
   // bills, and close pages share an in-page tab nav (finance-nav.tsx).
   { name: 'Finance', href: '/finance', icon: BanknotesIcon },
+  // Governance section: cryptographic receipt audit chain, offline verifier,
+  // engine RED telemetry, and durable exact-decimal economic budgets.
+  { name: 'Governance', href: '/governance', icon: ShieldCheckIcon },
   // Operations section: /operations redirects to /operations/purchasing; the
-  // purchasing, warehouse, manufacturing, and EDI pages share an in-page tab
-  // nav (operations/operations-nav.tsx). All read-only.
+  // purchasing, warehouse, manufacturing, fulfillment, traceability, and EDI
+  // pages share an in-page tab nav (operations/operations-nav.tsx) with
+  // preview-first write controls.
   { name: 'Operations', href: '/operations', icon: ArrowsRightLeftIcon },
   { name: 'Analytics', href: '/analytics', icon: ChartBarIcon },
   { name: 'Gateway', href: '/gateway', icon: ServerStackIcon },

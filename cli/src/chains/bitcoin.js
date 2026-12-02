@@ -333,7 +333,7 @@ async function getSpendableUtxos(address, chainId) {
     }
   }
 
-  return allUtxos.sort((a, b) => Number(b.value - a.value));
+  return allUtxos.sort((a, b) => (b.value > a.value ? 1 : b.value < a.value ? -1 : 0));
 }
 
 function selectUtxos(utxos, amount, recipientScript, changeScript, feeRate) {

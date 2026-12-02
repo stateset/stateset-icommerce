@@ -67,6 +67,9 @@ describe('MCP tool coverage', () => {
       getterNames.delete('events');
       // A value getter (whether `close()` has run), not a sub-API.
       getterNames.delete('isClosed');
+      // Full-store kernel receipt audit export is an operator-only API, not an
+      // automatically exposed MCP tool domain.
+      getterNames.delete('kernelAudit');
 
       for (const getterName of getterNames) {
         assert.ok(
@@ -92,9 +95,22 @@ describe('MCP tool coverage', () => {
 
       for (const [className, coverage] of Object.entries(AUDITED_CLASS_METHOD_TOOL_COVERAGE)) {
         const bindingMethods = getBindingClassMethodNames(source, className);
+        const excludedMethods = new Set(coverage.excludedMethods ?? []);
         const exportedToolNames = new Set(coverage.tools.map((tool) => tool.name));
 
+        for (const methodName of excludedMethods) {
+          assert.ok(
+            bindingMethods.has(methodName),
+            `Stale excluded method "${className}.${methodName}()"`,
+          );
+          assert.ok(
+            !coverage.methodToTools[methodName],
+            `Excluded method "${className}.${methodName}()" must not also be mapped to tools`,
+          );
+        }
+
         for (const methodName of bindingMethods) {
+          if (excludedMethods.has(methodName)) continue;
           assert.ok(
             coverage.methodToTools[methodName],
             `Missing audited method coverage mapping for ${className}.${methodName}()`,

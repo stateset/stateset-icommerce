@@ -72,7 +72,7 @@ pub(super) async fn close(
         fx: None,
     };
     let entry = repo.create_posted_entry_tx(tx, &input, closed_by).await?;
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE gl_periods SET status = 'closed', closed_at = $1, closed_by = $2 WHERE id = $3",
     )
     .bind(chrono::Utc::now())
@@ -81,5 +81,24 @@ pub(super) async fn close(
     .execute(tx.as_mut())
     .await
     .map_err(map_db_error)?;
+    if updated.rows_affected() != 1 {
+        return Err(CommerceError::NotFound);
+    }
+    let period_id_str = period_id.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx.as_mut(),
+        crate::kernel_outbox::RecordedFact {
+            event_type: "ledger.period_closed.v1",
+            aggregate_type: "gl_period",
+            aggregate_id: &period_id_str,
+            payload: serde_json::json!({
+                "period_id": period_id_str,
+                "closing_journal_entry_id": entry.id,
+                "net_income": income.to_string(),
+                "status": "closed",
+            }),
+        },
+    )
+    .await?;
     Ok(entry)
 }

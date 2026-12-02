@@ -380,4 +380,17 @@ impl Customers {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to set default address", e))?;
         Ok(())
     }
+
+    /// Anonymize personally identifiable customer fields (GDPR right to erasure).
+    #[napi]
+    pub async fn anonymize(&self, id: String) -> Result<CustomerOutput> {
+        let commerce = self.commerce.get()?;
+        let uuid: uuid::Uuid =
+            id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid customer UUID"))?;
+        let customer = commerce
+            .customers()
+            .anonymize(uuid.into())
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to anonymize customer", e))?;
+        Ok(customer.into())
+    }
 }

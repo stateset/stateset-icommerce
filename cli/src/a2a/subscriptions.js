@@ -41,10 +41,13 @@
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_NETWORK,
+  fromSmallestUnitExact,
   getAssetDecimals,
   getDefaultAssetForNetwork,
   toSmallestUnit,
+  toSmallestUnitExact,
 } from './assets.js';
+import { addSubscriptionBillingExact } from './subscription-money.js';
 
 // Allowed billing intervals
 const VALID_INTERVALS = ['weekly', 'biweekly', 'monthly', 'quarterly', 'annual'];
@@ -184,8 +187,23 @@ export function createA2ASubscriptionService(store) {
     if (amount === undefined || amount === null) {
       throw new Error('amount is required');
     }
-    if (typeof amount !== 'number' || amount <= 0) {
-      throw new Error('amount must be a positive number');
+    const decimals = getAssetDecimals(asset);
+    const isStringAmount = typeof amount === 'string';
+    let amountSmallest;
+    let amountDecimalStored;
+    if (isStringAmount) {
+      const units = toSmallestUnitExact(amount, decimals);
+      if (units <= 0n) {
+        throw new Error('amount must be a positive number');
+      }
+      amountSmallest = units.toString();
+      amountDecimalStored = fromSmallestUnitExact(units, decimals);
+    } else {
+      if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+        throw new Error('amount must be a positive number');
+      }
+      amountSmallest = toSmallestUnit(amount, decimals);
+      amountDecimalStored = amount;
     }
 
     // Validate billing interval
@@ -198,8 +216,6 @@ export function createA2ASubscriptionService(store) {
 
     const now = new Date();
     const nowIso = now.toISOString();
-
-    const amountSmallest = toSmallestUnit(amount, getAssetDecimals(asset));
 
     let status;
     let trialEndDate = null;
@@ -232,9 +248,11 @@ export function createA2ASubscriptionService(store) {
       plan_name: planName,
       status,
       amount: amountSmallest,
-      amount_decimal: amount,
+      amount_decimal: amountDecimalStored,
       asset: asset.toUpperCase(),
       network,
+      asset_decimals: decimals,
+      money_status: 'exact',
       billing_interval: billingInterval,
       trial_end_date: trialEndDate,
       current_period_start: currentPeriodStart,
@@ -244,8 +262,8 @@ export function createA2ASubscriptionService(store) {
       cancelled_at: null,
       past_due_since: null,
       max_past_due_cycles: maxPastDueCycles,
-      total_billed: 0,
-      total_billed_decimal: 0,
+      total_billed: isStringAmount ? '0' : 0,
+      total_billed_decimal: isStringAmount ? '0' : 0,
       billing_count: 0,
       last_payment_id: null,
       metadata: metadata ? JSON.stringify(metadata) : null,
@@ -482,9 +500,18 @@ export function createA2ASubscriptionService(store) {
           continue;
         }
 
-        // Record billing: advance totals and billing window
-        const newTotalBilled = (sub.total_billed || 0) + sub.amount;
-        const newTotalBilledDecimal = (sub.total_billed_decimal || 0) + (sub.amount_decimal || 0);
+        // Record billing: advance totals using exact BigInt base-unit arithmetic
+        const exact = addSubscriptionBillingExact(sub);
+        const preserveNumeric =
+          typeof sub.amount === 'number' &&
+          typeof sub.amount_decimal === 'number' &&
+          exact.totalBilledUnits <= BigInt(Number.MAX_SAFE_INTEGER);
+        const newTotalBilled = preserveNumeric
+          ? Number(exact.totalBilledUnits)
+          : exact.total_billed;
+        const newTotalBilledDecimal = preserveNumeric
+          ? Number(exact.total_billed_decimal)
+          : exact.total_billed_decimal;
         const newBillingCount = (sub.billing_count || 0) + 1;
         const paymentId = randomUUID();
         const nextBilling = computeNextBillingDate(now, sub.billing_interval);

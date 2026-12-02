@@ -19,6 +19,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { compareMarketplaceQuotes } from './marketplace-money.js';
 
 /**
  * Scoring functions for comparing RFQ responses.
@@ -26,17 +27,17 @@ import { randomUUID } from 'node:crypto';
  */
 const SCORING_FUNCTIONS = {
   cheapest: (quote) => {
-    const total = quote.total_decimal ?? quote.total ?? Infinity;
+    const total = Number(quote.total_decimal ?? quote.total ?? Infinity);
     return total === 0 ? 0 : 1 / total;
   },
   best_value: (quote, reputation) => {
-    const total = quote.total_decimal ?? quote.total ?? Infinity;
+    const total = Number(quote.total_decimal ?? quote.total ?? Infinity);
     const priceFactor = total > 0 ? 1 / total : 0;
     const rep = reputation?.average_score ?? 3;
     return rep * 0.4 + priceFactor * 100 * 0.6;
   },
   fastest: (quote) => {
-    const total = quote.total_decimal ?? quote.total ?? Infinity;
+    const total = Number(quote.total_decimal ?? quote.total ?? Infinity);
     const responseTime =
       quote.quoted_at && quote.created_at
         ? new Date(quote.quoted_at).getTime() - new Date(quote.created_at).getTime()
@@ -198,7 +199,7 @@ export function createMarketplaceService(store, a2aService) {
     // Rank by score (descending, nulls last)
     const ranked = scored
       .filter((r) => r.score !== null)
-      .sort((a, b) => b.score - a.score)
+      .sort((a, b) => compareMarketplaceQuotes(a, b, rfq.scoring_criteria))
       .map((r, i) => {
         store.updateRFQResponse(r.id, { rank: i + 1 });
         return { ...r, rank: i + 1 };
@@ -231,7 +232,13 @@ export function createMarketplaceService(store, a2aService) {
     const responses = store.listRFQResponses({ rfq_id: rfqId });
     const scored = responses
       .filter((r) => r.score !== null)
-      .sort((a, b) => (b.score || 0) - (a.score || 0));
+      .map((r) => ({
+        ...r,
+        quote: store.getQuote(r.quote_id),
+        reputation: store.getReputationScore(r.seller_address),
+      }))
+      .filter((r) => r.quote)
+      .sort((a, b) => compareMarketplaceQuotes(a, b, rfq.scoring_criteria));
 
     if (scored.length === 0) throw new Error('No scored responses to award');
 

@@ -1,0 +1,8 @@
+﻿Handle,Title,Body (HTML),Vendor,Type,Tags,Option1 Name,Option1 Value,Option2 Name,Option2 Value,Option3 Name,Option3 Value,Variant SKU,Variant Grams,Variant Inventory Tracker,Variant Inventory Qty,Variant Price,Variant Compare At Price,Variant Barcode,Image Src,Image Position,Status
+merino-hoodie,Merino Travel Hoodie,"<p>Ultra-soft 220gsm merino wool.</p>
+<ul><li>Odor resistant</li><li>Machine washable</li></ul>",Northbound,Apparel,"apparel,featured",Size,Medium,Color,Charcoal,,,HOODIE-M-CHAR,420,shopify,15,129.95,149.95,100000001,https://cdn.example/hoodie-1.jpg,1,active
+merino-hoodie,,,,,,Size,Large,Color,Charcoal,,,HOODIE-L-CHAR,450,shopify,10,129.95,149.95,100000002,https://cdn.example/hoodie-2.jpg,2,
+merino-hoodie,,,,,,,,,,,,,,,,,,,https://cdn.example/hoodie-detail.jpg,3,
+field-bottle,Insulated Field Bottle,"<p>Double-wall stainless steel, 750ml.</p>",Northbound,Drinkware,"gear,featured",Color,Slate,,,,,BOTTLE-SLATE,310,shopify,24,34.50,,100000003,https://cdn.example/bottle-1.jpg,1,active
+field-bottle,,,,,,,,,,,,,,,,,,,https://cdn.example/bottle-2.jpg,2,
+prototype-pack,Unreleased Prototype Pack,"<p>Internal draft — must not appear in live storefront.</p>",Northbound,Gear,internal,Title,Default Title,,,,,PROTO-DRAFT-01,600,shopify,4,199.00,,,https://cdn.example/proto.jpg,1,draft

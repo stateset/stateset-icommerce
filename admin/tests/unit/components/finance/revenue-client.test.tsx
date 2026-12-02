@@ -11,8 +11,14 @@ vi.mock('@/hooks/use-embedded-data', () => ({
 }));
 
 // Enumerate named exports explicitly (Proxy mocks hang vitest imports).
+const getRevenueSchedule = vi.fn();
+const generateRevenueSchedule = vi.fn();
+const recognizeRevenuePeriod = vi.fn();
 vi.mock('@/app/actions/finance', () => ({
   getRevenueContracts: vi.fn(),
+  getRevenueSchedule: (...args: unknown[]) => getRevenueSchedule(...args),
+  generateRevenueSchedule: (...args: unknown[]) => generateRevenueSchedule(...args),
+  recognizeRevenuePeriod: (...args: unknown[]) => recognizeRevenuePeriod(...args),
 }));
 
 import RevenueClient from '@/components/finance/revenue-client';
@@ -114,5 +120,64 @@ describe('RevenueClient', () => {
     render(<RevenueClient />);
 
     expect(screen.getByText('Failed to load revenue contracts')).toBeInTheDocument();
+  });
+
+  it('inspects an obligation schedule and runs preview-first period recognition', async () => {
+    const refetch = vi.fn().mockResolvedValue(undefined);
+    useEmbeddedDataMock.mockReturnValue({ data, isLoading: false, error: null, refetch });
+    getRevenueSchedule.mockResolvedValue({
+      obligationId: 'rc_1_ob_1',
+      method: 'ratable_over_time',
+      entries: [
+        { period: 1, periodStart: '2026-01-01', amount: '750.00', status: 'deferred' },
+        { period: 2, periodStart: '2026-02-01', amount: '750.00', status: 'deferred' },
+      ],
+      totalAmount: '1500.00',
+      recognizedTotal: '0.00',
+      deferredTotal: '1500.00',
+    });
+    recognizeRevenuePeriod
+      .mockResolvedValueOnce({
+        preview: true,
+        obligationId: 'rc_1_ob_1',
+        throughDate: '2026-01-31',
+        eligibleCount: 1,
+        eligibleAmount: '750.00',
+        schedule: null,
+      })
+      .mockResolvedValueOnce({
+        preview: false,
+        obligationId: 'rc_1_ob_1',
+        throughDate: '2026-01-31',
+        eligibleCount: 1,
+        eligibleAmount: '750.00',
+        actor: 'verified-admin',
+        schedule: {
+          obligationId: 'rc_1_ob_1',
+          method: 'ratable_over_time',
+          entries: [
+            { period: 1, periodStart: '2026-01-01', amount: '750.00', status: 'recognized' },
+            { period: 2, periodStart: '2026-02-01', amount: '750.00', status: 'deferred' },
+          ],
+          totalAmount: '1500.00',
+          recognizedTotal: '750.00',
+          deferredTotal: '750.00',
+        },
+      });
+
+    render(<RevenueClient />);
+    fireEvent.click(screen.getByText('RC-6000'));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Inspect schedule' })[0]);
+
+    expect(await screen.findByText(/ASC 606 Schedule · Platform subscription/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Recognize through date'), {
+      target: { value: '2026-01-31' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview recognition' }));
+    expect(await screen.findByText(/1 deferred period\(s\) totaling/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & recognize' }));
+    expect(await screen.findByText(/Recognized 1 period\(s\)/i)).toBeInTheDocument();
+    expect(refetch).toHaveBeenCalled();
   });
 });

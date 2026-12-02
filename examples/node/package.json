@@ -16,6 +16,7 @@
     "09:workflow": "node 09_full_workflow.js",
     "10:fulfillment": "node 10_payments_and_fulfillment.js",
     "11:b2b": "node 11_b2b_operations.js",
+    "12:cart-plan": "node 12_multi_merchant_cart_plan.js",
     "all": "npm run 01:start && npm run 02:cart && npm run 03:analytics && npm run 04:subscriptions && npm run 05:promotions && npm run 06:currency && npm run 07:tax && npm run 08:manufacturing && npm run 09:workflow && npm run 10:fulfillment && npm run 11:b2b",
     "basic": "node basic_usage.js"
   },

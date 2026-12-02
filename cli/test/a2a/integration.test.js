@@ -8,7 +8,7 @@
  * that return success objects).
  *
  * Covers:
- * 1.  pay() auto-applies idempotency
+ * 1.  pay() forwards idempotency to the durable core
  * 2.  pay() auto-records cost analytics
  * 3.  pay() auto-records memory
  * 4.  pay() auto-evaluates rules (block case)
@@ -162,11 +162,11 @@ describe('A2A Integration Layer', () => {
   });
 
   // -------------------------------------------------------------------------
-  // 1. pay() auto-applies idempotency
+  // 1. pay() forwards idempotency to the durable core
   // -------------------------------------------------------------------------
 
   describe('pay() idempotency', () => {
-    it('should execute payment only once for the same idempotency key', async () => {
+    it('should send every retry to the core for durable request validation', async () => {
       const params = {
         to: SELLER_ADDRESS,
         amount: 100,
@@ -178,13 +178,11 @@ describe('A2A Integration Layer', () => {
       const result1 = await a2a.pay(params);
       const result2 = await a2a.pay(params);
 
-      // Both should succeed with the same result
+      // A custom core owns its persistence contract; the wrapper must not cache it.
       assert.equal(result1.success, true);
       assert.equal(result2.success, true);
-      assert.deepEqual(result1, result2);
 
-      // Core pay should only have been called once
-      assert.equal(coreA2A.getPayCallCount(), 1);
+      assert.equal(coreA2A.getPayCallCount(), 2);
     });
 
     it('should generate unique idempotency keys when not provided', async () => {
@@ -205,11 +203,11 @@ describe('A2A Integration Layer', () => {
 
   describe('pay() cost analytics', () => {
     it('should record a spend entry in cost analytics after successful payment', async () => {
-      await a2a.pay({ to: SELLER_ADDRESS, amount: 75.50, asset: 'USDC', memo: 'widget' });
+      await a2a.pay({ to: SELLER_ADDRESS, amount: 75.5, asset: 'USDC', memo: 'widget' });
 
       const summary = services.costAnalytics.getAgentSpendSummary(AGENT_ADDRESS);
       assert.equal(summary.transactionCount, 1);
-      assert.equal(summary.totalSpent, 75.50);
+      assert.equal(summary.totalSpent, 75.5);
     });
 
     it('should record multiple payments cumulatively', async () => {
@@ -627,9 +625,7 @@ describe('A2A Integration Layer', () => {
       const decisions = services.introspection.getDecisionHistory(AGENT_ADDRESS);
       assert.ok(decisions.length > 0, 'Expected at least one decision');
 
-      const paymentDecision = decisions.find(
-        (d) => d.type === 'payment' && d.action === 'accept',
-      );
+      const paymentDecision = decisions.find((d) => d.type === 'payment' && d.action === 'accept');
       assert.ok(paymentDecision, 'Expected a payment/accept decision');
       assert.ok(paymentDecision.context.amount === 80);
       assert.ok(paymentDecision.context.to === SELLER_ADDRESS);
@@ -646,9 +642,7 @@ describe('A2A Integration Layer', () => {
       await assert.rejects(() => a2a.pay({ to: SELLER_ADDRESS, amount: 10 }));
 
       const decisions = services.introspection.getDecisionHistory(AGENT_ADDRESS);
-      const rejectDecision = decisions.find(
-        (d) => d.type === 'payment' && d.action === 'reject',
-      );
+      const rejectDecision = decisions.find((d) => d.type === 'payment' && d.action === 'reject');
       assert.ok(rejectDecision, 'Expected a payment/reject decision');
       assert.ok(
         rejectDecision.reason.toLowerCase().includes('block'),
@@ -660,9 +654,7 @@ describe('A2A Integration Layer', () => {
       await a2a.acceptQuote('quote-789');
 
       const decisions = services.introspection.getDecisionHistory(AGENT_ADDRESS);
-      const quoteDecision = decisions.find(
-        (d) => d.type === 'quote_eval' && d.action === 'accept',
-      );
+      const quoteDecision = decisions.find((d) => d.type === 'quote_eval' && d.action === 'accept');
       assert.ok(quoteDecision, 'Expected a quote_eval/accept decision');
     });
 
@@ -769,7 +761,9 @@ describe('A2A Integration Layer', () => {
     it('should handle evaluateQuoteWithIntelligence() when strategy throws', () => {
       const quote = { id: 'q-bad-strategy', seller: SELLER_ADDRESS, total: 100 };
       const strategy = {
-        evaluateQuote: () => { throw new Error('strategy exploded'); },
+        evaluateQuote: () => {
+          throw new Error('strategy exploded');
+        },
       };
 
       const result = a2a.evaluateQuoteWithIntelligence(quote, strategy);

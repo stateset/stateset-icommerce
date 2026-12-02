@@ -149,9 +149,10 @@ export function createEvaluatePolicy(deps) {
   };
   const buildBundle = (args) => buildPolicyDecisionBundle(args, bundleDeps);
 
-  return async function evaluatePolicy(toolName, params, extra, policyDomain = null) {
+  return async function evaluatePolicy(toolName, params, extra, _policyDomain = null) {
+    // Plan arguments and replay metadata are not authority to select a policy.
+    const domain = inferPolicyDomain(toolName);
     if (!policyEngine) {
-      const domain = policyDomain || inferPolicyDomain(toolName);
       return {
         allowed: true,
         params,
@@ -168,9 +169,6 @@ export function createEvaluatePolicy(deps) {
       };
     }
 
-    await policyReady;
-
-    const domain = policyDomain || inferPolicyDomain(toolName);
     const policyContext = {
       domain,
       tool: toolName,
@@ -182,6 +180,7 @@ export function createEvaluatePolicy(deps) {
 
     let result;
     try {
+      await policyReady;
       result = await policyEngine.evaluate(domain, policyContext);
     } catch (error) {
       if (telemetry) {
@@ -191,8 +190,10 @@ export function createEvaluatePolicy(deps) {
           error: error.message,
         });
       }
+      const reason = 'Policy evaluation failed; execution denied.';
       return {
-        allowed: true,
+        allowed: false,
+        reason,
         params,
         domain,
         policyDecisionBundle: buildBundle({
@@ -202,7 +203,8 @@ export function createEvaluatePolicy(deps) {
           outputParams: params,
           actions: [],
           explanations: [],
-          allowed: true,
+          allowed: false,
+          reason,
         }),
       };
     }

@@ -2,16 +2,20 @@
 
 [![npm](https://img.shields.io/npm/v/@stateset/embedded.svg)](https://www.npmjs.com/package/@stateset/embedded)
 [![node](https://img.shields.io/node/v/@stateset/embedded.svg)](https://nodejs.org)
+[![Interactive Playground](https://img.shields.io/badge/Playground-Red--Team%20the%20Agent-10b981)](https://stateset.github.io/stateset-icommerce/)
 
-The SQLite of commerce - an embeddable commerce library powered by Rust.
+**The SQLite of commerce** — a full commerce, ERP, and AI Trust Kernel engine running inside your Node.js process against a single SQLite file (or PostgreSQL), powered by Rust. Zero API keys, zero hosted services, exact 128-bit decimal money, offline-verifiable SHA-256 receipts.
+
+> Try the 10-second zero-setup proof: `npx -y -p @stateset/cli stateset-demo` · Play in your browser: [stateset.github.io/stateset-icommerce](https://stateset.github.io/stateset-icommerce/)
 
 ## Features
 
-- **Zero configuration** - Just point to a file path and start selling
-- **Offline-first** - Works without network connectivity
-- **Full-featured** - Customers, orders, products, inventory, carts, payments, returns, analytics, and currency
-- **Type-safe** - Full TypeScript support with auto-generated types
-- **Fast** - Native Rust performance via N-API bindings
+- **Zero configuration** - Point `new Commerce('./store.db')` at one file and start selling
+- **Offline-first** - CI-verified in airplane mode with zero network interfaces
+- **Sub-millisecond Rust core** - `19.0 µs` stock lookup · `463 µs` order create · `12.5 ns` exact decimal math (Criterion medians)
+- **AI agent guardrails** - Deny-by-default Trust Kernel, exact decimal budgets, preview-by-default tool adapters (`openai`, `vercel-ai`, `langchain`, `generic`)
+- **Full commerce + ERP** - Customers, orders, products, inventory, carts, payments, refunds, returns, subscriptions, WMS, and double-entry finance
+- **Type-safe** - Full TypeScript definitions with auto-generated tool descriptors
 
 ## Installation
 

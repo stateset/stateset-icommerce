@@ -89,7 +89,8 @@ impl SqliteSubscriptionRepository {
         // subscriber.
         with_immediate_transaction(&self.pool, |tx| {
             let currency = resolve_currency_in_tx(input.currency, tx)?;
-            tx.execute(
+            let id_str = id.to_string();
+            let inserted = tx.execute(
                 "INSERT INTO subscription_plans (
                     id, code, name, description, status,
                     billing_interval, custom_interval_days, price, setup_fee, currency,
@@ -106,7 +107,7 @@ impl SqliteSubscriptionRepository {
                     ?17, ?18, ?19
                 )",
                 rusqlite::params![
-                    id.to_string(),
+                    &id_str,
                     code,
                     input.name,
                     input.description,
@@ -127,12 +128,35 @@ impl SqliteSubscriptionRepository {
                     now.to_rfc3339(),
                 ],
             )?;
+            if inserted != 1 {
+                return Err(Self::tx_err(stateset_core::CommerceError::DatabaseError(format!(
+                    "Expected 1 subscription plan row inserted, affected {inserted}"
+                ))));
+            }
 
+            let item_count = items.as_ref().map_or(0, Vec::len);
             if let Some(items) = items.clone() {
                 for item in items {
                     Self::create_plan_item_with_conn(tx, id, item).map_err(Self::tx_err)?;
                 }
             }
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "subscription_plan.created",
+                    aggregate_type: "subscription_plan",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "plan_id": id_str,
+                        "billing_interval": format!("{}", input.billing_interval),
+                        "price": input.price.to_string(),
+                        "currency": currency.to_string(),
+                        "status": PlanStatus::Draft.to_string(),
+                        "item_count": item_count,
+                    }),
+                },
+            )?;
 
             Ok(())
         })?;
@@ -275,8 +299,9 @@ impl SqliteSubscriptionRepository {
             }
 
             let now = Utc::now();
+            let id_str = id.to_string();
 
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE subscription_plans SET
                     name = COALESCE(?1, name),
                     description = COALESCE(?2, description),
@@ -306,8 +331,42 @@ impl SqliteSubscriptionRepository {
                     input.discount_amount.map(|d| d.to_string()),
                     input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &id_str,
                 ],
+            )?;
+            if updated != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM subscription_plans WHERE id = ?1)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(Self::tx_err(if exists {
+                    stateset_core::CommerceError::DatabaseError(format!(
+                        "Expected 1 subscription plan row updated, affected {updated}"
+                    ))
+                } else {
+                    stateset_core::CommerceError::NotFound
+                }));
+            }
+
+            let status_after: String = tx.query_row(
+                "SELECT status FROM subscription_plans WHERE id = ?1",
+                [&id_str],
+                |row| row.get(0),
+            )?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "subscription_plan.updated",
+                    aggregate_type: "subscription_plan",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "plan_id": id_str,
+                        "status": status_after,
+                        "price": input.price.map(|d| d.to_string()),
+                    }),
+                },
             )?;
 
             Ok(())
@@ -460,68 +519,46 @@ impl SqliteSubscriptionRepository {
     // ========================================================================
 
     pub fn create_subscription(&self, input: CreateSubscription) -> Result<Subscription> {
-        stateset_core::Validate::validate(&input)?;
-        // Get the plan first (uses its own connection)
-        let plan = self.get_plan(input.plan_id)?.ok_or(stateset_core::CommerceError::NotFound)?;
+        self.insert_subscription(input, None)
+    }
 
-        if plan.status != PlanStatus::Active {
-            return Err(stateset_core::CommerceError::ValidationError("Plan is not active".into()));
+    fn get_plan_with_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<SubscriptionPlan>> {
+        let mut stmt = conn
+            .prepare("SELECT * FROM subscription_plans WHERE id = ?1")
+            .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
+
+        let plan = stmt
+            .query_row([id.to_string()], |row| self.row_to_plan(row))
+            .optional()
+            .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
+
+        if let Some(mut p) = plan {
+            let mut items_by_id = Self::load_plan_items_batch(conn, &[id])?;
+            p.items = items_by_id.remove(&id).unwrap_or_default();
+            Ok(Some(p))
+        } else {
+            Ok(None)
         }
+    }
 
+    fn insert_subscription(
+        &self,
+        input: CreateSubscription,
+        purchased: Option<(stateset_core::OrderId, stateset_core::PaymentId)>,
+    ) -> Result<Subscription> {
+        stateset_core::Validate::validate(&input)?;
         let now = input.start_date.unwrap_or_else(Utc::now);
-
-        // Calculate period end and trial
-        let interval_days = if plan.billing_interval == BillingInterval::Custom {
-            i64::from(plan.custom_interval_days.unwrap_or(30))
-        } else {
-            plan.billing_interval.days()
-        };
-
         let skip_trial = input.skip_trial.unwrap_or(false);
-        let trial_ends_at = if !skip_trial && plan.trial_days > 0 {
-            Some(now + Duration::days(i64::from(plan.trial_days)))
-        } else {
-            None
-        };
-
-        let current_period_end = if let Some(trial_end) = trial_ends_at {
-            trial_end
-        } else {
-            now + Duration::days(interval_days)
-        };
-
-        let next_billing_date =
-            if trial_ends_at.is_some() { trial_ends_at } else { Some(current_period_end) };
-
-        let status = if trial_ends_at.is_some() {
-            SubscriptionStatus::Trial
-        } else {
-            SubscriptionStatus::Active
-        };
-
-        let price = input.price.unwrap_or(plan.price);
-
-        // Prepare items to create
-        let items_to_create: Vec<CreateSubscriptionItem> =
-            if let Some(custom_items) = input.items.clone() {
-                custom_items
-            } else {
-                plan.items
-                    .iter()
-                    .map(|pi| CreateSubscriptionItem {
-                        product_id: pi.product_id,
-                        variant_id: pi.variant_id,
-                        sku: pi.sku.clone(),
-                        name: pi.name.clone(),
-                        quantity: pi.quantity,
-                        unit_price: pi.unit_price,
-                    })
-                    .collect()
-            };
 
         let mut created_subscription_id = None;
         for attempt in 0..Self::MAX_SUBSCRIPTION_NUMBER_RETRIES {
-            let id = SubscriptionId::new();
+            let id = purchased.map_or_else(SubscriptionId::new, |(order, _)| {
+                Subscription::purchased_id(order, input.plan_id)
+            });
             let subscription_number = generate_subscription_number();
 
             let mut conn = self.pool.get().map_err(|e| {
@@ -531,6 +568,86 @@ impl SqliteSubscriptionRepository {
                 stateset_core::CommerceError::DatabaseError(format!("Transaction error: {e}"))
             })?;
 
+            // Read and guard plan state inside the IMMEDIATE transaction so a
+            // concurrent deactivation/archival cannot race with enrollment.
+            let plan = self
+                .get_plan_with_conn(&tx, input.plan_id)?
+                .ok_or(stateset_core::CommerceError::NotFound)?;
+
+            if plan.status != PlanStatus::Active {
+                return Err(stateset_core::CommerceError::ValidationError(
+                    "Plan is not active".into(),
+                ));
+            }
+
+            // Calculate period end and trial
+            let interval_days = if plan.billing_interval == BillingInterval::Custom {
+                i64::from(plan.custom_interval_days.unwrap_or(30))
+            } else {
+                plan.billing_interval.days()
+            };
+
+            let trial_ends_at = if !skip_trial && plan.trial_days > 0 {
+                Some(now + Duration::days(i64::from(plan.trial_days)))
+            } else {
+                None
+            };
+
+            let current_period_end = if let Some(trial_end) = trial_ends_at {
+                trial_end
+            } else {
+                now + Duration::days(interval_days)
+            };
+
+            let next_billing_date = if purchased.is_some() {
+                None
+            } else if trial_ends_at.is_some() {
+                trial_ends_at
+            } else {
+                Some(current_period_end)
+            };
+
+            let status = if trial_ends_at.is_some() {
+                SubscriptionStatus::Trial
+            } else {
+                SubscriptionStatus::Active
+            };
+
+            let price = input.price.unwrap_or(plan.price);
+
+            // Prepare items to create
+            let items_to_create: Vec<CreateSubscriptionItem> =
+                if let Some(custom_items) = input.items.clone() {
+                    custom_items
+                } else {
+                    plan.items
+                        .iter()
+                        .map(|pi| CreateSubscriptionItem {
+                            product_id: pi.product_id,
+                            variant_id: pi.variant_id,
+                            sku: pi.sku.clone(),
+                            name: pi.name.clone(),
+                            quantity: pi.quantity,
+                            unit_price: pi.unit_price,
+                        })
+                        .collect()
+                };
+
+            if let Some((order, payment)) = purchased {
+                let paid = tx.query_row(
+                    "SELECT p.amount, o.total_amount FROM payments p JOIN orders o ON o.id = p.order_id
+                     WHERE p.id = ?1 AND o.id = ?2 AND p.customer_id = ?3 AND o.customer_id = ?3
+                       AND p.currency = ?4 AND o.currency = ?4 AND p.status = 'completed'
+                       AND o.status IN ('confirmed','processing','partially_shipped','shipped','delivered')",
+                    rusqlite::params![payment.to_string(),order.to_string(),input.customer_id.to_string(),plan.currency.as_str()],
+                    |row| Ok(parse_decimal_row(&row.get::<_,String>(0)?,"payment","amount")? == parse_decimal_row(&row.get::<_,String>(1)?,"order","total_amount")?)
+                ).optional().map_err(map_db_error)?;
+                if paid != Some(true) {
+                    return Err(stateset_core::CommerceError::Conflict(
+                        "Membership order is not fully paid".into(),
+                    ));
+                }
+            }
             let insert_result = tx.execute(
                 "INSERT INTO subscriptions (
                     id, subscription_number, customer_id, plan_id, plan_name, status,
@@ -655,6 +772,16 @@ impl SqliteSubscriptionRepository {
                 Utc::now(),
             )
             .map_err(map_db_error)?;
+
+            if let Some((order, payment)) = purchased {
+                tx.execute("UPDATE billing_cycles SET status = 'paid', order_id = ?1, payment_id = ?2, billed_at = ?3 WHERE subscription_id = ?4 AND cycle_number = 1",
+                    rusqlite::params![order.to_string(), payment.to_string(), now.to_rfc3339(), id.to_string()]).map_err(map_db_error)?;
+                tx.execute(
+                    "UPDATE subscriptions SET billing_cycle_count = 1 WHERE id = ?1",
+                    [id.to_string()],
+                )
+                .map_err(map_db_error)?;
+            }
 
             tx.commit().map_err(|e| {
                 stateset_core::CommerceError::DatabaseError(format!("Commit error: {e}"))
@@ -848,6 +975,20 @@ impl SqliteSubscriptionRepository {
                     ],
                 )?;
                 if rows == 1 {
+                    let sub_id_str = id.to_string();
+                    super::kernel_outbox::record_outbox_fact(
+                        tx,
+                        crate::kernel_outbox::RecordedFact {
+                            event_type: "subscription.billing_claimed",
+                            aggregate_type: "subscription",
+                            aggregate_id: &sub_id_str,
+                            payload: serde_json::json!({
+                                "subscription_id": sub_id_str,
+                                "worker_id": worker_id,
+                                "lease_until": lease_until.to_rfc3339(),
+                            }),
+                        },
+                    )?;
                     claimed.push(id);
                 }
             }
@@ -858,6 +999,7 @@ impl SqliteSubscriptionRepository {
     /// Release the billing lease on `id` if `worker_id` holds it.
     pub fn release_billing_claim(&self, id: SubscriptionId, worker_id: &str) -> Result<bool> {
         let now = Utc::now();
+        let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
             let rows = tx.execute(
                 "UPDATE subscriptions SET
@@ -865,8 +1007,22 @@ impl SqliteSubscriptionRepository {
                     billing_lease_until = NULL,
                     updated_at = ?1
                  WHERE id = ?2 AND billing_lease_owner = ?3",
-                rusqlite::params![now.to_rfc3339(), id.to_string(), worker_id],
+                rusqlite::params![now.to_rfc3339(), &id_str, worker_id],
             )?;
+            if rows == 1 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "subscription.billing_claim_released",
+                        aggregate_type: "subscription",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "subscription_id": id_str,
+                            "worker_id": worker_id,
+                        }),
+                    },
+                )?;
+            }
             Ok(rows == 1)
         })
     }
@@ -992,8 +1148,9 @@ impl SqliteSubscriptionRepository {
             }
 
             let now = Utc::now();
+            let id_str = id.to_string();
 
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE subscriptions SET
                     status = COALESCE(?1, status),
                     price = COALESCE(?2, price),
@@ -1025,8 +1182,41 @@ impl SqliteSubscriptionRepository {
                     input.coupon_code,
                     input.metadata.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
                     now.to_rfc3339(),
-                    id.to_string(),
+                    &id_str,
                 ],
+            )?;
+            if updated != 1 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE id = ?1)",
+                    [&id_str],
+                    |row| row.get(0),
+                )?;
+                return Err(Self::tx_err(if exists {
+                    stateset_core::CommerceError::DatabaseError(format!(
+                        "Expected 1 subscription row updated, affected {updated}"
+                    ))
+                } else {
+                    stateset_core::CommerceError::NotFound
+                }));
+            }
+
+            let status_after: String =
+                tx.query_row("SELECT status FROM subscriptions WHERE id = ?1", [&id_str], |row| {
+                    row.get(0)
+                })?;
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "subscription.updated",
+                    aggregate_type: "subscription",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "subscription_id": id_str,
+                        "status": status_after,
+                        "price": input.price.map(|d| d.to_string()),
+                    }),
+                },
             )?;
 
             Ok(())
@@ -2446,8 +2636,98 @@ impl SubscriptionRepository for SqliteSubscriptionRepository {
         Self::create_subscription(self, input)
     }
 
+    fn insert_paid_membership(
+        &self,
+        order: stateset_core::OrderId,
+        payment: stateset_core::PaymentId,
+        input: CreateSubscription,
+    ) -> Result<Subscription> {
+        Self::insert_subscription(self, input, Some((order, payment)))
+    }
+
     fn get_subscription(&self, id: SubscriptionId) -> Result<Option<Subscription>> {
         Self::get_subscription(self, id)
+    }
+
+    fn record_paid_renewal(
+        &self,
+        receipt: stateset_core::PaidMembershipRenewal,
+    ) -> Result<BillingCycle> {
+        use stateset_core::CommerceError;
+        receipt.validate()?;
+        let id = receipt.cycle_id();
+        let payment = receipt.payment_id.to_string();
+        with_immediate_transaction(&self.pool, |tx| {
+            let sub = self
+                .get_subscription_with_conn(tx, receipt.subscription_id)
+                .map_err(Self::tx_err)?
+                .ok_or_else(|| Self::tx_err(CommerceError::NotFound))?;
+            receipt.check_membership(&sub).map_err(Self::tx_err)?;
+            let paid = tx.query_row(
+                "SELECT amount, status, paid_at FROM payments WHERE id=?1 AND customer_id=?2 AND currency=?3
+                 AND order_id IS NULL AND invoice_id IS NULL AND status IN ('completed','partially_refunded','refunded')",
+                rusqlite::params![payment, sub.customer_id.to_string(), sub.currency.as_str()],
+                |row| Ok((parse_decimal_row(&row.get::<_, String>(0)?, "payment", "amount")?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            ).optional()?.ok_or_else(|| Self::tx_err(CommerceError::Conflict("Renewal needs a settled payment for the same customer and currency".into())))?;
+            let (total, payment_status, paid_at) = paid;
+            if receipt.tax > total {
+                return Err(Self::tx_err(CommerceError::ValidationError(
+                    "Renewal tax exceeds the payment".into(),
+                )));
+            }
+            let now = Utc::now().to_rfc3339();
+            let status = if payment_status == "refunded" { "refunded" } else { "paid" };
+            let existing = tx
+                .query_row(
+                    "SELECT * FROM billing_cycles WHERE id=?1 OR payment_id=?2 LIMIT 1",
+                    rusqlite::params![id.to_string(), payment],
+                    |row| self.row_to_billing_cycle(row),
+                )
+                .optional()?;
+            if let Some(cycle) = existing {
+                if cycle.id != id
+                    || cycle.payment_id.as_ref() != Some(&payment)
+                    || !matches!(
+                        cycle.status,
+                        BillingCycleStatus::Paid | BillingCycleStatus::Refunded
+                    )
+                    || cycle.subscription_id != sub.id
+                    || cycle.period_start != receipt.period_start
+                    || cycle.period_end != receipt.period_end
+                    || cycle.tax != receipt.tax
+                    || cycle.total != total
+                {
+                    return Err(Self::tx_err(CommerceError::Conflict(
+                        "Renewal invoice or payment was already used for different terms".into(),
+                    )));
+                }
+                if status == "refunded" && cycle.status == BillingCycleStatus::Paid {
+                    tx.execute(
+                        "UPDATE billing_cycles SET status='refunded', updated_at=?2 WHERE id=?1",
+                        rusqlite::params![id.to_string(), now],
+                    )?;
+                }
+                return Ok(());
+            }
+            let sub_id = sub.id.to_string();
+            let number: i32 = tx.query_row("SELECT COALESCE(MAX(cycle_number),0)+1 FROM billing_cycles WHERE subscription_id=?1", [&sub_id], |row| row.get(0))?;
+            tx.execute("INSERT INTO billing_cycles
+                (id,subscription_id,cycle_number,status,period_start,period_end,billed_at,subtotal,discount,tax,total,currency,payment_id,cycle_key,created_at,updated_at)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'0',?9,?10,?11,?14,?12,?13,?13)",
+                rusqlite::params![id.to_string(), sub_id, number, status, receipt.period_start.to_rfc3339(), receipt.period_end.to_rfc3339(),
+                   paid_at, (total - receipt.tax).to_string(), receipt.tax.to_string(), total.to_string(), sub.currency.as_str(), Self::cycle_key(sub.id, number), now, payment])?;
+            let (start, end) = if receipt.period_end > sub.current_period_end {
+                (receipt.period_start, receipt.period_end)
+            } else {
+                (sub.current_period_start, sub.current_period_end)
+            };
+            tx.execute("UPDATE subscriptions SET current_period_start=?2,current_period_end=?3,billing_cycle_count=billing_cycle_count+1,updated_at=?4 WHERE id=?1",
+                rusqlite::params![sub_id,start.to_rfc3339(),end.to_rfc3339(),now])?;
+            self.record_event_with_conn(tx, sub.id, SubscriptionEventType::Renewed, "Externally paid membership renewal",
+                Some(serde_json::json!({"invoice": receipt.invoice_key, "payment": payment, "cycle_number": number})), None).map_err(Self::tx_err)?;
+            Ok(())
+        })?;
+        self.get_billing_cycle(id)?.ok_or(CommerceError::NotFound)
     }
 
     fn get_subscription_by_number(&self, number: &str) -> Result<Option<Subscription>> {

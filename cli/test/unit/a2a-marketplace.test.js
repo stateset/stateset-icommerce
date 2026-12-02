@@ -1,3 +1,5 @@
+import { createDocumentQuote } from '../helpers/a2a-documents.js';
+import { toSmallestUnitExact } from '../../src/a2a/assets.js';
 /**
  * Unit tests for Marketplace Service — Multi-party RFQ broadcast, scoring, and awarding
  *
@@ -41,13 +43,14 @@ function createSeller(store, overrides = {}) {
 /** Create a quote for a seller in the store. */
 function createQuote(store, overrides = {}) {
   const id = overrides.id || randomUUID();
-  return store.createQuote({
+  const total = overrides.total_decimal ?? 100;
+  return createDocumentQuote(store, {
     id,
     buyer_address: overrides.buyer_address || '0xBuyer',
     seller_address: overrides.seller_address || '0xSeller',
     items: overrides.items || [{ description: 'Item A', quantity: 1 }],
-    total: overrides.total ?? 100,
-    total_decimal: overrides.total_decimal ?? 100.0,
+    total: overrides.total ?? toSmallestUnitExact(total, 6).toString(),
+    total_decimal: total,
     status: overrides.status || 'quoted',
     expires_at: overrides.expires_at || new Date(Date.now() + 86400000).toISOString(),
     created_at: overrides.created_at || new Date().toISOString(),
@@ -1897,9 +1900,17 @@ describe('Marketplace Service — Edge cases', () => {
       scoring_criteria: 'cheapest',
     });
 
-    // total_decimal differs from total — scoring should use total_decimal first
-    const q1 = createQuote(store, { seller_address: '0xS1', total: 1000, total_decimal: 10 });
-    const q2 = createQuote(store, { seller_address: '0xS2', total: 500, total_decimal: 50 });
+    // Stored total is base units; scoring uses the decimal value
+    const q1 = createQuote(store, {
+      seller_address: '0xS1',
+      total: '10000000',
+      total_decimal: '10',
+    });
+    const q2 = createQuote(store, {
+      seller_address: '0xS2',
+      total: '50000000',
+      total_decimal: '50',
+    });
 
     store.createRFQResponse({
       rfq_id: rfq.id,

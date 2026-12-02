@@ -77,40 +77,78 @@ impl SqliteAgentIdentityRepository {
 
 impl AgentIdentityRepository for SqliteAgentIdentityRepository {
     fn register(&self, input: CreateAgentIdentity) -> Result<AgentIdentity> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = Utc::now();
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let active = input.active.unwrap_or(true);
 
-        conn.execute(
-            "INSERT INTO agent_identities (
-                id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
-                agent_card_id, registration, registration_hash,
-                wallet_proof_type, wallet_proof, wallet_proof_chain_id, wallet_proof_deadline,
-                active, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                input.agent_registry,
-                input.agent_id,
-                input.agent_uri,
-                input.agent_wallet,
-                input.owner_address,
-                input.agent_card_id.map(|id| id.to_string()),
-                input.registration,
-                input.registration_hash,
-                input.wallet_proof_type.map(|t| t.to_string()),
-                input.wallet_proof,
-                input.wallet_proof_chain_id.map(|n| n as i64),
-                input.wallet_proof_deadline.map(|d| d.to_rfc3339()),
-                i32::from(active),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
+        let rows = tx
+            .execute(
+                "INSERT INTO agent_identities (
+                    id, agent_registry, agent_id, agent_uri, agent_wallet, owner_address,
+                    agent_card_id, registration, registration_hash,
+                    wallet_proof_type, wallet_proof, wallet_proof_chain_id, wallet_proof_deadline,
+                    active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &input.agent_registry,
+                    &input.agent_id,
+                    &input.agent_uri,
+                    &input.agent_wallet,
+                    &input.owner_address,
+                    input.agent_card_id.map(|card_id| card_id.to_string()),
+                    &input.registration,
+                    &input.registration_hash,
+                    input.wallet_proof_type.map(|t| t.to_string()),
+                    &input.wallet_proof,
+                    input.wallet_proof_chain_id.map(|n| n as i64),
+                    input.wallet_proof_deadline.map(|d| d.to_rfc3339()),
+                    i32::from(active),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "agent_identities insert affected unexpected row count".to_string(),
+            ));
+        }
+
+        let created = tx
+            .query_row(
+                "SELECT * FROM agent_identities WHERE agent_registry = ? AND agent_id = ?",
+                [&input.agent_registry, &input.agent_id],
+                Self::row_to_agent_identity,
+            )
+            .optional()
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_identity.registered",
+                aggregate_type: "agent_identity",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "agent_registry": created.agent_registry,
+                    "agent_id": created.agent_id,
+                    "agent_wallet": created.agent_wallet,
+                    "owner_address": created.owner_address,
+                    "agent_card_id": created.agent_card_id.map(|v| v.to_string()),
+                    "registration_hash": created.registration_hash,
+                    "wallet_proof_type": created.wallet_proof_type.map(|t| t.to_string()),
+                    "active": created.active,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        self.get(&input.agent_registry, &input.agent_id)?.ok_or(CommerceError::NotFound)
+        tx.commit().map_err(map_db_error)?;
+        Ok(created)
     }
 
     fn get(&self, agent_registry: &str, agent_id: &str) -> Result<Option<AgentIdentity>> {
@@ -139,8 +177,17 @@ impl AgentIdentityRepository for SqliteAgentIdentityRepository {
         agent_id: &str,
         input: UpdateAgentIdentity,
     ) -> Result<AgentIdentity> {
-        let conn = self.conn()?;
-        let existing = self.get(agent_registry, agent_id)?.ok_or(CommerceError::NotFound)?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let existing = tx
+            .query_row(
+                "SELECT * FROM agent_identities WHERE agent_registry = ? AND agent_id = ?",
+                [agent_registry, agent_id],
+                Self::row_to_agent_identity,
+            )
+            .optional()
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
 
         let agent_uri = input.agent_uri.unwrap_or(existing.agent_uri);
         let agent_wallet = input.agent_wallet.or(existing.agent_wallet);
@@ -154,33 +201,67 @@ impl AgentIdentityRepository for SqliteAgentIdentityRepository {
         let wallet_proof_deadline = input.wallet_proof_deadline.or(existing.wallet_proof_deadline);
         let active = input.active.unwrap_or(existing.active);
 
-        conn.execute(
-            "UPDATE agent_identities SET
-                agent_uri = ?, agent_wallet = ?, owner_address = ?, agent_card_id = ?,
-                registration = ?, registration_hash = ?,
-                wallet_proof_type = ?, wallet_proof = ?, wallet_proof_chain_id = ?, wallet_proof_deadline = ?,
-                active = ?, updated_at = ?
-             WHERE agent_registry = ? AND agent_id = ?",
-            rusqlite::params![
-                agent_uri,
-                agent_wallet,
-                owner_address,
-                agent_card_id.map(|id| id.to_string()),
-                registration,
-                registration_hash,
-                wallet_proof_type.map(|t| t.to_string()),
-                wallet_proof,
-                wallet_proof_chain_id.map(|n| n as i64),
-                wallet_proof_deadline.map(|d| d.to_rfc3339()),
-                i32::from(active),
-                Utc::now().to_rfc3339(),
-                agent_registry,
-                agent_id,
-            ],
+        let rows = tx
+            .execute(
+                "UPDATE agent_identities SET
+                    agent_uri = ?, agent_wallet = ?, owner_address = ?, agent_card_id = ?,
+                    registration = ?, registration_hash = ?,
+                    wallet_proof_type = ?, wallet_proof = ?, wallet_proof_chain_id = ?, wallet_proof_deadline = ?,
+                    active = ?, updated_at = ?
+                 WHERE agent_registry = ? AND agent_id = ?",
+                rusqlite::params![
+                    agent_uri,
+                    agent_wallet,
+                    owner_address,
+                    agent_card_id.map(|id| id.to_string()),
+                    registration,
+                    registration_hash,
+                    wallet_proof_type.map(|t| t.to_string()),
+                    wallet_proof,
+                    wallet_proof_chain_id.map(|n| n as i64),
+                    wallet_proof_deadline.map(|d| d.to_rfc3339()),
+                    i32::from(active),
+                    Utc::now().to_rfc3339(),
+                    agent_registry,
+                    agent_id,
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated = tx
+            .query_row(
+                "SELECT * FROM agent_identities WHERE agent_registry = ? AND agent_id = ?",
+                [agent_registry, agent_id],
+                Self::row_to_agent_identity,
+            )
+            .optional()
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let id_str = updated.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_identity.updated",
+                aggregate_type: "agent_identity",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "agent_registry": updated.agent_registry,
+                    "agent_id": updated.agent_id,
+                    "agent_wallet": updated.agent_wallet,
+                    "owner_address": updated.owner_address,
+                    "agent_card_id": updated.agent_card_id.map(|v| v.to_string()),
+                    "registration_hash": updated.registration_hash,
+                    "active": updated.active,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        self.get(agent_registry, agent_id)?.ok_or(CommerceError::NotFound)
+        tx.commit().map_err(map_db_error)?;
+        Ok(updated)
     }
 
     fn set_agent_wallet(
@@ -193,42 +274,105 @@ impl AgentIdentityRepository for SqliteAgentIdentityRepository {
         proof_chain_id: Option<u64>,
         proof_deadline: Option<chrono::DateTime<Utc>>,
     ) -> Result<AgentIdentity> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
-        conn.execute(
-            "UPDATE agent_identities SET
-                agent_wallet = ?, wallet_proof_type = ?, wallet_proof = ?,
-                wallet_proof_chain_id = ?, wallet_proof_deadline = ?, updated_at = ?
-             WHERE agent_registry = ? AND agent_id = ?",
-            rusqlite::params![
-                agent_wallet,
-                proof_type.map(|t| t.to_string()),
-                proof.map(std::string::ToString::to_string),
-                proof_chain_id.map(|n| n as i64),
-                proof_deadline.map(|d| d.to_rfc3339()),
-                Utc::now().to_rfc3339(),
-                agent_registry,
-                agent_id,
-            ],
+        let rows = tx
+            .execute(
+                "UPDATE agent_identities SET
+                    agent_wallet = ?, wallet_proof_type = ?, wallet_proof = ?,
+                    wallet_proof_chain_id = ?, wallet_proof_deadline = ?, updated_at = ?
+                 WHERE agent_registry = ? AND agent_id = ?",
+                rusqlite::params![
+                    agent_wallet,
+                    proof_type.map(|t| t.to_string()),
+                    proof.map(std::string::ToString::to_string),
+                    proof_chain_id.map(|n| n as i64),
+                    proof_deadline.map(|d| d.to_rfc3339()),
+                    Utc::now().to_rfc3339(),
+                    agent_registry,
+                    agent_id,
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated = tx
+            .query_row(
+                "SELECT * FROM agent_identities WHERE agent_registry = ? AND agent_id = ?",
+                [agent_registry, agent_id],
+                Self::row_to_agent_identity,
+            )
+            .optional()
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let id_str = updated.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_identity.wallet_set",
+                aggregate_type: "agent_identity",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "agent_registry": updated.agent_registry,
+                    "agent_id": updated.agent_id,
+                    "agent_wallet": updated.agent_wallet,
+                    "wallet_proof_type": updated.wallet_proof_type.map(|t| t.to_string()),
+                    "wallet_proof_chain_id": updated.wallet_proof_chain_id,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        self.get(agent_registry, agent_id)?.ok_or(CommerceError::NotFound)
+        tx.commit().map_err(map_db_error)?;
+        Ok(updated)
     }
 
     fn clear_agent_wallet(&self, agent_registry: &str, agent_id: &str) -> Result<AgentIdentity> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
-        conn.execute(
-            "UPDATE agent_identities SET
-                agent_wallet = NULL, wallet_proof_type = NULL, wallet_proof = NULL,
-                wallet_proof_chain_id = NULL, wallet_proof_deadline = NULL, updated_at = ?
-             WHERE agent_registry = ? AND agent_id = ?",
-            rusqlite::params![Utc::now().to_rfc3339(), agent_registry, agent_id,],
+        let rows = tx
+            .execute(
+                "UPDATE agent_identities SET
+                    agent_wallet = NULL, wallet_proof_type = NULL, wallet_proof = NULL,
+                    wallet_proof_chain_id = NULL, wallet_proof_deadline = NULL, updated_at = ?
+                 WHERE agent_registry = ? AND agent_id = ?",
+                rusqlite::params![Utc::now().to_rfc3339(), agent_registry, agent_id,],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated = tx
+            .query_row(
+                "SELECT * FROM agent_identities WHERE agent_registry = ? AND agent_id = ?",
+                [agent_registry, agent_id],
+                Self::row_to_agent_identity,
+            )
+            .optional()
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let id_str = updated.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_identity.wallet_cleared",
+                aggregate_type: "agent_identity",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "agent_registry": updated.agent_registry,
+                    "agent_id": updated.agent_id,
+                }),
+            },
         )
         .map_err(map_db_error)?;
-
-        self.get(agent_registry, agent_id)?.ok_or(CommerceError::NotFound)
+        tx.commit().map_err(map_db_error)?;
+        Ok(updated)
     }
 
     fn list(&self, filter: AgentIdentityFilter) -> Result<Vec<AgentIdentity>> {
@@ -331,25 +475,51 @@ impl AgentIdentityRepository for SqliteAgentIdentityRepository {
         agent_id: &str,
         entry: AgentMetadataEntry,
     ) -> Result<()> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let now = Utc::now();
+        let value_bytes_len = entry.metadata_value.len();
 
-        conn.execute(
-            "INSERT INTO agent_identity_metadata (
-                agent_registry, agent_id, metadata_key, metadata_value, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(agent_registry, agent_id, metadata_key)
-            DO UPDATE SET metadata_value = excluded.metadata_value, updated_at = excluded.updated_at",
-            rusqlite::params![
-                agent_registry,
-                agent_id,
-                entry.metadata_key,
-                entry.metadata_value,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
+        let rows = tx
+            .execute(
+                "INSERT INTO agent_identity_metadata (
+                    agent_registry, agent_id, metadata_key, metadata_value, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(agent_registry, agent_id, metadata_key)
+                DO UPDATE SET metadata_value = excluded.metadata_value, updated_at = excluded.updated_at",
+                rusqlite::params![
+                    agent_registry,
+                    agent_id,
+                    &entry.metadata_key,
+                    &entry.metadata_value,
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "agent_identity_metadata upsert affected unexpected row count".to_string(),
+            ));
+        }
+
+        let agg_id = format!("{agent_registry}:{agent_id}");
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_identity.metadata_set",
+                aggregate_type: "agent_identity",
+                aggregate_id: &agg_id,
+                payload: serde_json::json!({
+                    "agent_registry": agent_registry,
+                    "agent_id": agent_id,
+                    "metadata_key": entry.metadata_key,
+                    "value_bytes_len": value_bytes_len,
+                }),
+            },
         )
         .map_err(map_db_error)?;
+        tx.commit().map_err(map_db_error)?;
 
         Ok(())
     }
@@ -379,12 +549,32 @@ impl AgentIdentityRepository for SqliteAgentIdentityRepository {
         agent_id: &str,
         metadata_key: &str,
     ) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM agent_identity_metadata WHERE agent_registry = ? AND agent_id = ? AND metadata_key = ?",
-            rusqlite::params![agent_registry, agent_id, metadata_key],
-        )
-        .map_err(map_db_error)?;
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let rows = tx
+            .execute(
+                "DELETE FROM agent_identity_metadata WHERE agent_registry = ? AND agent_id = ? AND metadata_key = ?",
+                rusqlite::params![agent_registry, agent_id, metadata_key],
+            )
+            .map_err(map_db_error)?;
+        if rows > 0 {
+            let agg_id = format!("{agent_registry}:{agent_id}");
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_identity.metadata_deleted",
+                    aggregate_type: "agent_identity",
+                    aggregate_id: &agg_id,
+                    payload: serde_json::json!({
+                        "agent_registry": agent_registry,
+                        "agent_id": agent_id,
+                        "metadata_key": metadata_key,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+        tx.commit().map_err(map_db_error)?;
         Ok(())
     }
 }

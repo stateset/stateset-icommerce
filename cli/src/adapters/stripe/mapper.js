@@ -5,6 +5,8 @@
  * No I/O — fully deterministic and trivially testable.
  */
 
+import { fromSignedMinorUnits } from '../../tools/providers/money.js';
+
 // ---------------------------------------------------------------------------
 // Status mappings
 // ---------------------------------------------------------------------------
@@ -68,15 +70,22 @@ export const DISPUTE_STATUS_MAP = {
 // ---------------------------------------------------------------------------
 
 /**
- * Convert Stripe amount (cents) to decimal string.
+ * Convert Stripe minor-unit integer amount to an exact decimal string.
  * @param {number} amountInCents
+ * @param {string} [currency='USD']
  * @returns {string}
  */
-export function centsToDecimal(amountInCents) {
-  if (amountInCents === null || amountInCents === undefined || typeof amountInCents !== 'number') {
+export function centsToDecimal(amountInCents, currency = 'USD') {
+  if (
+    amountInCents === null ||
+    amountInCents === undefined ||
+    typeof amountInCents !== 'number' ||
+    !Number.isInteger(amountInCents)
+  ) {
     return '0.00';
   }
-  return (amountInCents / 100).toFixed(2);
+  const code = typeof currency === 'string' && currency.trim() ? currency.toUpperCase() : 'USD';
+  return fromSignedMinorUnits(amountInCents, code);
 }
 
 /**
@@ -117,11 +126,13 @@ export function mapPaymentIntentToStateSet(intent) {
     throw new Error('Invalid Stripe PaymentIntent: missing id');
   }
 
+  const currency = (intent.currency || 'usd').toUpperCase();
+
   return {
     externalId: intent.id,
     data: {
-      amount: centsToDecimal(intent.amount),
-      currency: (intent.currency || 'usd').toUpperCase(),
+      amount: centsToDecimal(intent.amount, currency),
+      currency,
       status: PAYMENT_INTENT_STATUS_MAP[intent.status] || 'pending',
       method: intent.payment_method_types?.[0] || 'card',
       externalId: intent.id,
@@ -148,11 +159,13 @@ export function mapChargeToStateSet(charge) {
     throw new Error('Invalid Stripe Charge: missing id');
   }
 
+  const currency = (charge.currency || 'usd').toUpperCase();
+
   return {
     externalId: charge.id,
     data: {
-      amount: centsToDecimal(charge.amount),
-      currency: (charge.currency || 'usd').toUpperCase(),
+      amount: centsToDecimal(charge.amount, currency),
+      currency,
       status: CHARGE_STATUS_MAP[charge.status] || 'pending',
       method: charge.payment_method_details?.type || 'card',
       externalId: charge.id,
@@ -212,6 +225,7 @@ export function mapSubscriptionToStateSet(sub) {
   }
 
   const firstItem = sub.items?.data?.[0];
+  const currency = (sub.currency || firstItem?.price?.currency || 'usd').toUpperCase();
 
   return {
     externalId: sub.id,
@@ -220,8 +234,11 @@ export function mapSubscriptionToStateSet(sub) {
       customerId: sub.customer || null,
       planId: firstItem?.price?.id || firstItem?.plan?.id || null,
       planName: firstItem?.price?.nickname || firstItem?.plan?.nickname || null,
-      amount: firstItem?.price?.unit_amount ? centsToDecimal(firstItem.price.unit_amount) : null,
-      currency: (sub.currency || 'usd').toUpperCase(),
+      amount:
+        firstItem?.price?.unit_amount !== undefined && firstItem?.price?.unit_amount !== null
+          ? centsToDecimal(firstItem.price.unit_amount, currency)
+          : null,
+      currency,
       interval: firstItem?.price?.recurring?.interval || firstItem?.plan?.interval || null,
       intervalCount:
         firstItem?.price?.recurring?.interval_count || firstItem?.plan?.interval_count || 1,
@@ -250,11 +267,13 @@ export function mapRefundToStateSet(refund) {
     throw new Error('Invalid Stripe Refund: missing id');
   }
 
+  const currency = (refund.currency || 'usd').toUpperCase();
+
   return {
     externalId: refund.id,
     data: {
-      amount: centsToDecimal(refund.amount),
-      currency: (refund.currency || 'usd').toUpperCase(),
+      amount: centsToDecimal(refund.amount, currency),
+      currency,
       status: REFUND_STATUS_MAP[refund.status] || 'pending',
       reason: refund.reason || null,
       paymentIntentId: refund.payment_intent || null,
@@ -280,12 +299,14 @@ export function mapInvoiceToStateSet(invoice) {
     throw new Error('Invalid Stripe Invoice: missing id');
   }
 
+  const currency = (invoice.currency || 'usd').toUpperCase();
+
   return {
     externalId: invoice.id,
     data: {
-      amount: centsToDecimal(invoice.amount_due),
-      amountPaid: centsToDecimal(invoice.amount_paid),
-      currency: (invoice.currency || 'usd').toUpperCase(),
+      amount: centsToDecimal(invoice.amount_due, currency),
+      amountPaid: centsToDecimal(invoice.amount_paid, currency),
+      currency,
       status: INVOICE_STATUS_MAP[invoice.status] || 'pending',
       customerId: invoice.customer || null,
       subscriptionId: invoice.subscription || null,
@@ -313,11 +334,13 @@ export function mapDisputeToStateSet(dispute) {
     throw new Error('Invalid Stripe Dispute: missing id');
   }
 
+  const currency = (dispute.currency || 'usd').toUpperCase();
+
   return {
     externalId: dispute.id,
     data: {
-      amount: centsToDecimal(dispute.amount),
-      currency: (dispute.currency || 'usd').toUpperCase(),
+      amount: centsToDecimal(dispute.amount, currency),
+      currency,
       status: DISPUTE_STATUS_MAP[dispute.status] || 'open',
       reason: dispute.reason || null,
       chargeId: dispute.charge || null,

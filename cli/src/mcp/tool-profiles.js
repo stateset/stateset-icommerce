@@ -10,6 +10,20 @@ export { DEFAULT_MCP_TOOL_PROFILE } from './default-tool-profile.js';
  */
 export const MCP_TOOL_PROFILES = Object.freeze({
   all: TOOL_MODULE_NAMES,
+  // Smallest surface that can still sell end to end: catalog, buyer, cart,
+  // order, payment, stock, shipment, return, tax. For sandbox agents whose
+  // context budget cannot carry the full core tier.
+  checkout: [
+    'products',
+    'customers',
+    'carts',
+    'orders',
+    'payments',
+    'inventory',
+    'shipments',
+    'returns',
+    'tax',
+  ],
   core: Object.freeze(TOOL_MODULE_NAMES.filter((domain) => DOMAIN_TIERS[domain] === 'core')),
   operations: [
     'inventory',

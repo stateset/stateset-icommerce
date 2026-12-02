@@ -8,6 +8,7 @@
     "checkout.commit",
     "payments.create",
     "payments.create_refund",
+    "payments.complete_refund",
     "products.create",
     "customers.create",
     "carts.create",

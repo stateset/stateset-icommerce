@@ -18,6 +18,29 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod agentic_events;
+mod b2b_finance;
+mod b2b_storefront_v2;
+mod catalog_ops;
+mod core_commerce_v2;
+mod credit_commerce;
+mod finance_tax;
+mod kernel;
+mod manufacturing_quality;
+mod storefront;
+mod supply_chain;
+pub use agentic_events::*;
+pub use b2b_finance::*;
+pub use b2b_storefront_v2::*;
+pub use catalog_ops::*;
+pub use core_commerce_v2::*;
+pub use credit_commerce::*;
+pub use finance_tax::*;
+pub use kernel::*;
+pub use manufacturing_quality::*;
+pub use storefront::*;
+pub use supply_chain::*;
+
 // =============================================================================
 // Handle Management
 // =============================================================================
@@ -30,8 +53,16 @@ pub struct CommerceHandle {
     _private: u8,
 }
 
+/// Start opaque handle tokens well above Go's `minLegalPointer` (`0x1000`) and
+/// step by 8 bytes so every returned `*mut CommerceHandle` is non-null,
+/// 8-byte aligned, monotonically unique across create/destroy cycles, and never
+/// flagged as an invalid pointer when Go copies goroutine stacks or scans
+/// `C.StateSetHandle` (`unsafe.Pointer`) slots during GC.
+const HANDLE_TOKEN_BASE: usize = 0x10000;
+const HANDLE_TOKEN_STRIDE: usize = 8;
+
 static HANDLE_REGISTRY: OnceLock<Mutex<HashMap<usize, SharedCommerce>>> = OnceLock::new();
-static NEXT_HANDLE_ID: AtomicUsize = AtomicUsize::new(1);
+static NEXT_HANDLE_ID: AtomicUsize = AtomicUsize::new(HANDLE_TOKEN_BASE);
 
 fn handle_registry() -> &'static Mutex<HashMap<usize, SharedCommerce>> {
     HANDLE_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
@@ -47,10 +78,16 @@ fn with_handle_registry<T>(f: impl FnOnce(&mut HashMap<usize, SharedCommerce>) -
 
 fn next_handle_id() -> usize {
     loop {
-        let id = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
-        if id != 0 {
+        let id = NEXT_HANDLE_ID.fetch_add(HANDLE_TOKEN_STRIDE, Ordering::Relaxed);
+        if id >= HANDLE_TOKEN_BASE {
             return id;
         }
+        let _ = NEXT_HANDLE_ID.compare_exchange(
+            id.wrapping_add(HANDLE_TOKEN_STRIDE),
+            HANDLE_TOKEN_BASE,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -4910,6 +4947,10 @@ mod tests {
 
         let second = create_handle(RustCommerce::new(":memory:").expect("in-memory commerce"));
         assert!(!second.is_null());
+        assert!(first as usize >= HANDLE_TOKEN_BASE);
+        assert_eq!((first as usize) % HANDLE_TOKEN_STRIDE, 0);
+        assert!(second as usize >= HANDLE_TOKEN_BASE);
+        assert_eq!((second as usize) % HANDLE_TOKEN_STRIDE, 0);
         assert_ne!(first as usize, second as usize);
         assert!(get_handle(second).is_some());
 

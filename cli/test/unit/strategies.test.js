@@ -53,7 +53,7 @@ function makeQuote(overrides = {}) {
   return {
     id: 'quote-1',
     total: 100,
-    total_decimal: 100,
+    total_decimal: overrides.total ?? 100,
     items: [{ description: 'Service A', unitPrice: 50, quantity: 2 }],
     counter_count: 0,
     ...overrides,
@@ -93,9 +93,9 @@ describe('AlwaysAccept Strategy', () => {
       ],
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 70); // 30*2 + 10*1
-    assert.equal(pricing.fees, 0);
-    assert.equal(pricing.tax, 0);
+    assert.equal(pricing.total, '70'); // 30*2 + 10*1
+    assert.equal(pricing.fees, '0');
+    assert.equal(pricing.tax, '0');
   });
 
   it('uses unitPrice (camelCase) for pricing', () => {
@@ -103,7 +103,7 @@ describe('AlwaysAccept Strategy', () => {
       items: [{ description: 'A', unitPrice: 25, quantity: 4 }],
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 100); // 25*4
+    assert.equal(pricing.total, '100'); // 25*4
   });
 
   it('falls back to default price when items have no pricing', () => {
@@ -111,19 +111,19 @@ describe('AlwaysAccept Strategy', () => {
       items: [{ description: 'Something', quantity: 1 }],
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 10); // default
+    assert.equal(pricing.total, '10'); // default
   });
 
   it('respects custom defaultPrice', () => {
     const s = createAlwaysAcceptStrategy({ defaultPrice: 42 });
     const quote = makeQuote({ items: [{ description: 'X', quantity: 1 }] });
     const pricing = s.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 42);
+    assert.equal(pricing.total, '42');
   });
 
   it('handles missing items array', () => {
     const pricing = strategy.evaluateIncomingQuote({ id: 'q1' });
-    assert.equal(pricing.total, 10);
+    assert.equal(pricing.total, '10');
   });
 
   it('accepts every counter-offer', () => {
@@ -201,13 +201,13 @@ describe('BudgetGated Strategy', () => {
       items: [{ description: 'A', unit_price: 40, quantity: 1 }],
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 60); // 40 * 1.5
+    assert.equal(pricing.total, '60'); // 40 * 1.5
   });
 
   it('uses basePrice fallback when items have no pricing', () => {
     const quote = makeQuote({ items: [{ description: 'X', quantity: 1 }] });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 75); // 50 * 1.5
+    assert.equal(pricing.total, '75'); // 50 * 1.5
   });
 
   it('calculates fees as 20% of margin', () => {
@@ -216,8 +216,8 @@ describe('BudgetGated Strategy', () => {
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
     // total = 100 * 1.5 = 150; margin = 50; fees = 50 * 0.2 = 10
-    assert.equal(pricing.total, 150);
-    assert.equal(pricing.fees, 10);
+    assert.equal(pricing.total, '150');
+    assert.equal(pricing.fees, '10');
   });
 
   it('includes markup percentage in terms', () => {
@@ -256,7 +256,7 @@ describe('BudgetGated Strategy', () => {
     const decision = strategy.evaluateCounterOffer(quote);
     assert.equal(decision.action, 'revise');
     // midpoint = (10 + 75) / 2 = 42.5, but floor = 55, so revised = 55
-    assert.equal(decision.total, 55);
+    assert.equal(decision.total, '55');
   });
 
   it('accepts counter exactly at floor', () => {
@@ -305,12 +305,12 @@ describe('BudgetGated Strategy', () => {
     const pricing = s.evaluateIncomingQuote(
       makeQuote({ items: [{ description: 'A', unit_price: 100, quantity: 1 }] }),
     );
-    assert.equal(pricing.total, 130); // 100 * 1.3
+    assert.equal(pricing.total, '130'); // 100 * 1.3
   });
 
   it('handles empty items array', () => {
     const pricing = strategy.evaluateIncomingQuote(makeQuote({ items: [] }));
-    assert.equal(pricing.total, 75); // basePrice 50 * 1.5
+    assert.equal(pricing.total, '75'); // basePrice 50 * 1.5
   });
 });
 
@@ -362,7 +362,7 @@ describe('Negotiator Strategy', () => {
       makeCtx(),
     );
     assert.equal(decision.action, 'counter');
-    assert.equal(decision.total, 80); // 100 * (1 - 0.2)
+    assert.equal(decision.total, '80'); // 100 * (1 - 0.2)
   });
 
   it('accepts after max negotiation rounds', () => {
@@ -380,7 +380,7 @@ describe('Negotiator Strategy', () => {
     );
     assert.equal(decision.action, 'counter');
     assert.ok(decision.message.includes('20%'));
-    assert.equal(decision.total, 160);
+    assert.equal(decision.total, '160');
   });
 
   it('uses total_decimal when total is missing', () => {
@@ -389,7 +389,7 @@ describe('Negotiator Strategy', () => {
       makeCtx(),
     );
     assert.equal(decision.action, 'counter');
-    assert.equal(decision.total, 64); // 80 * 0.8
+    assert.equal(decision.total, '64'); // 80 * 0.8
   });
 
   // --- evaluateIncomingQuote ---
@@ -399,13 +399,13 @@ describe('Negotiator Strategy', () => {
       items: [{ description: 'A', unit_price: 100, quantity: 1 }],
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 140); // 100 * 1.4
+    assert.equal(pricing.total, '140'); // 100 * 1.4
   });
 
   it('falls back to $50 base when items have no pricing', () => {
     const quote = makeQuote({ items: [{ description: 'X', quantity: 1 }] });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 70); // 50 * 1.4
+    assert.equal(pricing.total, '70'); // 50 * 1.4
   });
 
   // --- evaluateCounterOffer ---
@@ -441,7 +441,7 @@ describe('Negotiator Strategy', () => {
     // floor = 50 * 1.15 = 57.5
     // midpoint = (50 + 70) / 2 = 60 → 60 > 57.5 → use 60
     assert.equal(decision.action, 'revise');
-    assert.equal(decision.total, 60);
+    assert.equal(decision.total, '60');
   });
 
   // --- evaluatePaymentRequest ---
@@ -471,7 +471,7 @@ describe('Negotiator Strategy', () => {
       makeCtx(),
     );
     assert.equal(decision.action, 'counter');
-    assert.equal(decision.total, 85); // 100 * (1 - 0.15)
+    assert.equal(decision.total, '85'); // 100 * (1 - 0.15)
   });
 });
 
@@ -595,7 +595,7 @@ describe('BestOfN Strategy', () => {
       items: [{ description: 'X', unit_price: 30, quantity: 2 }],
     });
     const pricing = strategy.evaluateIncomingQuote(quote);
-    assert.equal(pricing.total, 60); // 30*2
+    assert.equal(pricing.total, '60'); // 30*2
   });
 
   it('accepts counter-offers', () => {

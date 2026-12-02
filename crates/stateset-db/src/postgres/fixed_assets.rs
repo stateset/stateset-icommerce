@@ -209,6 +209,26 @@ impl PgFixedAssetRepository {
         let asset = Self::require_asset_locked(&mut tx, id).await?;
         let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
         super::asset_posting::acquire(&mut tx, &asset, &gl).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.created",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "asset_number": asset.asset_number,
+                    "category": asset.category.to_string(),
+                    "acquisition_cost": asset.acquisition_cost.to_string(),
+                    "salvage_value": asset.salvage_value.to_string(),
+                    "useful_life_months": asset.useful_life_months,
+                    "currency": asset.currency.to_string(),
+                    "status": asset.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(asset)
     }
@@ -328,8 +348,27 @@ impl PgFixedAssetRepository {
         sqlx::query("UPDATE fixed_assets SET acquisition_offset_account_id = $1,disposal_gain_loss_account_id = $2 WHERE id = $3").bind(input.acquisition_offset_account_id.or(asset.acquisition_offset_account_id)).bind(input.disposal_gain_loss_account_id.or(asset.disposal_gain_loss_account_id)).bind(id).execute(tx.as_mut()).await.map_err(map_db_error)?;
         let after = Self::require_asset_locked(&mut tx, id).await?;
         super::asset_posting::revise(&mut tx, &asset, &after).await?;
+        let final_asset = Self::require_asset_locked(&mut tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.updated",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "asset_number": final_asset.asset_number,
+                    "category": final_asset.category.to_string(),
+                    "salvage_value": final_asset.salvage_value.to_string(),
+                    "useful_life_months": final_asset.useful_life_months,
+                    "status": final_asset.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.load_asset_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(final_asset)
     }
 
     async fn transition_async(
@@ -407,8 +446,28 @@ impl PgFixedAssetRepository {
         } else {
             super::asset_posting::revise(&mut tx, &asset, &after).await?;
         }
+        let final_asset = Self::require_asset_locked(&mut tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.status_changed",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "asset_number": final_asset.asset_number,
+                    "previous_status": asset.status.to_string(),
+                    "status": final_asset.status.to_string(),
+                    "date": date.to_string(),
+                    "proceeds": proceeds.map(|p| p.to_string()),
+                    "gain_loss": final_asset.disposal.as_ref().map(|d| d.gain_loss.to_string()),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.load_asset_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(final_asset)
     }
 
     /// Place a draft asset in service (async).
@@ -488,11 +547,27 @@ impl PgFixedAssetRepository {
             .await
             .map_err(map_db_error)?;
         }
+        let id_str = id.to_string();
+        let total_depreciation = asset.depreciable_base();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.schedule_generated",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "asset_id": id_str,
+                    "entry_count": entries.len(),
+                    "total_depreciation": total_depreciation.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(DepreciationSchedule {
             asset_id: id,
             method: asset.depreciation_method,
-            total_depreciation: asset.depreciable_base(),
+            total_depreciation,
             entries,
         })
     }
@@ -586,6 +661,22 @@ impl PgFixedAssetRepository {
             self.auto_post_depreciation_entry_tx(&mut tx, &asset, entry.amount, entry.period)
                 .await?;
         }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.depreciation_posted",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "asset_id": id_str,
+                    "periods_posted": pending.len(),
+                    "accumulated_depreciation": accumulated.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.load_asset_async(id).await?.ok_or(CommerceError::NotFound)
     }

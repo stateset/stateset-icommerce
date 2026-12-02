@@ -448,6 +448,19 @@ impl SqliteWarehouseRepository {
                     current.status
                 ))));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cycle_count.status_changed",
+                    aggregate_type: "cycle_count",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "from_status": current.status.to_string(),
+                        "to_status": next.to_string(),
+                    }),
+                },
+            )?;
             Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
                 Self::smuggle(CommerceError::DatabaseError(
                     "Failed to retrieve updated cycle count".into(),
@@ -483,39 +496,52 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     // ========================================================================
 
     fn create_warehouse(&self, input: CreateWarehouse) -> Result<Warehouse> {
-        let conn = self.conn()?;
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let address = input.address.clone();
         let address_json = serde_json::to_string(&address).unwrap_or_else(|_| "{}".to_string());
 
-        conn.execute(
-            "INSERT INTO warehouses (code, name, warehouse_type, address_json, timezone, is_active, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)",
-            params![
-                input.code,
-                input.name,
-                input.warehouse_type.to_string(),
-                address_json,
-                input.timezone,
-                now_str,
-            ],
-        )
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO warehouses (code, name, warehouse_type, address_json, timezone, is_active, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)",
+                params![
+                    &input.code,
+                    &input.name,
+                    input.warehouse_type.to_string(),
+                    &address_json,
+                    &input.timezone,
+                    &now_str,
+                ],
+            )?;
 
-        let id = conn.last_insert_rowid() as i32;
+            let id = tx.last_insert_rowid() as i32;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse.created",
+                    aggregate_type: "warehouse",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id,
+                        "code": &input.code,
+                        "warehouse_type": input.warehouse_type.to_string(),
+                        "is_active": true,
+                    }),
+                },
+            )?;
 
-        // Construct warehouse directly to avoid nested conn() call
-        Ok(Warehouse {
-            id,
-            code: input.code,
-            name: input.name,
-            warehouse_type: input.warehouse_type,
-            address,
-            timezone: input.timezone,
-            is_active: true,
-            created_at: now,
-            updated_at: now,
+            Ok(Warehouse {
+                id,
+                code: input.code.clone(),
+                name: input.name.clone(),
+                warehouse_type: input.warehouse_type,
+                address: address.clone(),
+                timezone: input.timezone.clone(),
+                is_active: true,
+                created_at: now,
+                updated_at: now,
+            })
         })
     }
 
@@ -580,6 +606,20 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                     now.to_rfc3339(),
                     id,
                 ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse.updated",
+                    aggregate_type: "warehouse",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id,
+                        "code": &code,
+                        "warehouse_type": warehouse_type.to_string(),
+                        "is_active": is_active,
+                    }),
+                },
             )?;
 
             // Construct result directly to avoid a second read.
@@ -647,7 +687,20 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                 )));
             }
 
-            tx.execute("DELETE FROM warehouses WHERE id = ?1", params![id])?;
+            let deleted = tx.execute("DELETE FROM warehouses WHERE id = ?1", params![id])?;
+            if deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "warehouse.deleted",
+                        aggregate_type: "warehouse",
+                        aggregate_id: &id.to_string(),
+                        payload: serde_json::json!({
+                            "id": id,
+                        }),
+                    },
+                )?;
+            }
 
             Ok(())
         })
@@ -701,11 +754,25 @@ impl WarehouseRepository for SqliteWarehouseRepository {
             )?;
 
             let id = tx.last_insert_rowid() as i32;
-            Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            let zone = Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
                 Self::smuggle(CommerceError::DatabaseError(
                     "Failed to retrieve created zone".into(),
                 ))
-            })
+            })?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_zone.created",
+                    aggregate_type: "warehouse_zone",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": zone.id,
+                        "warehouse_id": zone.warehouse_id,
+                        "code": &zone.code,
+                    }),
+                },
+            )?;
+            Ok(zone)
         })
     }
 
@@ -758,19 +825,47 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                 params![name, description, i32::from(is_active), id],
             )?;
 
-            Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            let zone = Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
                 Self::smuggle(CommerceError::DatabaseError(
                     "Failed to retrieve updated zone".into(),
                 ))
-            })
+            })?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_zone.updated",
+                    aggregate_type: "warehouse_zone",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": zone.id,
+                        "warehouse_id": zone.warehouse_id,
+                        "code": &zone.code,
+                        "is_active": zone.is_active,
+                    }),
+                },
+            )?;
+            Ok(zone)
         })
     }
 
     fn delete_zone(&self, id: i32) -> Result<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM warehouse_zones WHERE id = ?1", params![id])
-            .map_err(map_db_error)?;
-        Ok(())
+        with_immediate_transaction(&self.pool, |tx| {
+            let deleted = tx.execute("DELETE FROM warehouse_zones WHERE id = ?1", params![id])?;
+            if deleted > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "warehouse_zone.deleted",
+                        aggregate_type: "warehouse_zone",
+                        aggregate_id: &id.to_string(),
+                        payload: serde_json::json!({
+                            "id": id,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     // ========================================================================
@@ -806,11 +901,29 @@ impl WarehouseRepository for SqliteWarehouseRepository {
             )?;
 
             let id = tx.last_insert_rowid() as i32;
-            Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve created location".into(),
-                ))
-            })
+            let location =
+                Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+                    Self::smuggle(CommerceError::DatabaseError(
+                        "Failed to retrieve created location".into(),
+                    ))
+                })?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_location.created",
+                    aggregate_type: "warehouse_location",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": location.id,
+                        "warehouse_id": location.warehouse_id,
+                        "code": &location.code,
+                        "location_type": location.location_type.to_string(),
+                        "is_pickable": location.is_pickable,
+                        "is_receivable": location.is_receivable,
+                    }),
+                },
+            )?;
+            Ok(location)
         })
     }
 
@@ -886,11 +999,30 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                 ],
             )?;
 
-            Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve updated location".into(),
-                ))
-            })
+            let location =
+                Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+                    Self::smuggle(CommerceError::DatabaseError(
+                        "Failed to retrieve updated location".into(),
+                    ))
+                })?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_location.updated",
+                    aggregate_type: "warehouse_location",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": location.id,
+                        "warehouse_id": location.warehouse_id,
+                        "code": &location.code,
+                        "location_type": location.location_type.to_string(),
+                        "is_pickable": location.is_pickable,
+                        "is_receivable": location.is_receivable,
+                        "is_active": location.is_active,
+                    }),
+                },
+            )?;
+            Ok(location)
         })
     }
 
@@ -1019,6 +1151,17 @@ impl WarehouseRepository for SqliteWarehouseRepository {
             if deleted == 0 {
                 return Err(Self::smuggle(CommerceError::NotFound));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_location.deleted",
+                    aggregate_type: "warehouse_location",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id,
+                    }),
+                },
+            )?;
 
             Ok(())
         })
@@ -1234,7 +1377,25 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                 },
                 &now,
             )?;
-            tx.query_row("SELECT * FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND lot_id = ?3", params![input.location_id, input.sku, location_lot_key(input.lot_id)], Self::row_to_location_inventory)
+            let inv = tx.query_row("SELECT * FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND lot_id = ?3", params![input.location_id, input.sku, location_lot_key(input.lot_id)], Self::row_to_location_inventory)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_inventory.adjusted",
+                    aggregate_type: "warehouse_location",
+                    aggregate_id: &input.location_id.to_string(),
+                    payload: serde_json::json!({
+                        "location_id": input.location_id,
+                        "sku": &input.sku,
+                        "lot_id": input.lot_id.map(|l| l.to_string()),
+                        "delta": input.quantity.to_string(),
+                        "quantity_on_hand": inv.quantity_on_hand.to_string(),
+                        "reference_type": &input.reference_type,
+                        "reference_id": input.reference_id.map(|r| r.to_string()),
+                    }),
+                },
+            )?;
+            Ok(inv)
         })
     }
     fn move_inventory(&self, input: MoveInventory) -> Result<LocationMovement> {
@@ -1262,6 +1423,22 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                     performed_by: input.performed_by.as_deref(),
                 },
                 &now.to_rfc3339(),
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "warehouse_inventory.moved",
+                    aggregate_type: "warehouse_movement",
+                    aggregate_id: &movement_id.to_string(),
+                    payload: serde_json::json!({
+                        "movement_id": movement_id.to_string(),
+                        "from_location_id": input.from_location_id,
+                        "to_location_id": input.to_location_id,
+                        "sku": &input.sku,
+                        "lot_id": input.lot_id.map(|l| l.to_string()),
+                        "quantity": input.quantity.to_string(),
+                    }),
+                },
             )?;
             Ok(LocationMovement {
                 id: movement_id,
@@ -1557,6 +1734,22 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                 )?;
             }
 
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cycle_count.created",
+                    aggregate_type: "cycle_count",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "warehouse_id": input.warehouse_id,
+                        "location_id": input.location_id,
+                        "status": CycleCountStatus::Draft.to_string(),
+                        "line_count": input.lines.len(),
+                    }),
+                },
+            )?;
+
             Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
                 Self::smuggle(CommerceError::DatabaseError(
                     "Failed to retrieve created cycle count".into(),
@@ -1688,6 +1881,18 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                     CycleCountStatus::InProgress
                 ))));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cycle_count.counts_recorded",
+                    aggregate_type: "cycle_count",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "line_count": counts.len(),
+                    }),
+                },
+            )?;
 
             Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
                 Self::smuggle(CommerceError::DatabaseError(
@@ -1791,6 +1996,21 @@ impl WarehouseRepository for SqliteWarehouseRepository {
                     existing.status
                 ))));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cycle_count.completed",
+                    aggregate_type: "cycle_count",
+                    aggregate_id: &id.to_string(),
+                    payload: serde_json::json!({
+                        "id": id.to_string(),
+                        "warehouse_id": existing.warehouse_id,
+                        "location_id": existing.location_id,
+                        "status": CycleCountStatus::Completed.to_string(),
+                        "line_count": existing.lines.len(),
+                    }),
+                },
+            )?;
 
             Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
                 Self::smuggle(CommerceError::DatabaseError(

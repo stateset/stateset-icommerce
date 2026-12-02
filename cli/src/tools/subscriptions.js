@@ -510,6 +510,102 @@ export const subscriptionTools = [
       };
     },
   },
+  {
+    name: 'enroll_paid_membership',
+    description:
+      'Enroll a paid order in a membership subscription plan once, with externally managed renewals. Requires --apply flag.',
+    inputSchema: {
+      paymentId: z
+        .string()
+        .uuid()
+        .describe('Completed payment ID (UUID) backing the membership purchase'),
+      planId: z.string().uuid().describe('Active subscription plan ID (UUID)'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      const { paymentId, planId } = params;
+      if (!allowApply)
+        return {
+          success: false,
+          error: 'Enroll paid membership not allowed. The --apply flag must be set.',
+          hint: 'Run with --apply to enable write operations.',
+          wouldEnroll: { paymentId, planId },
+        };
+      const subscription = await commerce.subscriptions.enrollPaidMembership(paymentId, planId);
+      return {
+        success: true,
+        message: `Enrolled paid membership ${subscription.subscriptionNumber}`,
+        subscription,
+      };
+    },
+  },
+  {
+    name: 'record_paid_renewal',
+    description:
+      'Record a processor-collected renewal payment on an externally billed membership subscription. Requires --apply flag.',
+    inputSchema: {
+      subscriptionId: z.string().uuid().describe('Subscription ID (UUID)'),
+      paymentId: z.string().uuid().describe('Completed payment ID (UUID) for the renewal'),
+      invoiceKey: z.string().min(1).max(255).describe('Idempotent provider invoice key'),
+      periodStart: z.string().min(1).describe('Billing period start timestamp (RFC 3339)'),
+      periodEnd: z.string().min(1).describe('Billing period end timestamp (RFC 3339)'),
+      tax: z
+        .string()
+        .regex(/^\d+(?:\.\d+)?$/, 'Tax must be a nonnegative base-10 decimal string')
+        .optional()
+        .default('0')
+        .describe('Exact decimal renewal tax amount (default: "0")'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      const { subscriptionId, paymentId, invoiceKey, periodStart, periodEnd, tax } = params;
+      if (!allowApply)
+        return {
+          success: false,
+          error: 'Record paid renewal not allowed. The --apply flag must be set.',
+          hint: 'Run with --apply to enable write operations.',
+          wouldRecord: { subscriptionId, paymentId, invoiceKey, periodStart, periodEnd, tax },
+        };
+      const cycle = await commerce.subscriptions.recordPaidRenewal(
+        subscriptionId,
+        paymentId,
+        invoiceKey,
+        periodStart,
+        periodEnd,
+        tax,
+      );
+      return {
+        success: true,
+        message: `Recorded paid renewal cycle #${cycle.cycleNumber}`,
+        billingCycle: cycle,
+      };
+    },
+  },
+  {
+    name: 'mark_billing_cycle_paid',
+    description:
+      'Record settlement for a billing cycle after the payment provider confirms payment. Requires --apply flag.',
+    inputSchema: {
+      cycleId: z.string().uuid().describe('Billing cycle ID (UUID)'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      const { cycleId } = params;
+      if (!allowApply)
+        return {
+          success: false,
+          error: 'Mark billing cycle paid not allowed. The --apply flag must be set.',
+          hint: 'Run with --apply to enable write operations.',
+          wouldMarkPaid: { cycleId },
+        };
+      const cycle = await commerce.subscriptions.markCyclePaid(cycleId);
+      return {
+        success: true,
+        message: `Billing cycle #${cycle.cycleNumber} marked paid`,
+        billingCycle: cycle,
+      };
+    },
+  },
 ];
 
 export default subscriptionTools;

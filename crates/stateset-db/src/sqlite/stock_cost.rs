@@ -56,7 +56,10 @@ pub(super) fn post(tx: &rusqlite::Connection, movement: &StockMove<'_>, now: &st
     }
     if item.is_none() && receipt.is_none() && movement.reference_type != Some("work_order_output") {
         if config.is_some() {
-            return Err(invalid("Set an inventory cost or receipt unit cost before posting stock"));
+            return Err(invalid(&format!(
+                "Set an inventory cost or receipt unit cost before posting stock (SKU '{}' on {}: GL auto-posting is active; call cost_accounting.set_item_cost or supply a receipt unit cost)",
+                movement.sku, date
+            )));
         }
         return Ok(());
     }

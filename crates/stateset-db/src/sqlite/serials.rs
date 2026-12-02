@@ -391,6 +391,22 @@ impl SqliteSerialRepository {
         if serial.status == SerialStatus::Reserved {
             Self::close_open_reservations(tx, serial.id, now)?;
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.status_changed",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "from_status": from_str,
+                    "to_status": to_str,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         Ok(())
     }
 
@@ -541,17 +557,20 @@ impl SerialRepository for SqliteSerialRepository {
         let attributes = input.attributes.unwrap_or(serde_json::Value::Null);
 
         {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let lot_id = resolve_lot_id(&conn, input.lot_id, input.lot_number.as_deref())?;
-            conn.execute(
+            let mut conn =
+                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+            let lot_id = resolve_lot_id(&tx, input.lot_id, input.lot_number.as_deref())?;
+            let id_str = id.to_string();
+            tx.execute(
                 "INSERT INTO serial_numbers (
                     id, serial, sku, status, lot_id, lot_number, current_location_id,
                     manufactured_at, notes, attributes, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
-                    id.to_string(),
-                    serial,
-                    input.sku,
+                    &id_str,
+                    &serial,
+                    &input.sku,
                     SerialStatus::Available.to_string(),
                     lot_id.map(|id| id.to_string()),
                     input.lot_number,
@@ -564,6 +583,24 @@ impl SerialRepository for SqliteSerialRepository {
                 ],
             )
             .map_err(map_db_error)?;
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial.created",
+                    aggregate_type: "serial",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "serial_id": id_str,
+                        "serial": serial,
+                        "sku": input.sku,
+                        "status": "available",
+                        "lot_id": lot_id.map(|v| v.to_string()),
+                        "location_id": input.location_id,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+            tx.commit().map_err(map_db_error)?;
         }
 
         self.get(id)?.ok_or(CommerceError::NotFound)
@@ -609,18 +646,36 @@ impl SerialRepository for SqliteSerialRepository {
 
             // Record creation history
             let history_id = Uuid::new_v4();
+            let id_str = id.to_string();
             tx.execute(
                 "INSERT INTO serial_history (
                     id, serial_id, event_type, from_status, to_status, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?)",
                 params![
                     history_id.to_string(),
-                    id.to_string(),
+                    &id_str,
                     SerialEventType::Created.to_string(),
                     SerialStatus::Available.to_string(),
                     SerialStatus::Available.to_string(),
                     now,
                 ],
+            )
+            .map_err(map_db_error)?;
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial.created",
+                    aggregate_type: "serial",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "serial_id": id_str,
+                        "serial": serial_number,
+                        "sku": input.sku,
+                        "status": "available",
+                        "lot_id": lot_id.map(|v| v.to_string()),
+                        "location_id": input.location_id,
+                    }),
+                },
             )
             .map_err(map_db_error)?;
 
@@ -769,6 +824,28 @@ impl SerialRepository for SqliteSerialRepository {
                 .map_err(map_db_error)?;
             }
 
+            let id_str = id.to_string();
+            let final_status = status_change.unwrap_or(serial.status);
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial.updated",
+                    aggregate_type: "serial",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "serial_id": id_str,
+                        "serial": serial.serial,
+                        "sku": serial.sku,
+                        "previous_status": serial.status.to_string(),
+                        "status": final_status.to_string(),
+                        "location_id": input.location_id.or(serial.current_location_id),
+                        "lot_id": input.lot_id.or(serial.lot_id).map(|v| v.to_string()),
+                        "warranty_id": input.warranty_id.or(serial.warranty_id).map(|v| v.to_string()),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+
             tx.commit().map_err(map_db_error)?;
         }
 
@@ -859,8 +936,26 @@ impl SerialRepository for SqliteSerialRepository {
             .map_err(map_db_error)?;
 
         // Delete serial
-        tx.execute("DELETE FROM serial_numbers WHERE id = ?", params![id.to_string()])
+        let id_str = id.to_string();
+        let rows = tx
+            .execute("DELETE FROM serial_numbers WHERE id = ?", params![&id_str])
             .map_err(map_db_error)?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial.deleted",
+                    aggregate_type: "serial",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "serial_id": id_str,
+                        "serial": serial.serial,
+                        "sku": serial.sku,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
 
         tx.commit().map_err(map_db_error)?;
         Ok(())
@@ -1010,6 +1105,25 @@ impl SerialRepository for SqliteSerialRepository {
             None,
         )
         .map_err(map_db_error)?;
+        let res_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.created",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": serial.id.to_string(),
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "expires_at": expires_at.map(|dt| dt.to_rfc3339()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
 
@@ -1080,6 +1194,22 @@ impl SerialRepository for SqliteSerialRepository {
             None,
         )
         .map_err(map_db_error)?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.released",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": reservation.serial_id.to_string(),
+                    "reference_type": reservation.reference_type,
+                    "reference_id": reservation.reference_id.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
         Ok(())
@@ -1126,6 +1256,22 @@ impl SerialRepository for SqliteSerialRepository {
                 "Reservation {reservation_id} changed concurrently"
             )));
         }
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.confirmed",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": reservation.serial_id.to_string(),
+                    "reference_type": reservation.reference_type,
+                    "reference_id": reservation.reference_id.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
 
         tx.commit().map_err(map_db_error)?;
         Ok(())
@@ -1178,7 +1324,25 @@ impl SerialRepository for SqliteSerialRepository {
             .map_err(map_db_error)?;
 
             let serial = Self::load_in_tx(&tx, reservation.serial_id)?;
-            if serial.status != SerialStatus::Reserved {
+            let was_reserved = serial.status == SerialStatus::Reserved;
+            let res_id_str = reservation.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial_reservation.expired",
+                    aggregate_type: "serial_reservation",
+                    aggregate_id: &res_id_str,
+                    payload: serde_json::json!({
+                        "reservation_id": res_id_str,
+                        "serial_id": reservation.serial_id.to_string(),
+                        "reference_type": reservation.reference_type,
+                        "reference_id": reservation.reference_id.to_string(),
+                        "returned_to_stock": was_reserved,
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+            if !was_reserved {
                 continue; // The unit already moved on; only the stale row needed closing.
             }
             Self::write_transition(&tx, &serial, SerialStatus::Available, &now_str, "", &[])?;
@@ -1232,6 +1396,7 @@ impl SerialRepository for SqliteSerialRepository {
 
             // Record history
             let history_id = Uuid::new_v4();
+            let id_str = input.serial_id.to_string();
             tx.execute(
                 "INSERT INTO serial_history (
                     id, serial_id, event_type, from_status, to_status,
@@ -1239,7 +1404,7 @@ impl SerialRepository for SqliteSerialRepository {
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     history_id.to_string(),
-                    input.serial_id.to_string(),
+                    &id_str,
                     SerialEventType::LocationChanged.to_string(),
                     serial.status.to_string(),
                     serial.status.to_string(),
@@ -1249,6 +1414,22 @@ impl SerialRepository for SqliteSerialRepository {
                     input.notes,
                     now,
                 ],
+            )
+            .map_err(map_db_error)?;
+            super::kernel_outbox::record_outbox_fact(
+                &tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "serial.moved",
+                    aggregate_type: "serial",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "serial_id": id_str,
+                        "serial": serial.serial,
+                        "sku": serial.sku,
+                        "from_location_id": from_location,
+                        "to_location_id": input.to_location_id,
+                    }),
+                },
             )
             .map_err(map_db_error)?;
 
@@ -1470,6 +1651,22 @@ impl SerialRepository for SqliteSerialRepository {
             None,
             None,
             None,
+        )
+        .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.activated",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "status": serial.status.to_string(),
+                }),
+            },
         )
         .map_err(map_db_error)?;
 

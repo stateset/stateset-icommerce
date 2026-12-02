@@ -168,6 +168,28 @@ impl PgBackorderRepository {
         .await
         .map_err(map_db_error)?;
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.created",
+                aggregate_type: "backorder",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "backorder_id": id_str,
+                    "backorder_number": backorder_number,
+                    "order_id": input.order_id.to_string(),
+                    "order_line_id": input.order_line_id.map(|v| v.to_string()),
+                    "customer_id": input.customer_id.to_string(),
+                    "sku": input.sku,
+                    "quantity_ordered": input.quantity.to_string(),
+                    "priority": priority.to_string(),
+                    "status": "pending",
+                }),
+            },
+        )
+        .await?;
+
         let row = sqlx::query_as::<_, BackorderRow>("SELECT * FROM backorders WHERE id = $1")
             .bind(id)
             .fetch_optional(tx.as_mut())
@@ -258,6 +280,23 @@ impl PgBackorderRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        for id in ids {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder.cancelled",
+                    aggregate_type: "backorder",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "backorder_id": id_str,
+                        "order_id": order_id.to_string(),
+                        "status": "cancelled",
+                    }),
+                },
+            )
+            .await?;
+        }
 
         Ok(())
     }
@@ -288,6 +327,24 @@ impl PgBackorderRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        for id in ids {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder.cancelled",
+                    aggregate_type: "backorder",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "backorder_id": id_str,
+                        "order_id": order_id.to_string(),
+                        "order_line_id": order_line_id.to_string(),
+                        "status": "cancelled",
+                    }),
+                },
+            )
+            .await?;
+        }
 
         Ok(())
     }
@@ -371,6 +428,27 @@ impl PgBackorderRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let alloc_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder_allocation.created",
+                aggregate_type: "backorder_allocation",
+                aggregate_id: &alloc_id_str,
+                payload: serde_json::json!({
+                    "allocation_id": alloc_id_str,
+                    "backorder_id": backorder_id.to_string(),
+                    "sku": sku,
+                    "quantity": quantity.to_string(),
+                    "location_id": location_id,
+                    "lot_id": lot_id.map(|v| v.to_string()),
+                    "reservation_id": reservation.id.to_string(),
+                    "status": "reserved",
+                }),
+            },
+        )
+        .await?;
 
         Ok(BackorderAllocation {
             id,
@@ -548,38 +626,10 @@ impl PgBackorderRepository {
     }
 
     pub async fn create_backorder_async(&self, input: CreateBackorder) -> Result<Backorder> {
-        validate_create_backorder(&input)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let backorder_number = generate_backorder_number();
-        let priority = input.priority.unwrap_or_default();
-
-        sqlx::query(
-            "INSERT INTO backorders (id, backorder_number, order_id, order_line_id, customer_id, sku,
-                quantity_ordered, quantity_fulfilled, quantity_remaining, status, priority,
-                expected_date, promised_date, source_location_id, notes, created_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'pending',$9,$10,$11,$12,$13,$14,$15)",
-        )
-        .bind(id)
-        .bind(&backorder_number)
-        .bind(input.order_id)
-        .bind(input.order_line_id)
-        .bind(input.customer_id)
-        .bind(&input.sku)
-        .bind(input.quantity)
-        .bind(input.quantity)
-        .bind(priority.to_string())
-        .bind(input.expected_date)
-        .bind(input.promised_date)
-        .bind(input.source_location_id)
-        .bind(input.notes)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        self.get_backorder_async(id).await?.ok_or(CommerceError::NotFound)
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let backorder = self.create_backorder_in_tx(&mut tx, &input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(backorder)
     }
 
     pub async fn get_backorder_async(&self, id: Uuid) -> Result<Option<Backorder>> {
@@ -618,8 +668,9 @@ impl PgBackorderRepository {
         input: UpdateBackorder,
     ) -> Result<Backorder> {
         let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query(
+        let res = sqlx::query(
             "UPDATE backorders SET priority = COALESCE($1, priority), expected_date = COALESCE($2, expected_date),
                 promised_date = COALESCE($3, promised_date), source_location_id = COALESCE($4, source_location_id),
                 notes = COALESCE($5, notes), updated_at = $6 WHERE id = $7",
@@ -631,9 +682,28 @@ impl PgBackorderRepository {
         .bind(input.notes)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.updated",
+                aggregate_type: "backorder",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "backorder_id": id_str,
+                    "priority": input.priority.map(|p| p.to_string()),
+                    "source_location_id": input.source_location_id,
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_backorder_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -725,6 +795,21 @@ impl PgBackorderRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.cancelled",
+                aggregate_type: "backorder",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "backorder_id": id_str,
+                    "previous_status": status.to_string(),
+                    "status": "cancelled",
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_backorder_async(id).await?.ok_or(CommerceError::NotFound)
@@ -855,6 +940,28 @@ impl PgBackorderRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let backorder_id_str = input.backorder_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.fulfilled",
+                aggregate_type: "backorder",
+                aggregate_id: &backorder_id_str,
+                payload: serde_json::json!({
+                    "backorder_id": backorder_id_str,
+                    "fulfillment_id": fulfillment_id.to_string(),
+                    "sku": sku,
+                    "quantity": input.quantity.to_string(),
+                    "quantity_fulfilled": new_fulfilled.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "source_type": input.source_type.to_string(),
+                    "source_id": input.source_id.map(|id| id.to_string()),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -991,6 +1098,24 @@ impl PgBackorderRepository {
             .map_err(map_db_error)?;
         Self::settle_backorder_allocation_status_in_tx(&mut tx, allocation.backorder_id, now)
             .await?;
+        let alloc_id_str = allocation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder_allocation.released",
+                aggregate_type: "backorder_allocation",
+                aggregate_id: &alloc_id_str,
+                payload: serde_json::json!({
+                    "allocation_id": alloc_id_str,
+                    "backorder_id": allocation.backorder_id.to_string(),
+                    "sku": allocation.sku,
+                    "quantity": allocation.quantity.to_string(),
+                    "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
+                    "status": "released",
+                }),
+            },
+        )
+        .await?;
         let updated = Self::get_allocation_in_tx(&mut tx, allocation_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
@@ -1037,6 +1162,22 @@ impl PgBackorderRepository {
                     now,
                 )
                 .await?;
+                let alloc_id_str = allocation_id.to_string();
+                super::kernel_outbox::record_outbox_fact(
+                    tx.as_mut(),
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "backorder_allocation.expired",
+                        aggregate_type: "backorder_allocation",
+                        aggregate_id: &alloc_id_str,
+                        payload: serde_json::json!({
+                            "allocation_id": alloc_id_str,
+                            "backorder_id": allocation.backorder_id.to_string(),
+                            "reservation_id": Some(reservation_id.to_string()),
+                            "status": "expired",
+                        }),
+                    },
+                )
+                .await?;
                 tx.commit().await.map_err(map_db_error)?;
                 return Err(CommerceError::ReservationExpired(reservation_id));
             }
@@ -1046,6 +1187,24 @@ impl PgBackorderRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        let alloc_id_str = allocation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder_allocation.confirmed",
+                aggregate_type: "backorder_allocation",
+                aggregate_id: &alloc_id_str,
+                payload: serde_json::json!({
+                    "allocation_id": alloc_id_str,
+                    "backorder_id": allocation.backorder_id.to_string(),
+                    "sku": allocation.sku,
+                    "quantity": allocation.quantity.to_string(),
+                    "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
+                    "status": "confirmed",
+                }),
+            },
+        )
+        .await?;
         let updated = Self::get_allocation_in_tx(&mut tx, allocation_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
@@ -1084,6 +1243,22 @@ impl PgBackorderRepository {
                 .await
                 .map_err(map_db_error)?;
             Self::settle_backorder_allocation_status_in_tx(&mut tx, backorder_id, now).await?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder_allocation.expired",
+                    aggregate_type: "backorder_allocation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "allocation_id": id_str,
+                        "backorder_id": backorder_id.to_string(),
+                        "reservation_id": reservation_id.map(|v| v.to_string()),
+                        "status": "expired",
+                    }),
+                },
+            )
+            .await?;
             count += 1;
         }
         tx.commit().await.map_err(map_db_error)?;

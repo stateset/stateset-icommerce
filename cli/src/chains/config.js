@@ -729,15 +729,50 @@ function expandScientificNotation(value) {
 }
 
 /**
- * Format amount with token symbol
- * @param {number|string} amount - Amount
+ * Format amount with token symbol using exact decimal rounding (no IEEE-754 float drift)
+ * @param {number|string|bigint} amount - Amount
  * @param {string} tokenSymbol - Token symbol
  * @param {number} [decimals] - Decimal places to show (default 2)
  * @returns {string}
  */
 export function formatAmount(amount, tokenSymbol, decimals = 2) {
-  const amountNum = typeof amount === 'string' ? parseFloat(amount) : amount;
-  return `${amountNum.toFixed(decimals)} ${tokenSymbol}`;
+  if (!Number.isInteger(decimals) || decimals < 0) {
+    throw new Error(`Invalid decimals value: ${decimals}`);
+  }
+  const normalized = typeof amount === 'bigint' ? amount.toString() : normalizeDecimalInput(amount);
+  const negative = normalized.startsWith('-');
+  const unsigned =
+    normalized.startsWith('-') || normalized.startsWith('+') ? normalized.slice(1) : normalized;
+  const [wholeRaw = '0', fractionRaw = ''] = unsigned.split('.');
+  const wholeDigits = wholeRaw.replace(/^0+(?=\d)/, '') || '0';
+
+  if (fractionRaw.length <= decimals) {
+    const padded = fractionRaw.padEnd(decimals, '0');
+    const isZero = wholeDigits === '0' && /^0*$/.test(padded);
+    const sign = negative && !isZero ? '-' : '';
+    return decimals === 0
+      ? `${sign}${wholeDigits} ${tokenSymbol}`
+      : `${sign}${wholeDigits}.${padded} ${tokenSymbol}`;
+  }
+
+  // Exact BigInt half-up rounding to `decimals` places
+  const combined = BigInt(`${wholeDigits}${fractionRaw}`);
+  const drop = fractionRaw.length - decimals;
+  const divisor = 10n ** BigInt(drop);
+  let quotient = combined / divisor;
+  const remainder = combined % divisor;
+  if (remainder * 2n >= divisor) {
+    quotient += 1n;
+  }
+
+  const sign = negative && quotient > 0n ? '-' : '';
+  if (decimals === 0) {
+    return `${sign}${quotient.toString()} ${tokenSymbol}`;
+  }
+  const digits = quotient.toString().padStart(decimals + 1, '0');
+  const intPart = digits.slice(0, digits.length - decimals);
+  const fracPart = digits.slice(digits.length - decimals);
+  return `${sign}${intPart}.${fracPart} ${tokenSymbol}`;
 }
 
 /**

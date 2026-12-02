@@ -153,25 +153,51 @@ impl A2AMessagingRepository for SqliteA2AMessagingRepository {
         };
         let payload = serde_json::to_string(&message.payload)
             .map_err(|e| CommerceError::ValidationError(e.to_string()))?;
-        tx.execute(
-            "INSERT INTO a2a_agent_messages (
-                id, tenant_id, conversation_id, from_agent_id, to_agent_id, message_type,
-                payload, status, sequence_number, attempts, max_attempts, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                message.id.to_string(),
-                message.tenant_id,
-                message.conversation_id.to_string(),
-                message.from_agent_id.to_string(),
-                message.to_agent_id.to_string(),
-                message.message_type,
-                payload,
-                message.status.to_string(),
-                next_seq,
-                0i64,
-                i64::from(message.max_attempts),
-                message.created_at.to_rfc3339(),
-            ],
+        let msg_id_str = message.id.to_string();
+        let rows = tx
+            .execute(
+                "INSERT INTO a2a_agent_messages (
+                    id, tenant_id, conversation_id, from_agent_id, to_agent_id, message_type,
+                    payload, status, sequence_number, attempts, max_attempts, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &msg_id_str,
+                    &message.tenant_id,
+                    message.conversation_id.to_string(),
+                    message.from_agent_id.to_string(),
+                    message.to_agent_id.to_string(),
+                    &message.message_type,
+                    payload,
+                    message.status.to_string(),
+                    next_seq,
+                    0i64,
+                    i64::from(message.max_attempts),
+                    message.created_at.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_agent_messages insert affected unexpected row count".to_string(),
+            ));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_message.sent",
+                aggregate_type: "a2a_message",
+                aggregate_id: &msg_id_str,
+                payload: serde_json::json!({
+                    "id": msg_id_str,
+                    "tenant_id": message.tenant_id,
+                    "conversation_id": message.conversation_id.to_string(),
+                    "from_agent_id": message.from_agent_id.to_string(),
+                    "to_agent_id": message.to_agent_id.to_string(),
+                    "message_type": message.message_type,
+                    "sequence_number": message.sequence_number,
+                    "status": message.status.to_string(),
+                }),
+            },
         )
         .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
@@ -251,6 +277,22 @@ impl A2AMessagingRepository for SqliteA2AMessagingRepository {
             )));
         }
         let updated = Self::get_in_conn(&tx, tenant_id, id)?.ok_or(CommerceError::NotFound)?;
+        let msg_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_message.acknowledged",
+                aggregate_type: "a2a_message",
+                aggregate_id: &msg_id_str,
+                payload: serde_json::json!({
+                    "id": msg_id_str,
+                    "tenant_id": tenant_id,
+                    "conversation_id": updated.conversation_id.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -296,6 +338,24 @@ impl A2AMessagingRepository for SqliteA2AMessagingRepository {
             )));
         }
         let updated = Self::get_in_conn(&tx, tenant_id, id)?.ok_or(CommerceError::NotFound)?;
+        let msg_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_message.failed",
+                aggregate_type: "a2a_message",
+                aggregate_id: &msg_id_str,
+                payload: serde_json::json!({
+                    "id": msg_id_str,
+                    "tenant_id": tenant_id,
+                    "conversation_id": updated.conversation_id.to_string(),
+                    "status": updated.status.to_string(),
+                    "attempts": updated.attempts,
+                    "max_attempts": updated.max_attempts,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }

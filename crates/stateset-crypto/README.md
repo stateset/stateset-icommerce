@@ -18,7 +18,7 @@ agent verifiable by a TypeScript one.
 - **Domain-separated hashing** — leaf, node, receipt, stream, payload, and AAD hashes
 - **Ed25519 signing** — private keys wrapped in `Zeroizing`, scrubbed on drop
 - **AES-256-GCM payload encryption** (VES-ENC-1) with X25519 ECDH key wrapping
-- **Hybrid post-quantum** — Ed25519 + ML-DSA-65 signatures, X25519 + ML-KEM-768 key wrapping
+- **Hybrid & crypto-agile post-quantum** — Ed25519 + ML-DSA-65 / ML-DSA-87 (FIPS 204), stateless hash-based SLH-DSA-SHA2-128s (FIPS 205) with `VES_BATCH_ROOT_V1` batch Merkle root signing, and X25519 + ML-KEM-768 / ML-KEM-1024 (FIPS 203) key wrapping
 - **Merkle trees** — root computation with explicit pad-leaf semantics
 - **Zero unsafe code**, `#[deny(unsafe_code)]`
 
@@ -64,7 +64,7 @@ assert_eq!(root, compute_node_hash(&leaves[0], &leaves[1]));
 
 | Feature | Description | Default |
 |---------|-------------|---------|
-| `pqc` | Hybrid post-quantum signing (ML-DSA-65) and key wrapping (ML-KEM-768) | Yes |
+| `pqc` | Hybrid, strict, and crypto-agile post-quantum signing (ML-DSA-65 / ML-DSA-87 / SLH-DSA-SHA2-128s), batch Merkle root signing, and key wrapping (ML-KEM-768 / ML-KEM-1024) | Yes |
 
 Disable default features for a classical-only build:
 

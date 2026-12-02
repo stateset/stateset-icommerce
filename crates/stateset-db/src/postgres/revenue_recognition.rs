@@ -229,6 +229,27 @@ impl PgRevenueRecognitionRepository {
             .await
             .map_err(map_db_error)?;
         }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_contract.created",
+                aggregate_type: "revenue_contract",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "contract_id": &id_str,
+                    "contract_number": &contract_number,
+                    "customer_id": input.customer_id.to_string(),
+                    "order_id": input.order_id.map(|u| u.to_string()),
+                    "invoice_id": input.invoice_id.map(|u| u.to_string()),
+                    "transaction_price": input.transaction_price.to_string(),
+                    "currency": currency.as_str(),
+                    "obligation_count": input.obligations.len(),
+                    "status": "draft",
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.load_full_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -373,18 +394,39 @@ impl PgRevenueRecognitionRepository {
             }
             _ => contract.status,
         };
+        let order_id = input.order_id.or(contract.order_id);
+        let invoice_id = input.invoice_id.or(contract.invoice_id);
+        let effective_date = input.effective_date.unwrap_or(contract.effective_date);
         sqlx::query(
             "UPDATE revenue_contracts SET order_id = $1, invoice_id = $2, status = $3, effective_date = $4, updated_at = $5 WHERE id = $6",
         )
-        .bind(input.order_id.or(contract.order_id))
-        .bind(input.invoice_id.or(contract.invoice_id))
+        .bind(order_id)
+        .bind(invoice_id)
         .bind(status.to_string())
-        .bind(input.effective_date.unwrap_or(contract.effective_date))
+        .bind(effective_date)
         .bind(Utc::now())
         .bind(id)
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_contract.updated",
+                aggregate_type: "revenue_contract",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "contract_id": &id_str,
+                    "previous_status": contract.status.to_string(),
+                    "status": status.to_string(),
+                    "order_id": order_id.map(|u| u.to_string()),
+                    "invoice_id": invoice_id.map(|u| u.to_string()),
+                    "effective_date": effective_date.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.load_full_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -463,6 +505,22 @@ impl PgRevenueRecognitionRepository {
             .await
             .map_err(map_db_error)?;
         }
+        let ob_str = obligation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_schedule.generated",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": obligation.contract_id.to_string(),
+                    "total_amount": obligation.allocated_amount.to_string(),
+                    "period_count": entries.len(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(RevenueSchedule {
             obligation_id,
@@ -540,15 +598,17 @@ impl PgRevenueRecognitionRepository {
         .await
         .map_err(map_db_error)?;
         let newly_recognized = newly_recognized.unwrap_or(Decimal::ZERO);
-        sqlx::query(
+        let entries_recognized = sqlx::query(
             "UPDATE revenue_schedule_entries SET status = 'recognized' WHERE obligation_id = $1 AND status = 'deferred' AND period_start <= $2",
         )
         .bind(obligation_id)
         .bind(through)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
         let now = Utc::now();
+        let total_recognized = obligation.recognized_amount + newly_recognized;
         sqlx::query(
             "UPDATE performance_obligations SET recognized_amount = recognized_amount + $1, updated_at = $2 WHERE id = $3",
         )
@@ -559,7 +619,7 @@ impl PgRevenueRecognitionRepository {
         .await
         .map_err(map_db_error)?;
         // Complete the contract when every obligation is fully recognized.
-        sqlx::query(
+        let contract_completed = sqlx::query(
             "UPDATE revenue_contracts SET status = 'completed', updated_at = $1
              WHERE id = $2 AND status = 'active' AND NOT EXISTS (
                  SELECT 1 FROM performance_obligations
@@ -570,13 +630,35 @@ impl PgRevenueRecognitionRepository {
         .bind(obligation.contract_id)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected()
+            > 0;
         // The GL entry posts on THIS transaction: the subledger recognition
         // and its journal entry are one atomic fact — a GL failure rolls back
         // the recognition, so a retry recognizes and posts the full amount.
         // Mirrors the SQLite backend.
         self.auto_post_recognition_entry_tx(&mut tx, obligation_id, newly_recognized, through)
             .await?;
+
+        let ob_str = obligation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_period.recognized",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": obligation.contract_id.to_string(),
+                    "through": through.to_string(),
+                    "newly_recognized": newly_recognized.to_string(),
+                    "total_recognized": total_recognized.to_string(),
+                    "entries_recognized": entries_recognized,
+                    "contract_completed": contract_completed,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         let entries = self.load_entries_async(obligation_id).await?;
         Ok(RevenueSchedule {

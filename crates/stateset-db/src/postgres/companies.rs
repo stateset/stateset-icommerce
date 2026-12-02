@@ -201,11 +201,13 @@ impl PgCompanyRepository {
     /// Create a company (async)
     pub async fn create_async(&self, input: CreateCompany) -> Result<Company> {
         let id = CompanyId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
         let tags = serde_json::to_value(&input.tags)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
         sqlx::query(
             "INSERT INTO companies (id, name, reference, email, phone, currency, payment_terms_days, status, tags, metadata, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9, $10, $10)",
@@ -220,10 +222,28 @@ impl PgCompanyRepository {
         .bind(tags)
         .bind(&input.metadata)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "company.created",
+                aggregate_type: "company",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "reference": input.reference,
+                    "currency": currency.to_string(),
+                    "payment_terms_days": input.payment_terms_days,
+                    "status": CompanyStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -234,8 +254,46 @@ impl PgCompanyRepository {
 
     /// Update a company (async, partial)
     pub async fn update_async(&self, id: CompanyId, input: UpdateCompany) -> Result<Company> {
-        let existing = self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let existing_row =
+            sqlx::query_as::<_, CompanyRow>("SELECT * FROM companies WHERE id = $1 FOR UPDATE")
+                .bind(Uuid::from(id))
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_company(existing_row)?;
         let now = Utc::now();
+
+        let mut updated_fields: Vec<&'static str> = Vec::new();
+        if input.name.is_some() {
+            updated_fields.push("name");
+        }
+        if input.reference.is_some() {
+            updated_fields.push("reference");
+        }
+        if input.email.is_some() {
+            updated_fields.push("email");
+        }
+        if input.phone.is_some() {
+            updated_fields.push("phone");
+        }
+        if input.currency.is_some() {
+            updated_fields.push("currency");
+        }
+        if input.payment_terms_days.is_some() {
+            updated_fields.push("payment_terms_days");
+        }
+        if input.status.is_some() {
+            updated_fields.push("status");
+        }
+        if input.tags.is_some() {
+            updated_fields.push("tags");
+        }
+        if input.metadata.is_some() {
+            updated_fields.push("metadata");
+        }
 
         let name = input.name.unwrap_or(existing.name);
         let reference = input.reference.or(existing.reference);
@@ -248,7 +306,7 @@ impl PgCompanyRepository {
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let metadata = input.metadata.unwrap_or(existing.metadata);
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE companies SET name = $1, reference = $2, email = $3, phone = $4, currency = $5, payment_terms_days = $6, status = $7, tags = $8, metadata = $9, updated_at = $10 WHERE id = $11",
         )
         .bind(&name)
@@ -262,10 +320,31 @@ impl PgCompanyRepository {
         .bind(&metadata)
         .bind(now)
         .bind(Uuid::from(id))
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "company.updated",
+                aggregate_type: "company",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "currency": currency.to_string(),
+                    "payment_terms_days": payment_terms_days,
+                    "status": status.to_string(),
+                    "updated_fields": updated_fields,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -305,11 +384,28 @@ impl PgCompanyRepository {
 
     /// Delete a company (async, hard delete)
     pub async fn delete_async(&self, id: CompanyId) -> Result<()> {
-        sqlx::query("DELETE FROM companies WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query("DELETE FROM companies WHERE id = $1")
             .bind(Uuid::from(id))
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if deleted.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "company.deleted",
+                    aggregate_type: "company",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -348,10 +444,12 @@ impl PgCompanyRepository {
             ));
         }
         let id = ContactId::new();
+        let id_str = id.to_string();
         let now = Utc::now();
         let company_ids = serde_json::to_value(&input.company_ids)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO contacts (id, first_name, last_name, email, phone, title, company_ids, portal_enabled, is_active, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, TRUE, $8, $8)",
@@ -364,10 +462,26 @@ impl PgCompanyRepository {
         .bind(&input.title)
         .bind(company_ids)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "contact.created",
+                aggregate_type: "contact",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "company_ids": input.company_ids,
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.fetch_contact_async(id.into()).await?.ok_or(CommerceError::NotFound)
     }
 

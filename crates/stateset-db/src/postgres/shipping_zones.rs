@@ -64,6 +64,7 @@ impl PgShippingZoneRepository {
 
     async fn create_async(&self, input: CreateShippingZone) -> Result<ShippingZone> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
         let countries_json = serde_json::to_value(&input.countries)
@@ -73,6 +74,8 @@ impl PgShippingZoneRepository {
         let postal_codes_json = serde_json::to_value(&input.postal_codes)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let priority = input.priority.unwrap_or(0);
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO shipping_zones (id, name, countries, regions, postal_codes, priority, is_active, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8)",
@@ -82,13 +85,32 @@ impl PgShippingZoneRepository {
         .bind(&countries_json)
         .bind(&regions_json)
         .bind(&postal_codes_json)
-        .bind(input.priority.unwrap_or(0))
+        .bind(priority)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "shipping_zone.created",
+                aggregate_type: "shipping_zone",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "zone_id": &id_str,
+                    "country_count": input.countries.len(),
+                    "region_count": input.regions.len(),
+                    "postal_code_count": input.postal_codes.len(),
+                    "priority": priority,
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -182,9 +204,43 @@ impl PgShippingZoneRepository {
 
         q = q.bind(id);
 
-        q.execute(&self.pool).await.map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = q.execute(tx.as_mut()).await.map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, ShippingZoneRow>(
+            "SELECT id, name, countries, regions, postal_codes, priority, is_active, created_at, updated_at
+             FROM shipping_zones WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let zone = Self::row_to_zone(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "shipping_zone.updated",
+                aggregate_type: "shipping_zone",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "zone_id": &id_str,
+                    "country_count": zone.countries.len(),
+                    "region_count": zone.regions.len(),
+                    "postal_code_count": zone.postal_codes.len(),
+                    "priority": zone.priority,
+                    "is_active": zone.is_active,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(zone)
     }
 
     async fn list_async(&self, filter: ShippingZoneFilter) -> Result<Vec<ShippingZone>> {
@@ -229,11 +285,28 @@ impl PgShippingZoneRepository {
     }
 
     async fn delete_async(&self, id: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM shipping_zones WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM shipping_zones WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "shipping_zone.deleted",
+                    aggregate_type: "shipping_zone",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "zone_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 

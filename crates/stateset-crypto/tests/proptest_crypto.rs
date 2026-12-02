@@ -639,4 +639,78 @@ mod pqc_proptests {
             );
         }
     }
+
+    // -----------------------------------------------------------------------
+    // 22. Level 5 hybrid (Ed25519 + ML-DSA-87) agile sign/verify round-trip
+    // -----------------------------------------------------------------------
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(8))]
+
+        #[test]
+        fn agile_l5_hybrid_sign_verify_roundtrip(message in arb_hash()) {
+            let keypair = generate_agile_signing_keypair(SignatureAlgorithm::Ed25519MlDsa87)
+                .expect("Level 5 hybrid keygen should succeed");
+            let sig = agile_sign_event_hash(&message, &keypair.private)
+                .expect("Level 5 hybrid signing should succeed");
+            prop_assert!(
+                agile_verify_event_signature(&message, &sig, &keypair.public),
+                "Level 5 hybrid signature should verify with the correct key",
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 23. Level 5 hybrid (X25519 + ML-KEM-1024) agile encrypt/decrypt round-trip
+    // -----------------------------------------------------------------------
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(8))]
+
+        #[test]
+        fn agile_l5_hybrid_encrypt_decrypt_roundtrip(payload in arb_pqc_json_payload()) {
+            let placeholder = [0u8; 32];
+            let aad_params = PayloadAadParams {
+                ves_version: 1,
+                tenant_id: TEST_UUID,
+                store_id: TEST_UUID,
+                event_id: TEST_UUID,
+                source_agent_id: TEST_UUID,
+                agent_key_id: 1,
+                entity_type: "order",
+                entity_id: "ord_pqc_l5",
+                event_type: "order.created",
+                created_at: "2026-11-30T00:00:00Z",
+                payload_plain_hash: &placeholder,
+            };
+
+            let recipient = generate_agile_recipient_keypair(1, KemAlgorithm::X25519MlKem1024)
+                .expect("Level 5 hybrid recipient keygen should succeed");
+            let enc_result = encrypt_payload_agile(
+                &payload,
+                &aad_params,
+                std::slice::from_ref(&recipient.public),
+            ).expect("Level 5 hybrid encryption should succeed");
+
+            let dec_aad_params = PayloadAadParams {
+                payload_plain_hash: &enc_result.payload_plain_hash,
+                ..aad_params
+            };
+            let dec_payload_aad = compute_payload_aad(&dec_aad_params)
+                .expect("AAD computation should succeed");
+
+            let decrypted = decrypt_payload_agile(
+                &enc_result.payload_encrypted,
+                &dec_payload_aad,
+                1,
+                &recipient.private,
+                &enc_result.payload_plain_hash,
+            ).expect("Level 5 hybrid decryption should succeed");
+
+            prop_assert_eq!(
+                &decrypted, &payload,
+                "Level 5 hybrid encrypt/decrypt round-trip should recover original payload",
+            );
+        }
+    }
 }

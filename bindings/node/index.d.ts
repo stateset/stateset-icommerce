@@ -165,6 +165,59 @@ export interface BillFilterInput {
   limit?: number
   offset?: number
 }
+export interface UpdateBillInput {
+  /** RFC 3339 timestamp */
+  dueDate?: string
+  paymentTerms?: string
+  referenceNumber?: string
+  memo?: string
+}
+export interface BillPaymentFilterInput {
+  supplierId?: string
+  status?: string
+  paymentMethod?: string
+  /** RFC 3339 timestamp */
+  fromDate?: string
+  /** RFC 3339 timestamp */
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface PayBillInput {
+  /** Exact decimal string */
+  amount: string
+  paymentMethod?: string
+  referenceNumber?: string
+  memo?: string
+  /** RFC 3339 timestamp */
+  paymentDate?: string
+}
+export interface PaymentAllocationOutput {
+  id: string
+  paymentId: string
+  billId: string
+  amount: string
+  createdAt: string
+}
+export interface SupplierApSummaryOutput {
+  supplierId: string
+  supplierName?: string
+  totalOutstanding: string
+  totalOverdue: string
+  billCount: number
+}
+export interface BillBatchErrorOutput {
+  index: number
+  id?: string
+  error: string
+}
+export interface BillBatchResultOutput {
+  succeeded: Array<BillOutput>
+  failed: Array<BillBatchErrorOutput>
+  totalAttempted: number
+  successCount: number
+  failureCount: number
+}
 export interface CreateBillPaymentInput {
   supplierId: string
   paymentDate?: string
@@ -287,6 +340,117 @@ export interface CreditMemoFilterInput {
   limit?: number
   offset?: number
 }
+export interface ArAgingFilterInput {
+  customerId?: string
+  /** Exact decimal string */
+  minBalance?: string
+  overdueOnly?: boolean
+  agingBucket?: string
+  limit?: number
+  offset?: number
+}
+export interface CreateCollectionActivityInput {
+  invoiceId: string
+  activityType: string
+  dunningLetterType?: string
+  notes?: string
+  contactMethod?: string
+  contactResult?: string
+  /** RFC 3339 timestamp */
+  promiseToPayDate?: string
+  /** Exact decimal string */
+  promiseToPayAmount?: string
+  performedBy?: string
+}
+export interface CollectionActivityFilterInput {
+  invoiceId?: string
+  customerId?: string
+  activityType?: string
+  /** RFC 3339 timestamp */
+  fromDate?: string
+  /** RFC 3339 timestamp */
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface GenerateStatementInput {
+  customerId: string
+  currency?: string
+  /** RFC 3339 timestamp */
+  periodStart?: string
+  /** RFC 3339 timestamp */
+  periodEnd?: string
+  includePaidInvoices?: boolean
+}
+export interface CustomerArAgingOutput {
+  customerId: string
+  customerName?: string
+  customerEmail?: string
+  current: string
+  days130: string
+  days3160: string
+  days6190: string
+  daysOver90: string
+  totalOutstanding: string
+  invoiceCount: number
+  oldestInvoiceDate?: string
+  lastPaymentDate?: string
+}
+export interface CollectionActivityOutput {
+  id: string
+  invoiceId: string
+  customerId: string
+  activityType: string
+  activityDate: string
+  dunningLetterType?: string
+  notes?: string
+  contactMethod?: string
+  contactResult?: string
+  promiseToPayDate?: string
+  promiseToPayAmount?: string
+  performedBy?: string
+  createdAt: string
+}
+export interface CustomerArSummaryOutput {
+  customerId: string
+  customerName?: string
+  totalOutstanding: string
+  totalOverdue: string
+  creditLimit?: string
+  availableCredit?: string
+  unappliedCredits: string
+  unappliedPayments: string
+  averageDaysToPay?: number
+  oldestOpenInvoice?: string
+  lastActivityDate?: string
+  collectionStatus: string
+}
+export interface StatementLineItemOutput {
+  date: string
+  transactionType: string
+  referenceNumber: string
+  description: string
+  debit?: string
+  credit?: string
+  balance: string
+}
+export interface CustomerStatementOutput {
+  currency: string
+  customerId: string
+  customerName: string
+  customerEmail?: string
+  billingAddress?: string
+  statementDate: string
+  periodStart: string
+  periodEnd: string
+  openingBalance: string
+  totalInvoices: string
+  totalPayments: string
+  totalCredits: string
+  closingBalance: string
+  aging: CustomerArAgingOutput
+  lineItems: Array<StatementLineItemOutput>
+}
 export interface ApplyArPaymentInput {
   paymentId: string
   applications: Array<ArPaymentLineInput>
@@ -373,6 +537,52 @@ export interface ActivityLogEntryOutput {
   /** Metadata as JSON */
   metadata: string
   createdAt: string
+}
+export interface RedSnapshotOutput {
+  requests: number
+  errors: number
+  durationTotalMs: number
+  errorRate: number
+  avgDurationMs: number
+  p50Ms: number
+  p95Ms: number
+  p99Ms: number
+}
+export interface MetricsSnapshotOutput {
+  enabled: boolean
+  ordersCreated: number
+  customersCreated: number
+  productsCreated: number
+  returnsRequested: number
+  cartsCreated: number
+  cartCheckoutsCompleted: number
+  shipmentsCreated: number
+  shipmentsDelivered: number
+  subscriptionsCreated: number
+  paymentsCompleted: number
+  inventoryAdjustments: number
+  a2AQuotesCreated: number
+  a2APurchasesCreated: number
+  x402IntentsCreated: number
+  x402IntentsSettled: number
+  policyEvaluations: number
+  policyDenials: number
+  agentRegistrations: number
+  webhookDeliveries: number
+  webhookFailures: number
+  orderAmountTotal: number
+  paymentAmountTotal: number
+  inventoryDeltaTotal: number
+  redGlobal: RedSnapshotOutput
+}
+export interface CommerceHealthOutput {
+  healthy: boolean
+  backend: string
+  databaseReachable: boolean
+  databaseError?: string
+  metrics: MetricsSnapshotOutput
+  eventSubscribers: number
+  checkedAt: string
 }
 export interface AnalyticsQueryInput {
   /** Reporting window. Defaults to the last 30 days. */
@@ -656,6 +866,13 @@ export interface CreateBomComponentInput {
   name: string
   quantity: number
   unitOfMeasure?: string
+}
+export interface UpdateBomInput {
+  name?: string
+  description?: string
+  revision?: string
+  status?: BomStatus
+  updatedBy?: string
 }
 export interface BomComponentOutput {
   id: string
@@ -1050,6 +1267,199 @@ export interface ItemCostFilterInput {
   limit?: number
   offset?: number
 }
+export interface CreateCostLayerInput {
+  sku: string
+  quantity: string
+  unitCost: string
+  sourceType?: string
+  sourceId?: string
+  lotId?: string
+  locationId?: number
+}
+export interface CostLayerFilterInput {
+  sku?: string
+  sourceType?: string
+  hasRemaining?: boolean
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface IssueCostLayersInput {
+  sku: string
+  quantity: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+}
+export interface RecordCostTransactionInput {
+  sku: string
+  transactionType: string
+  quantity: string
+  unitCost: string
+  layerId?: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+}
+export interface CostTransactionFilterInput {
+  sku?: string
+  transactionType?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface RecordCostVarianceInput {
+  sku: string
+  varianceType: string
+  standardCost: string
+  actualCost: string
+  quantity: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+}
+export interface CostVarianceFilterInput {
+  sku?: string
+  varianceType?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface CreateCostAdjustmentInput {
+  sku: string
+  adjustmentType: string
+  newCost: string
+  reason: string
+  createdBy?: string
+}
+export interface CostAdjustmentFilterInput {
+  sku?: string
+  status?: string
+  adjustmentType?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface CostLayerOutput {
+  id: string
+  sku: string
+  layerDate: string
+  quantity: string
+  remainingQuantity: string
+  unitCost: string
+  totalCost: string
+  sourceType: string
+  sourceId?: string
+  lotId?: string
+  locationId?: number
+  createdAt: string
+}
+export interface CostTransactionOutput {
+  id: string
+  sku: string
+  transactionType: string
+  quantity: string
+  unitCost: string
+  totalCost: string
+  layerId?: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+  createdAt: string
+}
+export interface CostVarianceOutput {
+  id: string
+  sku: string
+  varianceType: string
+  varianceDate: string
+  standardCost: string
+  actualCost: string
+  varianceAmount: string
+  variancePercent: string
+  quantity: string
+  totalVariance: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+  createdAt: string
+}
+export interface CostAdjustmentOutput {
+  id: string
+  adjustmentNumber: string
+  sku: string
+  adjustmentType: string
+  previousCost: string
+  newCost: string
+  adjustmentAmount: string
+  reason: string
+  approvedBy?: string
+  approvedAt?: string
+  status: string
+  createdBy?: string
+  createdAt: string
+}
+export interface CostRollupOutput {
+  id: string
+  sku: string
+  bomId?: string
+  rollupDate: string
+  materialCost: string
+  laborCost: string
+  overheadCost: string
+  totalCost: string
+  previousCost: string
+  costChange: string
+  createdAt: string
+}
+export interface InventoryValuationOutput {
+  totalQuantity: string
+  totalValue: string
+  averageUnitCost: string
+  valuationMethod: CostMethod
+  asOfDate: string
+}
+export interface SkuCostSummaryOutput {
+  sku: string
+  quantityOnHand: string
+  standardCost: string
+  averageCost: string
+  totalValue: string
+  varianceYtd: string
+}
+export interface CogsRowOutput {
+  sku: string
+  quantity: string
+  revenue: string
+  cogs: string
+  grossMargin: string
+}
+export interface TransactionCogsReportOutput {
+  from: string
+  to: string
+  rows: Array<CogsRowOutput>
+  totalRevenue: string
+  totalCogs: string
+  grossMargin: string
+  grossMarginPct: string
+}
+export interface ZeroCostLineOutput {
+  sku: string
+}
+export interface ZeroValuationItemOutput {
+  sku: string
+  quantity: string
+}
+export interface CloseBooksReportOutput {
+  zeroCostLines: Array<ZeroCostLineOutput>
+  zeroValuationItems: Array<ZeroValuationItemOutput>
+  zeroCostCount: number
+  zeroValuationCount: number
+  isReady: boolean
+}
 export interface CreateCreditAccountInput {
   customerId: string
   creditLimit: string
@@ -1092,6 +1502,139 @@ export interface CreditAccountFilterInput {
   overLimit?: boolean
   limit?: number
   offset?: number
+}
+export interface UpdateCreditAccountInput {
+  creditLimit?: string
+  status?: CreditAccountStatusInput
+  paymentTerms?: string
+  riskRating?: string
+  notes?: string
+}
+export interface PlaceCreditHoldInput {
+  customerId: string
+  orderId?: string
+  holdType: string
+  holdAmount: string
+  reason: string
+  placedBy?: string
+}
+export interface CreditHoldFilterInput {
+  customerId?: string
+  orderId?: string
+  holdType?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+export interface ReleaseCreditHoldInput {
+  holdId: string
+  releasedBy?: string
+  releaseNotes?: string
+}
+export interface SubmitCreditApplicationInput {
+  customerId: string
+  requestedLimit: string
+  businessName?: string
+  taxId?: string
+  yearsInBusiness?: number
+  annualRevenue?: string
+  bankReference?: string
+  tradeReferences?: string
+}
+export interface CreditApplicationFilterInput {
+  customerId?: string
+  status?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface ReviewCreditApplicationInput {
+  applicationId: string
+  approvedLimit?: string
+  status: string
+  reviewedBy: string
+  decisionNotes?: string
+}
+export interface RecordCreditTransactionInput {
+  customerId: string
+  transactionType: string
+  amount: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+}
+export interface CreditTransactionFilterInput {
+  customerId?: string
+  transactionType?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface CreditHoldOutput {
+  id: string
+  customerId: string
+  orderId?: string
+  holdType: string
+  holdAmount: string
+  reason: string
+  status: string
+  placedBy?: string
+  placedAt: string
+  releasedBy?: string
+  releasedAt?: string
+  releaseNotes?: string
+  createdAt: string
+}
+export interface CreditApplicationOutput {
+  id: string
+  applicationNumber: string
+  customerId: string
+  requestedLimit: string
+  approvedLimit?: string
+  status: string
+  businessName?: string
+  taxId?: string
+  yearsInBusiness?: number
+  annualRevenue?: string
+  bankReference?: string
+  tradeReferences?: string
+  submittedAt: string
+  reviewedBy?: string
+  reviewedAt?: string
+  decisionNotes?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface CreditTransactionOutput {
+  id: string
+  customerId: string
+  transactionType: string
+  amount: string
+  runningBalance: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+  createdAt: string
+}
+export interface CustomerCreditSummaryOutput {
+  customerId: string
+  creditLimit: string
+  currentBalance: string
+  availableCredit: string
+  oldestDueDate?: string
+  daysPastDue: number
+  holdCount: number
+}
+export interface CreditAgingReportEntryOutput {
+  customerId: string
+  current: string
+  days130: string
+  days3160: string
+  days6190: string
+  daysOver90: string
+  total: string
 }
 export interface SetExchangeRateInput {
   /** Base currency code (e.g., "USD") */
@@ -1590,6 +2133,28 @@ export interface ValidationSummaryOutput {
   count: string
   averageResponse: number
 }
+export interface CreateAgentFeedbackResponseInput {
+  agentRegistry: string
+  agentId: string
+  clientAddress: string
+  /** Feedback index as a decimal string */
+  feedbackIndex: string
+  responderAddress: string
+  responseUri: string
+  responseHash?: string
+}
+export interface AgentFeedbackResponseOutput {
+  id: string
+  agentRegistry: string
+  agentId: string
+  clientAddress: string
+  /** Feedback index as a decimal string */
+  feedbackIndex: string
+  responderAddress: string
+  responseUri: string
+  responseHash?: string
+  createdAt: string
+}
 /** Manifest written alongside a database backup. */
 export interface BackupManifestOutput {
   manifestVersion: number
@@ -1637,6 +2202,12 @@ export interface ExportReportOutput {
   counts: Array<DomainCountOutput>
   total: number
 }
+/** Result of an in-memory structured export (JSON envelope string + counts). */
+export interface ExportAllOutput {
+  data: string
+  counts: Array<DomainCountOutput>
+  total: number
+}
 /** Options controlling a structured import. */
 export interface ImportOptionsInput {
   domains?: Array<string>
@@ -1673,6 +2244,19 @@ export interface WebhookOutput {
   hasSecret: boolean
   eventTypes: Array<string>
   active: boolean
+  createdAt: string
+}
+export interface WebhookDeliveryOutput {
+  id: string
+  webhookId: string
+  eventType: string
+  eventId: string
+  status: string
+  attempts: number
+  lastAttemptAt?: string
+  responseStatus?: number
+  responseBody?: string
+  error?: string
   createdAt: string
 }
 export interface CreateFixedAssetInput {
@@ -1891,6 +2475,7 @@ export interface CreateWaveInput {
   orderIds: Array<string>
   priority?: number
   notes?: string
+  createdBy?: string
 }
 export interface WaveOutput {
   id: string
@@ -1932,6 +2517,141 @@ export interface PickTaskFilterInput {
   assignedTo?: string
   limit?: number
   offset?: number
+}
+export interface CreatePickTaskInput {
+  waveId?: string
+  orderId: string
+  orderItemId: string
+  warehouseId: number
+  sku: string
+  productName?: string
+  sourceLocationId: number
+  quantityRequested: string
+  lotId?: string
+  serialNumber?: string
+  priority?: number
+  notes?: string
+}
+export interface CompletePickInput {
+  pickId: string
+  quantityPicked: string
+  quantityShort?: string
+  shortReason?: string
+  lotId?: string
+  serialNumber?: string
+  completedBy?: string
+}
+export interface CreatePackTaskInput {
+  orderId: string
+  notes?: string
+}
+export interface PackTaskOutput {
+  id: string
+  orderId: string
+  shipmentId?: string
+  status: string
+  cartonCount: number
+  totalWeightKg?: string
+  assignedTo?: string
+  packingStation?: string
+  startedAt?: string
+  completedAt?: string
+  notes?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface PackTaskFilterInput {
+  orderId?: string
+  status?: string
+  assignedTo?: string
+  limit?: number
+  offset?: number
+}
+export interface AddCartonInput {
+  packTaskId: string
+  packageType?: string
+  weightKg?: string
+  lengthCm?: string
+  widthCm?: string
+  heightCm?: string
+}
+export interface CartonOutput {
+  id: string
+  packTaskId: string
+  cartonNumber: string
+  packageType: string
+  weightKg?: string
+  lengthCm?: string
+  widthCm?: string
+  heightCm?: string
+  trackingNumber?: string
+  labelPrinted: boolean
+  createdAt: string
+}
+export interface AddCartonItemInput {
+  cartonId: string
+  sku: string
+  quantity: string
+  lotId?: string
+  serialNumber?: string
+}
+export interface CartonItemOutput {
+  id: string
+  cartonId: string
+  sku: string
+  quantity: string
+  lotId?: string
+  serialNumber?: string
+}
+export interface CreateShipTaskInput {
+  orderId: string
+  shipmentId: string
+  packTaskId: string
+  carrier?: string
+  serviceLevel?: string
+  notes?: string
+}
+export interface CompleteShipInput {
+  shipTaskId: string
+  trackingNumber: string
+  shippingCost?: string
+  shippedBy?: string
+}
+export interface ShipTaskOutput {
+  id: string
+  orderId: string
+  shipmentId: string
+  packTaskId: string
+  status: string
+  carrier?: string
+  serviceLevel?: string
+  trackingNumber?: string
+  labelUrl?: string
+  shippingCost?: string
+  assignedTo?: string
+  shippedAt?: string
+  notes?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface ShipTaskFilterInput {
+  orderId?: string
+  status?: string
+  carrier?: string
+  limit?: number
+  offset?: number
+}
+export interface WaveBatchErrorOutput {
+  index: number
+  id?: string
+  error: string
+}
+export interface WaveBatchResultOutput {
+  succeeded: Array<WaveOutput>
+  failed: Array<WaveBatchErrorOutput>
+  totalAttempted: number
+  successCount: number
+  failureCount: number
 }
 export interface AutoPostingConfigInput {
   configName: string
@@ -1981,6 +2701,24 @@ export interface CreateGlAccountInput {
   accountType: GlAccountTypeInput
   description?: string
   currency?: string
+}
+export interface UpdateGlAccountInput {
+  name?: string
+  description?: string
+  parentAccountId?: string
+  status?: GlAccountStatusInput
+}
+export interface GlAccountBatchErrorOutput {
+  index: number
+  id?: string
+  error: string
+}
+export interface GlAccountBatchResultOutput {
+  succeeded: Array<GlAccountOutput>
+  failed: Array<GlAccountBatchErrorOutput>
+  totalAttempted: number
+  successCount: number
+  failureCount: number
 }
 export interface GlAccountOutput {
   id: string
@@ -2204,6 +2942,8 @@ export interface CloseMonthReportOutput {
   periodStatus: GlPeriodStatus
 }
 export interface CreateJournalEntryInput {
+  /** Merchant event identifier for retry-safe journal posting. */
+  externalEventId?: string
   entryDate: string
   entryType?: string
   description: string
@@ -2425,6 +3165,27 @@ export interface ReservationOutput {
   quantity: string
   status: ReservationStatus
 }
+export interface InventoryTransactionOutput {
+  id: number
+  itemId: number
+  locationId: number
+  transactionType: string
+  /** Exact base-10 quantity delta. */
+  quantity: string
+  referenceType?: string
+  referenceId?: string
+  reason?: string
+  createdBy?: string
+  createdAt: string
+}
+export interface InventoryFilterInput {
+  sku?: string
+  locationId?: number
+  belowReorderPoint?: boolean
+  isActive?: boolean
+  limit?: number
+  offset?: number
+}
 export interface CreateInvoiceItemInput {
   description: string
   quantity: string
@@ -2481,6 +3242,43 @@ export interface RecordPaymentInput {
   paymentId?: string
   paymentMethod?: string
   reference?: string
+}
+export interface InvoiceItemOutput {
+  id: string
+  invoiceId: string
+  orderItemId?: string
+  productId?: string
+  sku?: string
+  description: string
+  quantity: string
+  unitOfMeasure?: string
+  unitPrice: string
+  discountAmount: string
+  taxAmount: string
+  lineTotal: string
+  sortOrder: number
+  createdAt: string
+  updatedAt: string
+}
+export interface UpdateInvoiceInput {
+  dueDate?: string
+  paymentTerms?: string
+  billingName?: string
+  billingEmail?: string
+  billingAddress?: string
+  billingCity?: string
+  billingState?: string
+  billingPostalCode?: string
+  billingCountry?: string
+  discountAmount?: string
+  discountPercent?: string
+  taxAmount?: string
+  taxRate?: string
+  shippingAmount?: string
+  poNumber?: string
+  notes?: string
+  terms?: string
+  footer?: string
 }
 /** Filter for `purchaseOrders.list()` */
 export interface PurchaseOrderFilterInput {
@@ -2756,7 +3554,15 @@ export interface CreateLotInput {
   quantityProduced: number
   productionDate?: string
   expirationDate?: string
+  bestBeforeDate?: string
   supplierLotNumber?: string
+  supplierId?: string
+  workOrderId?: string
+  purchaseOrderId?: string
+  costPerUnit?: string
+  /** Optional JSON-encoded attributes object. */
+  attributes?: string
+  notes?: string
   /** Warehouse receiving the initial stock into its unassigned location. */
   initialLocationId?: number
 }
@@ -2792,6 +3598,135 @@ export interface LotFilterInput {
   locationId?: number
   limit?: number
   offset?: number
+}
+export interface UpdateLotInput {
+  status?: LotStatusInput
+  expirationDate?: string
+  bestBeforeDate?: string
+  costPerUnit?: string
+  /** Optional JSON-encoded attributes object. */
+  attributes?: string
+  notes?: string
+}
+export interface AdjustLotInput {
+  lotId: string
+  quantityChange: string
+  reason: string
+  referenceType?: string
+  referenceId?: string
+  locationId?: number
+  performedBy?: string
+}
+export interface ConsumeLotInput {
+  lotId: string
+  quantity: string
+  referenceType: string
+  referenceId: string
+  locationId?: number
+  performedBy?: string
+}
+export interface ReserveLotInput {
+  lotId: string
+  quantity: string
+  referenceType: string
+  referenceId: string
+  expiresInSeconds?: number
+}
+export interface TransferLotInput {
+  lotId: string
+  quantity: string
+  fromLocationId: number
+  toLocationId: number
+  reason?: string
+  performedBy?: string
+}
+export interface SplitLotInput {
+  lotId: string
+  quantity: string
+  newLotNumber?: string
+  reason?: string
+}
+export interface MergeLotsInput {
+  sourceLotIds: Array<string>
+  targetLotNumber?: string
+  reason?: string
+}
+export interface AddLotCertificateInput {
+  lotId: string
+  certificateType: string
+  certificateNumber?: string
+  documentUrl?: string
+  issuedBy?: string
+  issuedAt?: string
+  expiresAt?: string
+  notes?: string
+}
+export interface LotTransactionOutput {
+  id: string
+  lotId: string
+  transactionType: string
+  quantity: string
+  referenceType: string
+  referenceId: string
+  fromLocationId?: number
+  toLocationId?: number
+  reason?: string
+  performedBy?: string
+  createdAt: string
+}
+export interface LotCertificateOutput {
+  id: string
+  lotId: string
+  certificateType: string
+  certificateNumber?: string
+  documentUrl?: string
+  issuedBy?: string
+  issuedAt?: string
+  expiresAt?: string
+  notes?: string
+  createdAt: string
+}
+export interface LotLocationOutput {
+  lotId: string
+  locationId: number
+  quantity: string
+  updatedAt: string
+}
+export interface LotGenealogyLinkOutput {
+  childLotId: string
+  parentLotId: string
+  parentLotNumber: string
+  childLotNumber: string
+  relationship: string
+  quantity: string
+  createdAt: string
+}
+export interface TraceNodeOutput {
+  nodeType: string
+  nodeId: string
+  referenceNumber?: string
+  lotNumber?: string
+  serialNumber?: string
+  quantity: string
+  timestamp: string
+  entityName?: string
+}
+export interface TraceabilityResultOutput {
+  lot: LotOutput
+  upstream: Array<TraceNodeOutput>
+  downstream: Array<TraceNodeOutput>
+}
+export interface LotBatchErrorOutput {
+  index: number
+  id?: string
+  error: string
+}
+export interface LotBatchResultOutput {
+  succeeded: Array<LotOutput>
+  failed: Array<LotBatchErrorOutput>
+  totalAttempted: number
+  successCount: number
+  failureCount: number
 }
 export interface LoyaltyTierInput {
   name: string
@@ -3010,6 +3945,16 @@ export interface UpdateOrderInput {
   shippingAddress?: OrderAddressInput
   billingAddress?: OrderAddressInput
 }
+export interface CancelOrderInput {
+  voidPayments?: boolean
+}
+export interface RemoveOrderItemInput {
+  allowOverpayment?: boolean
+}
+export interface ShipmentLineInput {
+  orderItemId: string
+  quantity: number
+}
 export interface CreatePaymentObligationInput {
   supplierId: string
   purchaseOrderId?: string
@@ -3058,11 +4003,47 @@ export interface PaymentObligationDashboardOutput {
   /** Exact decimal string */
   overdueAmount: string
 }
+export interface CardProcessorAccount {
+  account: string
+  provider: 'stripe' | 'square'
+  secret: string
+  location?: string
+  sandbox?: boolean
+  currencies: Array<string>
+  methods: Array<PaymentMethodType>
+  available: boolean
+  token?: string
+  customer?: string
+}
+export interface RouteCardInput {
+  paymentId: string
+  action: 'authorize' | 'capture' | 'refund' | 'selected' | 'reconcile' | 'expire'
+  accounts: Array<CardProcessorAccount>
+  amount?: string
+  requestKey?: string
+  reason?: string
+  account?: string
+  reference?: string
+}
+/** Result of a server-side routed card operation. */
+export interface RouteCardOutput {
+  state: string
+  account?: string
+  provider?: string
+  reference?: string
+  actionUrl?: string
+  code?: string
+  message?: string
+  refundId?: string
+  amount?: string
+  currency?: string
+}
 export interface CreatePaymentInput {
   orderId?: string
   invoiceId?: string
   customerId?: string
   idempotencyKey?: string
+  externalId?: string
   /** Float amount. Optional: send `amount_exact` instead for exact money. */
   amount?: number
   /** Exact base-10 amount. Takes precedence over `amount` when present. */
@@ -3077,10 +4058,18 @@ export interface CreatePaymentExactInput {
   invoiceId?: string
   customerId?: string
   idempotencyKey?: string
+  externalId?: string
   amount: string
   currency?: string
   /** Defaults to `credit_card`. */
   paymentMethod?: PaymentMethodType
+}
+export interface UpdatePaymentInput {
+  status?: PaymentTransactionStatus
+  externalId?: string
+  failureReason?: string
+  failureCode?: string
+  metadata?: string
 }
 export interface PaymentOutput {
   id: string
@@ -3089,6 +4078,7 @@ export interface PaymentOutput {
   invoiceId?: string
   customerId?: string
   idempotencyKey?: string
+  externalId?: string
   /** @deprecated Use the `amountExact` twin; float money will be removed in 2.0. */
   amount: number
   /** Exact base-10 amount. Prefer this field for all calculations. */
@@ -3141,6 +4131,43 @@ export interface RefundOutput {
   createdAt: string
   updatedAt: string
   idempotencyKey?: string
+}
+export interface CreatePaymentMethodInput {
+  customerId: string
+  methodType?: PaymentMethodType
+  isDefault?: boolean
+  cardBrand?: string
+  cardLast4?: string
+  cardExpMonth?: number
+  cardExpYear?: number
+  cardholderName?: string
+  bankName?: string
+  accountLast4?: string
+  walletAddress?: string
+  blockchainNetwork?: string
+  stablecoinType?: string
+  externalId?: string
+  billingAddress?: string
+}
+export interface PaymentMethodOutput {
+  id: string
+  customerId: string
+  methodType: PaymentMethodType
+  isDefault: boolean
+  cardBrand?: string
+  cardLast4?: string
+  cardExpMonth?: number
+  cardExpYear?: number
+  cardholderName?: string
+  bankName?: string
+  accountLast4?: string
+  walletAddress?: string
+  blockchainNetwork?: string
+  stablecoinType?: string
+  externalId?: string
+  billingAddress?: string
+  createdAt: string
+  updatedAt: string
 }
 export interface StrictSigningKeypairOutput {
   mlDsa65PublicKey: Buffer
@@ -3198,6 +4225,92 @@ export declare function aesGcmEncrypt(plaintext: Buffer, key: Buffer, aad: Buffe
 export declare function aesGcmDecrypt(encrypted: Buffer, key: Buffer, aad: Buffer): Buffer
 /** Compute Merkle root from an array of 32-byte leaf hashes */
 export declare function merkleRoot(leaves: Array<Buffer>): Buffer
+export interface AgileSigningKeypairOutput {
+  algorithm: string
+  ed25519PublicKey?: Buffer
+  ed25519PrivateKey?: Buffer
+  pqPublicKey: Buffer
+  pqSeed: Buffer
+}
+export interface AgileSignatureBundleOutput {
+  algorithm: string
+  ed25519Signature?: Buffer
+  pqSignature: Buffer
+}
+export interface AgileRecipientKeypairOutput {
+  kid: number
+  algorithm: string
+  x25519PublicKey?: Buffer
+  x25519PrivateKey?: Buffer
+  pqPublicKey: Buffer
+  pqSeed: Buffer
+}
+export interface AgileRecipientPublicKeyInput {
+  kid: number
+  algorithm: string
+  x25519PublicKey?: Buffer
+  pqPublicKey: Buffer
+}
+export interface AgileRecipientPrivateKeyInput {
+  algorithm: string
+  x25519PrivateKey?: Buffer
+  pqSeed: Buffer
+}
+export interface AgileEncryptionResultOutput {
+  algorithm: string
+  payloadEncryptedJson: string
+  salt: Buffer
+  payloadPlainHash: Buffer
+  payloadCipherHash: Buffer
+}
+export interface BatchRootSigningParamsInput {
+  tenantId: string
+  storeId: string
+  batchId: string
+  merkleRoot: Buffer
+  previousRoot?: Buffer
+  startSequence: number
+  endSequence: number
+  eventCount: number
+}
+/**
+ * Generate a crypto-agile signing keypair (`ed25519`, `mldsa65`, `ed25519+mldsa65`,
+ * `mldsa87`, `ed25519+mldsa87`, `slh-dsa-sha2-128s`, `ed25519+slh-dsa-sha2-128s`).
+ */
+export declare function vesAgileGenerateSigningKeypair(algorithm: string): AgileSigningKeypairOutput
+/** Sign a 32-byte hash with a crypto-agile signing private key. */
+export declare function vesAgileSignEventHash(algorithm: string, hash: Buffer, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+/** Verify a 32-byte hash against a crypto-agile signature bundle and public key. */
+export declare function vesAgileVerifyEventSignature(algorithm: string, hash: Buffer, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+/** Generate a proof-of-possession signature bundle for an agile signing keypair. */
+export declare function vesAgileGenerateSigningPop(algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): AgileSignatureBundleOutput
+/** Verify a proof-of-possession signature bundle for an agile signing public key. */
+export declare function vesAgileVerifySigningPop(algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
+/**
+ * Generate a crypto-agile recipient KEM keypair (`mlkem768`, `x25519+mlkem768`,
+ * `mlkem1024`, `x25519+mlkem1024`).
+ */
+export declare function vesAgileGenerateRecipientKeypair(kid: number, algorithm: string): AgileRecipientKeypairOutput
+/** Encrypt a JSON payload using crypto-agile PQ or hybrid KEM recipient wrapping. */
+export declare function vesAgileEncryptPayload(payloadJson: string, aadParams: HybridPayloadAadParamsInput, recipients: Array<AgileRecipientPublicKeyInput>): AgileEncryptionResultOutput
+/** Decrypt a crypto-agile encrypted payload (`enc_version` 2, 3, or 4). */
+export declare function vesAgileDecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer, recipientKid: number, recipientPrivateKey: AgileRecipientPrivateKeyInput, expectedPlainHash: Buffer): string
+/**
+ * Sign a sequencer batch commitment Merkle root (supports hash-based `SLH-DSA-SHA2-128s`
+ * for PQ hard finality).
+ */
+export declare function vesSignBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
+/**
+ * Verify a sequencer batch commitment Merkle root signature.
+ * Set `requireHashBased: true` to enforce FIPS 205 `SLH-DSA` (zero lattice assumptions).
+ */
+export declare function vesVerifyBatchCommitmentRoot(params: BatchRootSigningParamsInput, algorithm: string, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer, requireHashBased?: boolean | undefined | null): boolean
+/** Derive a deterministic ML-DSA-87 public key from a 32-byte seed (test vectors). */
+export declare function vesTestVectorMlDsa87PublicKey(seed: Buffer): Buffer
+/** Derive a deterministic ML-KEM-1024 public key from a 64-byte seed (test vectors). */
+export declare function vesTestVectorMlKem1024PublicKey(seed: Buffer): Buffer
+/** Derive a deterministic SLH-DSA-SHA2-128s public key from a 48-byte seed (test vectors). */
+export declare function vesTestVectorSlhDsaSha2128SPublicKey(seed: Buffer): Buffer
 export interface CreatePrepaymentInput {
   supplierId: string
   /** Exact decimal string, e.g. "1000.00" */
@@ -3866,6 +4979,45 @@ export interface ReceivePurchaseOrderItemInput {
   itemId: string
   quantityReceivedExact: string
 }
+export interface UpdateSupplierInput {
+  name?: string
+  contactName?: string
+  email?: string
+  phone?: string
+  website?: string
+  address?: string
+  city?: string
+  state?: string
+  postalCode?: string
+  country?: string
+  taxId?: string
+  paymentTerms?: string
+  currency?: string
+  leadTimeDays?: number
+  /** Exact decimal string */
+  minimumOrder?: string
+  isActive?: boolean
+  notes?: string
+}
+export interface UpdatePurchaseOrderInput {
+  /** RFC 3339 timestamp */
+  expectedDate?: string
+  shipToAddress?: string
+  shipToCity?: string
+  shipToState?: string
+  shipToPostalCode?: string
+  shipToCountry?: string
+  paymentTerms?: string
+  /** Exact decimal string */
+  taxAmount?: string
+  /** Exact decimal string */
+  shippingCost?: string
+  /** Exact decimal string */
+  discountAmount?: string
+  notes?: string
+  supplierNotes?: string
+  supplierReference?: string
+}
 export interface IngestLineItemInput {
   externalSku: string
   /** Exact decimal string */
@@ -4046,6 +5198,40 @@ export interface QualityHoldFilterInput {
   limit?: number
   offset?: number
 }
+export interface UpdateInspectionInput {
+  status?: string
+  inspectorId?: string
+  /** RFC 3339 timestamp. */
+  scheduledAt?: string
+  notes?: string
+}
+export interface RecordInspectionResultInput {
+  itemId: string
+  quantityPassed: string
+  quantityFailed: string
+  result: string
+  defectCodes?: Array<string>
+  /** Optional JSON-encoded measurements object. */
+  measurements?: string
+  notes?: string
+}
+export interface CreateDefectCodeInput {
+  code: string
+  name: string
+  description?: string
+  category: string
+  severity: string
+}
+export interface DefectCodeOutput {
+  id: string
+  code: string
+  name: string
+  description?: string
+  category: string
+  severity: string
+  isActive: boolean
+  createdAt: string
+}
 export interface CreateReceiptInput {
   receiptType: ReceiptTypeInput
   warehouseId: number
@@ -4128,6 +5314,25 @@ export interface ReceiptFilterInput {
   limit?: number
   offset?: number
 }
+export interface UpdateReceiptInput {
+  carrier?: string
+  trackingNumber?: string
+  /** RFC 3339 timestamp */
+  expectedDate?: string
+  notes?: string
+}
+export interface ReceiptBatchErrorOutput {
+  index: number
+  id?: string
+  error: string
+}
+export interface ReceiptBatchResultOutput {
+  succeeded: Array<ReceiptOutput>
+  failed: Array<ReceiptBatchErrorOutput>
+  totalAttempted: number
+  successCount: number
+  failureCount: number
+}
 export interface ReceiveItemsInput {
   receiptId: string
   receivingLocationId: number
@@ -4202,9 +5407,48 @@ export interface ReturnOutput {
   orderId: string
   status: ReturnStatus
   reason: ReturnReason
+  trackingNumber?: string
+  /** Exact base-10 refund amount string when set. */
+  refundAmount?: string
+  refundMethod?: string
+  notes?: string
+  items: Array<ReturnItemOutput>
   version: number
   createdAt: string
   idempotencyKey?: string
+}
+export interface UpdateReturnInput {
+  status?: ReturnStatus
+  trackingNumber?: string
+  /** Exact base-10 refund amount string. */
+  refundAmount?: string
+  refundMethod?: string
+  notes?: string
+  writeOffUndispositioned?: boolean
+}
+export interface SetReturnDispositionInput {
+  disposition: string
+  warehouseId?: number
+  binId?: number
+  dispositionBy?: string
+  lotId?: string
+  serialIds?: Array<string>
+}
+export interface ReturnItemOutput {
+  id: string
+  returnId: string
+  orderItemId: string
+  sku: string
+  name: string
+  quantity: number
+  condition: string
+  /** Exact base-10 refund amount string. */
+  refundAmount: string
+  disposition?: string
+  dispositionAt?: string
+  dispositionBy?: string
+  lotId?: string
+  serialIds: Array<string>
 }
 export interface CreatePerformanceObligationInput {
   description: string
@@ -4501,8 +5745,13 @@ export interface SegmentMembershipOutput {
 export interface CreateSerialInput {
   serial?: string
   sku: string
+  lotId?: string
   lotNumber?: string
+  locationId?: number
   manufacturedAt?: string
+  notes?: string
+  /** Optional JSON-encoded attributes object. */
+  attributes?: string
 }
 export interface SerialOutput {
   id: string
@@ -4539,6 +5788,124 @@ export interface SerialFilterInput {
   soldBefore?: string
   limit?: number
   offset?: number
+}
+export interface CreateSerialNumbersBulkInput {
+  sku: string
+  quantity: number
+  prefix?: string
+  lotId?: string
+  lotNumber?: string
+  locationId?: number
+  manufacturedAt?: string
+}
+export interface UpdateSerialInput {
+  status?: SerialStatusInput
+  locationId?: number
+  lotId?: string
+  warrantyId?: string
+  notes?: string
+  /** Optional JSON-encoded attributes object. */
+  attributes?: string
+}
+export interface ChangeSerialStatusInput {
+  serialId: string
+  newStatus: SerialStatusInput
+  referenceType?: string
+  referenceId?: string
+  locationId?: number
+  ownerId?: string
+  ownerType?: string
+  performedBy?: string
+  notes?: string
+}
+export interface ReserveSerialInput {
+  serialId: string
+  referenceType: string
+  referenceId: string
+  reservedBy?: string
+  expiresInSeconds?: number
+}
+export interface MoveSerialInput {
+  serialId: string
+  toLocationId: number
+  performedBy?: string
+  notes?: string
+}
+export interface TransferSerialOwnershipInput {
+  serialId: string
+  newOwnerId: string
+  newOwnerType: string
+  referenceType?: string
+  referenceId?: string
+  notes?: string
+}
+export interface SerialHistoryFilterInput {
+  serialId?: string
+  eventType?: string
+  referenceType?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface SerialHistoryOutput {
+  id: string
+  serialId: string
+  eventType: string
+  referenceType?: string
+  referenceId?: string
+  fromStatus: SerialStatus
+  toStatus: SerialStatus
+  fromLocationId?: number
+  toLocationId?: number
+  fromOwnerId?: string
+  toOwnerId?: string
+  performedBy?: string
+  notes?: string
+  createdAt: string
+}
+export interface SerialReservationOutput {
+  id: string
+  serialId: string
+  referenceType: string
+  referenceId: string
+  reservedBy?: string
+  reservedAt: string
+  expiresAt?: string
+  confirmedAt?: string
+  releasedAt?: string
+}
+export interface WarrantyLookupStatusOutput {
+  warrantyId: string
+  isActive: boolean
+  expiresAt?: string
+  coverageType?: string
+}
+export interface SerialLookupResultOutput {
+  serial: SerialOutput
+  productName?: string
+  lot?: LotOutput
+  warrantyStatus?: WarrantyLookupStatusOutput
+  recentHistory: Array<SerialHistoryOutput>
+}
+export interface SerialValidationOutput {
+  isValid: boolean
+  serialId?: string
+  status?: SerialStatus
+  sku?: string
+  errorMessage?: string
+}
+export interface SerialBatchErrorOutput {
+  index: number
+  id?: string
+  error: string
+}
+export interface SerialBatchResultOutput {
+  succeeded: Array<SerialOutput>
+  failed: Array<SerialBatchErrorOutput>
+  totalAttempted: number
+  successCount: number
+  failureCount: number
 }
 export interface CreateShipmentInput {
   orderId: string
@@ -4603,6 +5970,22 @@ export interface UpdateShipmentInput {
   recipientPhone?: string
   shippingAddress?: string
   notes?: string
+}
+export interface AddShipmentEventInput {
+  eventType: string
+  location?: string
+  description?: string
+  /** Optional RFC 3339 timestamp; defaults to now. */
+  eventTime?: string
+}
+export interface ShipmentEventOutput {
+  id: string
+  shipmentId: string
+  eventType: string
+  location?: string
+  description?: string
+  eventTime: string
+  createdAt: string
 }
 export interface CreateShippingZoneInput {
   name: string
@@ -4757,6 +6140,24 @@ export interface StockSnapshotOutput {
   totalUnits: string
   lines: Array<StockSnapshotLineOutput>
   capturedAt: string
+}
+export interface InventoryAgingBucketOutput {
+  label: string
+  minDays: number
+  maxDays?: number
+  /** Exact decimal string */
+  quantity: string
+  /** Exact decimal string */
+  value: string
+}
+export interface InventoryAgingReportOutput {
+  /** ISO YYYY-MM-DD date */
+  asOf: string
+  buckets: Array<InventoryAgingBucketOutput>
+  /** Exact decimal string */
+  totalQuantity: string
+  /** Exact decimal string */
+  totalValue: string
 }
 export interface CreateStoreCreditInput {
   /** Customer UUID that owns the credit */
@@ -4913,6 +6314,8 @@ export interface SubscriptionFilterInput {
 export interface SubscriptionOutput {
   id: string
   subscriptionNumber: string
+  /** Order backing this externally billed membership. */
+  purchaseOrderId?: string
   customerId: string
   planId: string
   planName: string
@@ -5744,11 +7147,15 @@ export interface WarehouseOutput {
 }
 export interface CreateLocationInput {
   warehouseId: number
+  code?: string
   locationType: WarehouseLocationTypeInput
   zone?: string
   aisle?: string
   rack?: string
+  level?: string
   bin?: string
+  maxWeightKg?: string
+  maxVolumeM3?: string
   isPickable?: boolean
   isReceivable?: boolean
 }
@@ -5772,6 +7179,233 @@ export interface WarehouseFilterInput {
   isActive?: boolean
   limit?: number
   offset?: number
+}
+export interface WarehouseAddressInput {
+  street1: string
+  street2?: string
+  city: string
+  state: string
+  postalCode: string
+  country: string
+  phone?: string
+}
+export interface UpdateWarehouseInput {
+  name?: string
+  warehouseType?: WarehouseTypeInput
+  address?: WarehouseAddressInput
+  timezone?: string
+  isActive?: boolean
+}
+export interface ZoneOutput {
+  id: number
+  warehouseId: number
+  code: string
+  name: string
+  description?: string
+  isActive: boolean
+  createdAt: string
+}
+export interface CreateZoneInput {
+  warehouseId: number
+  code: string
+  name: string
+  description?: string
+}
+export interface UpdateZoneInput {
+  name?: string
+  description?: string
+  isActive?: boolean
+}
+export interface UpdateLocationInput {
+  locationType?: WarehouseLocationTypeInput
+  zone?: string
+  aisle?: string
+  rack?: string
+  level?: string
+  bin?: string
+  maxWeightKg?: string
+  maxVolumeM3?: string
+  isPickable?: boolean
+  isReceivable?: boolean
+  isActive?: boolean
+}
+export interface LocationFilterInput {
+  warehouseId?: number
+  locationType?: string
+  zone?: string
+  aisle?: string
+  isPickable?: boolean
+  isReceivable?: boolean
+  isActive?: boolean
+  hasCapacity?: boolean
+  limit?: number
+  offset?: number
+}
+export interface LocationBatchErrorOutput {
+  index: number
+  id?: string
+  error: string
+}
+export interface LocationBatchResultOutput {
+  succeeded: Array<LocationOutput>
+  failed: Array<LocationBatchErrorOutput>
+  totalAttempted: number
+  successCount: number
+  failureCount: number
+}
+export interface LocationInventoryOutput {
+  locationId: number
+  sku: string
+  lotId?: string
+  quantityOnHand: string
+  quantityReserved: string
+  quantityAvailable: string
+  updatedAt: string
+}
+export interface AdjustLocationInventoryInput {
+  locationId: number
+  sku: string
+  lotId?: string
+  quantity: string
+  reason: string
+  referenceType?: string
+  referenceId?: string
+  performedBy?: string
+}
+export interface MoveInventoryInput {
+  fromLocationId: number
+  toLocationId: number
+  sku: string
+  lotId?: string
+  quantity: string
+  reason?: string
+  performedBy?: string
+}
+export interface LocationInventoryFilterInput {
+  locationId?: number
+  warehouseId?: number
+  sku?: string
+  lotId?: string
+  hasQuantity?: boolean
+  limit?: number
+  offset?: number
+}
+export interface LocationMovementOutput {
+  id: string
+  movementType: string
+  fromLocationId?: number
+  toLocationId?: number
+  sku: string
+  lotId?: string
+  quantity: string
+  referenceType?: string
+  referenceId?: string
+  reason?: string
+  performedBy?: string
+  createdAt: string
+}
+export interface MovementFilterInput {
+  warehouseId?: number
+  locationId?: number
+  sku?: string
+  lotId?: string
+  movementType?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface WarehouseBinOutput {
+  id: number
+  warehouseId: number
+  code: string
+  zone?: string
+  aisle?: string
+  rack?: string
+  shelf?: string
+  position?: string
+  binType: string
+  isActive: boolean
+  capacity?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface CreateWarehouseBinInput {
+  warehouseId: number
+  code: string
+  zone?: string
+  aisle?: string
+  rack?: string
+  shelf?: string
+  position?: string
+  binType?: string
+  capacity?: string
+}
+export interface UpdateWarehouseBinInput {
+  zone?: string
+  aisle?: string
+  rack?: string
+  shelf?: string
+  position?: string
+  binType?: string
+  isActive?: boolean
+  capacity?: string
+  clearCapacity?: boolean
+}
+export interface WarehouseBinFilterInput {
+  warehouseId?: number
+  binType?: string
+  zone?: string
+  isActive?: boolean
+  limit?: number
+  offset?: number
+}
+export interface BinLevelOutput {
+  binId: number
+  warehouseId: number
+  sku: string
+  quantityOnHand: string
+  quantityAllocated: string
+  quantityAvailable: string
+  updatedAt: string
+}
+export interface AdjustBinLevelInput {
+  binId: number
+  sku: string
+  quantity: string
+  reason: string
+  referenceType?: string
+  referenceId?: string
+  performedBy?: string
+}
+export interface MoveBetweenBinsInput {
+  fromBinId: number
+  toBinId: number
+  sku: string
+  quantity: string
+  reason?: string
+  performedBy?: string
+}
+export interface BinMovementOutput {
+  id: string
+  movementType: string
+  fromBinId?: number
+  toBinId?: number
+  sku: string
+  quantity: string
+  reason?: string
+  referenceType?: string
+  referenceId?: string
+  performedBy?: string
+  createdAt: string
+}
+export interface BinReconciliationOutput {
+  warehouseId: number
+  sku: string
+  binOnHand: string
+  warehouseOnHand: string
+  variance: string
+  isBalanced: boolean
 }
 export interface CreateWarrantyInput {
   customerId: string
@@ -5808,6 +7442,37 @@ export interface WarrantyClaimOutput {
   issueDescription: string
   resolution: WarrantyClaimResolution
   createdAt: string
+}
+export interface UpdateWarrantyInput {
+  status?: string
+  serialNumber?: string
+  /** RFC 3339 timestamp. */
+  endDate?: string
+  coverageDescription?: string
+  terms?: string
+  notes?: string
+}
+export interface UpdateWarrantyClaimInput {
+  status?: string
+  resolution?: string
+  repairCost?: string
+  replacementProductId?: string
+  refundAmount?: string
+  denialReason?: string
+  internalNotes?: string
+  customerNotes?: string
+}
+export interface WarrantyClaimFilterInput {
+  warrantyId?: string
+  customerId?: string
+  status?: string
+  resolution?: string
+  /** RFC 3339 timestamp. */
+  fromDate?: string
+  /** RFC 3339 timestamp. */
+  toDate?: string
+  limit?: number
+  offset?: number
 }
 export interface CreateWishlistInput {
   customerId: string
@@ -5879,6 +7544,59 @@ export interface WorkOrderOutput {
   createdAt: string
   updatedAt: string
 }
+export interface CreateWorkOrderTaskInput {
+  sequence?: number
+  taskName: string
+  estimatedHours?: string
+  assignedTo?: string
+  notes?: string
+}
+export interface UpdateWorkOrderTaskInput {
+  sequence?: number
+  taskName?: string
+  status?: string
+  estimatedHours?: string
+  actualHours?: string
+  assignedTo?: string
+  /** RFC 3339 timestamp. */
+  startedAt?: string
+  /** RFC 3339 timestamp. */
+  completedAt?: string
+  notes?: string
+}
+export interface WorkOrderTaskOutput {
+  id: string
+  workOrderId: string
+  sequence: number
+  taskName: string
+  status: string
+  estimatedHours?: string
+  actualHours?: string
+  assignedTo?: string
+  startedAt?: string
+  completedAt?: string
+  notes?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface AddWorkOrderMaterialInput {
+  componentId?: string
+  componentSku: string
+  componentName: string
+  quantity: string
+}
+export interface WorkOrderMaterialOutput {
+  id: string
+  workOrderId: string
+  componentId?: string
+  componentSku: string
+  componentName: string
+  reservedQuantity: string
+  consumedQuantity: string
+  inventoryReservationId?: string
+  createdAt: string
+  updatedAt: string
+}
 export interface X402CreateIntentInput {
   payerAddress: string
   payeeAddress: string
@@ -5938,6 +7656,8 @@ export interface X402IntentFilterInput {
   asset?: X402AssetInput
   orderId?: string
   batchId?: string
+  fromDate?: string
+  toDate?: string
   limit?: number
   offset?: number
 }
@@ -5963,6 +7683,7 @@ export interface X402IntentOutput {
   resourceUri?: string
   resourceMethod?: string
   description?: string
+  cartId?: string
   orderId?: string
   invoiceId?: string
   merchantId?: string
@@ -6088,6 +7809,260 @@ export interface X402CreditTransactionOutput {
   metadata?: string
   createdAt: string
 }
+export interface X402BatchInclusionInput {
+  merkleRoot: string
+  inclusionProof: Array<string>
+  leafIndex: number
+  totalLeaves: number
+}
+export interface X402QuotedItemInput {
+  lineNumber: number
+  sku?: string
+  name: string
+  quantity: number
+  unitPrice: string
+  total: string
+  availability?: string
+  leadTimeDays?: number
+}
+export interface X402QuotedItemOutput {
+  lineNumber: number
+  sku?: string
+  name: string
+  quantity: number
+  unitPrice: string
+  total: string
+  availability: string
+  leadTimeDays?: number
+}
+export interface X402CreateQuoteInput {
+  buyerAgentId: string
+  sellerAgentId: string
+  items: Array<X402QuotedItemInput>
+  subtotal: string
+  taxAmount?: string
+  shippingAmount?: string
+  discountAmount?: string
+  total: string
+  currency?: string
+  paymentNetwork?: X402NetworkInput
+  paymentAsset?: X402AssetInput
+  shippingAddress?: CartAddressInput
+  /** RFC 3339 timestamp. */
+  validUntil: string
+  notes?: string
+  metadata?: string
+}
+export interface X402QuoteFilterInput {
+  buyerAgentId?: string
+  sellerAgentId?: string
+  status?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface X402QuoteOutput {
+  id: string
+  quoteNumber: string
+  status: string
+  buyerAgentId: string
+  sellerAgentId: string
+  items: Array<X402QuotedItemOutput>
+  subtotal: string
+  taxAmount: string
+  shippingAmount: string
+  discountAmount: string
+  total: string
+  currency: string
+  paymentNetwork?: X402Network
+  paymentAsset?: X402Asset
+  shippingAddress?: CartAddressOutput
+  validUntil: string
+  purchaseId?: string
+  paymentIntentId?: string
+  notes?: string
+  metadata?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface X402CreatePurchaseInput {
+  buyerAgentId: string
+  sellerAgentId: string
+  quoteId?: string
+  paymentIntentId?: string
+  items: Array<X402QuotedItemInput>
+  total: string
+  currency?: string
+  fulfillmentType?: string
+  notes?: string
+  metadata?: string
+}
+export interface X402PurchaseFilterInput {
+  buyerAgentId?: string
+  sellerAgentId?: string
+  status?: string
+  orderId?: string
+  fromDate?: string
+  toDate?: string
+  limit?: number
+  offset?: number
+}
+export interface X402PurchaseOutput {
+  id: string
+  purchaseNumber: string
+  status: string
+  buyerAgentId: string
+  sellerAgentId: string
+  quoteId?: string
+  cartId?: string
+  orderId?: string
+  paymentIntentId?: string
+  items: Array<X402QuotedItemOutput>
+  total: string
+  currency: string
+  fulfillmentType?: string
+  trackingInfo?: string
+  deliveredAt?: string
+  deliveryConfirmedAt?: string
+  deliveryConfirmationSignature?: string
+  buyerRating?: number
+  buyerFeedback?: string
+  sellerRating?: number
+  sellerFeedback?: string
+  notes?: string
+  metadata?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface X402AdjustCreditBalanceInput {
+  payerAddress: string
+  asset?: X402AssetInput
+  network?: X402NetworkInput
+  direction: X402CreditDirectionInput
+  amount: number
+  reason?: string
+  referenceId?: string
+  metadata?: string
+}
+export interface X402CreateCreditTermsInput {
+  tenantId: string
+  creditorAgentId: string
+  debtorAgentId: string
+  creditLimit: string
+  currency?: string
+  paymentTerms?: string
+  minTrustTier?: string
+}
+export interface X402CreditTermsFilterInput {
+  tenantId: string
+  creditorAgentId?: string
+  debtorAgentId?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+export interface X402CreditMovementInput {
+  tenantId: string
+  termsId: string
+  amount: string
+  referenceId?: string
+  notes?: string
+}
+export interface X402CreditTermsOutput {
+  id: string
+  tenantId: string
+  creditorAgentId: string
+  debtorAgentId: string
+  creditLimit: string
+  outstandingBalance: string
+  availableCredit: string
+  currency: string
+  paymentTerms: string
+  status: string
+  minTrustTier: string
+  createdAt: string
+  updatedAt: string
+}
+export interface X402CreditEntryOutput {
+  id: string
+  termsId: string
+  tenantId: string
+  entryType: string
+  amount: string
+  balanceAfter: string
+  referenceId?: string
+  notes?: string
+  dueDate?: string
+  createdAt: string
+}
+export interface X402CreditTermsMovementOutput {
+  terms: X402CreditTermsOutput
+  entry: X402CreditEntryOutput
+}
+export interface X402SendAgentMessageInput {
+  tenantId: string
+  conversationId?: string
+  fromAgentId: string
+  toAgentId: string
+  messageType: string
+  /** JSON-encoded payload. */
+  payload: string
+  maxAttempts?: number
+}
+export interface X402AgentMessageFilterInput {
+  tenantId: string
+  conversationId?: string
+  toAgentId?: string
+  fromAgentId?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+export interface X402AgentMessageOutput {
+  id: string
+  tenantId: string
+  conversationId: string
+  fromAgentId: string
+  toAgentId: string
+  messageType: string
+  /** JSON-encoded payload. */
+  payload: string
+  status: string
+  sequenceNumber: number
+  attempts: number
+  maxAttempts: number
+  nextRetryAt?: string
+  acknowledgedAt?: string
+  error?: string
+  createdAt: string
+}
+export interface X402UpdateAgentCardInput {
+  name?: string
+  description?: string
+  supportedNetworks?: X402NetworkInput[]
+  supportedAssets?: X402AssetInput[]
+  a2ASkills?: X402A2ASkillInput[]
+  trustLevel?: X402TrustLevelInput
+  endpointUrl?: string
+  endpointProtocol?: string
+  merchantId?: string
+  merchantName?: string
+  businessCategory?: string
+  maxTransactionAmount?: number
+  dailyVolumeLimit?: number
+  requiresKyc?: boolean
+  active?: boolean
+  metadata?: string
+}
+export interface X402CreateCartPaymentInput {
+  cartId: string
+  payerAddress: string
+  payeeAddress: string
+  amount: string
+  network?: X402NetworkInput
+  asset?: X402AssetInput
+}
 /** Compute the sequencer-compatible x402 signing hash for a payment intent shape. */
 export declare function vesX402ComputeSigningHash(input: X402SigningHashInput): Buffer
 /** JavaScript-friendly Commerce instance */
@@ -6147,8 +8122,20 @@ export declare class Commerce {
    * Resolves to `null` when no budget carries `budget_id`.
    */
   economicBudgetStatus(budgetId: string): Promise<EconomicBudgetStatus | null>
+  /**
+   * List operator-provisioned durable economic budgets matching an optional filter.
+   * This is an operator API and should not be exposed as a model tool.
+   */
+  listEconomicBudgets(filter?: EconomicBudgetFilter | null): Promise<EconomicBudgetStatus[]>
+  /**
+   * List immutable debit commitments recorded against one economic budget.
+   * This is an operator API and should not be exposed as a model tool.
+   */
+  listEconomicBudgetCommitments(budgetId: string, limit?: number | undefined | null): Promise<EconomicBudgetCommitment[]>
   /** Get the customers API */
   get customers(): Customers
+  /** Read-only native receipt audit access and portable bundle export. */
+  get kernelAudit(): KernelAudit
   /** Get the orders API */
   get orders(): Orders
   /** Get the products API */
@@ -6291,6 +8278,22 @@ export declare class Commerce {
   /** Get the events API (pub/sub and webhook management) */
   get events(): Events
   /**
+   * Bind a trusted economic agent identity and operator-owned authority to a
+   * deny-by-default governed runtime (`EconomicAgentRuntime`).
+   *
+   * Both `agent` and `authority` must come from trusted host configuration,
+   * never from model-generated tool arguments.
+   */
+  agent(agent: EconomicAgent, authority: EconomicAuthority): EconomicAgentRuntime
+  /** Return the active database backend name (`"sqlite"`, `"postgres"`, or `"external"`). */
+  backend(): string
+  /** Run a lightweight, non-mutating engine health check. */
+  healthCheck(): Promise<CommerceHealthOutput>
+  /** Capture a point-in-time snapshot of engine counters and RED latency metrics. */
+  metricsSnapshot(): Promise<MetricsSnapshotOutput>
+  /** Calculate tax for a cart using its items and shipping address, updating cart totals. */
+  calculateCartTax(cartId: string): Promise<TaxCalculationOutput>
+  /**
    * Create a vector search instance with the given OpenAI API key
    *
    * Vector search enables semantic similarity search across products,
@@ -6343,6 +8346,21 @@ export declare class AccountsPayable {
    * omit it for exact matching.
    */
   threeWayMatch(billId: string, tolerancePercent?: string | undefined | null): Promise<ThreeWayMatchOutput>
+  updateBill(id: string, input: UpdateBillInput): Promise<BillOutput>
+  deleteBill(id: string): Promise<void>
+  addBillItem(billId: string, item: CreateBillItemInput): Promise<BillItemOutput>
+  removeBillItem(itemId: string): Promise<void>
+  getPaymentByNumber(number: string): Promise<BillPaymentOutput | null>
+  listPayments(filter?: BillPaymentFilterInput | undefined | null): Promise<Array<BillPaymentOutput>>
+  clearPayment(id: string): Promise<BillPaymentOutput>
+  getPaymentAllocations(paymentId: string): Promise<Array<PaymentAllocationOutput>>
+  getPaymentsForBill(billId: string): Promise<Array<BillPaymentOutput>>
+  countPayments(filter?: BillPaymentFilterInput | undefined | null): Promise<number>
+  payBill(billId: string, input: PayBillInput): Promise<BillOutput>
+  getPaymentRunBills(runId: string): Promise<Array<BillOutput>>
+  getSupplierSummary(supplierId: string): Promise<SupplierApSummaryOutput | null>
+  createBillsBatch(inputs: Array<CreateBillInput>): Promise<BillBatchResultOutput>
+  getBillsBatch(ids: Array<string>): Promise<Array<BillOutput>>
 }
 export declare class AccountsReceivable {
   applyPaymentToInvoices(input: ApplyArPaymentInput): Promise<Array<ArPaymentApplicationOutput>>
@@ -6368,6 +8386,19 @@ export declare class AccountsReceivable {
   voidCreditMemo(id: string): Promise<CreditMemoOutput>
   /** Get unapplied credits for a customer */
   getUnappliedCredits(customerId: string): Promise<Array<CreditMemoOutput>>
+  getCustomerAging(customerId: string): Promise<CustomerArAgingOutput | null>
+  getAgingReport(filter?: ArAgingFilterInput | undefined | null): Promise<Array<CustomerArAgingOutput>>
+  logCollectionActivity(input: CreateCollectionActivityInput): Promise<CollectionActivityOutput>
+  listCollectionActivities(filter?: CollectionActivityFilterInput | undefined | null): Promise<Array<CollectionActivityOutput>>
+  updateCollectionStatus(invoiceId: string, status: string): Promise<void>
+  getInvoicesDueForDunning(): Promise<Array<InvoiceOutput>>
+  sendDunningLetter(invoiceId: string, letterType: string, sentBy?: string | undefined | null): Promise<CollectionActivityOutput>
+  getWriteOff(id: string): Promise<ArWriteOffOutput | null>
+  getCreditMemoByNumber(number: string): Promise<CreditMemoOutput | null>
+  getCustomerSummary(customerId: string): Promise<CustomerArSummaryOutput | null>
+  generateStatement(input: GenerateStatementInput): Promise<CustomerStatementOutput>
+  getAverageDaysToPay(customerId: string): Promise<number | null>
+  getCustomersBatch(ids: Array<string>): Promise<Array<CustomerArSummaryOutput>>
 }
 export declare class ActivityLogs {
   /** Whether the activity-logs backend is available on this engine build. */
@@ -6378,6 +8409,29 @@ export declare class ActivityLogs {
   list(filter?: ActivityLogFilterInput | undefined | null): Promise<Array<ActivityLogEntryOutput>>
   /** Full history for a single subject, most recent first. */
   historyForSubject(subjectType: string, subjectId: string): Promise<Array<ActivityLogEntryOutput>>
+}
+/**
+ * An autonomous economic agent bound to its operator-owned authority and
+ * governed kernel executor (`stateset_embedded::EconomicAgentRuntime`).
+ */
+export declare class EconomicAgentRuntime {
+  /** Operator-owned identity bound to this agent runtime. */
+  get identity(): EconomicAgent
+  /**
+   * Preview one canonical economic intent through the governed kernel.
+   *
+   * Supported atomic verbs (`buy`, `pay`, `return`, `refund`) validate
+   * authority and return a durable preview receipt without mutating state.
+   * Unsupported verbs fail closed.
+   */
+  previewIntent(intent: EconomicIntent): Promise<KernelReceipt>
+  /**
+   * Apply one canonical economic intent through the governed kernel.
+   *
+   * Applying the same intent after preview promotes the durable preview
+   * under the kernel's idempotency and policy rules.
+   */
+  applyIntent(intent: EconomicIntent): Promise<KernelReceipt>
 }
 /** Analytics and forecasting API */
 export declare class Analytics {
@@ -6479,6 +8533,12 @@ export declare class Bom {
   getComponents(bomId: string): Promise<Array<BomComponentOutput>>
   activate(id: string): Promise<BomOutput>
   count(): Promise<number>
+  getByNumber(bomNumber: string): Promise<BomOutput | null>
+  update(id: string, input: UpdateBomInput): Promise<BomOutput>
+  delete(id: string): Promise<void>
+  updateComponent(componentId: string, input: CreateBomComponentInput): Promise<BomComponentOutput>
+  removeComponent(componentId: string): Promise<void>
+  forProduct(productId: string): Promise<Array<BomOutput>>
 }
 export declare class Carts {
   /** Create a new cart */
@@ -6556,6 +8616,8 @@ export declare class Carts {
   getExpired(): Promise<Array<CartOutput>>
   /** Count carts */
   count(): Promise<number>
+  /** Complete checkout for a cart whose payment was already settled on an external rail. */
+  completeSettledExternally(id: string): Promise<CheckoutResultOutput>
 }
 export declare class Channels {
   /** Whether the channels backend is available on this engine build. */
@@ -6602,6 +8664,30 @@ export declare class CostAccounting {
   updateAverageCost(sku: string, quantity: string, unitCost: string): Promise<ItemCostOutput>
   /** Get total inventory value */
   getTotalInventoryValue(): Promise<string>
+  updateLastCost(sku: string, unitCost: string): Promise<ItemCostOutput>
+  createCostLayer(input: CreateCostLayerInput): Promise<CostLayerOutput>
+  getCostLayer(id: string): Promise<CostLayerOutput | null>
+  listCostLayers(filter?: CostLayerFilterInput | undefined | null): Promise<Array<CostLayerOutput>>
+  issueFifo(input: IssueCostLayersInput): Promise<Array<CostTransactionOutput>>
+  issueLifo(input: IssueCostLayersInput): Promise<Array<CostTransactionOutput>>
+  getLayersRemaining(sku: string): Promise<string>
+  recordCostTransaction(input: RecordCostTransactionInput): Promise<CostTransactionOutput>
+  listCostTransactions(filter?: CostTransactionFilterInput | undefined | null): Promise<Array<CostTransactionOutput>>
+  recordVariance(input: RecordCostVarianceInput): Promise<CostVarianceOutput>
+  listVariances(filter?: CostVarianceFilterInput | undefined | null): Promise<Array<CostVarianceOutput>>
+  getVarianceSummary(from: string, to: string): Promise<string>
+  createAdjustment(input: CreateCostAdjustmentInput): Promise<CostAdjustmentOutput>
+  getAdjustment(id: string): Promise<CostAdjustmentOutput | null>
+  listAdjustments(filter?: CostAdjustmentFilterInput | undefined | null): Promise<Array<CostAdjustmentOutput>>
+  approveAdjustment(id: string, approvedBy: string): Promise<CostAdjustmentOutput>
+  applyAdjustment(id: string): Promise<CostAdjustmentOutput>
+  rejectAdjustment(id: string): Promise<CostAdjustmentOutput>
+  calculateRollup(sku: string, bomId?: string | undefined | null): Promise<CostRollupOutput>
+  getRollup(sku: string): Promise<CostRollupOutput | null>
+  getInventoryValuation(costMethod?: CostMethodFilter): Promise<InventoryValuationOutput>
+  getSkuCostSummary(sku: string): Promise<SkuCostSummaryOutput | null>
+  transactionCogs(from: string, to: string): Promise<TransactionCogsReportOutput>
+  closeBooksCheck(): Promise<CloseBooksReportOutput>
 }
 export declare class Credit {
   /** Create a credit account */
@@ -6622,6 +8708,26 @@ export declare class Credit {
   reactivateCreditAccount(customerId: string): Promise<CreditAccountOutput>
   /** Get over-limit customers */
   getOverLimitCustomers(): Promise<Array<CreditAccountOutput>>
+  updateCreditAccount(id: string, input: UpdateCreditAccountInput): Promise<CreditAccountOutput>
+  reserveCredit(customerId: string, orderId: string, amount: string): Promise<CreditAccountOutput>
+  releaseCreditReservation(customerId: string, orderId: string): Promise<CreditAccountOutput>
+  chargeCredit(customerId: string, orderId: string, amount: string): Promise<CreditAccountOutput>
+  applyPayment(customerId: string, amount: string, referenceId?: string | undefined | null): Promise<CreditAccountOutput>
+  placeHold(input: PlaceCreditHoldInput): Promise<CreditHoldOutput>
+  getHold(id: string): Promise<CreditHoldOutput | null>
+  listHolds(filter?: CreditHoldFilterInput | undefined | null): Promise<Array<CreditHoldOutput>>
+  releaseHold(input: ReleaseCreditHoldInput): Promise<CreditHoldOutput>
+  getActiveHolds(customerId: string): Promise<Array<CreditHoldOutput>>
+  getHoldsForOrder(orderId: string): Promise<Array<CreditHoldOutput>>
+  submitApplication(input: SubmitCreditApplicationInput): Promise<CreditApplicationOutput>
+  getApplication(id: string): Promise<CreditApplicationOutput | null>
+  listApplications(filter?: CreditApplicationFilterInput | undefined | null): Promise<Array<CreditApplicationOutput>>
+  reviewApplication(input: ReviewCreditApplicationInput): Promise<CreditApplicationOutput>
+  withdrawApplication(id: string): Promise<CreditApplicationOutput>
+  recordTransaction(input: RecordCreditTransactionInput): Promise<CreditTransactionOutput>
+  listTransactions(filter?: CreditTransactionFilterInput | undefined | null): Promise<Array<CreditTransactionOutput>>
+  getCustomerSummary(customerId: string): Promise<CustomerCreditSummaryOutput | null>
+  getAgingReport(): Promise<Array<CreditAgingReportEntryOutput>>
 }
 /** Currency and exchange rate operations API */
 export declare class CurrencyOperations {
@@ -6663,6 +8769,8 @@ export declare class CurrencyOperations {
   decimalPlaces(currencyCode: string): number
   /** Format an amount with currency symbol */
   format(amount: number, currencyCode: string): Promise<string>
+  /** Convert an exact decimal amount string between currencies, returning an exact decimal string. */
+  convertAmount(amount: string, from: string, to: string): Promise<string>
 }
 export declare class CustomObjects {
   createType(input: CreateCustomObjectTypeInput): Promise<CustomObjectTypeOutput>
@@ -6697,6 +8805,8 @@ export declare class Customers {
   updateAddress(addressId: string, input: CreateCustomerAddressInput): Promise<CustomerAddressOutput>
   deleteAddress(addressId: string): Promise<void>
   setDefaultAddress(customerId: string, addressId: string, addressType: AddressType): Promise<void>
+  /** Anonymize personally identifiable customer fields (GDPR right to erasure). */
+  anonymize(id: string): Promise<CustomerOutput>
 }
 export declare class CycleCounts {
   /** Create a cycle count (draft) with its expected lines. */
@@ -6730,6 +8840,8 @@ export declare class EdiDocuments {
   setStatus(id: string, status: EdiStatus, errorMessage?: string | undefined | null): Promise<EdiDocumentOutput>
   /** Aggregate summary across all EDI documents (counts by status and type). */
   summary(): Promise<EdiSummaryOutput>
+  /** Whether the EDI documents backend is available on this engine build. */
+  isSupported(): Promise<boolean>
 }
 export declare class Erc8004 {
   /** Register a new agent identity. */
@@ -6759,6 +8871,24 @@ export declare class Erc8004 {
   validationStatus(requestHash: string): Promise<AgentValidationStatusOutput | null>
   /** Aggregate validation summary for an agent. */
   validationSummary(agentRegistry: string, agentId: string, validatorAddresses?: Array<string> | undefined | null, tag?: string | undefined | null): Promise<ValidationSummaryOutput>
+  /** Set or update an agent identity metadata entry (raw bytes). */
+  setIdentityMetadata(agentRegistry: string, agentId: string, metadataKey: string, metadataValue: Buffer): Promise<void>
+  /** Get an agent identity metadata value by key. */
+  getIdentityMetadata(agentRegistry: string, agentId: string, metadataKey: string): Promise<Buffer | null>
+  /** Delete an agent identity metadata entry. */
+  deleteIdentityMetadata(agentRegistry: string, agentId: string, metadataKey: string): Promise<void>
+  /** Append a response to an existing feedback entry. */
+  appendFeedbackResponse(input: CreateAgentFeedbackResponseInput): Promise<AgentFeedbackResponseOutput>
+  /** Count responses to a feedback entry, optionally restricted to specific responders. */
+  feedbackResponseCount(agentRegistry: string, agentId: string, clientAddress: string, feedbackIndex: string, responders?: Array<string> | undefined | null): Promise<string>
+  /** List distinct client addresses that have left feedback for an agent. */
+  feedbackClients(agentRegistry: string, agentId: string): Promise<Array<string>>
+  /** Get the last feedback index submitted by a client for an agent (as decimal string). */
+  lastFeedbackIndex(agentRegistry: string, agentId: string, clientAddress: string): Promise<string>
+  /** List validation request hashes associated with an agent. */
+  agentValidations(agentRegistry: string, agentId: string): Promise<Array<string>>
+  /** List validation request hashes assigned to a validator address. */
+  validatorRequests(validatorAddress: string): Promise<Array<string>>
 }
 export declare class Maintenance {
   /** Whether file-level backup and restore are available on this instance. */
@@ -6775,8 +8905,12 @@ export declare class Maintenance {
   restoreFrom(backupPath: string, targetPath: string, options?: RestoreOptionsInput | undefined | null): Promise<RestoreReportOutput>
   /** Write a structured JSON export to `path`. */
   export(path: string, options?: ExportOptionsInput | undefined | null): Promise<ExportReportOutput>
-  /** Alias of `export`. */
+  /** Write a structured JSON export to `path` (using engine defaults when `options` is omitted). */
   exportToFile(path: string, options?: ExportOptionsInput | undefined | null): Promise<ExportReportOutput>
+  /** Export all portable domains to an in-memory JSON envelope string. */
+  exportAll(options?: ExportOptionsInput | undefined | null): Promise<ExportAllOutput>
+  /** Import portable domains from an in-memory JSON envelope string. */
+  importAll(data: string, options?: ImportOptionsInput | undefined | null): Promise<ImportReportOutput>
   /** Read a structured JSON export from `path` and replay it. */
   import(path: string, options?: ImportOptionsInput | undefined | null): Promise<ImportReportOutput>
   /** Alias of `import`. */
@@ -6802,8 +8936,16 @@ export declare class Events {
   listWebhooks(): Promise<Array<WebhookOutput>>
   /** Register a webhook endpoint for event delivery. */
   registerWebhook(input: CreateWebhookInput): Promise<string | null>
+  /** Strictly register a webhook endpoint, failing on unsafe URLs, duplicates, or disabled webhooks. */
+  registerWebhookStrict(input: CreateWebhookInput): Promise<string>
+  /** Attempt to register a webhook endpoint, returning `null` if rejected or disabled. */
+  tryRegisterWebhook(input: CreateWebhookInput): Promise<string | null>
   /** Unregister a webhook endpoint. */
   unregisterWebhook(id: string): Promise<boolean>
+  /** Get delivery history for a registered webhook. */
+  webhookDeliveries(id: string): Promise<Array<WebhookDeliveryOutput>>
+  /** Emit a serialized `CommerceEvent` JSON payload into the local event bus. */
+  emitEvent(eventJson: string): Promise<void>
 }
 /**
  * A stream of commerce events.
@@ -6887,6 +9029,10 @@ export declare class Fulfillment {
   createWave(input: CreateWaveInput): Promise<WaveOutput>
   /** Get a wave by ID */
   getWave(id: string): Promise<WaveOutput | null>
+  /** Get a wave by wave number */
+  getWaveByNumber(number: string): Promise<WaveOutput | null>
+  /** Get order IDs belonging to a wave */
+  getWaveOrders(waveId: string): Promise<Array<string>>
   /** List waves, optionally filtered and paginated. No argument lists all. */
   listWaves(filter?: WaveFilterInput | undefined | null): Promise<Array<WaveOutput>>
   /** Release a wave for picking */
@@ -6895,16 +9041,76 @@ export declare class Fulfillment {
   completeWave(id: string): Promise<WaveOutput>
   /** Cancel a wave */
   cancelWave(id: string): Promise<WaveOutput>
+  /** Create multiple waves in a batch */
+  createWavesBatch(inputs: Array<CreateWaveInput>): Promise<WaveBatchResultOutput>
+  /** Create a pick task */
+  createPick(input: CreatePickTaskInput): Promise<PickTaskOutput>
+  /** Create pick tasks for all line items of an order */
+  createPicksForOrder(orderId: string, warehouseId: number): Promise<Array<PickTaskOutput>>
   /** Get a pick task by ID */
   getPick(id: string): Promise<PickTaskOutput | null>
+  /** Get multiple pick tasks by IDs */
+  getPicksBatch(ids: Array<string>): Promise<Array<PickTaskOutput>>
+  /** Get pick tasks for an order */
+  getPicksForOrder(orderId: string): Promise<Array<PickTaskOutput>>
+  /** Get pick tasks for a wave */
+  getPicksForWave(waveId: string): Promise<Array<PickTaskOutput>>
   /** List pick tasks, optionally filtered and paginated. No argument lists all. */
   listPicks(filter?: PickTaskFilterInput | undefined | null): Promise<Array<PickTaskOutput>>
+  /** Count pick tasks matching an optional filter */
+  countPicks(filter?: PickTaskFilterInput | undefined | null): Promise<number>
   /** Assign a pick task */
   assignPick(id: string, assignedTo: string): Promise<PickTaskOutput>
   /** Start a pick task */
   startPick(id: string): Promise<PickTaskOutput>
+  /** Complete a pick task */
+  completePick(input: CompletePickInput): Promise<PickTaskOutput>
+  /** Report a short pick */
+  reportShort(id: string, shortQty: string, reason: string): Promise<PickTaskOutput>
   /** Cancel a pick task */
   cancelPick(id: string): Promise<PickTaskOutput>
+  /** Create a pack task */
+  createPack(input: CreatePackTaskInput): Promise<PackTaskOutput>
+  /** Get a pack task by ID */
+  getPack(id: string): Promise<PackTaskOutput | null>
+  /** List pack tasks matching an optional filter */
+  listPacks(filter?: PackTaskFilterInput | undefined | null): Promise<Array<PackTaskOutput>>
+  /** Assign a pack task */
+  assignPack(id: string, assignedTo: string): Promise<PackTaskOutput>
+  /** Start a pack task */
+  startPack(id: string): Promise<PackTaskOutput>
+  /** Complete a pack task */
+  completePack(id: string): Promise<PackTaskOutput>
+  /** Add a carton to a pack task */
+  addCarton(input: AddCartonInput): Promise<CartonOutput>
+  /** Add an item to a carton */
+  addCartonItem(input: AddCartonItemInput): Promise<CartonItemOutput>
+  /** Get cartons for a pack task */
+  getCartons(packTaskId: string): Promise<Array<CartonOutput>>
+  /** Get items in a carton */
+  getCartonItems(cartonId: string): Promise<Array<CartonItemOutput>>
+  /** Mark a carton shipping label as printed */
+  markLabelPrinted(cartonId: string): Promise<CartonOutput>
+  /** Cancel a pack task */
+  cancelPack(id: string): Promise<PackTaskOutput>
+  /** Count pack tasks matching an optional filter */
+  countPacks(filter?: PackTaskFilterInput | undefined | null): Promise<number>
+  /** Create a ship task */
+  createShip(input: CreateShipTaskInput): Promise<ShipTaskOutput>
+  /** Get a ship task by ID */
+  getShip(id: string): Promise<ShipTaskOutput | null>
+  /** List ship tasks matching an optional filter */
+  listShips(filter?: ShipTaskFilterInput | undefined | null): Promise<Array<ShipTaskOutput>>
+  /** Assign a ship task */
+  assignShip(id: string, assignedTo: string): Promise<ShipTaskOutput>
+  /** Attach a printed label URL to a ship task */
+  printLabel(id: string, labelUrl: string): Promise<ShipTaskOutput>
+  /** Complete a ship task */
+  completeShip(input: CompleteShipInput): Promise<ShipTaskOutput>
+  /** Cancel a ship task */
+  cancelShip(id: string): Promise<ShipTaskOutput>
+  /** Count ship tasks matching an optional filter */
+  countShips(filter?: ShipTaskFilterInput | undefined | null): Promise<number>
   /** Check if an order is ready to pack */
   isOrderReadyToPack(orderId: string): Promise<boolean>
   /** Check if an order is ready to ship */
@@ -6927,6 +9133,8 @@ export declare class GeneralLedger {
   listAccounts(filter?: GlAccountFilterInput | undefined | null): Promise<Array<GlAccountOutput>>
   /** Initialize standard chart of accounts */
   initializeChartOfAccounts(): Promise<Array<GlAccountOutput>>
+  /** Detect idempotent merchant-event support before posting through this binding. */
+  supportsExternalEventIds(): boolean
   /** Create a balanced draft or post it atomically using a trusted host identity. */
   createJournalEntry(i: CreateJournalEntryInput, actor?: string | undefined | null): Promise<JournalEntryOutput>
   reverseJournalEntry(id: string, reversalDate: string): Promise<JournalEntryOutput>
@@ -6973,6 +9181,42 @@ export declare class GeneralLedger {
    * writing anything.
    */
   closeMonth(periodId: string, options?: CloseMonthOptionsInput | undefined | null): Promise<CloseMonthReportOutput>
+  /** Update a GL account. */
+  updateAccount(id: string, input: UpdateGlAccountInput): Promise<GlAccountOutput>
+  /** Delete a GL account (only when it has no transactions). */
+  deleteAccount(id: string): Promise<void>
+  /** Get the full GL account hierarchy. */
+  getAccountHierarchy(): Promise<Array<GlAccountOutput>>
+  /** Create multiple GL accounts in a batch. */
+  createAccountsBatch(inputs: Array<CreateGlAccountInput>): Promise<GlAccountBatchResultOutput>
+  /** Fetch multiple GL accounts by IDs. */
+  getAccountsBatch(ids: Array<string>): Promise<Array<GlAccountOutput>>
+  /** Get the current open accounting period. */
+  getCurrentPeriod(): Promise<GlPeriodOutput | null>
+  /** Get the accounting period covering an ISO date (`YYYY-MM-DD`). */
+  getPeriodForDate(date: string): Promise<GlPeriodOutput | null>
+  /** Run period close (generate closing entry and close the period). */
+  runPeriodClose(periodId: string, closedBy: string): Promise<JournalEntryOutput>
+  /** Get a journal entry by entry number. */
+  getJournalEntryByNumber(number: string): Promise<JournalEntryOutput | null>
+  /** Get all lines for a journal entry. */
+  getJournalEntryLines(journalEntryId: string): Promise<Array<JournalEntryLineOutput>>
+  /** Get journal entry lines for an account with optional filtering. */
+  getAccountTransactions(accountId: string, filter?: JournalEntryFilterInput | undefined | null): Promise<Array<JournalEntryLineOutput>>
+  /** Auto-post a customer invoice (debit AR, credit Revenue). */
+  autoPostInvoice(invoiceId: string): Promise<JournalEntryOutput>
+  /** Auto-post a received payment (debit Cash, credit AR). */
+  autoPostPaymentReceived(paymentId: string): Promise<JournalEntryOutput>
+  /** Auto-post a supplier bill (debit Inventory/Expense, credit AP). */
+  autoPostBill(billId: string): Promise<JournalEntryOutput>
+  /** Auto-post a supplier bill payment (debit AP, credit Cash). */
+  autoPostBillPayment(paymentId: string): Promise<JournalEntryOutput>
+  /** Auto-post inventory cost (COGS on sale). */
+  autoPostInventoryCost(costTransactionId: string): Promise<JournalEntryOutput | null>
+  /** Auto-post a customer credit memo. */
+  autoPostCreditMemo(creditMemoId: string): Promise<JournalEntryOutput>
+  /** Auto-post a bad-debt write-off. */
+  autoPostWriteOff(writeOffId: string): Promise<JournalEntryOutput>
 }
 export declare class GiftCards {
   /** Whether the gift-cards backend is available on this engine build. */
@@ -7042,6 +9286,16 @@ export declare class Inventory {
    */
   fulfillOrderStock(orderId: string): Promise<void>
   releaseReservation(reservationId: string): Promise<void>
+  getItem(id: number): Promise<InventoryItemOutput | null>
+  getItemBySku(sku: string): Promise<InventoryItemOutput | null>
+  list(filter?: InventoryFilterInput | undefined | null): Promise<Array<InventoryItemOutput>>
+  adjustAtLocation(sku: string, locationId: number, quantity: string, reason: string): Promise<InventoryTransactionOutput>
+  getReservation(reservationId: string): Promise<ReservationOutput | null>
+  listReservationsByReference(referenceType: string, referenceId: string): Promise<Array<ReservationOutput>>
+  expireReservations(now?: string | undefined | null, limit?: number | undefined | null): Promise<number>
+  getReorderNeeded(): Promise<Array<StockLevelOutput>>
+  getTransactions(itemId: number, limit?: number | undefined | null): Promise<Array<InventoryTransactionOutput>>
+  hasStock(sku: string, quantity: string): Promise<boolean>
 }
 export declare class Invoices {
   /** This binding consumes paymentId atomically and rejects amount conflicts. */
@@ -7059,6 +9313,33 @@ export declare class Invoices {
   recordPayment(id: string, input: RecordPaymentInput): Promise<InvoiceOutput>
   getOverdue(): Promise<Array<InvoiceOutput>>
   count(): Promise<number>
+  getByNumber(invoiceNumber: string): Promise<InvoiceOutput | null>
+  update(id: string, input: UpdateInvoiceInput): Promise<InvoiceOutput>
+  forCustomer(customerId: string): Promise<Array<InvoiceOutput>>
+  forOrder(orderId: string): Promise<Array<InvoiceOutput>>
+  markViewed(id: string): Promise<InvoiceOutput>
+  writeOff(id: string): Promise<InvoiceOutput>
+  dispute(id: string): Promise<InvoiceOutput>
+  addItem(invoiceId: string, item: CreateInvoiceItemInput): Promise<InvoiceItemOutput>
+  updateItem(itemId: string, input: CreateInvoiceItemInput): Promise<InvoiceItemOutput>
+  removeItem(itemId: string): Promise<void>
+  getItems(invoiceId: string): Promise<Array<InvoiceItemOutput>>
+  recalculate(id: string): Promise<InvoiceOutput>
+  customerBalance(customerId: string): Promise<string>
+}
+export declare class KernelAudit {
+  /** Verify the live receipt chain; returns the native verification as JSON. */
+  verifyChain(): Promise<string>
+  /** Export a checkpoint as JSON for independent retention. */
+  checkpoint(): Promise<string>
+  /** Export a checkpoint signed with a 32-byte Ed25519 private key as JSON. */
+  signedCheckpoint(signerId: string, keyId: string, privateKey: Buffer): Promise<string>
+  /** Compare a retained checkpoint with the live chain. */
+  verifyCheckpoint(checkpointJson: string): Promise<boolean>
+  /** Export the verified chain and checkpoint as portable JSON text. */
+  exportBundle(): Promise<string>
+  /** Verify a bundle offline. No Commerce instance, database or network is required. */
+  static verifyBundle(bundleJson: string): Promise<string>
 }
 export declare class Lots {
   /** Create a new lot */
@@ -7067,8 +9348,54 @@ export declare class Lots {
   get(id: string): Promise<LotOutput | null>
   /** Get a lot by lot number */
   getByNumber(lotNumber: string): Promise<LotOutput | null>
+  /** Update a lot */
+  update(id: string, input: UpdateLotInput): Promise<LotOutput>
+  /** Delete a lot */
+  delete(id: string): Promise<void>
   /** List lots, optionally filtered and paginated. No argument lists all. */
   list(filter?: LotFilterInput | undefined | null): Promise<Array<LotOutput>>
+  /** Adjust lot quantity (signed decimal change) */
+  adjust(input: AdjustLotInput): Promise<LotTransactionOutput>
+  /** Consume quantity from a lot */
+  consume(input: ConsumeLotInput): Promise<LotTransactionOutput>
+  /** Reserve quantity from a lot; returns reservation UUID */
+  reserve(input: ReserveLotInput): Promise<string>
+  /** Release a lot reservation */
+  releaseReservation(reservationId: string): Promise<void>
+  /** Confirm (consume) a lot reservation */
+  confirmReservation(reservationId: string): Promise<LotTransactionOutput>
+  /** Transfer lot quantity between warehouse locations */
+  transfer(input: TransferLotInput): Promise<LotTransactionOutput>
+  /** Split a lot into a new child lot */
+  split(input: SplitLotInput): Promise<LotOutput>
+  /** Merge multiple source lots into a new target lot */
+  merge(input: MergeLotsInput): Promise<LotOutput>
+  /** Add a certificate (COA, COC, MSDS, etc.) to a lot */
+  addCertificate(input: AddLotCertificateInput): Promise<LotCertificateOutput>
+  /** Get certificates for a lot */
+  getCertificates(lotId: string): Promise<Array<LotCertificateOutput>>
+  /** Delete a lot certificate */
+  deleteCertificate(certificateId: string): Promise<void>
+  /** Get warehouse locations holding stock of a lot */
+  getLocations(lotId: string): Promise<Array<LotLocationOutput>>
+  /** Get quantity of a lot at a specific location (exact decimal string) */
+  getQuantityAtLocation(lotId: string, locationId: number): Promise<string | null>
+  /** Get parent lots in genealogy */
+  getParents(lotId: string): Promise<Array<LotGenealogyLinkOutput>>
+  /** Get child lots in genealogy */
+  getChildren(lotId: string): Promise<Array<LotGenealogyLinkOutput>>
+  /** Get transactions for a lot */
+  getTransactions(lotId: string, limit?: number | undefined | null): Promise<Array<LotTransactionOutput>>
+  /** Trace full upstream and downstream genealogy of a lot */
+  trace(lotId: string): Promise<TraceabilityResultOutput>
+  /** Expire all past-expiration lots; returns count expired */
+  expireLots(): Promise<number>
+  /** Release expired lot reservations as of an optional RFC 3339 timestamp (defaults to now) */
+  releaseExpiredReservations(now?: string | undefined | null): Promise<number>
+  /** Create multiple lots in a batch */
+  createBatch(inputs: Array<CreateLotInput>): Promise<LotBatchResultOutput>
+  /** Get multiple lots by IDs */
+  getBatch(ids: Array<string>): Promise<Array<LotOutput>>
   /** Get active lots for a SKU */
   getActiveLots(sku: string): Promise<Array<LotOutput>>
   /** Get available lots for a SKU (FIFO order) */
@@ -7107,6 +9434,8 @@ export declare class Orders {
   create(input: CreateOrderInput): Promise<OrderOutput>
   /** Create an order without any floating-point conversion. */
   createExact(input: CreateOrderExactInput): Promise<OrderOutput>
+  /** Reserve inventory and redeem the cart's native coupon under the same transaction. */
+  createWithCouponExact(input: CreateOrderExactInput, code: string, discount: string): Promise<OrderOutput>
   /** Update fields without bypassing native state-transition or money guards. */
   update(id: string, input: UpdateOrderInput): Promise<OrderOutput>
   get(id: string): Promise<OrderOutput | null>
@@ -7122,6 +9451,14 @@ export declare class Orders {
   ship(id: string, trackingNumber?: string | undefined | null): Promise<OrderOutput>
   cancel(id: string): Promise<OrderOutput>
   count(): Promise<number>
+  listForCustomer(customerId: string): Promise<Array<OrderOutput>>
+  delete(id: string): Promise<void>
+  addItem(orderId: string, item: CreateOrderItemInput): Promise<OrderItemOutput>
+  removeItem(orderId: string, itemId: string): Promise<void>
+  removeItemWith(orderId: string, itemId: string, input?: RemoveOrderItemInput | undefined | null): Promise<void>
+  cancelWith(id: string, input?: CancelOrderInput | undefined | null): Promise<OrderOutput>
+  shipLines(id: string, trackingNumber?: string | undefined | null, lines?: Array<ShipmentLineInput> | undefined | null): Promise<OrderOutput>
+  deliver(id: string): Promise<OrderOutput>
 }
 export declare class PaymentObligations {
   /** Whether the payment-obligations backend is available on this engine build. */
@@ -7139,6 +9476,8 @@ export declare class PaymentObligations {
   dashboard(today: string): Promise<PaymentObligationDashboardOutput>
 }
 export declare class Payments {
+  /** Route a card operation through operator-owned accounts. Network calls run outside the async runtime. */
+  routeCard(input: RouteCardInput): Promise<RouteCardOutput>
   /** Atomic request-key deduplication and guarded completion for payment write-back. */
   supportsPaymentIdempotency(): boolean
   /** Immutable-key refund replay and atomic, idempotent refund completion. */
@@ -7172,6 +9511,19 @@ export declare class Payments {
   /** Mark a pending refund as failed, releasing its reserved amount. */
   failRefund(id: string, reason: string): Promise<RefundOutput>
   count(): Promise<number>
+  /** Look up a payment by its external processor ID (e.g. Stripe PaymentIntent ID `pi_*`). */
+  getByExternalId(externalId: string): Promise<PaymentOutput | null>
+  /** Update payment metadata or transition status (e.g. `disputed`, `completed`, `refunded`). */
+  update(id: string, input: UpdatePaymentInput): Promise<PaymentOutput>
+  getByNumber(paymentNumber: string): Promise<PaymentOutput | null>
+  forOrder(orderId: string): Promise<Array<PaymentOutput>>
+  forInvoice(invoiceId: string): Promise<Array<PaymentOutput>>
+  openCapturesForOrder(orderId: string): Promise<Array<PaymentOutput>>
+  markProcessing(id: string): Promise<PaymentOutput>
+  createPaymentMethod(input: CreatePaymentMethodInput): Promise<PaymentMethodOutput>
+  getPaymentMethods(customerId: string): Promise<Array<PaymentMethodOutput>>
+  deletePaymentMethod(id: string): Promise<void>
+  setDefaultPaymentMethod(customerId: string, methodId: string): Promise<void>
 }
 export declare class Prepayments {
   /** Whether the prepayments backend is available on this engine build. */
@@ -7281,6 +9633,8 @@ export declare class Products {
   addVariant(productId: string, input: CreateProductVariantInput): Promise<ProductVariantOutput>
   updateVariant(id: string, input: CreateProductVariantInput): Promise<ProductVariantOutput>
   deleteVariant(id: string): Promise<void>
+  /** List only active products (suitable for public storefront catalogs). */
+  listActive(): Promise<Array<ProductOutput>>
 }
 /** Promotions API for managing discounts and coupon codes */
 export declare class Promotions {
@@ -7366,6 +9720,19 @@ export declare class PurchaseOrders {
   /** Receive sent PO lines into an explicit warehouse location, atomically posting stock. */
   receive(id: string, items: Array<ReceivePurchaseOrderItemInput>, warehouseId: number, receivingLocationId: number): Promise<PurchaseOrderOutput>
   count(): Promise<number>
+  getSupplierByCode(code: string): Promise<SupplierOutput | null>
+  updateSupplier(id: string, input: UpdateSupplierInput): Promise<SupplierOutput>
+  deleteSupplier(id: string): Promise<void>
+  countSuppliers(filter?: SupplierFilterInput | undefined | null): Promise<number>
+  getByNumber(poNumber: string): Promise<PurchaseOrderOutput | null>
+  update(id: string, input: UpdatePurchaseOrderInput): Promise<PurchaseOrderOutput>
+  forSupplier(supplierId: string): Promise<Array<PurchaseOrderOutput>>
+  acknowledge(id: string, supplierReference?: string | undefined | null): Promise<PurchaseOrderOutput>
+  hold(id: string): Promise<PurchaseOrderOutput>
+  complete(id: string): Promise<PurchaseOrderOutput>
+  addItem(poId: string, item: CreatePurchaseOrderItemInput): Promise<PurchaseOrderItemOutput>
+  updateItem(itemId: string, input: CreatePurchaseOrderItemInput): Promise<PurchaseOrderItemOutput>
+  removeItem(itemId: string): Promise<void>
 }
 export declare class Purgatory {
   /** Whether the purgatory backend is available on this engine build. */
@@ -7387,12 +9754,24 @@ export declare class Quality {
   getInspectionItems(inspectionId: string): Promise<Array<InspectionItemOutput>>
   /** Get an inspection by ID */
   getInspection(id: string): Promise<InspectionOutput | null>
+  /** Get an inspection by inspection number */
+  getInspectionByNumber(number: string): Promise<InspectionOutput | null>
+  /** Update an inspection */
+  updateInspection(id: string, input: UpdateInspectionInput): Promise<InspectionOutput>
+  /** Record the result of an inspection item */
+  recordInspectionResult(input: RecordInspectionResultInput): Promise<InspectionItemOutput>
+  /** Delete an inspection */
+  deleteInspection(id: string): Promise<void>
   /**
    * List inspections, optionally filtered/paginated.
    *
    * Calling with no argument keeps the previous behaviour (server default page size).
    */
   listInspections(filter?: InspectionFilterInput | undefined | null): Promise<Array<InspectionOutput>>
+  /** Count inspections matching an optional filter */
+  countInspections(filter?: InspectionFilterInput | undefined | null): Promise<number>
+  /** Get pending inspections */
+  getPendingInspections(): Promise<Array<InspectionOutput>>
   /** Start an inspection */
   startInspection(id: string): Promise<InspectionOutput>
   /** Complete an inspection */
@@ -7401,12 +9780,18 @@ export declare class Quality {
   createNcr(input: CreateNcrInput): Promise<NcrOutput>
   /** Get an NCR by ID */
   getNcr(id: string): Promise<NcrOutput | null>
+  /** Get an NCR by NCR number */
+  getNcrByNumber(number: string): Promise<NcrOutput | null>
   /**
    * List NCRs, optionally filtered/paginated.
    *
    * Calling with no argument keeps the previous behaviour (server default page size).
    */
   listNcrs(filter?: NcrFilterInput | undefined | null): Promise<Array<NcrOutput>>
+  /** Count NCRs matching an optional filter */
+  countNcrs(filter?: NcrFilterInput | undefined | null): Promise<number>
+  /** Get open NCRs */
+  getOpenNcrs(): Promise<Array<NcrOutput>>
   /**
    * Update an open NCR: root cause, actions, disposition, status and so on.
    * Omitted fields are left unchanged. Setting `status: 'closed'` requires
@@ -7419,6 +9804,8 @@ export declare class Quality {
    * NCR is a no-op.
    */
   closeNcr(id: string): Promise<NcrOutput>
+  /** Cancel an NCR */
+  cancelNcr(id: string): Promise<NcrOutput>
   /** Create a quality hold */
   createHold(input: CreateQualityHoldInput): Promise<QualityHoldOutput>
   /** Get a quality hold by ID */
@@ -7429,8 +9816,20 @@ export declare class Quality {
   releaseHold(id: string, releasedBy: string, notes?: string | undefined | null): Promise<QualityHoldOutput>
   /** Get all active holds */
   getActiveHolds(): Promise<Array<QualityHoldOutput>>
+  /** Get active quality holds for a SKU */
+  getActiveHoldsForSku(sku: string): Promise<Array<QualityHoldOutput>>
+  /** Get active quality holds for a lot number */
+  getActiveHoldsForLot(lotNumber: string): Promise<Array<QualityHoldOutput>>
   /** Count active holds */
   countActiveHolds(): Promise<number>
+  /** Create a defect code */
+  createDefectCode(input: CreateDefectCodeInput): Promise<DefectCodeOutput>
+  /** Get a defect code by code string */
+  getDefectCode(code: string): Promise<DefectCodeOutput | null>
+  /** List defect codes, optionally filtered by category */
+  listDefectCodes(category?: string | undefined | null): Promise<Array<DefectCodeOutput>>
+  /** Deactivate a defect code by ID */
+  deactivateDefectCode(id: string): Promise<void>
 }
 export declare class Receiving {
   /** Create a new receipt */
@@ -7462,6 +9861,12 @@ export declare class Receiving {
   cancelPutAway(id: string): Promise<PutAwayOutput>
   /** Count receipts */
   countReceipts(): Promise<number>
+  updateReceipt(id: string, input: UpdateReceiptInput): Promise<ReceiptOutput>
+  deleteReceipt(id: string): Promise<void>
+  getPendingPutAways(receiptId: string): Promise<Array<PutAwayOutput>>
+  countPutAways(filter?: PutAwayFilterInput | undefined | null): Promise<number>
+  createReceiptsBatch(inputs: Array<CreateReceiptInput>): Promise<ReceiptBatchResultOutput>
+  getReceiptsBatch(ids: Array<string>): Promise<Array<ReceiptOutput>>
 }
 export declare class Returns {
   create(input: CreateReturnInput): Promise<ReturnOutput>
@@ -7482,6 +9887,8 @@ export declare class Returns {
   complete(id: string): Promise<ReturnOutput>
   cancel(id: string): Promise<ReturnOutput>
   addTracking(id: string, trackingNumber: string): Promise<ReturnOutput>
+  update(id: string, input: UpdateReturnInput): Promise<ReturnOutput>
+  setItemDisposition(returnId: string, itemId: string, input: SetReturnDispositionInput): Promise<ReturnItemOutput>
 }
 export declare class RevenueRecognition {
   /** Whether the revenue-recognition backend is available on this engine build. */
@@ -7541,24 +9948,79 @@ export declare class Segments {
   removeMember(segmentId: string, customerId: string): Promise<void>
   listMembers(segmentId: string, limit?: number | undefined | null, offset?: number | undefined | null): Promise<Array<SegmentMembershipOutput>>
   isMember(segmentId: string, customerId: string): Promise<boolean>
+  countMembers(segmentId: string): Promise<number>
 }
 export declare class Serials {
   /** Create a serial number */
   create(input: CreateSerialInput): Promise<SerialOutput>
+  /** Create serial numbers in bulk for a SKU */
+  createBulk(input: CreateSerialNumbersBulkInput): Promise<Array<SerialOutput>>
   /** Get a serial by ID */
   get(id: string): Promise<SerialOutput | null>
   /** Get a serial by serial number string */
   getBySerial(serial: string): Promise<SerialOutput | null>
+  /** Update a serial number */
+  update(id: string, input: UpdateSerialInput): Promise<SerialOutput>
+  /** Delete a serial number */
+  delete(id: string): Promise<void>
   /** List serials, optionally filtered and paginated. No argument lists all. */
   list(filter?: SerialFilterInput | undefined | null): Promise<Array<SerialOutput>>
   /** Get available serials for a SKU */
   getAvailable(sku: string, limit: number): Promise<Array<SerialOutput>>
+  /** Change the status of a serial number with optional context */
+  changeStatus(input: ChangeSerialStatusInput): Promise<SerialOutput>
   /** Mark a serial as sold */
   markSold(id: string, customerId: string, orderId?: string | undefined | null): Promise<SerialOutput>
+  /** Mark a serial as shipped */
+  markShipped(id: string, shipmentId: string): Promise<SerialOutput>
+  /** Mark a serial as returned */
+  markReturned(id: string, returnId: string): Promise<SerialOutput>
+  /** Activate a serial number */
+  activate(id: string): Promise<SerialOutput>
   /** Quarantine a serial */
   quarantine(id: string, reason: string): Promise<SerialOutput>
+  /** Release a serial from quarantine */
+  releaseQuarantine(id: string): Promise<SerialOutput>
+  /** Quarantine all serials belonging to a lot; returns count quarantined */
+  quarantineForLot(lotId: string, reason: string): Promise<number>
+  /** Release quarantine on all serials belonging to a lot; returns count released */
+  releaseQuarantineForLot(lotId: string): Promise<number>
+  /** Scrap a serial number */
+  scrap(id: string, reason: string): Promise<SerialOutput>
+  /** Reserve a serial number */
+  reserve(input: ReserveSerialInput): Promise<SerialReservationOutput>
+  /** Release a serial reservation */
+  releaseReservation(reservationId: string): Promise<void>
+  /** Confirm a serial reservation */
+  confirmReservation(reservationId: string): Promise<void>
+  /** Get a serial reservation by ID */
+  getReservation(reservationId: string): Promise<SerialReservationOutput | null>
+  /** Release expired serial reservations as of an optional RFC 3339 timestamp (defaults to now) */
+  releaseExpiredReservations(now?: string | undefined | null): Promise<number>
+  /** Move a serial number to another warehouse location */
+  moveSerial(input: MoveSerialInput): Promise<SerialOutput>
+  /** Transfer ownership of a serial number */
+  transferOwnership(input: TransferSerialOwnershipInput): Promise<SerialOutput>
+  /** Get lifecycle history for a serial number */
+  getHistory(serialId: string, filter?: SerialHistoryFilterInput | undefined | null): Promise<Array<SerialHistoryOutput>>
+  /** Look up rich details (serial, lot, warranty, history) by serial string */
+  lookup(serial: string): Promise<SerialLookupResultOutput | null>
+  /** Validate a serial number string */
+  validate(serial: string): Promise<SerialValidationOutput>
+  /** List serials belonging to a lot */
+  getForLot(lotId: string): Promise<Array<SerialOutput>>
+  /** List serials owned by a customer */
+  getForCustomer(customerId: string): Promise<Array<SerialOutput>>
+  /** Create multiple serials in a batch */
+  createBatch(inputs: Array<CreateSerialInput>): Promise<SerialBatchResultOutput>
+  /** Get multiple serials by IDs */
+  getBatch(ids: Array<string>): Promise<Array<SerialOutput>>
+  /** Get multiple serials by serial number strings */
+  getBatchBySerial(serials: Array<string>): Promise<Array<SerialOutput>>
   /** Check if a serial is available */
   isAvailable(serial: string): Promise<boolean>
+  /** Check if a serial can be shipped */
+  canShip(serial: string): Promise<boolean>
   /** Count serials */
   count(): Promise<number>
 }
@@ -7587,9 +10049,23 @@ export declare class Shipments {
   ship(id: string, trackingNumber?: string | undefined | null, expectedVersion?: number | undefined | null): Promise<ShipmentOutput>
   /** Deliver a shipment; optional expectedVersion must be an integer from 1 to 2147483647. */
   deliver(id: string, expectedVersion?: number | undefined | null): Promise<ShipmentOutput>
+  /** Alias for `deliver` matching the canonical `spec.yaml` method name (`mark_delivered`). */
+  markDelivered(id: string, expectedVersion?: number | undefined | null): Promise<ShipmentOutput>
   /** Cancel a shipment; optional expectedVersion must be an integer from 1 to 2147483647. */
   cancel(id: string, expectedVersion?: number | undefined | null): Promise<ShipmentOutput>
   count(): Promise<number>
+  getByNumber(shipmentNumber: string): Promise<ShipmentOutput | null>
+  getByTracking(trackingNumber: string): Promise<ShipmentOutput | null>
+  forOrder(orderId: string): Promise<Array<ShipmentOutput>>
+  getItems(shipmentId: string): Promise<Array<ShipmentItemOutput>>
+  addEvent(shipmentId: string, input: AddShipmentEventInput): Promise<ShipmentEventOutput>
+  getEvents(shipmentId: string): Promise<Array<ShipmentEventOutput>>
+  markProcessing(id: string): Promise<ShipmentOutput>
+  markReady(id: string): Promise<ShipmentOutput>
+  markInTransit(id: string): Promise<ShipmentOutput>
+  markOutForDelivery(id: string): Promise<ShipmentOutput>
+  markFailed(id: string): Promise<ShipmentOutput>
+  hold(id: string): Promise<ShipmentOutput>
 }
 export declare class ShippingZones {
   /** Whether the shipping-zones backend is available on this engine build. */
@@ -7618,6 +10094,8 @@ export declare class StockSnapshots {
   latest(): Promise<StockSnapshotOutput | null>
   list(filter?: StockSnapshotFilterInput | undefined | null): Promise<Array<StockSnapshotOutput>>
   delete(id: string): Promise<void>
+  /** Compute inventory aging buckets as of an ISO `YYYY-MM-DD` date. */
+  inventoryAging(asOf: string): Promise<InventoryAgingReportOutput>
 }
 export declare class StoreCredits {
   /** Whether the store-credits backend is available on this engine build. */
@@ -7647,6 +10125,10 @@ export declare class Subscriptions {
   archivePlan(id: string): Promise<SubscriptionPlanOutput>
   /** Create a subscription for a customer */
   subscribe(input: CreateSubscriptionInput): Promise<SubscriptionOutput>
+  /** Enroll a paid order in a membership plan once, with externally managed renewals. */
+  enrollPaidMembership(paymentId: string, planId: string): Promise<SubscriptionOutput>
+  /** Record a processor-collected payment on an externally billed membership. */
+  recordPaidRenewal(subscriptionId: string, paymentId: string, invoiceKey: string, periodStart: string, periodEnd: string, tax: string): Promise<BillingCycleOutput>
   /** Get a subscription by ID */
   get(id: string): Promise<SubscriptionOutput | null>
   /** Get a subscription by number */
@@ -7663,12 +10145,29 @@ export declare class Subscriptions {
   cancel(id: string, input?: CancelSubscriptionInput | undefined | null): Promise<SubscriptionOutput>
   /** Skip the next billing cycle */
   skipBilling(id: string, input?: SkipBillingCycleInput | undefined | null): Promise<SubscriptionOutput>
+  /** Alias for `skipBilling` matching the canonical `spec.yaml` method name (`skip_next_cycle`). */
+  skipNextCycle(id: string, input?: SkipBillingCycleInput | undefined | null): Promise<SubscriptionOutput>
   /** List billing cycles for a subscription */
   listBillingCycles(filter?: BillingCycleFilterInput | undefined | null): Promise<Array<BillingCycleOutput>>
+  /** Record settlement for a billing cycle after the provider confirms payment. */
+  markCyclePaid(id: string): Promise<BillingCycleOutput>
   /** Get a billing cycle by ID */
   getBillingCycle(id: string): Promise<BillingCycleOutput | null>
   /** Get events for a subscription */
   getEvents(subscriptionId: string): Promise<Array<SubscriptionEventOutput>>
+  getActivePlans(): Promise<Array<SubscriptionPlanOutput>>
+  getCustomerSubscriptions(customerId: string): Promise<Array<SubscriptionOutput>>
+  getActiveCustomerSubscriptions(customerId: string): Promise<Array<SubscriptionOutput>>
+  isActive(id: string): Promise<boolean>
+  isInTrial(id: string): Promise<boolean>
+  getDueForBilling(before?: string | undefined | null): Promise<Array<SubscriptionOutput>>
+  claimDueForBilling(limit: number, workerId: string, leaseSecs: number, now?: string | undefined | null): Promise<Array<SubscriptionOutput>>
+  releaseBillingClaim(id: string, workerId: string): Promise<boolean>
+  getTrialsEnding(withinDays: number): Promise<Array<SubscriptionOutput>>
+  createBillingCycle(subscriptionId: string, cycleNumber: number, periodStart: string, periodEnd: string): Promise<BillingCycleOutput>
+  createClaimedBillingCycle(workerId: string, subscriptionId: string, cycleNumber: number, periodStart: string, periodEnd: string): Promise<BillingCycleOutput>
+  updateBillingCycleStatus(id: string, status: BillingCycleStatus): Promise<BillingCycleOutput>
+  markCycleFailed(id: string): Promise<BillingCycleOutput>
 }
 export declare class SupplierSkus {
   /** Whether the supplier-SKUs backend is available on this engine build. */
@@ -7730,6 +10229,12 @@ export declare class Tax {
   static getCanadianTaxInfo(provinceCode: string): CanadianTaxInfoOutput | null
   /** Check if a country is in the EU */
   static isEuCountry(countryCode: string): boolean
+  /** Get applicable tax rates for an address, category, and optional ISO date (YYYY-MM-DD). */
+  getRatesForAddress(address: TaxAddressInput, category?: string | undefined | null, date?: string | undefined | null): Promise<Array<TaxRateOutput>>
+  /** Mark a customer tax exemption certificate as verified or unverified. */
+  verifyExemption(id: string, verified: boolean): Promise<TaxExemptionOutput>
+  /** Check whether a customer is tax-exempt on a specific ISO date (`YYYY-MM-DD`). */
+  customerIsExemptOn(customerId: string, date: string): Promise<boolean>
 }
 export declare class TopologySnapshots {
   /** Whether the topology-snapshots backend is available on this engine build. */
@@ -7810,6 +10315,20 @@ export declare class VectorSearch {
   stats(): Promise<EmbeddingStatsOutput>
   /** Clear all embeddings for a specific entity type */
   clear(entityType: VectorEntityType): Promise<number>
+  /** Search products by a precomputed embedding vector */
+  searchProductsByEmbedding(embedding: Array<number>, limit?: number | undefined | null): Promise<Array<ProductSearchResultOutput>>
+  /** Generate an embedding vector for arbitrary text */
+  embed(text: string): Promise<Array<number>>
+  /** Check whether an entity is indexed for vector search */
+  isIndexed(entityType: VectorEntityType, entityId: string): Promise<boolean>
+  /** Remove a product from the vector search index */
+  unindexProduct(productId: string): Promise<void>
+  /** Remove a customer from the vector search index */
+  unindexCustomer(customerId: string): Promise<void>
+  /** Remove an order from the vector search index */
+  unindexOrder(orderId: string): Promise<void>
+  /** Remove an inventory item from the vector search index */
+  unindexInventoryItem(itemId: string): Promise<void>
   /** Clear all embeddings */
   clearAll(): Promise<number>
 }
@@ -7850,29 +10369,131 @@ export declare class Warehouse {
   getWarehouseByCode(code: string): Promise<WarehouseOutput | null>
   /** List warehouses, optionally filtered and paginated. No argument lists all. */
   listWarehouses(filter?: WarehouseFilterInput | undefined | null): Promise<Array<WarehouseOutput>>
+  /** Update a warehouse */
+  updateWarehouse(id: number, input: UpdateWarehouseInput): Promise<WarehouseOutput>
+  /** Delete a warehouse */
+  deleteWarehouse(id: number): Promise<void>
+  /** Create a zone in a warehouse */
+  createZone(input: CreateZoneInput): Promise<ZoneOutput>
+  /** Get a zone by ID */
+  getZone(id: number): Promise<ZoneOutput | null>
+  /** List zones for a warehouse */
+  getZones(warehouseId: number): Promise<Array<ZoneOutput>>
+  /** Update a zone */
+  updateZone(id: number, input: UpdateZoneInput): Promise<ZoneOutput>
+  /** Delete a zone */
+  deleteZone(id: number): Promise<void>
   /** Create a new location */
   createLocation(input: CreateLocationInput): Promise<LocationOutput>
   /** Get a location by ID */
   getLocation(id: number): Promise<LocationOutput | null>
+  /** Get a location by warehouse ID and code */
+  getLocationByCode(warehouseId: number, code: string): Promise<LocationOutput | null>
+  /** Update a location */
+  updateLocation(id: number, input: UpdateLocationInput): Promise<LocationOutput>
+  /** Delete a location */
+  deleteLocation(id: number): Promise<void>
   /** List locations in a warehouse */
   listLocations(warehouseId?: number | undefined | null): Promise<Array<LocationOutput>>
+  /** Count locations matching an optional filter */
+  countLocations(filter?: LocationFilterInput | undefined | null): Promise<number>
+  /** Get all locations for a warehouse */
+  getLocationsForWarehouse(warehouseId: number): Promise<Array<LocationOutput>>
   /** Get pickable locations for a SKU */
   getPickableLocations(warehouseId: number, sku: string): Promise<Array<LocationOutput>>
+  /** Get receivable locations in a warehouse */
+  getReceivableLocations(warehouseId: number): Promise<Array<LocationOutput>>
+  /** Create multiple locations in a batch */
+  createLocationsBatch(inputs: Array<CreateLocationInput>): Promise<LocationBatchResultOutput>
+  /** Get multiple locations by IDs */
+  getLocationsBatch(ids: Array<number>): Promise<Array<LocationOutput>>
+  /** Get inventory at a location */
+  getLocationInventory(locationId: number): Promise<Array<LocationInventoryOutput>>
+  /** Get inventory across locations for a SKU in a warehouse */
+  getInventoryForSku(warehouseId: number, sku: string): Promise<Array<LocationInventoryOutput>>
+  /** Adjust inventory at a location */
+  adjustInventory(input: AdjustLocationInventoryInput): Promise<LocationInventoryOutput>
+  /** Move inventory between locations */
+  moveInventory(input: MoveInventoryInput): Promise<LocationMovementOutput>
+  /** List location inventory matching an optional filter */
+  listLocationInventory(filter?: LocationInventoryFilterInput | undefined | null): Promise<Array<LocationInventoryOutput>>
+  /** Get total on-hand quantity (exact decimal string) for a SKU in a warehouse */
+  getTotalOnHand(warehouseId: number, sku: string): Promise<string>
   /** Get total available quantity for a SKU in a warehouse */
   getTotalAvailable(warehouseId: number, sku: string): Promise<number>
+  /** Get location movements matching an optional filter */
+  getMovements(filter?: MovementFilterInput | undefined | null): Promise<Array<LocationMovementOutput>>
+  /** Count location movements matching an optional filter */
+  countMovements(filter?: MovementFilterInput | undefined | null): Promise<number>
+  /** Create a warehouse bin */
+  createBin(input: CreateWarehouseBinInput): Promise<WarehouseBinOutput>
+  /** Get a bin by ID */
+  getBin(id: number): Promise<WarehouseBinOutput | null>
+  /** Get a bin by warehouse ID and code */
+  getBinByCode(warehouseId: number, code: string): Promise<WarehouseBinOutput | null>
+  /** Update a warehouse bin */
+  updateBin(id: number, input: UpdateWarehouseBinInput): Promise<WarehouseBinOutput>
+  /** List bins matching an optional filter */
+  listBins(filter?: WarehouseBinFilterInput | undefined | null): Promise<Array<WarehouseBinOutput>>
+  /** Count bins matching an optional filter */
+  countBins(filter?: WarehouseBinFilterInput | undefined | null): Promise<number>
+  /** Delete a warehouse bin */
+  deleteBin(id: number): Promise<void>
+  /** Get stock levels for a bin */
+  getBinLevels(binId: number): Promise<Array<BinLevelOutput>>
+  /** Get bin levels for a SKU in a warehouse */
+  getBinLevelsForSku(warehouseId: number, sku: string): Promise<Array<BinLevelOutput>>
+  /** Adjust stock level in a bin */
+  adjustBinLevel(input: AdjustBinLevelInput): Promise<BinLevelOutput>
+  /** Move stock between bins */
+  moveBetweenBins(input: MoveBetweenBinsInput): Promise<BinMovementOutput>
+  /** Reconcile bin levels against warehouse on-hand stock for a SKU */
+  reconcileBins(warehouseId: number, sku: string): Promise<BinReconciliationOutput>
   /** Count warehouses */
   countWarehouses(): Promise<number>
 }
 export declare class Warranties {
   create(input: CreateWarrantyInput): Promise<WarrantyOutput>
   get(id: string): Promise<WarrantyOutput | null>
+  /** Get a warranty by warranty number */
+  getByNumber(warrantyNumber: string): Promise<WarrantyOutput | null>
+  /** Get a warranty by serial number */
+  getBySerial(serialNumber: string): Promise<WarrantyOutput | null>
+  /** Update a warranty */
+  update(id: string, input: UpdateWarrantyInput): Promise<WarrantyOutput>
   /**
    * List warranties, optionally filtered/paginated.
    *
    * Calling with no argument keeps the previous behaviour (every warranty).
    */
   list(filter?: WarrantyFilterInput | undefined | null): Promise<Array<WarrantyOutput>>
+  /** List warranties for a customer */
+  forCustomer(customerId: string): Promise<Array<WarrantyOutput>>
+  /** List warranties for an order */
+  forOrder(orderId: string): Promise<Array<WarrantyOutput>>
+  /** Mark a warranty as expired */
+  expire(id: string): Promise<WarrantyOutput>
+  /** Void a warranty */
+  void(id: string): Promise<WarrantyOutput>
+  /** Transfer a warranty to a new customer */
+  transfer(id: string, newCustomerId: string): Promise<WarrantyOutput>
+  /** Check whether a warranty is currently valid */
+  isValid(id: string): Promise<boolean>
   createClaim(input: CreateWarrantyClaimInput): Promise<WarrantyClaimOutput>
+  /** Get a warranty claim by ID */
+  getClaim(id: string): Promise<WarrantyClaimOutput | null>
+  /** Get a warranty claim by claim number */
+  getClaimByNumber(claimNumber: string): Promise<WarrantyClaimOutput | null>
+  /** Update a warranty claim */
+  updateClaim(id: string, input: UpdateWarrantyClaimInput): Promise<WarrantyClaimOutput>
+  /** Get all claims for a warranty */
+  getClaims(warrantyId: string): Promise<Array<WarrantyClaimOutput>>
+  /** List warranty claims matching an optional filter */
+  listClaims(filter?: WarrantyClaimFilterInput | undefined | null): Promise<Array<WarrantyClaimOutput>>
+  /** Cancel a warranty claim */
+  cancelClaim(id: string): Promise<WarrantyClaimOutput>
+  /** Count warranty claims matching an optional filter */
+  countClaims(filter?: WarrantyClaimFilterInput | undefined | null): Promise<number>
   approveClaim(id: string): Promise<WarrantyClaimOutput>
   denyClaim(id: string, reason: string): Promise<WarrantyClaimOutput>
   /** An unrecognised resolution is refused with `VALIDATION`. */
@@ -7898,15 +10519,45 @@ export declare class WorkOrders {
   /** Complete an exact decimal quantity without a floating-point conversion. */
   completeExact(id: string, quantityCompleted: string): Promise<WorkOrderOutput>
   get(id: string): Promise<WorkOrderOutput | null>
+  /** Get a work order by number */
+  getByNumber(workOrderNumber: string): Promise<WorkOrderOutput | null>
+  /** Delete a work order */
+  delete(id: string): Promise<void>
   /**
    * List work orders, optionally filtered/paginated.
    *
    * Calling with no argument keeps the previous behaviour (server default page size).
    */
   list(filter?: WorkOrderFilterInput | undefined | null): Promise<Array<WorkOrderOutput>>
+  /** List work orders for a product */
+  forProduct(productId: string): Promise<Array<WorkOrderOutput>>
+  /** List work orders for a BOM */
+  forBom(bomId: string): Promise<Array<WorkOrderOutput>>
   start(id: string): Promise<WorkOrderOutput>
   complete(id: string, quantityCompleted: number): Promise<WorkOrderOutput>
+  /** Put a work order on hold */
+  hold(id: string): Promise<WorkOrderOutput>
+  /** Resume a held work order */
+  resume(id: string): Promise<WorkOrderOutput>
   cancel(id: string): Promise<WorkOrderOutput>
+  /** Add a task to a work order */
+  addTask(workOrderId: string, input: CreateWorkOrderTaskInput): Promise<WorkOrderTaskOutput>
+  /** Update a work order task */
+  updateTask(taskId: string, input: UpdateWorkOrderTaskInput): Promise<WorkOrderTaskOutput>
+  /** Remove a task from a work order */
+  removeTask(taskId: string): Promise<void>
+  /** Get tasks for a work order */
+  getTasks(workOrderId: string): Promise<Array<WorkOrderTaskOutput>>
+  /** Start a work order task */
+  startTask(taskId: string): Promise<WorkOrderTaskOutput>
+  /** Complete a work order task */
+  completeTask(taskId: string, actualHours?: string | undefined | null): Promise<WorkOrderTaskOutput>
+  /** Add a material requirement to a work order */
+  addMaterial(workOrderId: string, input: AddWorkOrderMaterialInput): Promise<WorkOrderMaterialOutput>
+  /** Consume material on a work order */
+  consumeMaterial(materialId: string, quantity: string): Promise<WorkOrderMaterialOutput>
+  /** Get materials for a work order */
+  getMaterials(workOrderId: string): Promise<Array<WorkOrderMaterialOutput>>
   count(): Promise<number>
 }
 export declare class X402 {
@@ -7927,6 +10578,110 @@ export declare class X402 {
   creditAccount(input: X402CreditAdjustmentInput): Promise<X402CreditTransactionOutput>
   debitAccount(input: X402CreditAdjustmentInput): Promise<X402CreditTransactionOutput>
   listCreditTransactions(filter: X402CreditTransactionFilterInput): Promise<Array<X402CreditTransactionOutput>>
+  /** Mark a signed payment intent as sequenced into a batch. */
+  markSequenced(id: string, sequenceNumber: number, batchId: string): Promise<X402IntentOutput>
+  /** Mark a payment intent as included in a Merkle batch. */
+  markBatched(id: string, inclusion: X402BatchInclusionInput): Promise<X402IntentOutput>
+  /** Mark a payment intent as failed with a reason. */
+  markFailed(id: string, reason: string): Promise<X402IntentOutput>
+  /** Mark a payment intent as expired. */
+  markExpired(id: string): Promise<X402IntentOutput>
+  /** Cancel a payment intent. */
+  cancelIntent(id: string): Promise<X402IntentOutput>
+  /** List payment intents linked to a cart. */
+  intentsForCart(cartId: string): Promise<Array<X402IntentOutput>>
+  /** List payment intents linked to an order. */
+  intentsForOrder(orderId: string): Promise<Array<X402IntentOutput>>
+  /** Count payment intents matching an optional filter. */
+  countIntents(filter?: X402IntentFilterInput | undefined | null): Promise<number>
+  /** Expire stale payment intents past their `valid_until` deadline. */
+  expireStaleIntents(): Promise<number>
+  /** List payment intents with a specific status. */
+  intentsByStatus(status: X402IntentStatusInput): Promise<Array<X402IntentOutput>>
+  /** List pending (created) payment intents. */
+  pendingIntents(): Promise<Array<X402IntentOutput>>
+  /** List signed payment intents awaiting sequencing/settlement. */
+  signedIntents(): Promise<Array<X402IntentOutput>>
+  /** List settled payment intents. */
+  settledIntents(): Promise<Array<X402IntentOutput>>
+  /** Create an A2A skill quote between buyer and seller agents. */
+  createQuote(input: X402CreateQuoteInput): Promise<X402QuoteOutput>
+  /** Get an A2A quote by ID. */
+  getQuote(id: string): Promise<X402QuoteOutput | null>
+  /** Get an A2A quote by quote number. */
+  getQuoteByNumber(quoteNumber: string): Promise<X402QuoteOutput | null>
+  /** Update the status of an A2A quote. */
+  updateQuoteStatus(id: string, status: string): Promise<X402QuoteOutput>
+  /** List A2A quotes matching an optional filter. */
+  listQuotes(filter?: X402QuoteFilterInput | undefined | null): Promise<Array<X402QuoteOutput>>
+  /** Count A2A quotes matching an optional filter. */
+  countQuotes(filter?: X402QuoteFilterInput | undefined | null): Promise<number>
+  /** Create an A2A purchase between buyer and seller agents. */
+  createPurchase(input: X402CreatePurchaseInput): Promise<X402PurchaseOutput>
+  /** Get an A2A purchase by ID. */
+  getPurchase(id: string): Promise<X402PurchaseOutput | null>
+  /** Get an A2A purchase by purchase number. */
+  getPurchaseByNumber(purchaseNumber: string): Promise<X402PurchaseOutput | null>
+  /** Update the status of an A2A purchase. */
+  updatePurchaseStatus(id: string, status: string): Promise<X402PurchaseOutput>
+  /** Link an A2A purchase to a commerce order. */
+  linkPurchaseToOrder(purchaseId: string, orderId: string): Promise<X402PurchaseOutput>
+  /** Confirm delivery of an A2A purchase with buyer signature and optional rating/feedback. */
+  confirmDelivery(purchaseId: string, signature: string, rating?: number | undefined | null, feedback?: string | undefined | null): Promise<X402PurchaseOutput>
+  /** List A2A purchases matching an optional filter. */
+  listPurchases(filter?: X402PurchaseFilterInput | undefined | null): Promise<Array<X402PurchaseOutput>>
+  /** Count A2A purchases matching an optional filter. */
+  countPurchases(filter?: X402PurchaseFilterInput | undefined | null): Promise<number>
+  /** Get or create a metered credit account for a payer/asset/network tuple. */
+  getOrCreateCreditAccount(input: X402CreditBalanceInput): Promise<X402CreditAccountOutput>
+  /** Adjust a metered credit balance in either credit or debit direction. */
+  adjustCreditBalance(input: X402AdjustCreditBalanceInput): Promise<X402CreditTransactionOutput>
+  /** Create bilateral Net-30/60/90 credit terms between two agents. */
+  createCreditTerms(input: X402CreateCreditTermsInput): Promise<X402CreditTermsOutput>
+  /** Get A2A credit terms by tenant and ID. */
+  getCreditTerms(tenantId: string, id: string): Promise<X402CreditTermsOutput | null>
+  /** List A2A credit terms matching a filter. */
+  listCreditTerms(filter: X402CreditTermsFilterInput): Promise<Array<X402CreditTermsOutput>>
+  /** Charge against an A2A credit terms line. */
+  chargeCreditTerms(input: X402CreditMovementInput): Promise<X402CreditTermsMovementOutput>
+  /** Record a payment against an A2A credit terms line. */
+  recordCreditTermsPayment(input: X402CreditMovementInput): Promise<X402CreditTermsMovementOutput>
+  /** List ledger entries for an A2A credit terms line. */
+  listCreditTermsEntries(tenantId: string, termsId: string): Promise<Array<X402CreditEntryOutput>>
+  /** Send a durable A2A agent message. */
+  sendAgentMessage(input: X402SendAgentMessageInput): Promise<X402AgentMessageOutput>
+  /** Get an A2A agent message by tenant and ID. */
+  getAgentMessage(tenantId: string, id: string): Promise<X402AgentMessageOutput | null>
+  /** List A2A agent messages matching a filter. */
+  listAgentMessages(filter: X402AgentMessageFilterInput): Promise<Array<X402AgentMessageOutput>>
+  /** Acknowledge receipt of an A2A agent message. */
+  acknowledgeAgentMessage(tenantId: string, id: string): Promise<X402AgentMessageOutput>
+  /** Mark an A2A agent message as failed with an error reason. */
+  failAgentMessage(tenantId: string, id: string, error: string): Promise<X402AgentMessageOutput>
+  /** Update an agent card by ID. */
+  updateAgent(id: string, input: X402UpdateAgentCardInput): Promise<X402AgentCardOutput>
+  /** Delete an agent card by ID. */
+  deleteAgent(id: string): Promise<void>
+  /** Count agent cards matching an optional filter. */
+  countAgents(filter?: X402AgentCardFilterInput | undefined | null): Promise<number>
+  /** Suspend an agent card with a reason. */
+  suspendAgent(id: string, reason: string): Promise<X402AgentCardOutput>
+  /** Reactivate a suspended agent card. */
+  reactivateAgent(id: string): Promise<X402AgentCardOutput>
+  /** List all active agent cards. */
+  activeAgents(): Promise<Array<X402AgentCardOutput>>
+  /** List agent cards at a given trust level. */
+  agentsByTrustLevel(level: X402TrustLevelInput): Promise<Array<X402AgentCardOutput>>
+  /** List all verified agent cards. */
+  verifiedAgents(): Promise<Array<X402AgentCardOutput>>
+  /** Create an x402 payment intent linked to a cart from an exact decimal amount. */
+  createCartPayment(input: X402CreateCartPaymentInput): Promise<X402IntentOutput>
+  /** Get the active payment intent for a cart, if any. */
+  activeIntentForCart(cartId: string): Promise<X402IntentOutput | null>
+  /** Check whether a payment intent is ready for settlement. */
+  isReadyForSettlement(id: string): Promise<boolean>
+  /** Check whether a payment intent carries a valid payer signature. */
+  hasValidSignature(id: string): Promise<boolean>
 }
 
 // ---- BEGIN hand-written additions (bindings/node/scripts/index-augment.d.ts) ----
@@ -9007,6 +11762,11 @@ export interface KernelCreateRefundPayload {
   notes?: string | null
 }
 
+/** `payments.complete_refund`: record an existing refund's verified settlement. */
+export interface KernelCompleteRefundPayload {
+  refund_id: string
+}
+
 /** `inventory.reserve` (`ReserveInventory`). */
 export interface KernelReserveInventoryPayload {
   sku: string
@@ -9196,6 +11956,7 @@ export type KernelCommand =
   | KernelCommandEnvelope<'products.create', KernelCreateProductPayload>
   | KernelCommandEnvelope<'payments.create', KernelCreatePaymentPayload>
   | KernelCommandEnvelope<'payments.create_refund', KernelCreateRefundPayload>
+  | KernelCommandEnvelope<'payments.complete_refund', KernelCompleteRefundPayload>
   | KernelCommandEnvelope<'inventory.reserve', KernelReserveInventoryPayload>
   | KernelCommandEnvelope<'inventory.reservation.confirm', KernelConfirmInventoryReservationPayload>
   | KernelCommandEnvelope<'inventory.reservation.release', KernelReleaseInventoryReservationPayload>
@@ -9370,6 +12131,24 @@ export interface EconomicBudgetStatus {
   available: MoneyWire
 }
 
+/** Immutable debit recorded against an economic budget (`EconomicBudgetCommitment`). */
+export interface EconomicBudgetCommitment {
+  command_id: string
+  idempotency_key: string
+  budget_id: string
+  amount: MoneyWire
+  created_at: string
+}
+
+/** Filter for operator listing of provisioned economic budgets (`EconomicBudgetFilter`). */
+export interface EconomicBudgetFilter {
+  principal_id?: string | null
+  tenant_id?: string | null
+  store_id?: string | null
+  currency?: string | null
+  limit?: number | null
+}
+
 // ---------------------------------------------------------------------------
 // Checkout snapshot
 // ---------------------------------------------------------------------------
@@ -9476,6 +12255,74 @@ export interface CheckoutSnapshot {
   cart: CartSnapshot
   /** `"sha256:<hex>"` over the canonical (JCS) cart snapshot, version-tagged. */
   fingerprint: string
+}
+
+// ---------------------------------------------------------------------------
+// Autonomous economic agent runtime (`Commerce.agent`)
+// ---------------------------------------------------------------------------
+
+/** Credential retained with an economic agent's operator-owned identity (`AgentCredential`). */
+export interface AgentCredential {
+  id: string
+  credential_type: string
+  issuer: string
+  issued_at: string
+  expires_at?: string | null
+  claims?: Record<string, string>
+}
+
+/** Operator-owned autonomous agent identity (`EconomicAgent`). */
+export interface EconomicAgent {
+  id: string
+  principal_id: string
+  role: string
+  tenant_id: string
+  store_id: string
+  capabilities?: string[]
+  budget_ids?: string[]
+  credentials?: AgentCredential[]
+  /** Hex-encoded 32-byte Ed25519 verifying key. */
+  public_key?: string | null
+}
+
+/** Exact fiat or non-fiat threshold used in authority tiers (`AuthorityAmount`). */
+export type AuthorityAmount = MoneyWire | AssetAmountWire
+
+/** Bounded authority for one governed command (`EconomicAuthorityRule`). */
+export interface EconomicAuthorityRule {
+  capability: string
+  autonomous_up_to: AuthorityAmount
+  approval_up_to: AuthorityAmount
+  requires_budget?: boolean
+  allowed_counterparty_ids?: string[]
+  /** Optional exact decimal ceiling for units. */
+  max_quantity?: string | null
+}
+
+/** Operator-owned authority document compiled into deny-by-default policy (`EconomicAuthority`). */
+export interface EconomicAuthority {
+  version: string
+  commands?: Record<string, EconomicAuthorityRule>
+  requires_mandate?: boolean
+  requires_signed_authority?: boolean
+  trusted_authority_keys?: Record<string, string>
+}
+
+/** Canonical economic action vocabulary (`EconomicVerb`). */
+export type EconomicVerb = 'quote' | 'buy' | 'sell' | 'pay' | 'fulfill' | 'return' | 'refund' | 'subscribe'
+
+/** Framework-neutral economic intent executed via `EconomicAgentRuntime` (`EconomicIntent`). */
+export interface EconomicIntent {
+  intent_id: string
+  idempotency_key: string
+  verb: EconomicVerb
+  agent_id: string
+  principal_id: string
+  tenant_id: string
+  store_id: string
+  commitment?: EconomicCommitment | null
+  payload: Record<string, unknown>
+  created_at: string
 }
 
 // ---- END hand-written additions ----

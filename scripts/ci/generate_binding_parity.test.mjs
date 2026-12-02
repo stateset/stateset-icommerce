@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import {
   analyseGoBinding,
   analyseRustClassBinding,
+  bindingTier,
   buildBindingRecords,
   buildEngineModel,
   evaluateGate,
@@ -390,6 +391,15 @@ fn f() {
     signals.map((s) => `${s.line}:${s.structLiteral}.${s.field}`),
     ['5:stateset_core::ApplyPromotionsRequest.line_items', '8:CreateBill.items'],
   );
+});
+
+test('binding tiers come from gate evidence, never coverage alone', () => {
+  const baseline = { reference: 'node', gated: ['node', 'python', 'go'] };
+  assert.equal(bindingTier({ id: 'node' }, baseline), 'reference');
+  assert.equal(bindingTier({ id: 'python' }, baseline), 'gated');
+  assert.equal(bindingTier({ id: 'go' }, baseline), 'gated');
+  assert.equal(bindingTier({ id: 'php' }, baseline), 'preview');
+  assert.equal(bindingTier({ id: 'wasm' }, baseline), 'preview');
 });
 
 test('the checked-in report is fresh and the repository is within its baseline', async () => {

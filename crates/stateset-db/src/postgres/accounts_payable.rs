@@ -402,8 +402,29 @@ impl PgAccountsPayableRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        let bill = Self::row_to_bill(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.created",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "bill_number": bill.bill_number,
+                    "supplier_id": bill.supplier_id,
+                    "purchase_order_id": bill.purchase_order_id,
+                    "currency": bill.currency,
+                    "total_amount": bill.total_amount.to_string(),
+                    "item_count": input.items.len(),
+                    "status": bill.status.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
-        Self::row_to_bill(row)
+        Ok(bill)
     }
 
     pub async fn get_bill_async(&self, id: Uuid) -> Result<Option<Bill>> {
@@ -428,8 +449,10 @@ impl PgAccountsPayableRepository {
 
     pub async fn update_bill_async(&self, id: Uuid, input: UpdateBill) -> Result<Bill> {
         let due_date = input.due_date.map(to_date);
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query(
+        let updated = sqlx::query(
             r#"
             UPDATE ap_bills SET
                 due_date = COALESCE($1, due_date),
@@ -444,13 +467,37 @@ impl PgAccountsPayableRepository {
         .bind(&input.reference_number)
         .bind(&input.memo)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_bill_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to update bill".into()))
+        let row = sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id = $1")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        let bill = Self::row_to_bill(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.updated",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "due_date": bill.due_date.to_rfc3339(),
+                    "payment_terms": bill.payment_terms,
+                    "status": bill.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(bill)
     }
 
     pub async fn list_bills_async(&self, filter: BillFilter) -> Result<Vec<Bill>> {
@@ -506,21 +553,43 @@ impl PgAccountsPayableRepository {
     /// only when the guard matched nothing, and only to tell "gone" from "not a
     /// draft any more".
     pub async fn delete_bill_async(&self, id: Uuid) -> Result<()> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let deleted = sqlx::query("DELETE FROM ap_bills WHERE id = $1 AND status = $2")
             .bind(id)
             .bind(BillStatus::Draft.to_string())
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
         if deleted.rows_affected() == 0 {
-            return Err(if self.get_bill_async(id).await?.is_some() {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ap_bills WHERE id = $1)")
+                    .bind(id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
                 CommerceError::Conflict("Can only delete draft bills".into())
             } else {
                 CommerceError::NotFound
             });
         }
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.deleted",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -586,6 +655,20 @@ impl PgAccountsPayableRepository {
             chrono::Utc::now().date_naive(),
         )
         .await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.cancelled",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": BillStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         self.get_bill_async(id)
             .await?
@@ -593,6 +676,8 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn dispute_bill_async(&self, id: Uuid) -> Result<Bill> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // Only an open (unpaid or partially paid) bill can be disputed — never a
         // cancelled or fully paid one.
         let updated = sqlx::query(
@@ -601,7 +686,7 @@ impl PgAccountsPayableRepository {
         )
         .bind(BillStatus::Disputed.to_string())
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
         if updated.rows_affected() == 0 {
@@ -609,6 +694,21 @@ impl PgAccountsPayableRepository {
                 "Bill not found or not in a disputable status".into(),
             ));
         }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.disputed",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": BillStatus::Disputed.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_bill_async(id)
             .await?
@@ -732,6 +832,24 @@ impl PgAccountsPayableRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let bill_str = bill_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.item_added",
+                aggregate_type: "bill",
+                aggregate_id: &bill_str,
+                payload: serde_json::json!({
+                    "bill_id": bill_id,
+                    "item_id": item_id,
+                    "line_number": line_number.0,
+                    "amount": amount.to_string(),
+                    "tax_amount": tax_amount.to_string(),
+                }),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -776,13 +894,31 @@ impl PgAccountsPayableRepository {
             )));
         }
 
-        sqlx::query("DELETE FROM ap_bill_items WHERE id = $1")
+        let deleted = sqlx::query("DELETE FROM ap_bill_items WHERE id = $1")
             .bind(item_id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if deleted.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
 
         Self::recalculate_bill_tx(&mut tx, row.0).await?;
+
+        let bill_str = row.0.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.item_removed",
+                aggregate_type: "bill",
+                aggregate_id: &bill_str,
+                payload: serde_json::json!({
+                    "bill_id": bill_str,
+                    "item_id": item_id,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -1003,6 +1139,27 @@ impl PgAccountsPayableRepository {
                 .map_err(map_db_error)?;
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.created",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "payment_number": payment_number,
+                    "supplier_id": supplier_id,
+                    "amount": amount.to_string(),
+                    "currency": currency,
+                    "payment_method": payment_method.to_string(),
+                    "allocation_count": allocations.len(),
+                    "status": PaymentStatusAP::Pending.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_payment_async(id)
@@ -1092,6 +1249,7 @@ impl PgAccountsPayableRepository {
         .await
         .map_err(map_db_error)?;
 
+        let allocation_count = allocations.len();
         sqlx::query("DELETE FROM ap_payment_allocations WHERE payment_id = $1")
             .bind(id)
             .execute(tx.as_mut())
@@ -1141,6 +1299,21 @@ impl PgAccountsPayableRepository {
             chrono::Utc::now().date_naive(),
         )
         .await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.voided",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "allocation_count": allocation_count,
+                    "status": PaymentStatusAP::Voided.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_payment_async(id)
@@ -1149,6 +1322,8 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn clear_payment_async(&self, id: Uuid) -> Result<BillPayment> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // Status-guarded UPDATE (same pattern as `void_payment_async`): only a
         // payment still in flight (pending/processed) can clear the bank — a
         // voided, failed, or already-cleared payment cannot.
@@ -1157,7 +1332,7 @@ impl PgAccountsPayableRepository {
         )
         .bind(PaymentStatusAP::Cleared.to_string())
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
         if updated.rows_affected() == 0 {
@@ -1165,6 +1340,21 @@ impl PgAccountsPayableRepository {
                 "Payment not found or not in a clearable status".into(),
             ));
         }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.cleared",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentStatusAP::Cleared.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_payment_async(id)
             .await?
@@ -1342,6 +1532,26 @@ impl PgAccountsPayableRepository {
                 .map_err(map_db_error)?;
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.created",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "run_number": run_number,
+                    "payment_method": input.payment_method.to_string(),
+                    "currency": run_currency.map(|c: CurrencyCode| c.to_string()),
+                    "total_amount": total.to_string(),
+                    "payment_count": input.bill_ids.len(),
+                    "status": PaymentRunStatus::Draft.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_payment_run_async(id)
@@ -1401,6 +1611,8 @@ impl PgAccountsPayableRepository {
             return Err(CommerceError::ValidationError("Approver identity is required".into()));
         }
         let now = Utc::now();
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         // Status-guarded UPDATE (same pattern as `clear_payment_async`): only a
         // draft/pending run can be approved — a cancelled, completed, or
@@ -1412,7 +1624,7 @@ impl PgAccountsPayableRepository {
         .bind(approved_by)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
         if updated.rows_affected() == 0 {
@@ -1420,6 +1632,21 @@ impl PgAccountsPayableRepository {
                 "Payment run not found or not in an approvable status".into(),
             ));
         }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.approved",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentRunStatus::Approved.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_payment_run_async(id)
             .await?
@@ -1590,6 +1817,25 @@ impl PgAccountsPayableRepository {
             .map_err(map_db_error)?;
         }
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.processed",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "currency": run_currency.to_string(),
+                    "disbursed_total": disbursed_total.to_string(),
+                    "disbursed_count": disbursed_count,
+                    "skipped_count": skipped,
+                    "status": PaymentRunStatus::Completed.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_payment_run_async(id)
@@ -1598,6 +1844,8 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn cancel_payment_run_async(&self, id: Uuid) -> Result<PaymentRun> {
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         // Status-guarded UPDATE (same pattern as `clear_payment_async`): only a
         // run that has not started disbursing (draft/pending/approved) can be
         // cancelled — a processing, completed, or already-cancelled run cannot.
@@ -1606,7 +1854,7 @@ impl PgAccountsPayableRepository {
         )
         .bind(PaymentRunStatus::Cancelled.to_string())
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
         if updated.rows_affected() == 0 {
@@ -1614,6 +1862,21 @@ impl PgAccountsPayableRepository {
                 "Payment run not found or not in a cancellable status".into(),
             ));
         }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.cancelled",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentRunStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_payment_run_async(id)
             .await?

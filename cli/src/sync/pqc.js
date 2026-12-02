@@ -16,6 +16,10 @@ export const SIGNATURE_SCHEME_UNSPECIFIED = 0;
 export const SIGNATURE_SCHEME_ED25519 = 1;
 export const SIGNATURE_SCHEME_ML_DSA_65 = 2;
 export const SIGNATURE_SCHEME_ED25519_ML_DSA_65 = 3;
+export const SIGNATURE_SCHEME_ML_DSA_87 = 4;
+export const SIGNATURE_SCHEME_ED25519_ML_DSA_87 = 5;
+export const SIGNATURE_SCHEME_SLH_DSA_SHA2_128S = 6;
+export const SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S = 7;
 
 export const KEY_TYPE_SIGNING = 1;
 export const KEY_TYPE_ENCRYPTION = 2;
@@ -27,11 +31,91 @@ export const KEY_ALGORITHM_ML_DSA_65 = 3;
 export const KEY_ALGORITHM_ML_KEM_768 = 4;
 export const KEY_ALGORITHM_ED25519_ML_DSA_65 = 5;
 export const KEY_ALGORITHM_X25519_ML_KEM_768 = 6;
+export const KEY_ALGORITHM_ML_DSA_87 = 7;
+export const KEY_ALGORITHM_ML_KEM_1024 = 8;
+export const KEY_ALGORITHM_ED25519_ML_DSA_87 = 9;
+export const KEY_ALGORITHM_X25519_ML_KEM_1024 = 10;
+export const KEY_ALGORITHM_SLH_DSA_SHA2_128S = 11;
+export const KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S = 12;
 
 export const KEY_WRAP_SCHEME_UNSPECIFIED = 0;
 export const KEY_WRAP_SCHEME_X25519_HKDF_SHA256 = 1;
 export const KEY_WRAP_SCHEME_ML_KEM_768 = 2;
 export const KEY_WRAP_SCHEME_X25519_ML_KEM_768 = 3;
+export const KEY_WRAP_SCHEME_ML_KEM_1024 = 4;
+export const KEY_WRAP_SCHEME_X25519_ML_KEM_1024 = 5;
+
+/** Approved hybrid signature schemes (classical + PQ defense-in-depth). */
+export const HYBRID_SIGNATURE_SCHEMES = new Set([
+  SIGNATURE_SCHEME_ED25519_ML_DSA_65,
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+  SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
+]);
+
+/** Approved PQ-only signature schemes. */
+export const STRICT_SIGNATURE_SCHEMES = new Set([
+  SIGNATURE_SCHEME_ML_DSA_65,
+  SIGNATURE_SCHEME_ML_DSA_87,
+  SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
+]);
+
+/** Approved hybrid KEM key-wrap schemes. */
+export const HYBRID_KEY_WRAP_SCHEMES = new Set([
+  KEY_WRAP_SCHEME_X25519_ML_KEM_768,
+  KEY_WRAP_SCHEME_X25519_ML_KEM_1024,
+]);
+
+/** Approved PQ-only KEM key-wrap schemes. */
+export const STRICT_KEY_WRAP_SCHEMES = new Set([
+  KEY_WRAP_SCHEME_ML_KEM_768,
+  KEY_WRAP_SCHEME_ML_KEM_1024,
+]);
+
+/** Approved hybrid signing key algorithms. */
+export const HYBRID_SIGNING_KEY_ALGORITHMS = new Set([
+  KEY_ALGORITHM_ED25519_ML_DSA_65,
+  KEY_ALGORITHM_ED25519_ML_DSA_87,
+  KEY_ALGORITHM_ED25519_SLH_DSA_SHA2_128S,
+]);
+
+/** Approved PQ-only signing key algorithms. */
+export const STRICT_SIGNING_KEY_ALGORITHMS = new Set([
+  KEY_ALGORITHM_ML_DSA_65,
+  KEY_ALGORITHM_ML_DSA_87,
+  KEY_ALGORITHM_SLH_DSA_SHA2_128S,
+]);
+
+/** Approved hybrid encryption key algorithms. */
+export const HYBRID_ENCRYPTION_KEY_ALGORITHMS = new Set([
+  KEY_ALGORITHM_X25519_ML_KEM_768,
+  KEY_ALGORITHM_X25519_ML_KEM_1024,
+]);
+
+/** Approved PQ-only encryption key algorithms. */
+export const STRICT_ENCRYPTION_KEY_ALGORITHMS = new Set([
+  KEY_ALGORITHM_ML_KEM_768,
+  KEY_ALGORITHM_ML_KEM_1024,
+]);
+
+export function isHybridSignatureScheme(scheme) {
+  return HYBRID_SIGNATURE_SCHEMES.has(Number(scheme ?? SIGNATURE_SCHEME_UNSPECIFIED));
+}
+
+export function isStrictSignatureScheme(scheme) {
+  return STRICT_SIGNATURE_SCHEMES.has(Number(scheme ?? SIGNATURE_SCHEME_UNSPECIFIED));
+}
+
+export function isPostQuantumSignatureScheme(scheme) {
+  return isHybridSignatureScheme(scheme) || isStrictSignatureScheme(scheme);
+}
+
+export function isHybridKeyWrapScheme(scheme) {
+  return HYBRID_KEY_WRAP_SCHEMES.has(Number(scheme ?? KEY_WRAP_SCHEME_UNSPECIFIED));
+}
+
+export function isStrictKeyWrapScheme(scheme) {
+  return STRICT_KEY_WRAP_SCHEMES.has(Number(scheme ?? KEY_WRAP_SCHEME_UNSPECIFIED));
+}
 
 function hasMaterial(value) {
   if (value === null || value === undefined) {
@@ -54,7 +138,23 @@ function normalizeSignatureBundle(bundle) {
   return {
     ed25519Signature: bundle.ed25519Signature ?? bundle.ed25519_signature ?? null,
     mlDsa65Signature: bundle.mlDsa65Signature ?? bundle.ml_dsa_65_signature ?? null,
+    pqSignature:
+      bundle.pqSignature ??
+      bundle.pq_signature ??
+      bundle.mlDsa87Signature ??
+      bundle.ml_dsa_87_signature ??
+      bundle.slhDsaSignature ??
+      bundle.slh_dsa_signature ??
+      null,
   };
+}
+
+function hasPqSignatureForScheme(bundle, scheme) {
+  if (!bundle) return false;
+  if (scheme === SIGNATURE_SCHEME_ML_DSA_65 || scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_65) {
+    return hasMaterial(bundle.mlDsa65Signature) || hasMaterial(bundle.pqSignature);
+  }
+  return hasMaterial(bundle.pqSignature);
 }
 
 function normalizePublicKeyBundle(bundle) {
@@ -67,7 +167,37 @@ function normalizePublicKeyBundle(bundle) {
     mlDsa65PublicKey: bundle.mlDsa65PublicKey ?? bundle.ml_dsa_65_public_key ?? null,
     x25519PublicKey: bundle.x25519PublicKey ?? bundle.x25519_public_key ?? null,
     mlKem768PublicKey: bundle.mlKem768PublicKey ?? bundle.ml_kem_768_public_key ?? null,
+    pqSigningPublicKey:
+      bundle.pqSigningPublicKey ??
+      bundle.pq_signing_public_key ??
+      bundle.mlDsa87PublicKey ??
+      bundle.ml_dsa_87_public_key ??
+      bundle.slhDsaPublicKey ??
+      bundle.slh_dsa_public_key ??
+      null,
+    pqEncryptionPublicKey:
+      bundle.pqEncryptionPublicKey ??
+      bundle.pq_encryption_public_key ??
+      bundle.mlKem1024PublicKey ??
+      bundle.ml_kem_1024_public_key ??
+      null,
   };
+}
+
+function hasPqSigningPublicKeyForAlgorithm(bundle, algorithm) {
+  if (!bundle) return false;
+  if (algorithm === KEY_ALGORITHM_ML_DSA_65 || algorithm === KEY_ALGORITHM_ED25519_ML_DSA_65) {
+    return hasMaterial(bundle.mlDsa65PublicKey) || hasMaterial(bundle.pqSigningPublicKey);
+  }
+  return hasMaterial(bundle.pqSigningPublicKey);
+}
+
+function hasPqEncryptionPublicKeyForAlgorithm(bundle, algorithm) {
+  if (!bundle) return false;
+  if (algorithm === KEY_ALGORITHM_ML_KEM_768 || algorithm === KEY_ALGORITHM_X25519_ML_KEM_768) {
+    return hasMaterial(bundle.mlKem768PublicKey) || hasMaterial(bundle.pqEncryptionPublicKey);
+  }
+  return hasMaterial(bundle.pqEncryptionPublicKey);
 }
 
 function normalizeKeyWrapParams(payloadEncrypted) {
@@ -99,10 +229,20 @@ function normalizeRecipientWraps(payloadEncrypted) {
       wrap.ml_kem_ciphertext_b64u ??
       wrap.mlkem_ct_b64u ??
       null,
+    pqKemCiphertext:
+      wrap.pqKemCiphertext ??
+      wrap.pq_kem_ciphertext ??
+      wrap.pq_kem_ciphertext_b64u ??
+      wrap.pq_kem_ct_b64u ??
+      null,
     wrapNonce: wrap.wrapNonce ?? wrap.wrap_nonce ?? wrap.wrap_nonce_b64u ?? null,
     wrappedKey:
       wrap.wrappedKey ?? wrap.wrapped_key ?? wrap.wrapped_key_b64u ?? wrap.ct_b64u ?? null,
   }));
+}
+
+function hasPqKemCiphertext(wrap) {
+  return hasMaterial(wrap?.mlKemCiphertext) || hasMaterial(wrap?.pqKemCiphertext);
 }
 
 function inferLegacyWrapScheme(payloadEncrypted) {
@@ -128,27 +268,33 @@ export function getPayloadWrapScheme(payloadEncrypted) {
 
 function assertHybridSignatureBundle(event) {
   const bundle = normalizeSignatureBundle(event.agentSignatureBundle);
-  if (
-    Number(event.agentSignatureScheme ?? SIGNATURE_SCHEME_UNSPECIFIED) !==
-    SIGNATURE_SCHEME_ED25519_ML_DSA_65
-  ) {
-    throw new Error('Hybrid profile requires SIGNATURE_SCHEME_ED25519_ML_DSA_65');
+  const scheme = Number(event.agentSignatureScheme ?? SIGNATURE_SCHEME_UNSPECIFIED);
+  if (!HYBRID_SIGNATURE_SCHEMES.has(scheme)) {
+    throw new Error(
+      'Hybrid profile requires SIGNATURE_SCHEME_ED25519_ML_DSA_65 (or an approved hybrid PQ signature scheme)',
+    );
   }
-  if (!hasMaterial(bundle?.ed25519Signature) || !hasMaterial(bundle?.mlDsa65Signature)) {
-    throw new Error('Hybrid profile requires both Ed25519 and ML-DSA-65 signature components');
+  if (!hasMaterial(bundle?.ed25519Signature) || !hasPqSignatureForScheme(bundle, scheme)) {
+    if (scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_65) {
+      throw new Error('Hybrid profile requires both Ed25519 and ML-DSA-65 signature components');
+    }
+    throw new Error('Hybrid profile requires both Ed25519 and post-quantum signature components');
   }
 }
 
 function assertStrictSignatureBundle(event) {
   const bundle = normalizeSignatureBundle(event.agentSignatureBundle);
-  if (
-    Number(event.agentSignatureScheme ?? SIGNATURE_SCHEME_UNSPECIFIED) !==
-    SIGNATURE_SCHEME_ML_DSA_65
-  ) {
-    throw new Error('pqc-strict profile requires SIGNATURE_SCHEME_ML_DSA_65');
+  const scheme = Number(event.agentSignatureScheme ?? SIGNATURE_SCHEME_UNSPECIFIED);
+  if (!STRICT_SIGNATURE_SCHEMES.has(scheme)) {
+    throw new Error(
+      'pqc-strict profile requires SIGNATURE_SCHEME_ML_DSA_65 (or an approved strict PQ signature scheme)',
+    );
   }
-  if (!hasMaterial(bundle?.mlDsa65Signature)) {
-    throw new Error('pqc-strict profile requires an ML-DSA-65 signature component');
+  if (!hasPqSignatureForScheme(bundle, scheme)) {
+    if (scheme === SIGNATURE_SCHEME_ML_DSA_65) {
+      throw new Error('pqc-strict profile requires an ML-DSA-65 signature component');
+    }
+    throw new Error('pqc-strict profile requires a post-quantum signature component');
   }
   if (
     hasMaterial(bundle?.ed25519Signature) ||
@@ -160,19 +306,23 @@ function assertStrictSignatureBundle(event) {
 
 function assertHybridEncryptedPayload(payloadEncrypted) {
   const scheme = getPayloadWrapScheme(payloadEncrypted);
-  if (scheme !== KEY_WRAP_SCHEME_X25519_ML_KEM_768) {
-    throw new Error('Hybrid profile requires X25519+ML-KEM-768 recipient wraps');
+  if (!HYBRID_KEY_WRAP_SCHEMES.has(scheme)) {
+    throw new Error(
+      'Hybrid profile requires X25519+ML-KEM-768 or X25519+ML-KEM-1024 recipient wraps',
+    );
   }
 
   const wraps = normalizeRecipientWraps(payloadEncrypted);
   if (wraps.length === 0) throw new Error('Hybrid profile requires at least one recipient wrap');
   for (const wrap of wraps) {
-    if (wrap.wrapScheme !== KEY_WRAP_SCHEME_X25519_ML_KEM_768) {
-      throw new Error('Hybrid profile requires every recipient wrap to use X25519+ML-KEM-768');
+    if (!HYBRID_KEY_WRAP_SCHEMES.has(wrap.wrapScheme) || wrap.wrapScheme !== scheme) {
+      throw new Error(
+        'Hybrid profile requires every recipient wrap to match the envelope hybrid KEM scheme',
+      );
     }
     if (
       !hasMaterial(wrap.x25519Enc) ||
-      !hasMaterial(wrap.mlKemCiphertext) ||
+      !hasPqKemCiphertext(wrap) ||
       !hasMaterial(wrap.wrappedKey)
     ) {
       throw new Error('Hybrid profile requires x25519, ml-kem, and wrapped-key material');
@@ -182,18 +332,20 @@ function assertHybridEncryptedPayload(payloadEncrypted) {
 
 function assertStrictEncryptedPayload(payloadEncrypted) {
   const scheme = getPayloadWrapScheme(payloadEncrypted);
-  if (scheme !== KEY_WRAP_SCHEME_ML_KEM_768) {
-    throw new Error('pqc-strict profile requires ML-KEM-768 recipient wraps');
+  if (!STRICT_KEY_WRAP_SCHEMES.has(scheme)) {
+    throw new Error('pqc-strict profile requires ML-KEM-768 or ML-KEM-1024 recipient wraps');
   }
 
   const wraps = normalizeRecipientWraps(payloadEncrypted);
   if (wraps.length === 0)
     throw new Error('pqc-strict profile requires at least one recipient wrap');
   for (const wrap of wraps) {
-    if (wrap.wrapScheme !== KEY_WRAP_SCHEME_ML_KEM_768) {
-      throw new Error('pqc-strict profile requires every recipient wrap to use ML-KEM-768');
+    if (!STRICT_KEY_WRAP_SCHEMES.has(wrap.wrapScheme) || wrap.wrapScheme !== scheme) {
+      throw new Error(
+        'pqc-strict profile requires every recipient wrap to match the envelope strict PQ KEM scheme',
+      );
     }
-    if (!hasMaterial(wrap.mlKemCiphertext) || !hasMaterial(wrap.wrappedKey)) {
+    if (!hasPqKemCiphertext(wrap) || !hasMaterial(wrap.wrappedKey)) {
       throw new Error('pqc-strict profile requires ML-KEM ciphertext and wrapped-key material');
     }
     if (hasMaterial(wrap.x25519Enc)) {
@@ -208,23 +360,31 @@ function assertHybridKeyRegistration(keyRegistration) {
   const bundle = normalizePublicKeyBundle(keyRegistration.publicKeyBundle);
 
   if (keyType === KEY_TYPE_SIGNING) {
-    if (keyAlgorithm !== KEY_ALGORITHM_ED25519_ML_DSA_65) {
-      throw new Error('Hybrid profile requires KEY_ALGORITHM_ED25519_ML_DSA_65 for signing keys');
+    if (!HYBRID_SIGNING_KEY_ALGORITHMS.has(keyAlgorithm)) {
+      throw new Error(
+        'Hybrid profile requires KEY_ALGORITHM_ED25519_ML_DSA_65 (or an approved hybrid PQ signing algorithm)',
+      );
     }
-    if (!hasMaterial(bundle?.ed25519PublicKey) || !hasMaterial(bundle?.mlDsa65PublicKey)) {
-      throw new Error('Hybrid profile requires Ed25519 and ML-DSA-65 signing public keys');
+    if (
+      !hasMaterial(bundle?.ed25519PublicKey) ||
+      !hasPqSigningPublicKeyForAlgorithm(bundle, keyAlgorithm)
+    ) {
+      throw new Error('Hybrid profile requires Ed25519 and post-quantum signing public keys');
     }
     return;
   }
 
   if (keyType === KEY_TYPE_ENCRYPTION) {
-    if (keyAlgorithm !== KEY_ALGORITHM_X25519_ML_KEM_768) {
+    if (!HYBRID_ENCRYPTION_KEY_ALGORITHMS.has(keyAlgorithm)) {
       throw new Error(
-        'Hybrid profile requires KEY_ALGORITHM_X25519_ML_KEM_768 for encryption keys',
+        'Hybrid profile requires KEY_ALGORITHM_X25519_ML_KEM_768 (or an approved hybrid PQ encryption algorithm)',
       );
     }
-    if (!hasMaterial(bundle?.x25519PublicKey) || !hasMaterial(bundle?.mlKem768PublicKey)) {
-      throw new Error('Hybrid profile requires X25519 and ML-KEM-768 encryption public keys');
+    if (
+      !hasMaterial(bundle?.x25519PublicKey) ||
+      !hasPqEncryptionPublicKeyForAlgorithm(bundle, keyAlgorithm)
+    ) {
+      throw new Error('Hybrid profile requires X25519 and post-quantum encryption public keys');
     }
     return;
   }
@@ -238,11 +398,13 @@ function assertStrictKeyRegistration(keyRegistration) {
   const bundle = normalizePublicKeyBundle(keyRegistration.publicKeyBundle);
 
   if (keyType === KEY_TYPE_SIGNING) {
-    if (keyAlgorithm !== KEY_ALGORITHM_ML_DSA_65) {
-      throw new Error('pqc-strict profile requires KEY_ALGORITHM_ML_DSA_65 for signing keys');
+    if (!STRICT_SIGNING_KEY_ALGORITHMS.has(keyAlgorithm)) {
+      throw new Error(
+        'pqc-strict profile requires KEY_ALGORITHM_ML_DSA_65 (or an approved strict PQ signing algorithm)',
+      );
     }
-    if (!hasMaterial(bundle?.mlDsa65PublicKey)) {
-      throw new Error('pqc-strict profile requires an ML-DSA-65 signing public key');
+    if (!hasPqSigningPublicKeyForAlgorithm(bundle, keyAlgorithm)) {
+      throw new Error('pqc-strict profile requires a post-quantum signing public key');
     }
     if (hasMaterial(bundle?.ed25519PublicKey)) {
       throw new Error('pqc-strict profile rejects Ed25519 signing public keys');
@@ -251,11 +413,13 @@ function assertStrictKeyRegistration(keyRegistration) {
   }
 
   if (keyType === KEY_TYPE_ENCRYPTION) {
-    if (keyAlgorithm !== KEY_ALGORITHM_ML_KEM_768) {
-      throw new Error('pqc-strict profile requires KEY_ALGORITHM_ML_KEM_768 for encryption keys');
+    if (!STRICT_ENCRYPTION_KEY_ALGORITHMS.has(keyAlgorithm)) {
+      throw new Error(
+        'pqc-strict profile requires KEY_ALGORITHM_ML_KEM_768 (or an approved strict PQ encryption algorithm)',
+      );
     }
-    if (!hasMaterial(bundle?.mlKem768PublicKey)) {
-      throw new Error('pqc-strict profile requires an ML-KEM-768 encryption public key');
+    if (!hasPqEncryptionPublicKeyForAlgorithm(bundle, keyAlgorithm)) {
+      throw new Error('pqc-strict profile requires a post-quantum encryption public key');
     }
     if (hasMaterial(bundle?.x25519PublicKey)) {
       throw new Error('pqc-strict profile rejects X25519 encryption public keys');
@@ -367,20 +531,24 @@ export function assertReceiptMatchesSecurityProfile(receipt, profile) {
   const scheme = Number(receipt.signatureScheme ?? SIGNATURE_SCHEME_UNSPECIFIED);
 
   if (resolvedProfile === SECURITY_PROFILE_HYBRID) {
-    if (scheme !== SIGNATURE_SCHEME_ED25519_ML_DSA_65) {
-      throw new Error('Hybrid profile requires SIGNATURE_SCHEME_ED25519_ML_DSA_65 for receipts');
-    }
-    if (!hasMaterial(bundle?.ed25519Signature) || !hasMaterial(bundle?.mlDsa65Signature)) {
+    if (!HYBRID_SIGNATURE_SCHEMES.has(scheme)) {
       throw new Error(
-        'Hybrid profile requires both Ed25519 and ML-DSA-65 receipt signature components',
+        'Hybrid profile requires SIGNATURE_SCHEME_ED25519_ML_DSA_65 (or an approved hybrid PQ signature scheme) for receipts',
+      );
+    }
+    if (!hasMaterial(bundle?.ed25519Signature) || !hasPqSignatureForScheme(bundle, scheme)) {
+      throw new Error(
+        'Hybrid profile requires both Ed25519 and post-quantum receipt signature components',
       );
     }
   } else {
-    if (scheme !== SIGNATURE_SCHEME_ML_DSA_65) {
-      throw new Error('pqc-strict profile requires SIGNATURE_SCHEME_ML_DSA_65 for receipts');
+    if (!STRICT_SIGNATURE_SCHEMES.has(scheme)) {
+      throw new Error(
+        'pqc-strict profile requires SIGNATURE_SCHEME_ML_DSA_65 (or an approved strict PQ signature scheme) for receipts',
+      );
     }
-    if (!hasMaterial(bundle?.mlDsa65Signature)) {
-      throw new Error('pqc-strict profile requires an ML-DSA-65 receipt signature component');
+    if (!hasPqSignatureForScheme(bundle, scheme)) {
+      throw new Error('pqc-strict profile requires a post-quantum receipt signature component');
     }
     if (hasMaterial(bundle?.ed25519Signature)) {
       throw new Error('pqc-strict profile rejects Ed25519 receipt signature material');

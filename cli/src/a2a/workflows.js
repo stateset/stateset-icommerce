@@ -22,6 +22,8 @@
  * ```
  */
 
+import { addDecimals, compareDecimals, formatDecimal } from '../utils/exact-decimal.js';
+
 /**
  * Valid step types for workflow steps.
  */
@@ -195,7 +197,7 @@ export function createWorkflowService(store, a2aService) {
     const allSteps = store.listWorkflowSteps({ workflow_id: workflowId });
     const stepMap = new Map(allSteps.map((s) => [s.step_name, s]));
     const stepResults = { ...context };
-    let totalCost = workflow.total_cost || 0;
+    let totalCostDecimal = formatDecimal(workflow.total_cost ?? 0);
 
     for (const stepName of executionOrder) {
       const step = stepMap.get(stepName);
@@ -220,7 +222,8 @@ export function createWorkflowService(store, a2aService) {
           workflowId,
           status: 'paused',
           completedSteps: countCompleted(allSteps),
-          totalCost,
+          totalCost: Number(totalCostDecimal),
+          totalCostDecimal,
         };
       }
 
@@ -242,8 +245,9 @@ export function createWorkflowService(store, a2aService) {
         const stepParams = step.params ? JSON.parse(step.params) : {};
         const result = await executeStep(step, stepParams, depResults, stepResults);
 
-        const cost = result.cost || 0;
-        totalCost += cost;
+        const costDecimal = formatDecimal(result.cost ?? 0);
+        const cost = Number(costDecimal);
+        totalCostDecimal = addDecimals(totalCostDecimal, costDecimal);
 
         store.updateWorkflowStep(step.id, {
           status: 'completed',
@@ -252,7 +256,7 @@ export function createWorkflowService(store, a2aService) {
           completed_at: new Date().toISOString(),
         });
 
-        store.updateWorkflow(workflowId, { total_cost: totalCost });
+        store.updateWorkflow(workflowId, { total_cost: Number(totalCostDecimal) });
         stepResults[stepName] = result;
       } catch (err) {
         store.updateWorkflowStep(step.id, {
@@ -271,7 +275,8 @@ export function createWorkflowService(store, a2aService) {
           status: 'failed',
           failedStep: stepName,
           error: err.message,
-          totalCost,
+          totalCost: Number(totalCostDecimal),
+          totalCostDecimal,
           completedSteps: countCompleted(store.listWorkflowSteps({ workflow_id: workflowId })),
         };
       }
@@ -280,7 +285,7 @@ export function createWorkflowService(store, a2aService) {
     // All steps completed
     store.updateWorkflow(workflowId, {
       status: 'completed',
-      total_cost: totalCost,
+      total_cost: Number(totalCostDecimal),
       completed_at: new Date().toISOString(),
       current_step: null,
     });
@@ -288,7 +293,8 @@ export function createWorkflowService(store, a2aService) {
     return {
       workflowId,
       status: 'completed',
-      totalCost,
+      totalCost: Number(totalCostDecimal),
+      totalCostDecimal,
       completedSteps: executionOrder.length,
       results: stepResults,
     };
@@ -363,7 +369,11 @@ export function createWorkflowService(store, a2aService) {
 
         if (checkFn === 'min_value') {
           const value = checkTarget ? depResults[checkTarget]?.total : null;
-          if (value === null || value === undefined || value < (params.minValue || 0)) {
+          if (
+            value === null ||
+            value === undefined ||
+            compareDecimals(value, params.minValue ?? 0) < 0
+          ) {
             throw new Error(
               `Condition check failed: value ${value} below minimum ${params.minValue}`,
             );
@@ -383,11 +393,17 @@ export function createWorkflowService(store, a2aService) {
         }
 
         if (transformType === 'sum_costs') {
-          let totalCost = 0;
+          let sumDecimal = '0.00';
           for (const result of Object.values(depResults)) {
-            totalCost += result?.cost || result?.total || 0;
+            const val = result?.cost ?? result?.total ?? 0;
+            sumDecimal = addDecimals(sumDecimal, val);
           }
-          return { success: true, totalCost, cost: 0 };
+          return {
+            success: true,
+            totalCost: Number(sumDecimal),
+            totalCostDecimal: sumDecimal,
+            cost: 0,
+          };
         }
 
         if (transformType === 'aggregate') {

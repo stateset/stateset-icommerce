@@ -1,5 +1,5 @@
 import { getCommerce, getGlobalManager } from './database.js';
-import { KERNEL_CAPABILITY_BY_TOOL } from './kernel-tool-execution.js';
+import { capabilityAllowsTool, normalizeToolCapabilities } from './mcp/tool-capabilities.js';
 import { createStatesetMcpServer } from './mcp-server.js';
 import { createMppHttpAgent, discoverMppHttpService } from './mpp/agent.js';
 import { createToolInputSchema } from './tool-schema.js';
@@ -12,21 +12,6 @@ function normalizeToolName(toolName) {
 function toolDefinitionName(tool, format = 'generic') {
   return normalizeToolName(
     format === 'openai' ? tool?.function?.name : tool?.toolName || tool?.name,
-  );
-}
-
-function capabilityAllowsTool(tool, capabilities) {
-  if (!capabilities) return true;
-  const name = normalizeToolName(tool?.name);
-  const permission = String(tool?.permission || 'read');
-  const domain = String(tool?.policyDomain || '').trim();
-  return (
-    capabilities.has('*') ||
-    capabilities.has(name) ||
-    capabilities.has(`permission:${permission}`) ||
-    (permission === 'read' && capabilities.has('read:*')) ||
-    (domain && capabilities.has(`${domain}.*`)) ||
-    capabilities.has(KERNEL_CAPABILITY_BY_TOOL[name])
   );
 }
 
@@ -153,15 +138,12 @@ export function createEmbeddedAgentToolkit(options = {}) {
   const dbPath = options.dbPath || './store.db';
   const ownsCommerce = !options.commerce;
   const commerce = options.commerce || getCommerce(dbPath);
-  const capabilityList = Array.isArray(options.capabilities)
-    ? options.capabilities.map((capability) => String(capability).trim()).filter(Boolean)
-    : null;
-  if (options.allowApply && (!capabilityList || capabilityList.length === 0)) {
+  const capabilities = normalizeToolCapabilities(options.capabilities);
+  if (options.allowApply && (!capabilities || capabilities.size === 0)) {
     throw new Error(
       'allowApply requires explicit capabilities (for example ["read:*", "payments.create"]).',
     );
   }
-  const capabilities = capabilityList ? new Set(capabilityList) : null;
   const defaultPaymentOptions = {
     ...(options.mpp || {}),
     payer: options?.mpp?.payer || options?.treasury?.agentId || options?.agentId || null,

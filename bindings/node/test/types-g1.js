@@ -28,18 +28,30 @@ async function rejects(fn) {
   throw new assert.AssertionError({ message: 'expected the call to reject' });
 }
 
+/** Extract the balanced `{ ... }` body after a declaration header. */
+function balancedBlock(header, label) {
+  const start = dts.indexOf(header);
+  assert.notEqual(start, -1, `index.d.ts must declare ${label}`);
+  let depth = 0;
+  const open = start + header.length - 1;
+  for (let i = open; i < dts.length; i += 1) {
+    if (dts[i] === '{') depth += 1;
+    else if (dts[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return dts.slice(open + 1, i);
+    }
+  }
+  assert.fail(`unterminated block for ${label}`);
+}
+
 /** Extract the body of `export interface Name { ... }` from the d.ts. */
 function interfaceBody(name) {
-  const match = dts.match(new RegExp(`export interface ${name} \\{([^}]*)\\}`));
-  assert.ok(match, `index.d.ts must declare interface ${name}`);
-  return match[1];
+  return balancedBlock(`export interface ${name} {`, `interface ${name}`);
 }
 
 /** Extract the body of `export declare class Name { ... }` from the d.ts. */
 function classBody(name) {
-  const match = dts.match(new RegExp(`export declare class ${name} \\{([^}]*)\\}`));
-  assert.ok(match, `index.d.ts must declare class ${name}`);
-  return match[1];
+  return balancedBlock(`export declare class ${name} {`, `class ${name}`);
 }
 
 // ---------------------------------------------------------------------------

@@ -291,6 +291,25 @@ impl PgBomRepository {
         .map_err(map_db_error)?;
 
         super::bom_integrity::validate_graph(&mut tx, bom_id, Utc::now()).await?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.added",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(BomComponent {
             id,
@@ -354,6 +373,25 @@ impl PgBomRepository {
         .map_err(map_db_error)?;
 
         super::bom_integrity::validate_graph(&mut tx, bom_id, Utc::now()).await?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.updated",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": component_id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_component(row))
     }
@@ -371,11 +409,28 @@ impl PgBomRepository {
                 .map_err(map_db_error)?
                 .ok_or(CommerceError::NotFound)?;
         super::bom_integrity::editable(&mut tx, bom_id, Utc::now()).await?;
-        sqlx::query("DELETE FROM manufacturing_bom_components WHERE id = $1")
+        let res = sqlx::query("DELETE FROM manufacturing_bom_components WHERE id = $1")
             .bind(component_id)
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+
+        if res.rows_affected() > 0 {
+            let bom_id_str = bom_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom_component.removed",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "component_id": component_id.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
@@ -546,6 +601,24 @@ impl PgBomRepository {
 
         for bom in &boms {
             super::bom_integrity::validate_graph(&mut tx, bom.id, Utc::now()).await?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.created",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                        "component_count": bom.components.len(),
+                    }),
+                },
+            )
+            .await?;
         }
         tx.commit().await.map_err(map_db_error)?;
         Ok(boms)
@@ -659,6 +732,23 @@ impl PgBomRepository {
                 .await
                 .map_err(map_db_error)?;
             *bom = Self::row_to_bom(row, std::mem::take(&mut bom.components))?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.updated",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                    }),
+                },
+            )
+            .await?;
         }
 
         tx.commit().await.map_err(map_db_error)?;

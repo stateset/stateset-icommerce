@@ -184,7 +184,7 @@ describe('AgentRuntime Advanced — Escrow', () => {
       conditions: [],
     });
     const b = rt.getBudget();
-    assert.equal(b.spentToday, 200);
+    assert.equal(b.spentToday, '200');
   });
 
   it('throws when budget is exceeded', async () => {
@@ -563,8 +563,9 @@ describe('AgentRuntime Advanced — Subscriptions', () => {
     assert.equal(result.processed, 1);
     assert.equal(result.billingCount, 1);
     assert.equal(result.totalBilled, 0.0025);
+    assert.equal(result.totalBilledDecimal, '0.0025');
     assert.equal(settlement.calls.hasSufficientFunds.length, 1);
-    assert.equal(settlement.calls.hasSufficientFunds[0], 0.0025);
+    assert.equal(settlement.calls.hasSufficientFunds[0], '0.0025');
     assert.equal(settlement.calls.settle.length, 1);
     assert.equal(settlement.calls.settle[0].toAddress, 'bc1qproviderpayout');
 
@@ -844,7 +845,7 @@ describe('AgentRuntime Advanced — Marketplace + Workflows', () => {
     assert.equal(accepted.payment.status, 'completed');
     assert.equal(accepted.payment.to, sellerPayout);
     assert.equal(accepted.quote.network, 'bitcoin');
-    assert.equal(settlement.calls.hasSufficientFunds[0], 0.01);
+    assert.equal(settlement.calls.hasSufficientFunds[0], '0.01');
     assert.equal(settlement.calls.settle[0].toAddress, sellerPayout);
 
     const storedQuote = store.getQuote(requested.quote.id);
@@ -909,7 +910,7 @@ describe('AgentRuntime Advanced — Marketplace + Workflows', () => {
     const award = await rt.awardRFQ(rfq.rfq.id);
 
     assert.equal(award.winningQuoteId, rfq.responses[0].quote_id);
-    assert.equal(settlement.calls.hasSufficientFunds[0], 0.012);
+    assert.equal(settlement.calls.hasSufficientFunds[0], '0.012');
     assert.equal(settlement.calls.settle[0].toAddress, sellerPayout);
 
     const payments = store.listPayments({ sender_address: rt.walletAddress });
@@ -1053,7 +1054,7 @@ describe('AgentRuntime Advanced — Tick Integration', () => {
     const expiresAt = new Date(Date.now() + 86400000).toISOString();
     store.createQuote({
       id: quoteId,
-      status: 'accepted',
+      status: 'quoted',
       buyer_agent_id: null,
       buyer_address: buyerWallet,
       seller_agent_id: null,
@@ -1078,9 +1079,16 @@ describe('AgentRuntime Advanced — Tick Integration', () => {
       metadata: null,
       created_at: now,
       quoted_at: now,
-      accepted_at: now,
+      accepted_at: null,
       fulfilled_at: null,
       updated_at: now,
+    });
+
+    const buyer = createA2AService(commerce, { walletAddress: buyerWallet });
+    const attempt = await buyer.acceptQuote(quoteId);
+    store.updatePayment(attempt.payment.id, {
+      status: 'completed',
+      tx_hash: 'confirmed-for-rating',
     });
 
     let ratedEmitted = false;

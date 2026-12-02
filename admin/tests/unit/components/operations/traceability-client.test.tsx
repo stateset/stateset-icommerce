@@ -1,7 +1,7 @@
 // Component test for the Operations > Traceability page client: lots
 // (with expiry highlighting), serial numbers, and receipts.
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const useEmbeddedDataMock = vi.fn();
@@ -10,9 +10,22 @@ vi.mock('@/hooks/use-embedded-data', () => ({
     useEmbeddedDataMock(fetcher, options),
 }));
 
+const previewOrCreateLotMock = vi.fn();
+const transitionLotMock = vi.fn();
+const previewOrCreateSerialMock = vi.fn();
+const quarantineSerialNumberMock = vi.fn();
+const previewOrCreateReceiptMock = vi.fn();
+const transitionReceiptMock = vi.fn();
+
 // Enumerate named exports explicitly (Proxy mocks hang vitest imports).
 vi.mock('@/app/actions/operations', () => ({
   getTraceabilityPageData: vi.fn(),
+  previewOrCreateLot: (...args: unknown[]) => previewOrCreateLotMock(...args),
+  transitionLot: (...args: unknown[]) => transitionLotMock(...args),
+  previewOrCreateSerial: (...args: unknown[]) => previewOrCreateSerialMock(...args),
+  quarantineSerialNumber: (...args: unknown[]) => quarantineSerialNumberMock(...args),
+  previewOrCreateReceipt: (...args: unknown[]) => previewOrCreateReceiptMock(...args),
+  transitionReceipt: (...args: unknown[]) => transitionReceiptMock(...args),
 }));
 
 import TraceabilityClient from '@/components/operations/traceability-client';
@@ -135,5 +148,51 @@ describe('TraceabilityClient', () => {
     render(<TraceabilityClient />);
 
     expect(screen.getByText('Failed to load traceability data')).toBeInTheDocument();
+  });
+
+  it('previews and commits quarantining an active lot and refreshes', async () => {
+    const refetch = vi.fn().mockResolvedValue(undefined);
+    useEmbeddedDataMock.mockReturnValue({ data, isLoading: false, error: null, refetch });
+    transitionLotMock
+      .mockResolvedValueOnce({
+        preview: true,
+        action: 'quarantine',
+        lotId: 'lot_3000',
+        lotNumber: 'LOT-3000',
+        currentStatus: 'active',
+        targetStatus: 'quarantined',
+        reason: 'Stability retest',
+      })
+      .mockResolvedValueOnce({
+        preview: false,
+        action: 'quarantine',
+        lotId: 'lot_3000',
+        lotNumber: 'LOT-3000',
+        currentStatus: 'active',
+        targetStatus: 'quarantined',
+        reason: 'Stability retest',
+        actor: 'admin_ops_1',
+      });
+
+    render(<TraceabilityClient />);
+    fireEvent.change(screen.getByLabelText('Quarantine reason for LOT-3000'), {
+      target: { value: 'Stability retest' },
+    });
+    const quarantineButtons = screen.getAllByRole('button', { name: 'Quarantine' });
+    await act(async () => {
+      fireEvent.click(quarantineButtons[0]);
+    });
+    expect(screen.getByText(/Preview: quarantine LOT-3000/)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm quarantine' }));
+    });
+    expect(transitionLotMock).toHaveBeenLastCalledWith({
+      lotId: 'lot_3000',
+      action: 'quarantine',
+      reason: 'Stability retest',
+      apply: true,
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

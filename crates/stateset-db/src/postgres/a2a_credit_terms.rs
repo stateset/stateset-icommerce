@@ -237,6 +237,24 @@ impl PgA2ACreditTermsRepository {
         let updated = Self::fetch_terms(tx.as_mut(), &input.tenant_id, input.terms_id, false)
             .await?
             .ok_or(CommerceError::NotFound)?;
+        let terms_id_str = entry.terms_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_credit_terms.movement_recorded",
+                aggregate_type: "a2a_credit_terms",
+                aggregate_id: &terms_id_str,
+                payload: serde_json::json!({
+                    "terms_id": terms_id_str,
+                    "entry_id": entry.id.to_string(),
+                    "tenant_id": entry.tenant_id,
+                    "entry_type": entry.entry_type.to_string(),
+                    "amount": entry.amount.to_string(),
+                    "balance_after": entry.balance_after.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok((updated, entry))
     }
@@ -275,7 +293,8 @@ impl PgA2ACreditTermsRepository {
             created_at: now,
             updated_at: now,
         };
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let rows = sqlx::query(
             "INSERT INTO a2a_credit_terms (
                 id, tenant_id, creditor_agent_id, debtor_agent_id, credit_limit,
                 outstanding_balance, currency, payment_terms, status, min_trust_tier,
@@ -294,9 +313,36 @@ impl PgA2ACreditTermsRepository {
         .bind(&terms.min_trust_tier)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_credit_terms insert affected unexpected row count".to_string(),
+            ));
+        }
+        let terms_id_str = terms.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_credit_terms.created",
+                aggregate_type: "a2a_credit_terms",
+                aggregate_id: &terms_id_str,
+                payload: serde_json::json!({
+                    "id": terms_id_str,
+                    "tenant_id": terms.tenant_id,
+                    "creditor_agent_id": terms.creditor_agent_id,
+                    "debtor_agent_id": terms.debtor_agent_id,
+                    "credit_limit": terms.credit_limit.to_string(),
+                    "currency": terms.currency,
+                    "payment_terms": terms.payment_terms.to_string(),
+                    "status": terms.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(terms)
     }
 

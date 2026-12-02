@@ -1,0 +1,5 @@
+﻿Customer ID,First Name,Last Name,Email,Phone,Accepts Marketing,Tags,Note
+101,Ada,Lovelace,ada@golden-shop.example,+15550100101,yes,"vip,repeat","Prefers express shipping
+Leave at front porch"
+102,Grace,Hopper,grace@golden-shop.example,+15550100102,no,enterprise,
+103,Alan,Turing,alan@golden-shop.example,,yes,newsletter,"Migrated from Shopify"

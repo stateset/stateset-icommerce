@@ -1331,127 +1331,1224 @@
       "sourceFiles": [
         "bindings/go/stateset/stateset.go",
         "bindings/go/stateset/apis.go",
+        "bindings/go/stateset/kernel.go",
+        "bindings/go/stateset/storefront.go",
+        "bindings/go/stateset/finance_tax.go",
+        "bindings/go/stateset/b2b_finance.go",
+        "bindings/go/stateset/core_commerce_v2.go",
+        "bindings/go/stateset/credit_commerce.go",
+        "bindings/go/stateset/supply_chain.go",
+        "bindings/go/stateset/manufacturing_quality.go",
+        "bindings/go/stateset/b2b_storefront_v2.go",
+        "bindings/go/stateset/catalog_ops.go",
+        "bindings/go/stateset/agentic_events.go",
+        "bindings/go/stateset/crypto.go",
         "bindings/go/stateset/models.go"
       ],
-      "exportedTypeCount": 73,
-      "apiTypeCount": 16,
-      "rootAccessorCount": 16,
-      "apiMethodCount": 81,
+      "exportedTypeCount": 727,
+      "apiTypeCount": 70,
+      "rootAccessorCount": 81,
+      "apiMethodCount": 1240,
       "exportedTypes": [
+        "A2AAgentMessage",
+        "A2AAgentMessageFilter",
+        "A2ACreditEntry",
+        "A2ACreditMovementInput",
+        "A2ACreditMovementResult",
+        "A2ACreditTerms",
+        "A2ACreditTermsFilter",
+        "A2APurchase",
+        "A2APurchaseFilter",
+        "A2AQuote",
+        "A2AQuoteFilter",
+        "AccountsPayableAPI",
+        "AccountsReceivableAPI",
+        "ActivityLogEntry",
+        "ActivityLogFilter",
+        "ActivityLogsAPI",
+        "AddCartItemInput",
+        "AddCartonInput",
+        "AddCartonItemInput",
+        "AddLotCertificateInput",
+        "Address",
+        "AddShipmentEventInput",
+        "AddWishlistItemInput",
+        "AddWorkOrderMaterialInput",
+        "AdjustBinLevelInput",
+        "AdjustLocationInventoryInput",
+        "AdjustLotInput",
+        "AdjustPointsInput",
+        "AgentCard",
+        "AgentCardFilter",
+        "AgentFeedback",
+        "AgentFeedbackFilter",
+        "AgentFeedbackResponse",
+        "AgentIdentity",
+        "AgentIdentityFilter",
+        "AgentMetadataEntry",
+        "AgentValidationRequest",
+        "AgentValidationResponse",
+        "AgentValidationStatus",
+        "AllocateBackorderInput",
         "AnalyticsAPI",
+        "AnalyticsDateRange",
+        "AnalyticsQuery",
+        "ApAgingSummary",
+        "ApBatchResult",
+        "ApBill",
+        "ApBillItem",
+        "ApBillPayment",
+        "ApPaymentAllocation",
+        "ApPaymentAllocationInput",
+        "ApPaymentRun",
+        "ApplyCreditMemoInput",
+        "ApplyPaymentToInvoicesInput",
+        "ApplyPrepaymentInput",
+        "ApplyPromotionsRequest",
+        "ApplyVendorCreditInput",
+        "ArAgingSummary",
+        "ArCreditMemo",
+        "ArPaymentApplication",
+        "ArWriteOff",
+        "AssetDisposal",
+        "AutoPostingConfig",
+        "Backorder",
+        "BackorderAllocation",
+        "BackorderAPI",
+        "BackorderFilter",
+        "BackorderFulfillment",
+        "BackorderSummary",
+        "BackupManifest",
+        "BackupReport",
+        "BalanceSheet",
+        "BalanceSheetLine",
+        "BatchError",
+        "BatchResult",
+        "BillingCycle",
+        "BillingCycleFilter",
         "BillOfMaterials",
+        "BinLevel",
+        "BinMovement",
+        "BinReconciliation",
         "BOMAPI",
         "BOMComponent",
+        "BomFilter",
         "BOMStatus",
+        "BoostRule",
+        "BulkSupplierSkuItem",
+        "CancelOrderInput",
+        "CancelSubscriptionInput",
+        "CaptureStockSnapshotInput",
+        "CaptureTopologySnapshotInput",
+        "CardProcessorAccount",
         "Cart",
+        "CartAddress",
+        "CartFilter",
+        "CartItem",
+        "Carton",
+        "CartonItem",
         "CartsAPI",
+        "ChangeSerialStatusInput",
+        "Channel",
+        "ChannelFilter",
+        "ChannelProductMapping",
+        "ChannelProductSyncItem",
+        "ChannelsAPI",
+        "CheckoutResult",
         "ClaimResolution",
         "ClaimStatus",
+        "CloseBooksReport",
+        "CloseMonthOptions",
+        "CloseMonthReport",
+        "CloseMonthStepReport",
+        "CogsRow",
+        "CollectionActivity",
         "Commerce",
+        "CommerceHealth",
+        "CompaniesAPI",
+        "Company",
+        "CompanyContact",
+        "CompanyPriceOverride",
+        "CompanyShippingAddress",
+        "CompletePickInput",
+        "CompletePutAwayInput",
+        "CompleteShipInput",
+        "ConfirmA2ADeliveryInput",
+        "ConsumeLotInput",
         "ConversionResult",
+        "ConvertCurrencyInput",
+        "CostAccountingAPI",
+        "CostAdjustment",
+        "CostAdjustmentFilter",
+        "CostLayer",
+        "CostLayerFilter",
+        "CostRollup",
+        "CostTransaction",
+        "CostTransactionFilter",
+        "CostVariance",
+        "CostVarianceFilter",
+        "CouponCode",
+        "CreateA2ACreditTermsInput",
+        "CreateA2APurchaseInput",
+        "CreateA2AQuoteInput",
+        "CreateAgentCardInput",
+        "CreateAgentFeedbackInput",
+        "CreateAgentFeedbackResponseInput",
+        "CreateAgentIdentityInput",
+        "CreateAgentValidationRequestInput",
+        "CreateAgentValidationResponseInput",
+        "CreateApBillInput",
+        "CreateApBillItemInput",
+        "CreateApPaymentInput",
+        "CreateApPaymentRunInput",
+        "CreateAutoPostingConfigInput",
+        "CreateBackorderInput",
+        "CreateBomComponentInput",
+        "CreateBomInput",
+        "CreateCartPaymentInput",
+        "CreateChannelInput",
+        "CreateCollectionActivityInput",
+        "CreateCompanyInput",
+        "CreateContactInput",
+        "CreateCostAdjustmentInput",
+        "CreateCostLayerInput",
+        "CreateCouponCodeInput",
+        "CreateCreditAccountInput",
+        "CreateCreditMemoInput",
+        "CreateCustomerAddressInput",
+        "CreateCustomerInput",
+        "CreateCustomObjectInput",
+        "CreateCustomObjectTypeInput",
+        "CreateCycleCountInput",
+        "CreateCycleCountLineInput",
+        "CreateDefectCodeInput",
+        "CreateEdiDocumentInput",
+        "CreateFixedAssetInput",
+        "CreateFraudAssessmentInput",
+        "CreateFraudRuleInput",
+        "CreateFraudSignalInput",
+        "CreateGiftCardInput",
+        "CreateGlAccountInput",
+        "CreateGlPeriodInput",
+        "CreateInboundShipmentInput",
+        "CreateInboundShipmentItemInput",
+        "CreateInspectionInput",
+        "CreateInspectionItemInput",
+        "CreateIntegrationFieldMappingInput",
+        "CreateIntegrationMappingInput",
+        "CreateInvoiceItemInput",
+        "CreateJournalEntryInput",
+        "CreateJournalEntryLineInput",
+        "CreateLocationInput",
+        "CreateLotInput",
+        "CreateLoyaltyProgramInput",
+        "CreateNonConformanceInput",
+        "CreateOrderInput",
+        "CreatePackTaskInput",
+        "CreatePaymentMethodInput",
+        "CreatePaymentObligationInput",
+        "CreatePerformanceObligationInput",
+        "CreatePickTaskInput",
+        "CreatePrepaymentInput",
+        "CreatePriceLevelInput",
+        "CreatePriceScheduleInput",
+        "CreatePrintStationInput",
+        "CreateProductionBatchInput",
+        "CreateProductVariantInput",
+        "CreatePromotionConditionInput",
+        "CreatePromotionInput",
+        "CreatePurchaseOrderItemInput",
+        "CreatePutAwayInput",
+        "CreateQualityHoldInput",
+        "CreateReceiptInput",
+        "CreateReceiptItemInput",
+        "CreateRevenueContractInput",
+        "CreateReviewInput",
+        "CreateRewardInput",
+        "CreateSearchConfigInput",
+        "CreateSegmentInput",
+        "CreateSerialNumberInput",
+        "CreateSerialNumbersBulkInput",
+        "CreateShipmentItemInput",
+        "CreateShippingZoneInput",
+        "CreateShipTaskInput",
+        "CreateStoreCreditInput",
+        "CreateSubscriptionInput",
+        "CreateSubscriptionPlanInput",
+        "CreateSupplierSkuInput",
+        "CreateTaxExemptionInput",
+        "CreateTaxJurisdictionInput",
+        "CreateTaxRateInput",
+        "CreateTransferOrderInput",
+        "CreateTransferOrderItemInput",
+        "CreateUnitClassInput",
+        "CreateUnitConversionRuleInput",
+        "CreateUnitOfMeasureInput",
+        "CreateVendorCreditInput",
+        "CreateVendorReturnInput",
+        "CreateVendorReturnItemInput",
+        "CreateWarehouseBinInput",
+        "CreateWarehouseInput",
+        "CreateWarrantyClaimInput",
+        "CreateWarrantyInput",
+        "CreateWaveInput",
+        "CreateWebhookInput",
+        "CreateWishlistInput",
+        "CreateWorkOrderInput",
+        "CreateWorkOrderTaskInput",
+        "CreateWriteOffInput",
+        "CreateX402PaymentIntentInput",
+        "CreateZoneInput",
+        "CreateZoneShippingMethodInput",
+        "CreditAccount",
+        "CreditAgingBucket",
+        "CreditAgingReportEntry",
+        "CreditAPI",
+        "CreditApplication",
+        "CreditCheckResult",
+        "CreditHold",
+        "CreditTransaction",
         "Currency",
         "CurrencyAPI",
         "Customer",
+        "CustomerAddress",
+        "CustomerArAging",
+        "CustomerArSummary",
+        "CustomerCreditSummary",
+        "CustomerFilter",
+        "CustomerMetrics",
         "CustomersAPI",
+        "CustomerStatement",
+        "CustomFieldDefinition",
+        "CustomObject",
+        "CustomObjectFilter",
+        "CustomObjectsAPI",
+        "CustomObjectType",
+        "CustomObjectTypeFilter",
+        "CycleCount",
+        "CycleCountFilter",
+        "CycleCountLine",
+        "DefectCode",
+        "DemandForecast",
+        "DepreciationEntry",
+        "DepreciationMethodSpec",
+        "DepreciationSchedule",
+        "DiscoverAgentsInput",
+        "EconomicAgentRuntime",
+        "EdiAggregateSummary",
+        "EdiCount",
+        "EdiDocument",
+        "EdiDocumentFilter",
+        "EdiDocumentsAPI",
+        "EmbeddingStats",
+        "EnqueuePrintJobInput",
+        "Erc8004API",
+        "EventsAPI",
+        "EventSubscription",
+        "ExactConversionResult",
         "ExchangeRate",
+        "ExchangeRateRecord",
+        "ExportAllResult",
+        "ExportOptions",
+        "ExportReport",
+        "FacetConfig",
+        "FeedbackResponseCountInput",
+        "FeedbackSummary",
+        "FeedbackSummaryInput",
+        "FixedAsset",
+        "FixedAssetsAPI",
+        "FraudAPI",
+        "FraudAssessment",
+        "FraudRule",
+        "FraudSignal",
+        "FulfillBackorderInput",
+        "FulfillmentAPI",
+        "FulfillmentMetrics",
+        "GeneralLedgerAPI",
+        "GenerateStatementInput",
+        "GiftCard",
+        "GiftCardsAPI",
+        "GiftCardTransaction",
+        "GlAccount",
+        "GlAccountBatchResult",
+        "GlPeriod",
+        "ImportOptions",
+        "ImportReport",
+        "InboundShipment",
+        "InboundShipmentFilter",
+        "InboundShipmentItem",
+        "InboundShipmentsAPI",
+        "IncomeStatement",
+        "IncomeStatementLine",
+        "IngestLineItemInput",
+        "IngestOrderInput",
+        "Inspection",
+        "InspectionFilter",
+        "InspectionItem",
+        "IntegrationFieldMapping",
+        "IntegrationFieldMappingFilter",
+        "IntegrationFieldMappingsAPI",
+        "IntegrationMapping",
+        "IntegrationMappingFilter",
+        "IntegrationMappingsAPI",
         "InventoryAPI",
+        "InventoryFilter",
+        "InventoryHealth",
         "InventoryItem",
+        "InventoryMovement",
         "InventoryReservation",
+        "InventoryTransaction",
+        "InventoryValuation",
         "Invoice",
+        "InvoiceFilter",
         "InvoiceItem",
         "InvoicesAPI",
         "InvoiceStatus",
         "InvoiceType",
+        "IssueCostLayersInput",
+        "ItemCost",
+        "ItemCostFilter",
+        "JournalEntry",
+        "JournalEntryLine",
+        "KernelAuditAPI",
+        "LocationFilter",
+        "LocationInventory",
+        "LocationInventoryFilter",
+        "LocationMovement",
         "LocationStock",
+        "Lot",
+        "LotCertificate",
+        "LotFilter",
+        "LotGenealogyLink",
+        "LotLocation",
+        "LotsAPI",
+        "LotTransaction",
+        "LowStockItem",
+        "LoyaltyAccount",
+        "LoyaltyAPI",
+        "LoyaltyProgram",
+        "LoyaltyTier",
+        "LoyaltyTransaction",
+        "MaintenanceAPI",
+        "MappingLookup",
+        "MapPurgatoryLineInput",
+        "MergeLotsInput",
+        "MetricsSnapshot",
+        "MoveBetweenBinsInput",
+        "MoveInventoryInput",
+        "MovementFilter",
+        "MoveSerialInput",
+        "NonConformance",
+        "NonConformanceFilter",
         "Order",
+        "OrderFilter",
         "OrderItem",
+        "OrderLineItem",
         "OrdersAPI",
         "OrderStatus",
+        "OrderStatusBreakdown",
+        "PackTask",
+        "PackTaskFilter",
+        "PaidMembershipRenewalInput",
+        "PairStationResult",
+        "PauseSubscriptionInput",
+        "PayApBillInput",
         "Payment",
+        "PaymentApplicationLineInput",
+        "PaymentFilter",
         "PaymentMethod",
+        "PaymentObligation",
+        "PaymentObligationDashboard",
+        "PaymentObligationFilter",
+        "PaymentObligationsAPI",
         "PaymentsAPI",
         "PaymentTerms",
+        "PerformanceObligation",
+        "PickTask",
+        "PickTaskFilter",
+        "PlaceCreditHoldInput",
+        "Prepayment",
+        "PrepaymentApplication",
+        "PrepaymentFilter",
+        "PrepaymentsAPI",
+        "PriceLevel",
+        "PriceLevelEntry",
+        "PriceLevelFilter",
+        "PriceLevelsAPI",
+        "PriceSchedule",
+        "PriceScheduleEntry",
+        "PriceScheduleFilter",
+        "PriceSchedulesAPI",
+        "PrintJob",
+        "PrintJobFilter",
+        "PrintStation",
+        "PrintStationsAPI",
         "Product",
+        "ProductFilter",
+        "ProductionBatch",
+        "ProductionBatchesAPI",
+        "ProductionBatchFilter",
+        "ProductPerformance",
         "ProductsAPI",
         "ProductVariant",
+        "Promotion",
+        "PromotionLineItemInput",
+        "PromotionsAPI",
+        "PromotionUsage",
+        "PromotionUsageFilter",
         "PurchaseOrder",
+        "PurchaseOrderFilter",
         "PurchaseOrderItem",
+        "PurchaseOrderLineItem",
         "PurchaseOrdersAPI",
         "PurchaseOrderStatus",
+        "PurgatoryAPI",
+        "PurgatoryFilter",
+        "PurgatoryLineItem",
+        "PurgatoryOrder",
+        "PutAway",
+        "PutAwayFilter",
+        "QualityAPI",
+        "QualityHold",
+        "QualityHoldFilter",
+        "QuotedItem",
+        "Receipt",
+        "ReceiptFilter",
+        "ReceiptItem",
+        "ReceiveItemLineInput",
+        "ReceiveItemsInput",
+        "ReceivePurchaseOrderItemInput",
+        "ReceivePurchaseOrderItemsInput",
+        "ReceivingAPI",
+        "RecognitionMethodSpec",
+        "RecordActivityInput",
+        "RecordCostTransactionInput",
+        "RecordCostVarianceInput",
+        "RecordCreditTransactionInput",
+        "RecordCycleCountLineInput",
+        "RecordInspectionResultInput",
+        "RecordPromotionUsageInput",
+        "RedSnapshot",
         "Refund",
         "RefundStatus",
+        "ReleaseCreditHoldInput",
+        "ReleaseQualityHoldInput",
+        "RemoveOrderItemInput",
         "ReservationStatus",
+        "ReserveLotInput",
+        "ReserveSerialNumberInput",
+        "RestoreOptions",
+        "RestoreReport",
         "Return",
+        "ReturnFilter",
+        "ReturnItem",
+        "ReturnMetrics",
         "ReturnReason",
+        "ReturnReasonCount",
         "ReturnsAPI",
         "ReturnStatus",
+        "RevaluationLine",
+        "RevaluationResult",
+        "RevenueByPeriod",
+        "RevenueContract",
+        "RevenueForecast",
+        "RevenueRecognitionAPI",
+        "RevenueSchedule",
+        "RevenueScheduleEntry",
+        "Review",
+        "ReviewCreditApplicationInput",
+        "ReviewsAPI",
+        "ReviewSummary",
+        "Reward",
+        "RouteCardInput",
+        "RouteCardOutput",
         "SalesSummary",
+        "SearchConfig",
+        "SearchConfigAPI",
+        "SearchConfigFilter",
+        "SearchField",
+        "Segment",
+        "SegmentMembership",
+        "SegmentRule",
+        "SegmentsAPI",
+        "SelectedProcessor",
+        "SendA2AAgentMessageInput",
+        "SerialFilter",
+        "SerialHistory",
+        "SerialHistoryFilter",
+        "SerialLookupResult",
+        "SerialNumber",
+        "SerialReservation",
+        "SerialsAPI",
+        "SerialValidation",
+        "SetAgentWalletInput",
+        "SetCartPaymentInput",
+        "SetCartShippingInput",
+        "SetExchangeRateInput",
+        "SetItemCostInput",
+        "SetReturnDispositionInput",
         "Shipment",
         "ShipmentEvent",
+        "ShipmentFilter",
         "ShipmentItem",
+        "ShipmentLineInput",
         "ShipmentsAPI",
         "ShipmentStatus",
         "ShippingCarrier",
+        "ShippingCondition",
+        "ShippingRate",
+        "ShippingZone",
+        "ShippingZonesAPI",
+        "ShipTask",
+        "ShipTaskFilter",
+        "SignX402PaymentIntentInput",
+        "SkuBackorderSummary",
+        "SkuCostSummary",
+        "SplitLotInput",
+        "StatementLineItem",
         "StockLevel",
+        "StockSnapshot",
+        "StockSnapshotFilter",
+        "StockSnapshotLine",
+        "StockSnapshotsAPI",
+        "StoreCredit",
+        "StoreCreditsAPI",
+        "StoreCreditTransaction",
         "StoreCurrencySettings",
+        "StoredPaymentMethod",
+        "SubmitCreditApplicationInput",
+        "Subscription",
+        "SubscriptionEvent",
+        "SubscriptionPlan",
+        "SubscriptionsAPI",
         "Supplier",
+        "SupplierApSummary",
+        "SupplierFilter",
         "SuppliersAPI",
+        "SupplierSku",
+        "SupplierSkuFilter",
+        "SupplierSkusAPI",
+        "SynonymGroup",
         "TaskStatus",
+        "TaxAddress",
+        "TaxAPI",
+        "TaxBreakdown",
+        "TaxCalculationRequest",
+        "TaxCalculationResult",
+        "TaxExemption",
+        "TaxJurisdiction",
+        "TaxLineItemInput",
+        "TaxRate",
+        "TaxSettings",
+        "ThreeWayMatchLine",
+        "ThreeWayMatchResult",
         "TimePeriod",
         "TopCustomer",
+        "TopologySnapshot",
+        "TopologySnapshotFilter",
+        "TopologySnapshotsAPI",
         "TopProduct",
+        "TopReturnedProduct",
+        "TraceabilityResult",
+        "TraceNode",
+        "TransactionCogsReport",
+        "TransferLotInput",
+        "TransferOrder",
+        "TransferOrderFilter",
+        "TransferOrderItem",
+        "TransferOrdersAPI",
+        "TransferSerialOwnershipInput",
+        "TrialBalance",
+        "TrialBalanceLine",
+        "UnitClass",
+        "UnitConversionRule",
+        "UnitOfMeasure",
+        "UnitOfMeasureFilter",
+        "UnitsOfMeasureAPI",
+        "UpdateAgentCardInput",
+        "UpdateAgentIdentityInput",
+        "UpdateApBillInput",
+        "UpdateBackorderInput",
+        "UpdateBomInput",
+        "UpdateCartInput",
+        "UpdateCartItemInput",
+        "UpdateChannelInput",
+        "UpdateCompanyInput",
+        "UpdateCreditAccountInput",
+        "UpdateCustomerInput",
+        "UpdateCustomObjectInput",
+        "UpdateCustomObjectTypeInput",
+        "UpdateFixedAssetInput",
+        "UpdateFraudRuleInput",
+        "UpdateGiftCardInput",
+        "UpdateGlAccountInput",
+        "UpdateInspectionInput",
+        "UpdateIntegrationFieldMappingInput",
+        "UpdateIntegrationMappingInput",
+        "UpdateInvoiceInput",
+        "UpdateLocationInput",
+        "UpdateLotInput",
+        "UpdateNonConformanceInput",
+        "UpdateOrderInput",
+        "UpdatePaymentInput",
+        "UpdatePriceLevelInput",
+        "UpdatePriceScheduleInput",
+        "UpdateProductInput",
+        "UpdateProductionBatchInput",
+        "UpdatePromotionInput",
+        "UpdatePurchaseOrderInput",
+        "UpdateReceiptInput",
+        "UpdateReturnInput",
+        "UpdateRevenueContractInput",
+        "UpdateReviewInput",
+        "UpdateSearchConfigInput",
+        "UpdateSegmentInput",
+        "UpdateSerialNumberInput",
+        "UpdateShipmentInput",
+        "UpdateShippingZoneInput",
+        "UpdateSubscriptionInput",
+        "UpdateSubscriptionPlanInput",
+        "UpdateSupplierInput",
+        "UpdateSupplierSkuInput",
+        "UpdateTaxSettingsInput",
+        "UpdateWarehouseBinInput",
+        "UpdateWarehouseInput",
+        "UpdateWarrantyClaimInput",
+        "UpdateWarrantyInput",
+        "UpdateWishlistInput",
+        "UpdateWorkOrderInput",
+        "UpdateWorkOrderTaskInput",
+        "UpdateZoneInput",
+        "ValidationSummary",
+        "ValidationSummaryInput",
+        "VectorAPI",
+        "VectorSearchResult",
+        "VendorCredit",
+        "VendorCreditApplication",
+        "VendorCreditFilter",
+        "VendorCreditsAPI",
+        "VendorReturn",
+        "VendorReturnFilter",
+        "VendorReturnItem",
+        "VendorReturnsAPI",
+        "Warehouse",
+        "WarehouseAddress",
+        "WarehouseAPI",
+        "WarehouseBin",
+        "WarehouseBinFilter",
+        "WarehouseFilter",
+        "WarehouseLocation",
+        "WarehouseZone",
         "WarrantiesAPI",
         "Warranty",
         "WarrantyClaim",
+        "WarrantyClaimFilter",
+        "WarrantyFilter",
+        "WarrantyLookupStatus",
         "WarrantyStatus",
         "WarrantyType",
+        "Wave",
+        "WaveFilter",
+        "Webhook",
+        "Wishlist",
+        "WishlistItem",
+        "WishlistsAPI",
         "WorkOrder",
+        "WorkOrderFilter",
         "WorkOrderMaterial",
         "WorkOrderPriority",
         "WorkOrdersAPI",
         "WorkOrderStatus",
-        "WorkOrderTask"
+        "WorkOrderStock",
+        "WorkOrderTask",
+        "X402API",
+        "X402BatchInclusion",
+        "X402CreditAccount",
+        "X402CreditAdjustInput",
+        "X402CreditAdjustmentInput",
+        "X402CreditTransaction",
+        "X402CreditTransactionFilter",
+        "X402PaymentIntent",
+        "X402PaymentIntentFilter",
+        "X402PublicKeyBundle",
+        "X402SignatureBundle",
+        "ZeroCostLine",
+        "ZeroValuationItem",
+        "ZoneShippingMethod",
+        "ZoneShippingRate",
+        "ZoneShippingRateRequest"
       ],
       "apiTypes": [
+        "AccountsPayableAPI",
+        "AccountsReceivableAPI",
+        "ActivityLogsAPI",
         "AnalyticsAPI",
+        "BackorderAPI",
         "BOMAPI",
         "CartsAPI",
+        "ChannelsAPI",
+        "CompaniesAPI",
+        "CostAccountingAPI",
+        "CreditAPI",
         "CurrencyAPI",
         "CustomersAPI",
+        "CustomObjectsAPI",
+        "EdiDocumentsAPI",
+        "Erc8004API",
+        "EventsAPI",
+        "FixedAssetsAPI",
+        "FraudAPI",
+        "FulfillmentAPI",
+        "GeneralLedgerAPI",
+        "GiftCardsAPI",
+        "InboundShipmentsAPI",
+        "IntegrationFieldMappingsAPI",
+        "IntegrationMappingsAPI",
         "InventoryAPI",
         "InvoicesAPI",
+        "KernelAuditAPI",
+        "LotsAPI",
+        "LoyaltyAPI",
+        "MaintenanceAPI",
         "OrdersAPI",
+        "PaymentObligationsAPI",
         "PaymentsAPI",
+        "PrepaymentsAPI",
+        "PriceLevelsAPI",
+        "PriceSchedulesAPI",
+        "PrintStationsAPI",
+        "ProductionBatchesAPI",
         "ProductsAPI",
+        "PromotionsAPI",
         "PurchaseOrdersAPI",
+        "PurgatoryAPI",
+        "QualityAPI",
+        "ReceivingAPI",
         "ReturnsAPI",
+        "RevenueRecognitionAPI",
+        "ReviewsAPI",
+        "SearchConfigAPI",
+        "SegmentsAPI",
+        "SerialsAPI",
         "ShipmentsAPI",
+        "ShippingZonesAPI",
+        "StockSnapshotsAPI",
+        "StoreCreditsAPI",
+        "SubscriptionsAPI",
         "SuppliersAPI",
+        "SupplierSkusAPI",
+        "TaxAPI",
+        "TopologySnapshotsAPI",
+        "TransferOrdersAPI",
+        "UnitsOfMeasureAPI",
+        "VectorAPI",
+        "VendorCreditsAPI",
+        "VendorReturnsAPI",
+        "WarehouseAPI",
         "WarrantiesAPI",
-        "WorkOrdersAPI"
+        "WishlistsAPI",
+        "WorkOrdersAPI",
+        "X402API"
       ],
       "topLevelFunctions": [
-        "New"
+        "JCSCanonicalize",
+        "MerkleRoot",
+        "New",
+        "PayloadPlainHash",
+        "VerifyAuditBundle"
       ],
       "rootAccessors": [
+        "AccountsPayable",
+        "AccountsReceivable",
+        "ActivityLogs",
+        "Agent",
         "Analytics",
+        "ApplyCartPromotions",
+        "Backend",
+        "Backorder",
         "BOM",
+        "CalculateCartTax",
         "Carts",
+        "Channels",
+        "Companies",
+        "CostAccounting",
+        "Credit",
         "Currency",
         "Customers",
+        "CustomObjects",
+        "EconomicBudgetStatus",
+        "EdiDocuments",
+        "Erc8004",
+        "Events",
+        "ExecuteKernelCommand",
+        "FixedAssets",
+        "Fraud",
+        "Fulfillment",
+        "GeneralLedger",
+        "GiftCards",
+        "HealthCheck",
+        "InboundShipments",
+        "IntegrationFieldMappings",
+        "IntegrationMappings",
         "Inventory",
         "Invoices",
+        "KernelAudit",
+        "ListEconomicBudgetCommitments",
+        "ListEconomicBudgets",
+        "Lots",
+        "Loyalty",
+        "Maintenance",
+        "MetricsSnapshot",
         "Orders",
+        "PaymentObligations",
         "Payments",
+        "Prepayments",
+        "PriceLevels",
+        "PriceSchedules",
+        "PrintStations",
+        "ProductionBatches",
         "Products",
+        "Promotions",
+        "ProvisionEconomicBudget",
         "PurchaseOrders",
+        "Purgatory",
+        "Quality",
+        "Receiving",
         "Returns",
+        "RevenueRecognition",
+        "Reviews",
+        "SearchConfig",
+        "Segments",
+        "Serials",
         "Shipments",
+        "ShippingZones",
+        "StockSnapshots",
+        "StoreCredits",
+        "Subscriptions",
         "Suppliers",
+        "SupplierSkus",
+        "Tax",
+        "TopologySnapshots",
+        "TransferOrders",
+        "UnitsOfMeasure",
+        "Vector",
+        "VendorCredits",
+        "VendorReturns",
+        "Warehouse",
         "Warranties",
-        "WorkOrders"
+        "Wishlists",
+        "WorkOrders",
+        "X402"
       ],
       "apiMethods": [
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "AddBillItem"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ApproveBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ApproveBillAs"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ApproveBillWithOverride"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ApprovePaymentRun"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CancelBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CancelPaymentRun"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ClearPayment"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CountBills"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CountPayments"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CreateBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CreateBillsBatch"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CreatePayment"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "CreatePaymentRun"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "DeleteBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "DisputeBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetAgingSummary"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetBillByNumber"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetBillItems"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetBillsBatch"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetBillsDueSoon"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetOverdueBills"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetPayment"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetPaymentAllocations"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetPaymentByNumber"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetPaymentRun"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetPaymentRunBills"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetPaymentsForBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetSupplierSummary"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "GetTotalOutstanding"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ListBills"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ListPaymentRuns"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ListPayments"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "PayBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ProcessPaymentRun"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "RemoveBillItem"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ResolveBillDispute"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "ThreeWayMatch"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "UpdateBill"
+        },
+        {
+          "receiver": "AccountsPayableAPI",
+          "name": "VoidPayment"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "ApplyCreditMemo"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "ApplyPaymentToInvoices"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "CreateCreditMemo"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "CreateWriteOff"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GenerateStatement"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetAgingReport"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetAgingSummary"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetAverageDaysToPay"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetCreditMemo"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetCreditMemoByNumber"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetCustomerAging"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetCustomersBatch"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetCustomerSummary"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetDso"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetInvoicesDueForDunning"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetPaymentApplications"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetTotalOutstanding"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetUnappliedCredits"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "GetWriteOff"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "ListCollectionActivities"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "ListCreditMemos"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "ListWriteOffs"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "LogCollectionActivity"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "ReverseWriteOff"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "SendDunningLetter"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "UnapplyPayment"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "UpdateCollectionStatus"
+        },
+        {
+          "receiver": "AccountsReceivableAPI",
+          "name": "VoidCreditMemo"
+        },
+        {
+          "receiver": "ActivityLogsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "ActivityLogsAPI",
+          "name": "HistoryForSubject"
+        },
+        {
+          "receiver": "ActivityLogsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "ActivityLogsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "ActivityLogsAPI",
+          "name": "Record"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "CustomerMetrics"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "DemandForecast"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "FulfillmentMetrics"
+        },
         {
           "receiver": "AnalyticsAPI",
           "name": "GetSalesSummary"
@@ -1465,6 +2562,122 @@
           "name": "GetTopProducts"
         },
         {
+          "receiver": "AnalyticsAPI",
+          "name": "InventoryHealth"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "InventoryMovement"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "LowStockItems"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "OrderStatusBreakdown"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "ProductPerformance"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "ReturnMetrics"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "RevenueByPeriod"
+        },
+        {
+          "receiver": "AnalyticsAPI",
+          "name": "RevenueForecast"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "AllocateBackorder"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "AutoAllocateInventory"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "CancelBackorder"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "ConfirmAllocation"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "CountPending"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "CreateBackorder"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "ExpireAllocations"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "FulfillBackorder"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetAllocations"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetBackorder"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetBackorderByNumber"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetBackordersForCustomer"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetBackordersForOrder"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetBackordersForSKU"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetFulfillmentHistory"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetOverdueBackorders"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetSKUSummary"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "GetSummary"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "ListBackorders"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "ReleaseAllocation"
+        },
+        {
+          "receiver": "BackorderAPI",
+          "name": "UpdateBackorder"
+        },
+        {
           "receiver": "BOMAPI",
           "name": "Activate"
         },
@@ -1474,11 +2687,31 @@
         },
         {
           "receiver": "BOMAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "BOMAPI",
           "name": "Create"
         },
         {
           "receiver": "BOMAPI",
+          "name": "CreateDetailed"
+        },
+        {
+          "receiver": "BOMAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "BOMAPI",
+          "name": "ForProduct"
+        },
+        {
+          "receiver": "BOMAPI",
           "name": "Get"
+        },
+        {
+          "receiver": "BOMAPI",
+          "name": "GetByNumber"
         },
         {
           "receiver": "BOMAPI",
@@ -1489,8 +2722,60 @@
           "name": "List"
         },
         {
+          "receiver": "BOMAPI",
+          "name": "ListFiltered"
+        },
+        {
+          "receiver": "BOMAPI",
+          "name": "RemoveComponent"
+        },
+        {
+          "receiver": "BOMAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "BOMAPI",
+          "name": "UpdateComponent"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "Abandon"
+        },
+        {
           "receiver": "CartsAPI",
           "name": "AddItem"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "AddLineItem"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "ApplyDiscount"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "BeginCheckout"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "Cancel"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "ClearItems"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "Complete"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "CompleteSettledExternally"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "Count"
         },
         {
           "receiver": "CartsAPI",
@@ -1498,7 +2783,411 @@
         },
         {
           "receiver": "CartsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "Expire"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "ForCustomer"
+        },
+        {
+          "receiver": "CartsAPI",
           "name": "Get"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "GetAbandoned"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "GetExpired"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "GetItems"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "GetShippingRates"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "MarkReadyForPayment"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "Recalculate"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "ReleaseInventory"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "RemoveDiscount"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "RemoveItem"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "ReserveInventory"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "SetBillingAddress"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "SetPayment"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "SetShipping"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "SetShippingAddress"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "SetTax"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "CartsAPI",
+          "name": "UpdateItem"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "ListProductMappings"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "SetLock"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "SyncProducts"
+        },
+        {
+          "receiver": "ChannelsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "CreateContact"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "GetContact"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "ListAddresses"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "ListContacts"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "ListPriceOverrides"
+        },
+        {
+          "receiver": "CompaniesAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "ApplyAdjustment"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "ApproveAdjustment"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "CalculateRollup"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "CloseBooksCheck"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "CreateAdjustment"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "CreateCostLayer"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetAdjustment"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetCostLayer"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetInventoryValuation"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetItemCost"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetLayersRemaining"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetRollup"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetSKUCostSummary"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetTotalInventoryValue"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "GetVarianceSummary"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "IssueFIFO"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "IssueLIFO"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "ListAdjustments"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "ListCostLayers"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "ListCostTransactions"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "ListItemCosts"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "ListVariances"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "RecordCostTransaction"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "RecordVariance"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "RejectAdjustment"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "SetItemCost"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "TransactionCOGS"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "UpdateAverageCost"
+        },
+        {
+          "receiver": "CostAccountingAPI",
+          "name": "UpdateLastCost"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "AdjustCreditLimit"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ApplyPayment"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ChargeCredit"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "CheckCredit"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "CreateCreditAccount"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetActiveHolds"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetAgingReport"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetApplication"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetCreditAccount"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetCreditAccountByCustomer"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetCustomerSummary"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetHold"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetHoldsForOrder"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "GetOverLimitCustomers"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ListApplications"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ListCreditAccounts"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ListHolds"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ListTransactions"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "PlaceHold"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ReactivateCreditAccount"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "RecordTransaction"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ReleaseCreditReservation"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ReleaseHold"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ReserveCredit"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "ReviewApplication"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "SubmitApplication"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "SuspendCreditAccount"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "UpdateCreditAccount"
+        },
+        {
+          "receiver": "CreditAPI",
+          "name": "WithdrawApplication"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "BaseCurrency"
         },
         {
           "receiver": "CurrencyAPI",
@@ -1506,7 +3195,35 @@
         },
         {
           "receiver": "CurrencyAPI",
+          "name": "ConvertAmount"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "ConvertExact"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "DeleteRate"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "EnableCurrencies"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "EnabledCurrencies"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "Format"
+        },
+        {
+          "receiver": "CurrencyAPI",
           "name": "GetRate"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "GetRatesFor"
         },
         {
           "receiver": "CurrencyAPI",
@@ -1514,7 +3231,43 @@
         },
         {
           "receiver": "CurrencyAPI",
+          "name": "IsEnabled"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "ListRates"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "SetBaseCurrency"
+        },
+        {
+          "receiver": "CurrencyAPI",
           "name": "SetRate"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "SetRateExact"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "SetRates"
+        },
+        {
+          "receiver": "CurrencyAPI",
+          "name": "UpdateSettings"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "AddAddress"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "Anonymize"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "Count"
         },
         {
           "receiver": "CustomersAPI",
@@ -1526,11 +3279,843 @@
         },
         {
           "receiver": "CustomersAPI",
+          "name": "DeleteAddress"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "FindOrCreate"
+        },
+        {
+          "receiver": "CustomersAPI",
           "name": "Get"
         },
         {
           "receiver": "CustomersAPI",
+          "name": "GetAddresses"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "GetByEmail"
+        },
+        {
+          "receiver": "CustomersAPI",
           "name": "List"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "SetDefaultAddress"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "CustomersAPI",
+          "name": "UpdateAddress"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "CreateObject"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "CreateType"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "DeleteObject"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "DeleteType"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "GetObject"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "GetObjectByHandle"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "GetType"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "GetTypeByHandle"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "ListObjects"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "ListTypes"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "UpdateObject"
+        },
+        {
+          "receiver": "CustomObjectsAPI",
+          "name": "UpdateType"
+        },
+        {
+          "receiver": "EdiDocumentsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "EdiDocumentsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "EdiDocumentsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "EdiDocumentsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "EdiDocumentsAPI",
+          "name": "SetStatus"
+        },
+        {
+          "receiver": "EdiDocumentsAPI",
+          "name": "Summary"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "AgentValidations"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "AppendFeedbackResponse"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "ClearAgentWallet"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "CountIdentities"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "DeleteIdentityMetadata"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "FeedbackClients"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "FeedbackResponseCount"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "FeedbackSummary"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "GetIdentity"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "GetIdentityByWallet"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "GetIdentityMetadata"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "GiveFeedback"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "LastFeedbackIndex"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "ListIdentities"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "ReadAllFeedback"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "ReadFeedback"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "RegisterIdentity"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "RequestValidation"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "RespondValidation"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "RevokeFeedback"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "SetAgentWallet"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "SetIdentityMetadata"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "UpdateIdentity"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "ValidationStatus"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "ValidationSummary"
+        },
+        {
+          "receiver": "Erc8004API",
+          "name": "ValidatorRequests"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "EmitEvent"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "ListWebhooks"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "RegisterWebhook"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "RegisterWebhookStrict"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "Subscribe"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "TryRegisterWebhook"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "UnregisterWebhook"
+        },
+        {
+          "receiver": "EventsAPI",
+          "name": "WebhookDeliveries"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "Dispose"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "GenerateSchedule"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "GetSchedule"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "PlaceInService"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "PostDepreciation"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "FixedAssetsAPI",
+          "name": "WriteOff"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "CreateAssessment"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "CreateRule"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "DeleteRule"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "GetActiveRules"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "GetAssessment"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "GetRule"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "ListAssessments"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "ListRules"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "ReviewAssessment"
+        },
+        {
+          "receiver": "FraudAPI",
+          "name": "UpdateRule"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "AddCarton"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "AddCartonItem"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "AssignPack"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "AssignPick"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "AssignShip"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CancelPack"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CancelPick"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CancelShip"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CancelWave"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CompletePack"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CompletePick"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CompleteShip"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CompleteWave"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CountPacks"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CountPicks"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CountShips"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CountWaves"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CreatePack"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CreatePick"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CreatePicksForOrder"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CreateShip"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CreateWave"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "CreateWavesBatch"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetCartonItems"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetCartons"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetPack"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetPick"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetPicksBatch"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetPicksForOrder"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetPicksForWave"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetShip"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetWave"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetWaveByNumber"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "GetWaveOrders"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "IsOrderReadyToPack"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "IsOrderReadyToShip"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "ListPacks"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "ListPicks"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "ListShips"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "ListWaves"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "MarkLabelPrinted"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "PrintLabel"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "ReleaseWave"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "ReportShort"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "StartPack"
+        },
+        {
+          "receiver": "FulfillmentAPI",
+          "name": "StartPick"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "AutoPostBill"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "AutoPostBillPayment"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "AutoPostCreditMemo"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "AutoPostInventoryCost"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "AutoPostInvoice"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "AutoPostPaymentReceived"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "AutoPostWriteOff"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "CloseMonth"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "ClosePeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "CreateAccount"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "CreateAccountsBatch"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "CreateJournalEntry"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "CreateJournalEntryAs"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "CreatePeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "DeleteAccount"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetAccount"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetAccountBalance"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetAccountByNumber"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetAccountHierarchy"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetAccountsBatch"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetAccountTransactions"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetAutoPostingConfig"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetBalanceSheet"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetCurrentPeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetIncomeStatement"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetJournalEntry"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetJournalEntryByNumber"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetJournalEntryLines"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetPeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetPeriodForDate"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "GetTrialBalance"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "InitializeChartOfAccounts"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "ListAccounts"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "ListJournalEntries"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "ListPeriods"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "LockPeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "OpenPeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "PostJournalEntry"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "ReclosePeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "ReopenPeriod"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "Revalue"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "ReverseJournalEntry"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "RunPeriodClose"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "SetAutoPostingConfig"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "UpdateAccount"
+        },
+        {
+          "receiver": "GeneralLedgerAPI",
+          "name": "VoidJournalEntry"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "Charge"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "Disable"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "GetByCode"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "GetTransactions"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "Refund"
+        },
+        {
+          "receiver": "GiftCardsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "Cancel"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "MarkArrived"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "MarkInTransit"
+        },
+        {
+          "receiver": "InboundShipmentsAPI",
+          "name": "ReceiveLine"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "BulkCreate"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "BulkDelete"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "DistinctGroups"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "IntegrationFieldMappingsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "BulkUpsert"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "Resolve"
+        },
+        {
+          "receiver": "IntegrationMappingsAPI",
+          "name": "Update"
         },
         {
           "receiver": "InventoryAPI",
@@ -1538,11 +4123,75 @@
         },
         {
           "receiver": "InventoryAPI",
+          "name": "AdjustAtLocation"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "ConfirmReservation"
+        },
+        {
+          "receiver": "InventoryAPI",
           "name": "CreateItem"
         },
         {
           "receiver": "InventoryAPI",
+          "name": "ExpireReservations"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "FulfillOrderStock"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "GetItem"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "GetItemBySKU"
+        },
+        {
+          "receiver": "InventoryAPI",
           "name": "GetLevel"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "GetReorderNeeded"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "GetReservation"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "GetTransactions"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "HasStock"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "ListReservationsByReference"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "ReleaseReservation"
+        },
+        {
+          "receiver": "InventoryAPI",
+          "name": "Reserve"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "AddItem"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "Count"
         },
         {
           "receiver": "InvoicesAPI",
@@ -1550,7 +4199,31 @@
         },
         {
           "receiver": "InvoicesAPI",
+          "name": "CustomerBalance"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "Dispute"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "ForCustomer"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "ForOrder"
+        },
+        {
+          "receiver": "InvoicesAPI",
           "name": "Get"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "GetItems"
         },
         {
           "receiver": "InvoicesAPI",
@@ -1562,7 +4235,19 @@
         },
         {
           "receiver": "InvoicesAPI",
+          "name": "MarkViewed"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "Recalculate"
+        },
+        {
+          "receiver": "InvoicesAPI",
           "name": "RecordPayment"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "RemoveItem"
         },
         {
           "receiver": "InvoicesAPI",
@@ -1570,7 +4255,279 @@
         },
         {
           "receiver": "InvoicesAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "UpdateItem"
+        },
+        {
+          "receiver": "InvoicesAPI",
           "name": "Void"
+        },
+        {
+          "receiver": "InvoicesAPI",
+          "name": "WriteOff"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "Checkpoint"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "ExportBundle"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "SignedCheckpoint"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "VerifyChain"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "VerifyCheckpoint"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "AddCertificate"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Adjust"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "ConfirmReservation"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Consume"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "CreateBatch"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "DeleteCertificate"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "ExpireLots"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetActiveLots"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetAvailableLotsForSKU"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetBatch"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetCertificates"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetChildren"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetExpiredLots"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetExpiringLots"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetLocations"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetParents"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetQuantityAtLocation"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetQuarantined"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "GetTransactions"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Merge"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Quarantine"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "ReleaseExpiredReservations"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "ReleaseQuarantine"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "ReleaseReservation"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Reserve"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Split"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Trace"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Transfer"
+        },
+        {
+          "receiver": "LotsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "AdjustPoints"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "CreateProgram"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "CreateReward"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "DeleteReward"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "Enroll"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "GetAccount"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "GetAccountByCustomer"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "GetProgram"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "GetReward"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "GetTransactions"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "ListAccounts"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "ListPrograms"
+        },
+        {
+          "receiver": "LoyaltyAPI",
+          "name": "ListRewards"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "BackupTo"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "ExportableDomains"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "ExportAll"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "ExportToFile"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "ExportToFileWith"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "ImportableDomains"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "ImportAll"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "ImportFromFile"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "RestoreFrom"
+        },
+        {
+          "receiver": "MaintenanceAPI",
+          "name": "SupportsBackup"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "AddItem"
         },
         {
           "receiver": "OrdersAPI",
@@ -1578,7 +4535,31 @@
         },
         {
           "receiver": "OrdersAPI",
+          "name": "CancelWith"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "OrdersAPI",
           "name": "Create"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "CreateFromCart"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "CreateFromCartWithCoupon"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "Deliver"
         },
         {
           "receiver": "OrdersAPI",
@@ -1586,7 +4567,23 @@
         },
         {
           "receiver": "OrdersAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "OrdersAPI",
           "name": "List"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "ListForCustomer"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "RemoveItem"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "RemoveItemWith"
         },
         {
           "receiver": "OrdersAPI",
@@ -1594,7 +4591,55 @@
         },
         {
           "receiver": "OrdersAPI",
+          "name": "ShipLines"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "ShipWithTracking"
+        },
+        {
+          "receiver": "OrdersAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "OrdersAPI",
           "name": "UpdateStatus"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "Dashboard"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "LinkBill"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "RecordPayment"
+        },
+        {
+          "receiver": "PaymentObligationsAPI",
+          "name": "SetStatus"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "Cancel"
         },
         {
           "receiver": "PaymentsAPI",
@@ -1602,7 +4647,27 @@
         },
         {
           "receiver": "PaymentsAPI",
+          "name": "CompleteRefund"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "PaymentsAPI",
           "name": "Create"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "CreatePaymentMethod"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "DeletePaymentMethod"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "ExpireUnstartedAuthorization"
         },
         {
           "receiver": "PaymentsAPI",
@@ -1610,7 +4675,39 @@
         },
         {
           "receiver": "PaymentsAPI",
+          "name": "FailRefund"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "ForInvoice"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "ForOrder"
+        },
+        {
+          "receiver": "PaymentsAPI",
           "name": "Get"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "GetByExternalID"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "GetPaymentMethods"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "GetRefund"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "GetRefunds"
         },
         {
           "receiver": "PaymentsAPI",
@@ -1618,7 +4715,223 @@
         },
         {
           "receiver": "PaymentsAPI",
+          "name": "MarkProcessing"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "OpenCapturesForOrder"
+        },
+        {
+          "receiver": "PaymentsAPI",
           "name": "Refund"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "RouteCard"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "SelectedProcessor"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "SetDefaultPaymentMethod"
+        },
+        {
+          "receiver": "PaymentsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "Apply"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "ListApplications"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "Refund"
+        },
+        {
+          "receiver": "PrepaymentsAPI",
+          "name": "ReverseApplication"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "DeleteEntry"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "ListEntries"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "SetEntry"
+        },
+        {
+          "receiver": "PriceLevelsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "DeleteEntry"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "ListEntries"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "ResolvePrice"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "SetEntry"
+        },
+        {
+          "receiver": "PriceSchedulesAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "CompleteJob"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "EnqueueJob"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "GetStation"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "ListJobs"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "ListStations"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "NextJob"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "Pair"
+        },
+        {
+          "receiver": "PrintStationsAPI",
+          "name": "RevokeStation"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "AddWorkOrders"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "RemoveWorkOrder"
+        },
+        {
+          "receiver": "ProductionBatchesAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "Activate"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "AddVariant"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "Archive"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "Count"
         },
         {
           "receiver": "ProductsAPI",
@@ -1626,7 +4939,31 @@
         },
         {
           "receiver": "ProductsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "DeleteVariant"
+        },
+        {
+          "receiver": "ProductsAPI",
           "name": "Get"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "GetBySlug"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "GetVariant"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "GetVariantBySKU"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "GetVariants"
         },
         {
           "receiver": "ProductsAPI",
@@ -1634,7 +4971,107 @@
         },
         {
           "receiver": "ProductsAPI",
+          "name": "ListActive"
+        },
+        {
+          "receiver": "ProductsAPI",
           "name": "Publish"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "Search"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "ProductsAPI",
+          "name": "UpdateVariant"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "Activate"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "AddCondition"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "Apply"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "CreateCoupon"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "Deactivate"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "GetActive"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "GetByCode"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "GetCoupon"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "GetCouponByCode"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "IsValid"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "ListCoupons"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "ListUsage"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "RecordUsage"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "PromotionsAPI",
+          "name": "ValidateCoupon"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "Acknowledge"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "AddItem"
         },
         {
           "receiver": "PurchaseOrdersAPI",
@@ -1646,7 +5083,19 @@
         },
         {
           "receiver": "PurchaseOrdersAPI",
+          "name": "Complete"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
           "name": "Create"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "ForSupplier"
         },
         {
           "receiver": "PurchaseOrdersAPI",
@@ -1654,7 +5103,27 @@
         },
         {
           "receiver": "PurchaseOrdersAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "GetItems"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "Hold"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
           "name": "List"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "Receive"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "RemoveItem"
         },
         {
           "receiver": "PurchaseOrdersAPI",
@@ -1665,12 +5134,288 @@
           "name": "Submit"
         },
         {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "PurchaseOrdersAPI",
+          "name": "UpdateItem"
+        },
+        {
+          "receiver": "PurgatoryAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "PurgatoryAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "PurgatoryAPI",
+          "name": "Ingest"
+        },
+        {
+          "receiver": "PurgatoryAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "PurgatoryAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "PurgatoryAPI",
+          "name": "MapLine"
+        },
+        {
+          "receiver": "PurgatoryAPI",
+          "name": "Post"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CancelNCR"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CloseNCR"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CompleteInspection"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CountActiveHolds"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CountInspections"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CountNCRs"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CreateDefectCode"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CreateHold"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CreateInspection"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "CreateNCR"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "DeactivateDefectCode"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "DeleteInspection"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetActiveHolds"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetActiveHoldsForLot"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetActiveHoldsForSKU"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetDefectCode"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetHold"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetInspection"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetInspectionByNumber"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetInspectionItems"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetNCR"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetNCRByNumber"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetOpenNCRs"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "GetPendingInspections"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "ListDefectCodes"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "ListHolds"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "ListInspections"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "ListNCRs"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "RecordInspectionResult"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "ReleaseHold"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "StartInspection"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "UpdateInspection"
+        },
+        {
+          "receiver": "QualityAPI",
+          "name": "UpdateNCR"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "AssignPutAway"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CancelPutAway"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CancelReceipt"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CompletePutAway"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CompleteReceiving"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CountPutAways"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CountReceipts"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CreatePutAway"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CreateReceipt"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CreateReceiptFromPO"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "CreateReceiptsBatch"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "DeleteReceipt"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "GetPendingPutAways"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "GetPutAway"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "GetReceipt"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "GetReceiptByNumber"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "GetReceiptItems"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "GetReceiptsBatch"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "ListPutAways"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "ListReceipts"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "ReceiveItems"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "StartPutAway"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "StartReceiving"
+        },
+        {
+          "receiver": "ReceivingAPI",
+          "name": "UpdateReceipt"
+        },
+        {
+          "receiver": "ReturnsAPI",
+          "name": "AddTracking"
+        },
+        {
           "receiver": "ReturnsAPI",
           "name": "Approve"
         },
         {
           "receiver": "ReturnsAPI",
+          "name": "Cancel"
+        },
+        {
+          "receiver": "ReturnsAPI",
           "name": "Complete"
+        },
+        {
+          "receiver": "ReturnsAPI",
+          "name": "Count"
         },
         {
           "receiver": "ReturnsAPI",
@@ -1686,11 +5431,343 @@
         },
         {
           "receiver": "ReturnsAPI",
+          "name": "ListForCustomer"
+        },
+        {
+          "receiver": "ReturnsAPI",
+          "name": "ListForOrder"
+        },
+        {
+          "receiver": "ReturnsAPI",
+          "name": "ListPending"
+        },
+        {
+          "receiver": "ReturnsAPI",
+          "name": "MarkReceived"
+        },
+        {
+          "receiver": "ReturnsAPI",
           "name": "Reject"
+        },
+        {
+          "receiver": "ReturnsAPI",
+          "name": "SetItemDisposition"
+        },
+        {
+          "receiver": "ReturnsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "CreateContract"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "GenerateSchedule"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "GetContract"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "GetSchedule"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "ListContracts"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "ListObligations"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "RecognizePeriod"
+        },
+        {
+          "receiver": "RevenueRecognitionAPI",
+          "name": "UpdateContract"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "GetSummary"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "MarkHelpful"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "MarkReported"
+        },
+        {
+          "receiver": "ReviewsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "GetActive"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "SetActive"
+        },
+        {
+          "receiver": "SearchConfigAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "AddMember"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "CountMembers"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "IsMember"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "ListMembers"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "RemoveMember"
+        },
+        {
+          "receiver": "SegmentsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Activate"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "CanShip"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "ChangeStatus"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "ConfirmReservation"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "CreateBatch"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "CreateBulk"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetAvailable"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetBatch"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetBatchBySerial"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetBySerial"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetForCustomer"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetForLot"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetHistory"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "GetReservation"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "IsAvailable"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Lookup"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "MarkReturned"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "MarkShipped"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "MarkSold"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "MoveSerial"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Quarantine"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "QuarantineForLot"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "ReleaseExpiredReservations"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "ReleaseQuarantine"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "ReleaseQuarantineForLot"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "ReleaseReservation"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Reserve"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Scrap"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "TransferOwnership"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "SerialsAPI",
+          "name": "Validate"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "AddEvent"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "AddItem"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "AddItemWithVersion"
         },
         {
           "receiver": "ShipmentsAPI",
           "name": "Cancel"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "Count"
         },
         {
           "receiver": "ShipmentsAPI",
@@ -1702,7 +5779,31 @@
         },
         {
           "receiver": "ShipmentsAPI",
+          "name": "ForOrder"
+        },
+        {
+          "receiver": "ShipmentsAPI",
           "name": "Get"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "GetByTracking"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "GetEvents"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "GetItems"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "Hold"
         },
         {
           "receiver": "ShipmentsAPI",
@@ -1710,7 +5811,287 @@
         },
         {
           "receiver": "ShipmentsAPI",
+          "name": "MarkFailed"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "MarkInTransit"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "MarkOutForDelivery"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "MarkProcessing"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "MarkReady"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "RemoveItem"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "RemoveItemWithVersion"
+        },
+        {
+          "receiver": "ShipmentsAPI",
           "name": "Ship"
+        },
+        {
+          "receiver": "ShipmentsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "CalculateRates"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "CreateMethod"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "DeleteMethod"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "FindMatchingZones"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "GetMethod"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "ListMethods"
+        },
+        {
+          "receiver": "ShippingZonesAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "StockSnapshotsAPI",
+          "name": "Capture"
+        },
+        {
+          "receiver": "StockSnapshotsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "StockSnapshotsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "StockSnapshotsAPI",
+          "name": "InventoryAging"
+        },
+        {
+          "receiver": "StockSnapshotsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "StockSnapshotsAPI",
+          "name": "Latest"
+        },
+        {
+          "receiver": "StockSnapshotsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "StoreCreditsAPI",
+          "name": "Adjust"
+        },
+        {
+          "receiver": "StoreCreditsAPI",
+          "name": "Apply"
+        },
+        {
+          "receiver": "StoreCreditsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "StoreCreditsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "StoreCreditsAPI",
+          "name": "GetTransactions"
+        },
+        {
+          "receiver": "StoreCreditsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "StoreCreditsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "ActivatePlan"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "ArchivePlan"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "Cancel"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "ClaimDueForBilling"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "CreateBillingCycle"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "CreateClaimedBillingCycle"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "CreatePlan"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "EnrollPaidMembership"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetActiveCustomerSubscriptions"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetActivePlans"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetBillingCycle"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetCustomerSubscriptions"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetDueForBilling"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetEvents"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetPlan"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetPlanByCode"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "GetTrialsEnding"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "IsActive"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "IsInTrial"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "ListBillingCycles"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "ListPlans"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "MarkCycleFailed"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "MarkCyclePaid"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "Pause"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "RecordPaidRenewal"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "ReleaseBillingClaim"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "Resume"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "SkipNextCycle"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "Subscribe"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "UpdateBillingCycleStatus"
+        },
+        {
+          "receiver": "SubscriptionsAPI",
+          "name": "UpdatePlan"
+        },
+        {
+          "receiver": "SuppliersAPI",
+          "name": "Count"
         },
         {
           "receiver": "SuppliersAPI",
@@ -1718,11 +6099,591 @@
         },
         {
           "receiver": "SuppliersAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "SuppliersAPI",
           "name": "Get"
         },
         {
           "receiver": "SuppliersAPI",
+          "name": "GetByCode"
+        },
+        {
+          "receiver": "SuppliersAPI",
           "name": "List"
+        },
+        {
+          "receiver": "SuppliersAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "SupplierSkusAPI",
+          "name": "BulkUpsert"
+        },
+        {
+          "receiver": "SupplierSkusAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "SupplierSkusAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "SupplierSkusAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "SupplierSkusAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "SupplierSkusAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "SupplierSkusAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "Calculate"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "CalculateForItem"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "CreateExemption"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "CreateJurisdiction"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "CreateRate"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "CustomerIsExempt"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "CustomerIsExemptOn"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetCustomerExemptions"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetEffectiveRate"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetExemption"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetJurisdiction"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetJurisdictionByCode"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetRate"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetRatesForAddress"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "GetSettings"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "IsEnabled"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "ListJurisdictions"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "ListRates"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "SetEnabled"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "UpdateSettings"
+        },
+        {
+          "receiver": "TaxAPI",
+          "name": "VerifyExemption"
+        },
+        {
+          "receiver": "TopologySnapshotsAPI",
+          "name": "Capture"
+        },
+        {
+          "receiver": "TopologySnapshotsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "TopologySnapshotsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "TopologySnapshotsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "TopologySnapshotsAPI",
+          "name": "Latest"
+        },
+        {
+          "receiver": "TopologySnapshotsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "Cancel"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "CompleteReceiving"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "ReceiveLine"
+        },
+        {
+          "receiver": "TransferOrdersAPI",
+          "name": "Ship"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "CreateClass"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "CreateRule"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "CreateUOM"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "DeleteClass"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "DeleteRule"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "DeleteUOM"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "ListClasses"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "ListRules"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "ListUOMs"
+        },
+        {
+          "receiver": "UnitsOfMeasureAPI",
+          "name": "SetBaseUOM"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "Clear"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "ClearAll"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "Embed"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexCustomer"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexCustomers"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexInventoryItem"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexInventoryItems"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexOrder"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexOrders"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexProduct"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IndexProducts"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "IsIndexed"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "SearchCustomers"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "SearchInventory"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "SearchOrders"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "SearchProducts"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "SearchProductsByEmbedding"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "Stats"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "UnindexCustomer"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "UnindexInventoryItem"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "UnindexOrder"
+        },
+        {
+          "receiver": "VectorAPI",
+          "name": "UnindexProduct"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "Apply"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "Cancel"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "ListApplications"
+        },
+        {
+          "receiver": "VendorCreditsAPI",
+          "name": "ReverseApplication"
+        },
+        {
+          "receiver": "VendorReturnsAPI",
+          "name": "Cancel"
+        },
+        {
+          "receiver": "VendorReturnsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "VendorReturnsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "VendorReturnsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "VendorReturnsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "VendorReturnsAPI",
+          "name": "Process"
+        },
+        {
+          "receiver": "VendorReturnsAPI",
+          "name": "Submit"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "AdjustBinLevel"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "AdjustInventory"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CancelCycleCount"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CompleteCycleCount"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CountBins"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CountLocations"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CountMovements"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CountWarehouses"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CreateBin"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CreateCycleCount"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CreateLocation"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CreateLocationsBatch"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CreateWarehouse"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "CreateZone"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "DeleteBin"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "DeleteLocation"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "DeleteWarehouse"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "DeleteZone"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetBin"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetBinByCode"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetBinLevels"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetBinLevelsForSKU"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetCycleCount"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetInventoryForSKU"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetLocation"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetLocationByCode"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetLocationInventory"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetLocationsBatch"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetLocationsForWarehouse"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetMovements"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetPickableLocations"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetReceivableLocations"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetTotalAvailable"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetTotalOnHand"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetWarehouse"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetWarehouseByCode"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetZone"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "GetZones"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "ListBins"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "ListCycleCounts"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "ListLocationInventory"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "ListLocations"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "ListWarehouses"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "MoveBetweenBins"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "MoveInventory"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "ReconcileBins"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "RecordCycleCounts"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "StartCycleCount"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "UpdateBin"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "UpdateLocation"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "UpdateWarehouse"
+        },
+        {
+          "receiver": "WarehouseAPI",
+          "name": "UpdateZone"
         },
         {
           "receiver": "WarrantiesAPI",
@@ -1730,7 +6691,19 @@
         },
         {
           "receiver": "WarrantiesAPI",
+          "name": "CancelClaim"
+        },
+        {
+          "receiver": "WarrantiesAPI",
           "name": "CompleteClaim"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "CountClaims"
         },
         {
           "receiver": "WarrantiesAPI",
@@ -1742,7 +6715,27 @@
         },
         {
           "receiver": "WarrantiesAPI",
+          "name": "CreateClaimDetailed"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "CreateDetailed"
+        },
+        {
+          "receiver": "WarrantiesAPI",
           "name": "DenyClaim"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "Expire"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "ForCustomer"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "ForOrder"
         },
         {
           "receiver": "WarrantiesAPI",
@@ -1750,7 +6743,95 @@
         },
         {
           "receiver": "WarrantiesAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "GetBySerial"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "GetClaim"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "GetClaimByNumber"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "GetClaims"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "IsValid"
+        },
+        {
+          "receiver": "WarrantiesAPI",
           "name": "List"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "ListClaims"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "ListFiltered"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "Transfer"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "UpdateClaim"
+        },
+        {
+          "receiver": "WarrantiesAPI",
+          "name": "Void"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "AddItem"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "IsSupported"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "List"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "RemoveItem"
+        },
+        {
+          "receiver": "WishlistsAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "AddMaterial"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "AddTask"
         },
         {
           "receiver": "WorkOrdersAPI",
@@ -1762,7 +6843,35 @@
         },
         {
           "receiver": "WorkOrdersAPI",
+          "name": "CompleteTask"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "ConsumeMaterial"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "Count"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
           "name": "Create"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "CreateDetailed"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "Delete"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "ForBOM"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "ForProduct"
         },
         {
           "receiver": "WorkOrdersAPI",
@@ -1770,11 +6879,327 @@
         },
         {
           "receiver": "WorkOrdersAPI",
+          "name": "GetByNumber"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "GetMaterials"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "GetTasks"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "Hold"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
           "name": "List"
         },
         {
           "receiver": "WorkOrdersAPI",
+          "name": "ListFiltered"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "RemoveTask"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "Resume"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
           "name": "Start"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "StartTask"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "Update"
+        },
+        {
+          "receiver": "WorkOrdersAPI",
+          "name": "UpdateTask"
+        },
+        {
+          "receiver": "X402API",
+          "name": "AcknowledgeAgentMessage"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ActiveAgents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ActiveIntentForCart"
+        },
+        {
+          "receiver": "X402API",
+          "name": "AdjustCreditBalance"
+        },
+        {
+          "receiver": "X402API",
+          "name": "AgentsByTrustLevel"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CancelIntent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ChargeCreditTerms"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ConfirmDelivery"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CountAgents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CountIntents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CountPurchases"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CountQuotes"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CreateCartPayment"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CreateCreditTerms"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CreateIntent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CreatePurchase"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CreateQuote"
+        },
+        {
+          "receiver": "X402API",
+          "name": "CreditAccount"
+        },
+        {
+          "receiver": "X402API",
+          "name": "DebitAccount"
+        },
+        {
+          "receiver": "X402API",
+          "name": "DeleteAgent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "DiscoverAgents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ExpireStaleIntents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "FailAgentMessage"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetAgent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetAgentByWallet"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetAgentMessage"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetCreditAccount"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetCreditBalance"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetCreditTerms"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetIntent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetNextNonce"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetOrCreateCreditAccount"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetPurchase"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetPurchaseByNumber"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetQuote"
+        },
+        {
+          "receiver": "X402API",
+          "name": "GetQuoteByNumber"
+        },
+        {
+          "receiver": "X402API",
+          "name": "HasValidSignature"
+        },
+        {
+          "receiver": "X402API",
+          "name": "IntentsByStatus"
+        },
+        {
+          "receiver": "X402API",
+          "name": "IntentsForCart"
+        },
+        {
+          "receiver": "X402API",
+          "name": "IntentsForOrder"
+        },
+        {
+          "receiver": "X402API",
+          "name": "IsReadyForSettlement"
+        },
+        {
+          "receiver": "X402API",
+          "name": "LinkPurchaseToOrder"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListAgentMessages"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListAgents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListCreditTerms"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListCreditTermsEntries"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListCreditTransactions"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListIntents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListPurchases"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ListQuotes"
+        },
+        {
+          "receiver": "X402API",
+          "name": "MarkBatched"
+        },
+        {
+          "receiver": "X402API",
+          "name": "MarkExpired"
+        },
+        {
+          "receiver": "X402API",
+          "name": "MarkFailed"
+        },
+        {
+          "receiver": "X402API",
+          "name": "MarkSequenced"
+        },
+        {
+          "receiver": "X402API",
+          "name": "MarkSettled"
+        },
+        {
+          "receiver": "X402API",
+          "name": "PendingIntents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "ReactivateAgent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "RecordCreditTermsPayment"
+        },
+        {
+          "receiver": "X402API",
+          "name": "RegisterAgent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "SendAgentMessage"
+        },
+        {
+          "receiver": "X402API",
+          "name": "SettledIntents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "SignedIntents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "SignIntent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "SuspendAgent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "UpdateAgent"
+        },
+        {
+          "receiver": "X402API",
+          "name": "UpdatePurchaseStatus"
+        },
+        {
+          "receiver": "X402API",
+          "name": "UpdateQuoteStatus"
+        },
+        {
+          "receiver": "X402API",
+          "name": "VerifiedAgents"
+        },
+        {
+          "receiver": "X402API",
+          "name": "VerifyAgent"
         }
       ]
     },
@@ -1810,8 +7235,8 @@
       "packageName": "@stateset/embedded",
       "version": "1.40.1",
       "runtime": "napi-rs",
-      "entrypointCount": 11,
-      "packedFilePatternCount": 10,
+      "entrypointCount": 12,
+      "packedFilePatternCount": 12,
       "peerDependencies": [
         "@stateset/cli"
       ],
@@ -1830,6 +7255,11 @@
           "subpath": "./canonical-json",
           "runtimeEntry": "./canonical-json.mjs",
           "typesEntry": "./canonical-json.d.ts"
+        },
+        {
+          "subpath": "./economic-budget",
+          "runtimeEntry": "./economic-budget.mjs",
+          "typesEntry": "./economic-budget.d.ts"
         },
         {
           "subpath": "./generic",
@@ -1908,7 +7338,7 @@
         "langchain"
       ],
       "moduleCount": 7,
-      "publicSymbolCount": 257,
+      "publicSymbolCount": 393,
       "helperModules": [
         "agent_toolkit",
         "autogen",
@@ -1924,13 +7354,27 @@
         "ActivityLogs",
         "AddCartItemInput",
         "AgentFeedback",
+        "AgentFeedbackResponse",
         "AgentIdentity",
         "AgentToolDescriptor",
         "AgentValidationRequest",
         "AgentValidationResponse",
         "AgentValidationStatus",
         "Analytics",
+        "ArPaymentApplication",
         "AssetDisposal",
+        "BackorderAllocation",
+        "BackorderFulfillment",
+        "BackupManifest",
+        "BackupReport",
+        "BalanceSheet",
+        "BillBatchError",
+        "BillBatchResult",
+        "BillItem",
+        "BillPayment",
+        "BinLevel",
+        "BinMovement",
+        "BinReconciliation",
         "Bom",
         "BomApi",
         "BomComponent",
@@ -1941,21 +7385,32 @@
         "Cart",
         "CartAddress",
         "CartItem",
+        "Carton",
+        "CartonItem",
         "Carts",
         "Channel",
         "ChannelProductMapping",
         "ChannelProductSyncItem",
         "Channels",
         "CheckoutResult",
+        "CloseBooksReport",
         "CloseMonthReport",
         "CloseMonthStep",
+        "CogsRow",
+        "CollectionActivity",
         "Commerce",
+        "CommerceHealth",
         "Companies",
         "Company",
         "CompanyPriceOverride",
         "CompanyShippingAddress",
         "Contact",
         "ConversionResult",
+        "CostAdjustment",
+        "CostLayer",
+        "CostRollup",
+        "CostTransaction",
+        "CostVariance",
         "create_autogen_tools",
         "create_callable_registry",
         "create_crewai_tools",
@@ -1963,17 +7418,37 @@
         "create_langchain_tools",
         "create_openai_tools",
         "create_tool_descriptors",
+        "CreateBillInput",
+        "CreateBillItemInput",
+        "CreateGlAccountInput",
+        "CreateInspectionItemInput",
         "CreateIntegrationMappingInput",
         "CreateInvoiceItemInput",
+        "CreateJournalEntryLineInput",
+        "CreateLocationInput",
+        "CreateLotInput",
         "CreateOrderItemInput",
         "CreateProductVariantInput",
         "CreatePurchaseOrderItemInput",
+        "CreateReceiptInput",
+        "CreateReceiptItemInput",
         "CreateReturnItemInput",
+        "CreateSerialInput",
+        "CreateWaveInput",
+        "CreditAgingEntry",
+        "CreditApplication",
+        "CreditHold",
+        "CreditTransaction",
         "CurrencyOperations",
         "Customer",
+        "CustomerAddress",
+        "CustomerArAging",
+        "CustomerArSummary",
+        "CustomerCreditSummary",
         "CustomerMetrics",
         "Customers",
         "CustomerSearchResult",
+        "CustomerStatement",
         "CustomFieldDefinition",
         "CustomFieldDefinitionInput",
         "CustomObject",
@@ -1983,17 +7458,26 @@
         "CycleCountLine",
         "CycleCountLineInput",
         "CycleCounts",
+        "DefectCode",
         "DemandForecast",
         "DepreciationEntry",
         "DepreciationSchedule",
+        "EconomicAgentRuntime",
+        "EdiCount",
+        "EdiDocument",
+        "EdiDocumentsApi",
+        "EdiSummary",
         "EmbeddedAgentToolkit",
         "EmbeddingStats",
         "Erc8004",
+        "EventSubscription",
         "ExchangeRate",
         "execute_openai_tool_call",
         "execute_openai_tool_calls",
         "execute_tool",
         "execute_tool_calls",
+        "ExportAllResult",
+        "ExportReport",
         "FacetConfig",
         "FacetConfigInput",
         "FeedbackSummary",
@@ -2009,23 +7493,44 @@
         "GiftCard",
         "GiftCards",
         "GiftCardTransaction",
+        "GlAccountBatchError",
+        "GlAccountBatchResult",
         "GlPeriod",
+        "ImportReport",
         "InboundShipment",
         "InboundShipmentItem",
         "InboundShipmentItemInput",
         "InboundShipments",
+        "IncomeStatement",
         "IngestLineItemInput",
+        "InspectionItem",
         "IntegrationFieldMapping",
         "IntegrationFieldMappings",
         "IntegrationMapping",
         "IntegrationMappings",
         "Inventory",
+        "InventoryAgingBucket",
+        "InventoryAgingReport",
         "InventoryHealth",
         "InventoryItem",
         "InventoryMovement",
+        "InventorySearchResult",
+        "InventoryTransaction",
         "Invoice",
+        "InvoiceItem",
         "Invoices",
         "jcs_canonicalize",
+        "KernelAudit",
+        "LocationBatchError",
+        "LocationBatchResult",
+        "LocationInventory",
+        "LocationMovement",
+        "LotBatchError",
+        "LotBatchResult",
+        "LotCertificate",
+        "LotGenealogyLink",
+        "LotLocation",
+        "LotTransaction",
         "LowStockItem",
         "Loyalty",
         "LoyaltyAccount",
@@ -2033,18 +7538,27 @@
         "LoyaltyTier",
         "LoyaltyTierInput",
         "LoyaltyTransaction",
+        "MaintenanceApi",
         "merkle_root",
+        "MetricsSnapshot",
         "NewIntegrationFieldMapping",
         "Order",
         "OrderItem",
         "Orders",
+        "OrderSearchResult",
         "OrderStatusBreakdown",
+        "PackTask",
         "PairStationResult",
         "payload_plain_hash",
         "Payment",
+        "PaymentAllocation",
+        "PaymentAllocationInput",
+        "PaymentApplicationLineInput",
+        "PaymentMethod",
         "PaymentObligation",
         "PaymentObligationDashboard",
         "PaymentObligations",
+        "PaymentRun",
         "Payments",
         "PerformanceObligation",
         "PerformanceObligationInput",
@@ -2071,14 +7585,23 @@
         "PromotionConditionInput",
         "PromotionLineItemInput",
         "PurchaseOrder",
+        "PurchaseOrderItem",
         "PurchaseOrders",
         "Purgatory",
         "PurgatoryLineItem",
         "PurgatoryOrder",
+        "PutAway",
+        "ReceiptBatchError",
+        "ReceiptBatchResult",
+        "ReceiveItemLineInput",
+        "ReceivePurchaseOrderItemInput",
         "RecordCycleCountLineInput",
+        "RedSnapshot",
         "Refund",
         "Reservation",
+        "RestoreReport",
         "Return",
+        "ReturnItem",
         "ReturnMetrics",
         "Returns",
         "RevaluationLine",
@@ -2103,13 +7626,26 @@
         "SegmentRule",
         "SegmentRuleInput",
         "Segments",
+        "SerialBatchError",
+        "SerialBatchResult",
+        "SerialHistory",
+        "SerialLookupResult",
+        "SerialReservation",
+        "SerialValidation",
         "SetExchangeRateInput",
         "Shipment",
+        "ShipmentEvent",
+        "ShipmentItem",
+        "ShipmentLineInput",
         "Shipments",
         "ShippingCondition",
         "ShippingRate",
         "ShippingZone",
         "ShippingZones",
+        "ShipTask",
+        "SkuBackorderSummary",
+        "SkuCostSummary",
+        "StatementLineItem",
         "StockLevel",
         "StockSnapshot",
         "StockSnapshotLine",
@@ -2119,6 +7655,7 @@
         "StoreCreditTransaction",
         "StoreCurrencySettings",
         "Supplier",
+        "SupplierApSummary",
         "SupplierSku",
         "SupplierSkuBulkItemInput",
         "SupplierSkus",
@@ -2140,6 +7677,7 @@
         "TaxCalculationResult",
         "TaxExemption",
         "TaxJurisdiction",
+        "TaxLineItemInput",
         "TaxRate",
         "TaxSettings",
         "ThreeWayMatchLine",
@@ -2148,6 +7686,9 @@
         "TopologySnapshot",
         "TopologySnapshots",
         "TopProduct",
+        "TraceabilityResult",
+        "TraceNode",
+        "TransactionCogsReport",
         "TransferOrder",
         "TransferOrderItem",
         "TransferOrderItemInput",
@@ -2166,14 +7707,39 @@
         "VendorReturnItem",
         "VendorReturnItemInput",
         "VendorReturns",
+        "WarehouseBin",
+        "WarehouseZone",
         "Warranties",
         "Warranty",
         "WarrantyClaim",
+        "WarrantyLookupStatus",
+        "WaveBatchError",
+        "WaveBatchResult",
+        "Webhook",
+        "WebhookDelivery",
         "Wishlist",
         "WishlistItem",
         "Wishlists",
         "WorkOrder",
+        "WorkOrderMaterial",
         "WorkOrders",
+        "WorkOrderTask",
+        "WriteOff",
+        "X402AgentCard",
+        "X402AgentMessage",
+        "X402Api",
+        "X402CreditAccount",
+        "X402CreditEntry",
+        "X402CreditTerms",
+        "X402CreditTermsMovement",
+        "X402CreditTransaction",
+        "X402Intent",
+        "X402Purchase",
+        "X402Quote",
+        "X402QuotedItem",
+        "X402QuotedItemInput",
+        "ZeroCostLine",
+        "ZeroValuationItem",
         "ZoneShippingMethod",
         "ZoneShippingRate"
       ]

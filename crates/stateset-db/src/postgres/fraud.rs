@@ -162,6 +162,7 @@ impl PgFraudRepository {
         .collect::<Result<Vec<_>>>()?;
         let decision = FraudAssessment::decide(risk_score, &rules, &signals);
 
+        let order_id_str = order_id.to_string();
         sqlx::query(
             "INSERT INTO fraud_assessments (order_id, risk_score, signals, decision,
              reviewed_by, review_notes, created_at, updated_at)
@@ -176,6 +177,23 @@ impl PgFraudRepository {
         .execute(&mut *tx)
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.assessment_created",
+                aggregate_type: "fraud_assessment",
+                aggregate_id: &order_id_str,
+                payload: serde_json::json!({
+                    "order_id": &order_id_str,
+                    "risk_score": risk_score,
+                    "decision": decision.to_string(),
+                    "signal_count": signals.len(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_assessment_async(input.order_id).await?.ok_or(CommerceError::NotFound)
@@ -255,28 +273,53 @@ impl PgFraudRepository {
         notes: Option<String>,
     ) -> Result<FraudAssessment> {
         let now = Utc::now();
+        let order_id_str = order_id.to_string();
 
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = sqlx::query_as::<_, FraudAssessmentRow>(
             "UPDATE fraud_assessments SET decision = $1, reviewed_by = $2,
-             review_notes = $3, updated_at = $4 WHERE order_id = $5",
+             review_notes = $3, updated_at = $4 WHERE order_id = $5
+             RETURNING order_id, risk_score, signals, decision, reviewed_by, review_notes,
+             created_at, updated_at",
         )
         .bind(decision.to_string())
         .bind(&reviewer)
         .bind(&notes)
         .bind(now)
         .bind(order_id.into_uuid())
-        .execute(&self.pool)
+        .fetch_optional(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
 
-        self.get_assessment_async(order_id).await?.ok_or(CommerceError::NotFound)
+        let assessment = Self::row_to_assessment(updated)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.assessment_reviewed",
+                aggregate_type: "fraud_assessment",
+                aggregate_id: &order_id_str,
+                payload: serde_json::json!({
+                    "order_id": &order_id_str,
+                    "decision": assessment.decision.to_string(),
+                    "risk_score": assessment.risk_score,
+                    "reviewed": true,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(assessment)
     }
 
     /// Create a fraud rule (async)
     pub async fn create_rule_async(&self, input: CreateFraudRule) -> Result<FraudRule> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO fraud_rules (id, name, description, signal_type, threshold, action,
              enabled, created_at, updated_at)
@@ -290,10 +333,28 @@ impl PgFraudRepository {
         .bind(input.action.to_string())
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.rule_created",
+                aggregate_type: "fraud_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "signal_type": input.signal_type.to_string(),
+                    "threshold": input.threshold,
+                    "action": input.action.to_string(),
+                    "enabled": true,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_rule_async(FraudRuleId::from(id)).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -371,9 +432,43 @@ impl PgFraudRepository {
 
         query = query.bind(id.into_uuid());
 
-        query.execute(&self.pool).await.map_err(map_db_error)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = query.execute(tx.as_mut()).await.map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
 
-        self.get_rule_async(id).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, FraudRuleRow>(
+            "SELECT id, name, description, signal_type, threshold, action, enabled,
+             created_at, updated_at
+             FROM fraud_rules WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let rule = Self::row_to_rule(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.rule_updated",
+                aggregate_type: "fraud_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "signal_type": rule.signal_type.to_string(),
+                    "threshold": rule.threshold,
+                    "action": rule.action.to_string(),
+                    "enabled": rule.enabled,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(rule)
     }
 
     /// List fraud rules with filter (async)
@@ -429,11 +524,28 @@ impl PgFraudRepository {
 
     /// Delete a fraud rule (async)
     pub async fn delete_rule_async(&self, id: FraudRuleId) -> Result<()> {
-        sqlx::query("DELETE FROM fraud_rules WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM fraud_rules WHERE id = $1")
             .bind(id.into_uuid())
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "fraud.rule_deleted",
+                    aggregate_type: "fraud_rule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rule_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 

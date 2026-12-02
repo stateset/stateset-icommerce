@@ -1,3 +1,14 @@
+import {
+  add,
+  sub,
+  mul,
+  compare,
+  maximum,
+  quoteTotal,
+  rounded,
+  itemTotal as sumItems,
+  compareValue,
+} from './strategy-money.js';
 /**
  * Pluggable Negotiation Strategies for Autonomous AI Agents
  *
@@ -16,7 +27,7 @@
  * });
  *
  * const decision = strategy.evaluateReceivedQuote(quote, { budget });
- * // => { action: 'counter', total: 85, message: 'Can you do $85?' }
+ * // => { action: 'counter', total: '85', message: 'Can you do $85?' }
  * ```
  *
  * Strategy Interface:
@@ -75,19 +86,13 @@ export function createAlwaysAcceptStrategy(options = {}) {
 
     evaluateIncomingQuote(quote) {
       // Sum item costs, or use default
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
+      const itemTotal = sumItems(quote);
 
-      const total = itemTotal > 0 ? itemTotal : defaultPrice;
+      const total = rounded(compare(itemTotal, '0') > 0 ? itemTotal : defaultPrice, quote);
       return {
         total,
-        fees: 0,
-        tax: 0,
+        fees: '0',
+        tax: '0',
         terms: 'Standard terms. No refunds.',
         message: 'Quote provided — ready to proceed.',
       };
@@ -124,7 +129,7 @@ export function createBudgetGatedStrategy(options = {}) {
     name: 'budget-gated',
 
     evaluateReceivedQuote(quote, ctx) {
-      const total = quote.total ?? quote.total_decimal ?? 0;
+      const total = quoteTotal(quote);
       if (ctx.budget && !runtimeCanAfford(ctx, total, quote)) {
         return {
           action: 'decline',
@@ -135,49 +140,37 @@ export function createBudgetGatedStrategy(options = {}) {
     },
 
     evaluateIncomingQuote(quote) {
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
+      const itemTotal = sumItems(quote);
 
-      const cost = itemTotal > 0 ? itemTotal : basePrice;
-      const total = Math.round(cost * markup * 100) / 100;
-      const fees = Math.round((total - cost) * 0.2 * 100) / 100; // 20% of margin as fees
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : basePrice;
+      const total = rounded(mul(cost, markup), quote);
+      const fees = rounded(mul(sub(total, cost), '0.2'), quote); // 20% of margin as fees
 
       return {
         total,
         fees,
-        tax: 0,
+        tax: '0',
         terms: `Standard terms. ${Math.round((markup - 1) * 100)}% service margin included.`,
         message: `Priced at $${total} (${Math.round((markup - 1) * 100)}% margin).`,
       };
     },
 
     evaluateCounterOffer(quote) {
-      const counterTotal = quote.total_decimal ?? quote.total ?? 0;
+      const counterTotal = quoteTotal(quote);
       // Calculate our cost basis from the original quote items
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
-      const cost = itemTotal > 0 ? itemTotal : basePrice;
-      const floor = Math.round(cost * (1 + minMargin) * 100) / 100;
+      const itemTotal = sumItems(quote);
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : basePrice;
+      const floor = rounded(mul(cost, add('1', minMargin)), quote);
 
-      if (counterTotal >= floor) {
+      if (compare(counterTotal, floor) >= 0) {
         // Counter is above our minimum margin — accept it
         return { action: 'accept' };
       }
 
       // Revise to midpoint between counter and our last price
-      const lastPrice = quote._lastPrice || cost * markup;
-      const midpoint = Math.round(((counterTotal + lastPrice) / 2) * 100) / 100;
-      const revised = Math.max(midpoint, floor);
+      const lastPrice = quote._lastPrice || mul(cost, markup);
+      const midpoint = rounded(mul(add(counterTotal, lastPrice), '0.5'), quote);
+      const revised = maximum(midpoint, floor);
 
       return {
         action: 'revise',
@@ -229,15 +222,15 @@ export function createNegotiatorStrategy(options = {}) {
     name: 'negotiator',
 
     evaluateReceivedQuote(quote, ctx) {
-      const total = quote.total ?? quote.total_decimal ?? 0;
+      const total = quoteTotal(quote);
 
       // Auto-accept cheap quotes
-      if (acceptBelow > 0 && total <= acceptBelow) {
+      if (compare(acceptBelow, '0') > 0 && compare(total, acceptBelow) <= 0) {
         return { action: 'accept' };
       }
 
       // Walk away from expensive quotes
-      if (total > walkAwayAbove) {
+      if (compare(total, walkAwayAbove) > 0) {
         return {
           action: 'decline',
           reason: `Price $${total} exceeds walk-away threshold ($${walkAwayAbove})`,
@@ -260,7 +253,7 @@ export function createNegotiatorStrategy(options = {}) {
       }
 
       // Counter-offer at target discount
-      const target = Math.round(total * (1 - targetDiscount) * 100) / 100;
+      const target = rounded(mul(total, sub('1', targetDiscount)), quote);
       return {
         action: 'counter',
         total: target,
@@ -269,45 +262,33 @@ export function createNegotiatorStrategy(options = {}) {
     },
 
     evaluateIncomingQuote(quote) {
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
+      const itemTotal = sumItems(quote);
 
-      const cost = itemTotal > 0 ? itemTotal : 50;
-      const total = Math.round(cost * sellerMarkup * 100) / 100;
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : 50;
+      const total = rounded(mul(cost, sellerMarkup), quote);
 
       return {
         total,
-        fees: 0,
-        tax: 0,
+        fees: '0',
+        tax: '0',
         terms: 'Standard terms.',
         message: `Quoted at $${total}.`,
       };
     },
 
     evaluateCounterOffer(quote) {
-      const counterTotal = quote.total_decimal ?? quote.total ?? 0;
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
-      const cost = itemTotal > 0 ? itemTotal : 50;
-      const floor = Math.round(cost * (1 + sellerFloor) * 100) / 100;
+      const counterTotal = quoteTotal(quote);
+      const itemTotal = sumItems(quote);
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : 50;
+      const floor = rounded(mul(cost, add('1', sellerFloor)), quote);
 
-      if (counterTotal >= floor) {
+      if (compare(counterTotal, floor) >= 0) {
         return { action: 'accept' };
       }
 
       // Split the difference
-      const lastAsk = quote._lastPrice || cost * sellerMarkup;
-      const revised = Math.round(Math.max((counterTotal + lastAsk) / 2, floor) * 100) / 100;
+      const lastAsk = quote._lastPrice || mul(cost, sellerMarkup);
+      const revised = rounded(maximum(mul(add(counterTotal, lastAsk), '0.5'), floor), quote);
 
       return {
         action: 'revise',
@@ -318,7 +299,7 @@ export function createNegotiatorStrategy(options = {}) {
 
     evaluatePaymentRequest(request, ctx) {
       const amount = request.amount_decimal ?? request.amount ?? 0;
-      if (amount > walkAwayAbove) {
+      if (compare(amount, walkAwayAbove) > 0) {
         return { action: 'decline', reason: `Amount $${amount} exceeds threshold` };
       }
       if (ctx.budget && !runtimeCanAfford(ctx, amount, request)) {
@@ -349,28 +330,8 @@ export function createNegotiatorStrategy(options = {}) {
 export function createBestOfNStrategy(options = {}) {
   const { minQuotes = 2, selection = 'cheapest' } = options;
 
-  // Internal state: tag → [{ quote, score }]
+  // Internal state: tag → [{ quote }]
   const collected = new Map();
-
-  /**
-   * Score a quote based on selection criteria
-   */
-  function scoreQuote(quote) {
-    const total = quote.total ?? quote.total_decimal ?? Infinity;
-    switch (selection) {
-      case 'cheapest':
-        // Lower is better → negate for max-selection
-        return -total;
-      case 'best_value': {
-        // Factor in reputation if available
-        const reputation = quote._sellerReputation ?? 3;
-        const priceFactor = 1 / Math.max(total, 0.01);
-        return reputation * 0.6 + priceFactor * 100 * 0.4;
-      }
-      default:
-        return -total;
-    }
-  }
 
   return {
     name: 'best-of-n',
@@ -384,7 +345,7 @@ export function createBestOfNStrategy(options = {}) {
       if (!collected.has(tag)) {
         collected.set(tag, []);
       }
-      collected.get(tag).push({ quote, score: scoreQuote(quote) });
+      collected.get(tag).push({ quote });
     },
 
     /**
@@ -407,7 +368,11 @@ export function createBestOfNStrategy(options = {}) {
       if (!quotes || quotes.length === 0) return null;
 
       // Sort by score descending (higher is better)
-      const sorted = [...quotes].sort((a, b) => b.score - a.score);
+      const sorted = [...quotes].sort((a, b) =>
+        selection === 'best_value'
+          ? -compareValue(a.quote, b.quote)
+          : compare(quoteTotal(a.quote), quoteTotal(b.quote)),
+      );
       return {
         winner: sorted[0].quote,
         losers: sorted.slice(1).map((e) => e.quote),
@@ -441,7 +406,7 @@ export function createBestOfNStrategy(options = {}) {
       // In BestOfN mode, the runtime should use collectQuote + selectBest
       // rather than evaluating one-at-a-time. But if called directly,
       // defer unless we can't afford it.
-      const total = quote.total ?? quote.total_decimal ?? 0;
+      const total = quoteTotal(quote);
       if (ctx.budget && !runtimeCanAfford(ctx, total, quote)) {
         return { action: 'decline', reason: 'Cannot afford' };
       }
@@ -451,10 +416,8 @@ export function createBestOfNStrategy(options = {}) {
     evaluateIncomingQuote(quote) {
       // BestOfN is a buyer strategy — not expected to price as seller
       // but provide a basic implementation for completeness
-      const total = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, i) => sum + (i.unit_price || 0) * (i.quantity || 1), 0)
-        : 50;
-      return { total, fees: 0, tax: 0, terms: 'Standard', message: 'Quote provided.' };
+      const total = rounded(Array.isArray(quote.items) ? sumItems(quote) : '50', quote);
+      return { total, fees: '0', tax: '0', terms: 'Standard', message: 'Quote provided.' };
     },
 
     evaluateCounterOffer() {
@@ -517,7 +480,7 @@ export function createReputationAwareStrategy(options = {}) {
     name: 'reputation-aware',
 
     evaluateReceivedQuote(quote, ctx) {
-      const total = quote.total ?? quote.total_decimal ?? 0;
+      const total = quoteTotal(quote);
 
       // Budget check
       if (ctx.budget && !runtimeCanAfford(ctx, total, quote)) {
@@ -558,7 +521,7 @@ export function createReputationAwareStrategy(options = {}) {
       }
 
       if (discountRate > 0 && round === 0) {
-        const target = Math.round(total * (1 - discountRate) * 100) / 100;
+        const target = rounded(mul(total, sub('1', discountRate)), quote);
         return {
           action: 'counter',
           total: target,
@@ -570,25 +533,19 @@ export function createReputationAwareStrategy(options = {}) {
     },
 
     evaluateIncomingQuote(quote) {
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
+      const itemTotal = sumItems(quote);
 
-      const cost = itemTotal > 0 ? itemTotal : 50;
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : 50;
 
       // Adjust markup based on buyer reputation
       const buyerTier = quote._buyerTrustTier || 'sandbox';
       const buyerTierRank = TRUST_TIER_RANK[buyerTier] ?? 0;
       let effectiveMarkup = baseMarkup;
       if (buyerTierRank >= TRUST_TIER_RANK.verified) {
-        effectiveMarkup = baseMarkup - highTrustMarkdown;
+        effectiveMarkup = sub(baseMarkup, highTrustMarkdown);
       }
 
-      const total = Math.round(cost * effectiveMarkup * 100) / 100;
+      const total = rounded(mul(cost, effectiveMarkup), quote);
       const discount =
         buyerTierRank >= TRUST_TIER_RANK.verified
           ? ` (${Math.round(highTrustMarkdown * 100)}% trust discount applied)`
@@ -596,36 +553,30 @@ export function createReputationAwareStrategy(options = {}) {
 
       return {
         total,
-        fees: 0,
-        tax: 0,
+        fees: '0',
+        tax: '0',
         terms: `Standard terms.${discount}`,
         message: `Quoted at $${total}.${discount}`,
       };
     },
 
     evaluateCounterOffer(quote) {
-      const counterTotal = quote.total_decimal ?? quote.total ?? 0;
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
-      const cost = itemTotal > 0 ? itemTotal : 50;
+      const counterTotal = quoteTotal(quote);
+      const itemTotal = sumItems(quote);
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : 50;
 
       // Accept more readily from high-reputation buyers
       const buyerTier = quote._buyerTrustTier || 'sandbox';
       const buyerTierRank = TRUST_TIER_RANK[buyerTier] ?? 0;
       const minMargin = buyerTierRank >= TRUST_TIER_RANK.verified ? 0.05 : 0.15;
-      const floor = Math.round(cost * (1 + minMargin) * 100) / 100;
+      const floor = rounded(mul(cost, add('1', minMargin)), quote);
 
-      if (counterTotal >= floor) {
+      if (compare(counterTotal, floor) >= 0) {
         return { action: 'accept' };
       }
 
-      const lastAsk = quote._lastPrice || cost * baseMarkup;
-      const revised = Math.round(Math.max((counterTotal + lastAsk) / 2, floor) * 100) / 100;
+      const lastAsk = quote._lastPrice || mul(cost, baseMarkup);
+      const revised = rounded(maximum(mul(add(counterTotal, lastAsk), '0.5'), floor), quote);
       return {
         action: 'revise',
         total: revised,
@@ -768,36 +719,36 @@ export function createDynamicPricingStrategy(config = {}) {
       ? quote.items.reduce((sum, i) => sum + (i.quantity || 1), 0)
       : 1;
     const volumeDiscount = getVolumeDiscount(totalQty);
-    markup -= volumeDiscount;
+    markup = sub(markup, volumeDiscount);
 
     // 2. Reputation adjustment
     const buyerTier = quote._buyerTrustTier || 'standard';
-    markup += getReputationAdjustment(buyerTier);
+    markup = add(markup, getReputationAdjustment(buyerTier));
 
     // 3. Peak hours surge
     if (isPeakHour()) {
-      markup *= peakHours.surgeMultiplier;
+      markup = mul(markup, peakHours.surgeMultiplier);
     }
 
     // 4. Demand surge
     trackRequest();
     if (getRequestsPerHour() >= demandSurgeThreshold) {
-      markup *= demandSurgeMultiplier;
+      markup = mul(markup, demandSurgeMultiplier);
     }
 
     // 5. Loyalty discount
     const txCount = quote._buyerTransactionCount || 0;
-    markup += getLoyaltyDiscount(txCount);
+    markup = add(markup, getLoyaltyDiscount(txCount));
 
     // Floor at 1 + minMargin
-    return Math.max(markup, 1 + minMargin);
+    return maximum(markup, add('1', minMargin));
   }
 
   return {
     name: 'dynamic-pricing',
 
     evaluateReceivedQuote(quote, ctx) {
-      const total = quote.total ?? quote.total_decimal ?? 0;
+      const total = quoteTotal(quote);
       if (ctx.budget && !runtimeCanAfford(ctx, total, quote)) {
         return { action: 'decline', reason: `Cannot afford $${total}` };
       }
@@ -805,18 +756,12 @@ export function createDynamicPricingStrategy(config = {}) {
     },
 
     evaluateIncomingQuote(quote) {
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
+      const itemTotal = sumItems(quote);
 
-      const cost = itemTotal > 0 ? itemTotal : 50;
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : 50;
       const effectiveMarkup = computeEffectiveMarkup(quote);
-      const total = Math.round(cost * effectiveMarkup * 100) / 100;
-      const fees = Math.round((total - cost) * 0.15 * 100) / 100;
+      const total = rounded(mul(cost, effectiveMarkup), quote);
+      const fees = rounded(mul(sub(total, cost), '0.15'), quote);
 
       const adjustments = [];
       const totalQty = Array.isArray(quote.items)
@@ -836,31 +781,25 @@ export function createDynamicPricingStrategy(config = {}) {
       return {
         total,
         fees,
-        tax: 0,
+        tax: '0',
         terms: `Dynamic pricing. Effective markup: ${Math.round((effectiveMarkup - 1) * 100)}%.`,
         message: `$${total}${adjustments.length > 0 ? ` (${adjustments.join(', ')})` : ''}`,
       };
     },
 
     evaluateCounterOffer(quote) {
-      const counterTotal = quote.total_decimal ?? quote.total ?? 0;
-      const itemTotal = Array.isArray(quote.items)
-        ? quote.items.reduce((sum, item) => {
-            const price = item.unit_price || item.unitPrice || 0;
-            const qty = item.quantity || 1;
-            return sum + price * qty;
-          }, 0)
-        : 0;
-      const cost = itemTotal > 0 ? itemTotal : 50;
-      const floor = Math.round(cost * (1 + minMargin) * 100) / 100;
+      const counterTotal = quoteTotal(quote);
+      const itemTotal = sumItems(quote);
+      const cost = compare(itemTotal, '0') > 0 ? itemTotal : 50;
+      const floor = rounded(mul(cost, add('1', minMargin)), quote);
 
-      if (counterTotal >= floor) {
+      if (compare(counterTotal, floor) >= 0) {
         return { action: 'accept' };
       }
 
       const effectiveMarkup = computeEffectiveMarkup(quote);
-      const lastAsk = quote._lastPrice || cost * effectiveMarkup;
-      const revised = Math.round(Math.max((counterTotal + lastAsk) / 2, floor) * 100) / 100;
+      const lastAsk = quote._lastPrice || mul(cost, effectiveMarkup);
+      const revised = rounded(maximum(mul(add(counterTotal, lastAsk), '0.5'), floor), quote);
 
       return {
         action: 'revise',

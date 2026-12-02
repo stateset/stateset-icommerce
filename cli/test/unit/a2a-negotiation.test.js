@@ -36,7 +36,11 @@ function createMockA2A() {
     createQuote: async (record) => {
       quotes.set(record.id, { ...record });
     },
-    createPayment: async () => {},
+    createPayment: async (payment) => {
+      const quote = quotes.get(payment.reference_id);
+      if (quote) Object.assign(quote, { status: 'payment_pending', payment_id: payment.id });
+      return { ...payment };
+    },
     getPayment: async () => null,
     updatePayment: async () => {},
     listPayments: async () => [],
@@ -225,8 +229,8 @@ describe('counterQuote', () => {
     await svc.counterQuote('quote-1', { total: 80 });
 
     const stored = quotes.get('quote-1');
-    assert.strictEqual(stored.total, 80_000_000);
-    assert.strictEqual(stored.total_decimal, 80);
+    assert.strictEqual(stored.total, '80000000');
+    assert.strictEqual(stored.total_decimal, '80');
   });
 
   it('appends to negotiation_history', async () => {
@@ -240,7 +244,7 @@ describe('counterQuote', () => {
     assert.strictEqual(entry.round, 1);
     assert.strictEqual(entry.type, 'counter');
     assert.strictEqual(entry.from, 'buyer');
-    assert.strictEqual(entry.amount, 80);
+    assert.strictEqual(entry.amount, '80');
     assert.strictEqual(entry.message, 'Too expensive');
     assert.ok(entry.timestamp);
   });
@@ -272,7 +276,7 @@ describe('counterQuote', () => {
     assert.strictEqual(stored.negotiation_history.length, 3);
     assert.strictEqual(stored.negotiation_history[0].round, 1);
     assert.strictEqual(stored.negotiation_history[2].round, 3);
-    assert.strictEqual(stored.negotiation_history[2].amount, 85);
+    assert.strictEqual(stored.negotiation_history[2].amount, '85');
   });
 
   it('returns formatted quote in result', async () => {
@@ -401,10 +405,10 @@ describe('reviseQuote', () => {
     await svc.reviseQuote('quote-1', { total: 90, fees: 5, tax: 3 });
 
     const stored = quotes.get('quote-1');
-    assert.strictEqual(stored.total, 90_000_000);
-    assert.strictEqual(stored.total_decimal, 90);
-    assert.strictEqual(stored.fees, 5_000_000);
-    assert.strictEqual(stored.tax, 3_000_000);
+    assert.strictEqual(stored.total, '90000000');
+    assert.strictEqual(stored.total_decimal, '90');
+    assert.strictEqual(stored.fees, '5000000');
+    assert.strictEqual(stored.tax, '3000000');
   });
 
   it('defaults fees and tax to 0 when not provided', async () => {
@@ -417,8 +421,8 @@ describe('reviseQuote', () => {
     await svc.reviseQuote('quote-1', { total: 90 });
 
     const stored = quotes.get('quote-1');
-    assert.strictEqual(stored.fees, 0);
-    assert.strictEqual(stored.tax, 0);
+    assert.strictEqual(stored.fees, '0');
+    assert.strictEqual(stored.tax, '0');
   });
 
   it('appends to negotiation_history', async () => {
@@ -432,9 +436,9 @@ describe('reviseQuote', () => {
     assert.strictEqual(entry.round, 2);
     assert.strictEqual(entry.type, 'revision');
     assert.strictEqual(entry.from, 'seller');
-    assert.strictEqual(entry.amount, 90);
-    assert.strictEqual(entry.fees, 5);
-    assert.strictEqual(entry.tax, 3);
+    assert.strictEqual(entry.amount, '90');
+    assert.strictEqual(entry.fees, '5');
+    assert.strictEqual(entry.tax, '3');
     assert.strictEqual(entry.message, 'Adjusted price');
     assert.ok(entry.timestamp);
   });
@@ -531,7 +535,8 @@ describe('multi-round negotiation flow', () => {
     // Buyer accepts the revised quote
     const accepted = await buyerSvc.acceptQuote('quote-1');
     assert.strictEqual(accepted.success, true);
-    assert.strictEqual(accepted.quote.status, 'accepted');
+    assert.strictEqual(accepted.quote.status, 'payment_pending');
+    assert.strictEqual(accepted.paymentPending, true);
 
     // Verify full negotiation history was preserved
     const stored = quotes.get('quote-1');
@@ -659,7 +664,8 @@ describe('max rounds enforcement', () => {
     // Cannot counter, but CAN accept
     const accepted = await buyerSvc.acceptQuote('quote-1');
     assert.strictEqual(accepted.success, true);
-    assert.strictEqual(accepted.quote.status, 'accepted');
+    assert.strictEqual(accepted.quote.status, 'payment_pending');
+    assert.strictEqual(accepted.paymentPending, true);
   });
 });
 

@@ -185,7 +185,7 @@ impl AgentReputationRepository for PgAgentReputationRepository {
             .await
             .map_err(map_db_error)?;
 
-            sqlx::query(
+            let rows = sqlx::query(
                 r#"INSERT INTO agent_feedback (
                         id, agent_registry, agent_id, client_address, feedback_index,
                         value, value_decimals, tag1, tag2, endpoint, feedback_uri, feedback_hash,
@@ -199,17 +199,44 @@ impl AgentReputationRepository for PgAgentReputationRepository {
             .bind(next_index)
             .bind(value_i64)
             .bind(input.value_decimals as i16)
-            .bind(input.tag1)
-            .bind(input.tag2)
-            .bind(input.endpoint)
-            .bind(input.feedback_uri)
-            .bind(input.feedback_hash)
+            .bind(&input.tag1)
+            .bind(&input.tag2)
+            .bind(&input.endpoint)
+            .bind(&input.feedback_uri)
+            .bind(&input.feedback_hash)
             .bind(now)
             .execute(&mut *tx)
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::DatabaseError(
+                    "agent_feedback insert affected unexpected row count".to_string(),
+                ));
+            }
 
-            tx.commit().await.map_err(map_db_error)?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_feedback.recorded",
+                    aggregate_type: "agent_feedback",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": input.agent_registry,
+                        "agent_id": input.agent_id,
+                        "client_address": input.client_address,
+                        "feedback_index": next_index as u64,
+                        "value": value_i64,
+                        "value_decimals": input.value_decimals,
+                        "tag1": input.tag1,
+                        "tag2": input.tag2,
+                        "feedback_hash": input.feedback_hash,
+                    }),
+                },
+            )
+            .await?;
 
             let row: FeedbackRow = sqlx::query_as(
                 "SELECT id, agent_registry, agent_id, client_address, feedback_index, value, value_decimals, \
@@ -217,9 +244,11 @@ impl AgentReputationRepository for PgAgentReputationRepository {
                  FROM agent_feedback WHERE id = $1",
             )
             .bind(id)
-            .fetch_one(&pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+
+            tx.commit().await.map_err(map_db_error)?;
 
             Self::row_to_feedback(row)
         })
@@ -237,6 +266,7 @@ impl AgentReputationRepository for PgAgentReputationRepository {
         let agent = agent_id.to_string();
         let client = client_address.to_string();
         block_on(async move {
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
             let rows = sqlx::query(
                 "UPDATE agent_feedback SET is_revoked = true, revoked_at = $1 \
                  WHERE agent_registry = $2 AND agent_id = $3 AND client_address = $4 AND feedback_index = $5",
@@ -246,7 +276,7 @@ impl AgentReputationRepository for PgAgentReputationRepository {
             .bind(&agent)
             .bind(&client)
             .bind(feedback_index as i64)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?
             .rows_affected();
@@ -265,11 +295,31 @@ impl AgentReputationRepository for PgAgentReputationRepository {
             .bind(&agent)
             .bind(&client)
             .bind(feedback_index as i64)
-            .fetch_one(&pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-            Self::row_to_feedback(row)
+            let updated = Self::row_to_feedback(row)?;
+            let id_str = updated.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_feedback.revoked",
+                    aggregate_type: "agent_feedback",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": registry,
+                        "agent_id": agent,
+                        "client_address": client,
+                        "feedback_index": feedback_index,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+
+            Ok(updated)
         })
     }
 
@@ -373,6 +423,7 @@ impl AgentReputationRepository for PgAgentReputationRepository {
     fn append_response(&self, input: CreateAgentFeedbackResponse) -> Result<AgentFeedbackResponse> {
         let pool = self.pool.clone();
         block_on(async move {
+            let mut tx = pool.begin().await.map_err(map_db_error)?;
             let exists: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM agent_feedback WHERE agent_registry = $1 AND agent_id = $2 AND client_address = $3 AND feedback_index = $4",
             )
@@ -380,7 +431,7 @@ impl AgentReputationRepository for PgAgentReputationRepository {
             .bind(&input.agent_id)
             .bind(&input.client_address)
             .bind(input.feedback_index as i64)
-            .fetch_optional(&pool)
+            .fetch_optional(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
@@ -390,7 +441,7 @@ impl AgentReputationRepository for PgAgentReputationRepository {
 
             let id = Uuid::new_v4();
             let now = Utc::now();
-            sqlx::query(
+            let rows = sqlx::query(
                 r#"INSERT INTO agent_feedback_responses (
                         id, agent_registry, agent_id, client_address, feedback_index,
                         responder_address, response_uri, response_hash, created_at
@@ -405,9 +456,15 @@ impl AgentReputationRepository for PgAgentReputationRepository {
             .bind(&input.response_uri)
             .bind(&input.response_hash)
             .bind(now)
-            .execute(&pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(CommerceError::DatabaseError(
+                    "agent_feedback_responses insert affected unexpected row count".to_string(),
+                ));
+            }
 
             let row: FeedbackResponseRow = sqlx::query_as(
                 "SELECT id, agent_registry, agent_id, client_address, feedback_index, responder_address, \
@@ -415,11 +472,33 @@ impl AgentReputationRepository for PgAgentReputationRepository {
                  FROM agent_feedback_responses WHERE id = $1",
             )
             .bind(id)
-            .fetch_one(&pool)
+            .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
 
-            Self::row_to_response(row)
+            let created = Self::row_to_response(row)?;
+            let id_str = created.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "agent_feedback.response_appended",
+                    aggregate_type: "agent_feedback_response",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "agent_registry": created.agent_registry,
+                        "agent_id": created.agent_id,
+                        "client_address": created.client_address,
+                        "feedback_index": created.feedback_index,
+                        "responder_address": created.responder_address,
+                        "response_hash": created.response_hash,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(map_db_error)?;
+
+            Ok(created)
         })
     }
 

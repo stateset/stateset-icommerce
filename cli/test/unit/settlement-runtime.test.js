@@ -6,7 +6,7 @@
  *   - Pre-flight: hasSufficientFunds called before accept
  *   - Settlement flow: settle() called after acceptQuote, payment updated
  *   - Events: settlement:pending, settlement:confirmed, settlement:failed
- *   - Failure handling: settlement failure → payment status 'failed'
+ *   - Failure handling: ambiguous settlement response → payment status 'unknown'
  *   - Public API: getOnChainBalance/getChainWalletAddress
  */
 
@@ -14,6 +14,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createAgentRuntime, makeCommerceProxy } from '../../src/a2a/agent-runtime.js';
+import { toSmallestUnitExact, getKnownAssetDecimals } from '../../src/a2a/assets.js';
 import { createAlwaysAcceptStrategy } from '../../src/a2a/strategies.js';
 
 // ===========================================================================
@@ -64,12 +65,32 @@ function createMockCommerce() {
       paymentCounter++;
       const payment = { id: p.id || `pay-${paymentCounter}`, ...p };
       payments.set(payment.id, payment);
+      if (p.reference_type === 'quote') {
+        const q = quotes.get(p.reference_id);
+        quotes.set(q.id, { ...q, status: 'payment_pending', payment_id: payment.id });
+      }
       return payment;
     },
     getPayment: (id) => payments.get(id) || null,
+    getPaymentByIdempotencyKey: (key) =>
+      [...payments.values()].find((p) => p.idempotency_key === key),
+    claimPayment: (id) => {
+      const payment = payments.get(id);
+      if (!payment || payment.status !== 'pending') return false;
+      payments.set(id, { ...payment, status: 'processing' });
+      return true;
+    },
+    getPaymentExecutionContext: () => null,
+    getPaymentBudgetStatus: () => null,
     updatePayment: (id, u) => {
       const p = payments.get(id);
-      if (p) payments.set(id, { ...p, ...u });
+      if (p) {
+        payments.set(id, { ...p, ...u });
+        if (u.status === 'completed' && p.reference_type === 'quote') {
+          const q = quotes.get(p.reference_id);
+          quotes.set(q.id, { ...q, status: 'accepted' });
+        }
+      }
     },
     listPayments: (filter = {}) => {
       let results = [...payments.values()];
@@ -243,12 +264,25 @@ function setupBuyerWithQuotedQuote(options = {}) {
     seller_agent_id: options.sellerAgentId || null,
     seller_address: WALLET_SELLER,
     status: 'quoted',
-    total: options.total || 50,
-    total_decimal: options.total || 50,
+    total: toSmallestUnitExact(
+      options.total || 50,
+      getKnownAssetDecimals(options.asset || 'USDC'),
+    ).toString(),
+    total_decimal: String(options.total || 50),
+    expires_at: '2099-01-01T00:00:00Z',
     asset: options.asset || 'USDC',
     network: options.network || 'set_chain',
     accepted_networks: options.acceptedNetworks || undefined,
-    items: JSON.stringify([{ name: 'test-service', quantity: 1, unit_price: options.total || 50 }]),
+    items: JSON.stringify([
+      {
+        name: 'test-service',
+        quantity: 1,
+        unit_price: toSmallestUnitExact(
+          options.total || 50,
+          getKnownAssetDecimals(options.asset || 'USDC'),
+        ).toString(),
+      },
+    ]),
     metadata: options.quoteMetadata ? JSON.stringify(options.quoteMetadata) : null,
     created_at: new Date().toISOString(),
   };
@@ -288,9 +322,9 @@ describe('Settlement Runtime Integration', () => {
       const processed = await runtime.tick();
       assert.equal(processed, 1);
 
-      // Quote should be accepted
+      // Quote waits for settlement confirmation
       const quote = quotes.get(quoteId);
-      assert.equal(quote.status, 'accepted');
+      assert.equal(quote.status, 'payment_pending');
 
       // Payment should exist but with no tx_hash (may be null or undefined)
       const allPayments = [...payments.values()];
@@ -340,7 +374,7 @@ describe('Settlement Runtime Integration', () => {
 
       await runtime.tick();
       assert.ok(mockSettlement.calls.hasSufficientFunds.length > 0);
-      assert.equal(mockSettlement.calls.hasSufficientFunds[0], 75);
+      assert.equal(mockSettlement.calls.hasSufficientFunds[0], '75');
 
       runtime.destroy();
     });
@@ -366,7 +400,7 @@ describe('Settlement Runtime Integration', () => {
       // Insufficient funds event emitted
       assert.equal(events.length, 1);
       assert.equal(events[0].quoteId, quoteId);
-      assert.equal(events[0].required, 75);
+      assert.equal(events[0].required, '75');
       assert.equal(events[0].available, '10.00');
       assert.equal(events[0].symbol, 'USDC');
 
@@ -417,7 +451,7 @@ describe('Settlement Runtime Integration', () => {
       assert.equal(mockSettlement.calls.settle.length, 1);
       const settleCall = mockSettlement.calls.settle[0];
       assert.equal(settleCall.toAddress, WALLET_SELLER);
-      assert.equal(settleCall.amount, 50);
+      assert.equal(settleCall.amount, '50');
       assert.equal(settleCall.asset, 'USDC');
       assert.ok(settleCall.memo.includes(quoteId));
       assert.ok(settleCall.paymentId); // Payment ID assigned
@@ -547,7 +581,7 @@ describe('Settlement Runtime Integration', () => {
 
       assert.equal(events.length, 1);
       assert.equal(events[0].quoteId, quoteId);
-      assert.equal(events[0].amount, 50);
+      assert.equal(events[0].amount, '50');
       assert.equal(events[0].toAddress, WALLET_SELLER);
       assert.equal(events[0].chainId, 'set_chain');
       assert.ok(events[0].paymentId);
@@ -579,7 +613,7 @@ describe('Settlement Runtime Integration', () => {
   // =========================================================================
 
   describe('settlement failure', () => {
-    it('updates payment to failed when settle() returns failure', async () => {
+    it('retains an unknown payment when settle() cannot confirm the outcome', async () => {
       const mock = createMockSettlement({
         settleResult: { success: false, error: 'Gas estimation failed' },
       });
@@ -594,7 +628,7 @@ describe('Settlement Runtime Integration', () => {
       const allPayments = [...payments.values()];
       assert.ok(allPayments.length > 0);
       const payment = allPayments[0];
-      assert.equal(payment.status, 'failed');
+      assert.equal(payment.status, 'unknown');
       const meta = JSON.parse(payment.metadata);
       assert.equal(meta.settlement_error, 'Gas estimation failed');
 
@@ -656,8 +690,8 @@ describe('Settlement Runtime Integration', () => {
       // Settlement failure prevents the quote from being processed (acceptQuote throws)
       assert.equal(processed, 0);
 
-      // Quote remains in 'quoted' status because settlement threw before updateQuote
-      assert.equal(quotes.get(quoteId).status, 'quoted');
+      // Quote remains in 'payment_pending' status because settlement threw before updateQuote
+      assert.equal(quotes.get(quoteId).status, 'payment_pending');
 
       runtime.destroy();
     });
@@ -799,7 +833,8 @@ describe('Settlement Runtime Integration', () => {
           buyer_address: WALLET_BUYER,
           seller_address: WALLET_SELLER,
           status: 'quoted',
-          total: 10 + i * 10,
+          total: toSmallestUnitExact(10 + i * 10, 6).toString(),
+          expires_at: '2099-01-01T00:00:00Z',
           total_decimal: 10 + i * 10,
           asset: 'USDC',
           network: 'set_chain',
@@ -825,7 +860,7 @@ describe('Settlement Runtime Integration', () => {
 
       // Each settle call should have different amounts
       const amounts = mock.calls.settle.map((s) => s.amount).sort((a, b) => a - b);
-      assert.deepEqual(amounts, [10, 20, 30]);
+      assert.deepEqual(amounts, ['10', '20', '30']);
 
       runtime.destroy();
     });
@@ -908,8 +943,8 @@ describe('Settlement Runtime Integration', () => {
 
       // Budget check should trigger, not settlement check
       assert.ok(events.some((e) => e.type === 'perTransaction'));
-      assert.ok(events.some((e) => e.limit === 100));
-      assert.ok(events.some((e) => e.attempted === 999));
+      assert.ok(events.some((e) => e.limit === '100'));
+      assert.ok(events.some((e) => e.attempted === '999'));
       assert.ok(!events.includes('funds'));
 
       // hasSufficientFunds should NOT be called
@@ -942,8 +977,8 @@ describe('Settlement Runtime Integration', () => {
       assert.ok(events.some((e) => e.type === 'daily'));
       assert.ok(events.some((e) => e.asset === 'BTC'));
       assert.ok(events.some((e) => e.network === 'bitcoin'));
-      assert.ok(events.some((e) => e.limit === 2000));
-      assert.ok(events.some((e) => e.remaining === 50));
+      assert.ok(events.some((e) => e.limit === '2000'));
+      assert.ok(events.some((e) => e.remaining === '50'));
       assert.ok(!events.includes('funds'));
       assert.equal(mock.calls.hasSufficientFunds.length, 0);
 

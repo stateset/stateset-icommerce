@@ -16,9 +16,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | OpenAPI version | `3.1.0` |
 | API title | StateSet Commerce API |
 | API version | `1.0.4` |
-| Paths | 404 |
-| Operations | 535 |
-| Schemas | 489 |
+| Paths | 408 |
+| Operations | 540 |
+| Schemas | 498 |
 | Tags | 67 |
 
 ## Method Counts
@@ -26,9 +26,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | Method | Operations |
 | --- | --- |
 | DELETE | 26 |
-| GET | 208 |
+| GET | 212 |
 | PATCH | 14 |
-| POST | 272 |
+| POST | 273 |
 | PUT | 15 |
 
 ## Tag Counts
@@ -61,7 +61,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `integration_mappings` | 7 | External integration record mappings |
 | `inventory` | 10 | Stock and inventory management |
 | `invoices` | 5 | Invoice management |
-| `kernel` | 2 | Kernel receipt audit chain verification and checkpoints |
+| `kernel` | 7 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
 | `lots` | 10 | Lot/batch tracking: creation, consumption, reservations, quarantine, and expiry queries |
 | `loyalty` | 4 | Loyalty program management |
 | `negotiations` | 5 | Agent-to-agent price negotiation |
@@ -342,7 +342,12 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `POST` | `/api/v1/invoices/{id}/payments` | `invoices` | `record_invoice_payment` | `POST /api/v1/invoices/:id/payments` |
 | `POST` | `/api/v1/invoices/{id}/send` | `invoices` | `send_invoice` | `POST /api/v1/invoices/:id/send` |
 | `GET` | `/api/v1/kernel/audit` | `kernel` | `kernel_verify_audit_chain` | `GET /api/v1/kernel/audit` — recompute the receipt audit chain. |
+| `GET` | `/api/v1/kernel/audit/bundle` | `kernel` | `kernel_export_audit_bundle` | `GET /api/v1/kernel/audit/bundle` — export the full audit chain for offline verification. |
 | `GET` | `/api/v1/kernel/audit/checkpoint` | `kernel` | `kernel_audit_checkpoint` | `GET /api/v1/kernel/audit/checkpoint` — mint a portable chain checkpoint. |
+| `GET` | `/api/v1/kernel/budgets` | `kernel` | `kernel_list_economic_budgets` | `GET /api/v1/kernel/budgets` — list operator-provisioned durable economic budgets. |
+| `POST` | `/api/v1/kernel/budgets` | `kernel` | `kernel_provision_economic_budget` | `POST /api/v1/kernel/budgets` — provision an immutable durable economic budget (Admin / `ManageFinance` only). |
+| `GET` | `/api/v1/kernel/budgets/{budget_id}` | `kernel` | `kernel_get_economic_budget` | `GET /api/v1/kernel/budgets/{budget_id}` — read exact committed and available balance of one budget. |
+| `GET` | `/api/v1/kernel/budgets/{budget_id}/commitments` | `kernel` | `kernel_list_economic_budget_commitments` | `GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget. |
 | `GET` | `/api/v1/lots` | `lots` | `lots_list` | — |
 | `POST` | `/api/v1/lots` | `lots` | `lots_create` | — |
 | `GET` | `/api/v1/lots/{id}` | `lots` | `lots_get_one` | — |

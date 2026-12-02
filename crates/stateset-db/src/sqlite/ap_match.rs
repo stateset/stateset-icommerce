@@ -129,6 +129,24 @@ pub(super) fn approve(
     }
     let recorded =
         serde_json::to_string(&result).map_err(|_| conflict("Unable to record approval match"))?;
-    tx.execute("UPDATE ap_bills SET status='approved',approval_match=?2,match_override_reason=?3,updated_at=?4,approved_by=?5 WHERE id=?1", rusqlite::params![(bill).to_string(), recorded, override_reason.map(str::trim), chrono::Utc::now().to_rfc3339(), actor])?;
+    let rows = tx.execute("UPDATE ap_bills SET status='approved',approval_match=?2,match_override_reason=?3,updated_at=?4,approved_by=?5 WHERE id=?1", rusqlite::params![(bill).to_string(), recorded, override_reason.map(str::trim), chrono::Utc::now().to_rfc3339(), actor])?;
+    if rows != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let bill_str = bill.to_string();
+    super::kernel_outbox::record_outbox_fact(
+        tx,
+        crate::kernel_outbox::RecordedFact {
+            event_type: "bill.approved",
+            aggregate_type: "bill",
+            aggregate_id: &bill_str,
+            payload: serde_json::json!({
+                "id": bill_str,
+                "status": "approved",
+                "match_status": format!("{:?}", result.match_status),
+                "has_override": override_reason.is_some(),
+            }),
+        },
+    )?;
     Ok(())
 }

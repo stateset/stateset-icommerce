@@ -5,24 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**988 tools** across **89 domains**, plus 15 agentic runtime tools.
+**992 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
-| core | 209 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 530 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| core | 210 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
+| extended | 533 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 264 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1003 | every domain |
-| core (default) | 209 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
+| all | 1007 | every domain |
+| checkout | 162 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
+| core (default) | 210 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 214 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 161 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| finance | 162 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 257 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -43,10 +44,10 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [currency](#currency) | extended | 13 |
 | [tax](#tax) | core | 29 |
 | [promotions](#promotions) | core | 17 |
-| [subscriptions](#subscriptions) | extended | 17 |
+| [subscriptions](#subscriptions) | extended | 20 |
 | [sync](#sync) | experimental | 20 |
 | [manufacturing](#manufacturing) | extended | 12 |
-| [payments](#payments) | core | 19 |
+| [payments](#payments) | core | 20 |
 | [stablecoin](#stablecoin) | experimental | 4 |
 | [treasury](#treasury) | experimental | 6 |
 | [erc8004](#erc8004) | experimental | 5 |
@@ -387,6 +388,9 @@ Tier: **extended**
 | `list_billing_cycles` | extended | read | List billing cycles for a subscription. |
 | `get_billing_cycle` | extended | read | Get details for a specific billing cycle. |
 | `get_subscription_events` | extended | read | Get event history (audit log) for a subscription. |
+| `enroll_paid_membership` | extended | write | Enroll a paid order in a membership subscription plan once, with externally managed renewals. Requires --apply flag. |
+| `record_paid_renewal` | extended | write | Record a processor-collected renewal payment on an externally billed membership subscription. Requires --apply flag. |
+| `mark_billing_cycle_paid` | extended | write | Record settlement for a billing cycle after the payment provider confirms payment. Requires --apply flag. |
 
 ## sync
 
@@ -447,6 +451,7 @@ Tier: **core**
 | `mark_failed_payment` | core | write | Mark a payment as failed with a required reason and optional failure code. |
 | `cancel_payment` | core | delete | Cancel a payment before settlement is finalized. |
 | `create_refund` | core | write | Create a refund for a payment. |
+| `complete_refund` | core | write | Record a verified refund as completed, updating payment balances and configured accounting atomically. Does not send funds to a provider. |
 | `list_payment_providers` | core | read | List available payment providers and capabilities for agentic payment flows. |
 | `create_payment_intent` | core | write | Create a provider-backed payment intent with idempotency support for governed checkout flows. |
 | `get_payment_intent` | core | read | Get a provider-backed payment intent by ID. |

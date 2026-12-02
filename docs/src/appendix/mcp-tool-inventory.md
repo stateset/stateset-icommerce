@@ -13,11 +13,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1021 |
+| Total tools | 1025 |
 | MCP servers | 3 |
 | Policy domains | 91 |
 | Read tools | 496 |
-| Write tools | 403 |
+| Write tools | 407 |
 | Delete tools | 20 |
 | Admin tools | 102 |
 | Unknown permission | 0 |
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1003 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1007 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -83,7 +83,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | manufacturing | 12 |
 | orders | 6 |
 | payment-obligations | 7 |
-| payments | 19 |
+| payments | 20 |
 | policies | 5 |
 | prepayments | 8 |
 | price_levels | 9 |
@@ -109,7 +109,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | stablecoin | 4 |
 | stock-snapshots | 5 |
 | store_credits | 5 |
-| subscriptions | 17 |
+| subscriptions | 20 |
 | supplier_skus | 7 |
 | suppliers | 12 |
 | sync | 20 |
@@ -133,7 +133,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | admin | 102 |
 | delete | 20 |
 | read | 496 |
-| write | 403 |
+| write | 407 |
 
 ## Tool Registry
 
@@ -460,6 +460,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `complete_print_job` | `stateset-commerce` | `print-stations` | `write` |
 | `complete_put_away` | `stateset-commerce` | `receiving` | `write` |
 | `complete_receiving` | `stateset-commerce` | `receiving` | `write` |
+| `complete_refund` | `stateset-commerce` | `payments` | `write` |
 | `complete_return` | `stateset-commerce` | `returns` | `write` |
 | `complete_transfer_order_receiving` | `stateset-commerce` | `transfer_orders` | `write` |
 | `complete_warranty_claim` | `stateset-commerce` | `warranties` | `write` |
@@ -604,6 +605,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `enable_currencies` | `stateset-commerce` | `currency` | `admin` |
 | `enqueue_print_job` | `stateset-commerce` | `print-stations` | `write` |
 | `enroll_customer` | `stateset-commerce` | `loyalty` | `write` |
+| `enroll_paid_membership` | `stateset-commerce` | `subscriptions` | `write` |
 | `erc8004_get_by_wallet` | `stateset-commerce` | `erc8004` | `read` |
 | `erc8004_get_identity` | `stateset-commerce` | `erc8004` | `read` |
 | `erc8004_link_wallet` | `stateset-commerce` | `erc8004` | `write` |
@@ -927,6 +929,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `load_policy_file` | `stateset-commerce` | `policies` | `write` |
 | `lock_gl_period` | `stateset-commerce` | `general_ledger` | `admin` |
 | `map_purgatory_line` | `stateset-commerce` | `purgatory` | `write` |
+| `mark_billing_cycle_paid` | `stateset-commerce` | `subscriptions` | `write` |
 | `mark_cart_ready_for_payment` | `stateset-commerce` | `carts` | `write` |
 | `mark_failed_payment` | `stateset-commerce` | `payments` | `write` |
 | `mark_inbound_shipment_arrived` | `stateset-commerce` | `inbound_shipments` | `write` |
@@ -965,6 +968,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `record_activity` | `stateset-commerce` | `activity_logs` | `write` |
 | `record_cycle_counts` | `stateset-commerce` | `cycle_counts` | `write` |
 | `record_invoice_payment` | `stateset-commerce` | `invoices` | `admin` |
+| `record_paid_renewal` | `stateset-commerce` | `subscriptions` | `write` |
 | `record_payment_obligation_payment` | `stateset-commerce` | `payment-obligations` | `admin` |
 | `record_promotion_usage` | `stateset-commerce` | `promotions` | `write` |
 | `redeem_points` | `stateset-commerce` | `loyalty` | `write` |

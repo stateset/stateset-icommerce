@@ -708,12 +708,15 @@ impl PgPromotionRepository {
     pub async fn create_async(&self, input: CreatePromotion) -> Result<Promotion> {
         input.validate()?;
         let id = PromotionId::new();
+        let id_str = id.to_string();
         let code = input.code.unwrap_or_else(generate_promotion_code);
         let now = Utc::now();
         let starts_at = input.starts_at.unwrap_or(now);
-        let currency = resolve_currency_with_executor(input.currency, &self.pool).await?;
 
-        sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+
+        let inserted = sqlx::query(
             r#"
             INSERT INTO promotions (
                 id, code, name, description, internal_notes,
@@ -802,14 +805,21 @@ impl PgPromotionRepository {
         .bind(input.metadata.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 promotion row inserted, affected {inserted}"
+            )));
+        }
 
+        let condition_count = input.conditions.as_ref().map_or(0, Vec::len);
         if let Some(conditions) = input.conditions {
             for cond in conditions {
                 let cond_id = Uuid::new_v4();
-                sqlx::query(
+                let cond_inserted = sqlx::query(
                     "INSERT INTO promotion_conditions (id, promotion_id, condition_type, operator, value, is_required)
                      VALUES ($1,$2,$3,$4,$5,$6)",
                 )
@@ -819,11 +829,38 @@ impl PgPromotionRepository {
                 .bind(cond.operator.to_string())
                 .bind(cond.value)
                 .bind(cond.is_required)
-                .execute(&self.pool)
+                .execute(tx.as_mut())
                 .await
-                .map_err(map_db_error)?;
+                .map_err(map_db_error)?
+                .rows_affected();
+                if cond_inserted != 1 {
+                    return Err(CommerceError::DatabaseError(format!(
+                        "Expected 1 promotion condition inserted, affected {cond_inserted}"
+                    )));
+                }
             }
         }
+
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.created",
+                aggregate_type: "promotion",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "promotion_id": id_str,
+                    "promotion_type": input.promotion_type.to_string(),
+                    "trigger": input.trigger.to_string(),
+                    "target": input.target.to_string(),
+                    "status": "draft",
+                    "currency": currency.to_string(),
+                    "condition_count": condition_count,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_async(id).await?.ok_or_else(|| {
             CommerceError::DatabaseError("Failed to retrieve created promotion".into())
@@ -953,8 +990,10 @@ impl PgPromotionRepository {
 
     pub async fn update_async(&self, id: Uuid, input: UpdatePromotion) -> Result<Promotion> {
         let now = Utc::now();
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        sqlx::query(
+        let updated = sqlx::query(
             r#"
             UPDATE promotions SET
                 name = COALESCE($1, name),
@@ -987,19 +1026,96 @@ impl PgPromotionRepository {
         .bind(input.priority)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM promotions WHERE id = $1)")
+                    .bind(id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 promotion row updated, affected {updated}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
+        }
 
-        self.get_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        let row = sqlx::query_as::<_, PromotionRow>(&format!("{PROMOTION_SELECT} WHERE id = $1"))
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let promo = Self::attach_conditions_on(tx.as_mut(), vec![row])
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(CommerceError::NotFound)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.updated",
+                aggregate_type: "promotion",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "promotion_id": id_str,
+                    "status": promo.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(promo)
     }
 
     pub async fn delete_async(&self, id: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM promotions WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let deleted = sqlx::query("DELETE FROM promotions WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted == 0 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM promotions WHERE id = $1)")
+                    .bind(id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            if exists {
+                return Err(CommerceError::DatabaseError(
+                    "Expected 1 promotion row deleted, affected 0".into(),
+                ));
+            }
+            tx.commit().await.map_err(map_db_error)?;
+            return Ok(());
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.deleted",
+                aggregate_type: "promotion",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "promotion_id": id_str,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -1028,14 +1144,23 @@ impl PgPromotionRepository {
     /// taken — the raw foreign-key / unique violations never leak out as
     /// `DatabaseError`. Mirrors the SQLite backend.
     pub async fn create_coupon_async(&self, input: CreateCouponCode) -> Result<CouponCode> {
-        if self.get_async(input.promotion_id).await?.is_none() {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let promo_id_str = input.promotion_id.to_string();
+        let now = Utc::now();
+
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let promo_exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM promotions WHERE id = $1 FOR SHARE")
+                .bind(input.promotion_id.into_uuid())
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if promo_exists.is_none() {
             return Err(CommerceError::NotFound);
         }
 
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"
             INSERT INTO coupon_codes (
                 id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count,
@@ -1054,9 +1179,32 @@ impl PgPromotionRepository {
         .bind(input.metadata.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 coupon code row inserted, affected {inserted}"
+            )));
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "coupon_code.created",
+                aggregate_type: "coupon_code",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "coupon_id": id_str,
+                    "promotion_id": promo_id_str,
+                    "status": "active",
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_coupon_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -1260,14 +1408,33 @@ impl PgPromotionRepository {
             .await
             .map_err(map_db_error)?;
             if let Some(usage_id) = existing {
-                sqlx::query(
+                let linked = sqlx::query(
                     "UPDATE promotion_usage SET order_id = $1 WHERE id = $2 AND order_id IS NULL",
                 )
                 .bind(order_id.into_uuid())
                 .bind(usage_id)
                 .execute(tx.as_mut())
                 .await
-                .map_err(map_db_error)?;
+                .map_err(map_db_error)?
+                .rows_affected();
+                if linked == 1 {
+                    let promo_id_str = applied.promotion_id.to_string();
+                    super::kernel_outbox::record_outbox_fact(
+                        tx,
+                        crate::kernel_outbox::RecordedFact {
+                            event_type: "promotion.usage_linked",
+                            aggregate_type: "promotion",
+                            aggregate_id: &promo_id_str,
+                            payload: serde_json::json!({
+                                "usage_id": usage_id.to_string(),
+                                "promotion_id": promo_id_str,
+                                "cart_id": cart.id.to_string(),
+                                "order_id": order_id.to_string(),
+                            }),
+                        },
+                    )
+                    .await?;
+                }
             } else {
                 Self::record_usage_in_tx(
                     tx,
@@ -1409,7 +1576,7 @@ impl PgPromotionRepository {
             }
         }
 
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO promotion_usage (id, promotion_id, coupon_id, customer_id, order_id, cart_id, discount_amount, currency, used_at)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
@@ -1424,7 +1591,34 @@ impl PgPromotionRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 promotion usage row inserted, affected {inserted}"
+            )));
+        }
+
+        let promo_id_str = promotion_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.usage_recorded",
+                aggregate_type: "promotion",
+                aggregate_id: &promo_id_str,
+                payload: serde_json::json!({
+                    "usage_id": id.to_string(),
+                    "promotion_id": promo_id_str,
+                    "coupon_id": coupon_id.map(|i| i.to_string()),
+                    "customer_id": customer_id.map(|i| i.to_string()),
+                    "order_id": order_id.map(|i| i.to_string()),
+                    "cart_id": cart_id.map(|i| i.to_string()),
+                    "discount_amount": discount_amount.to_string(),
+                    "currency": currency,
+                }),
+            },
+        )
+        .await?;
 
         Ok(())
     }
@@ -1469,14 +1663,34 @@ impl PgPromotionRepository {
         .await
         .map_err(map_db_error)?;
         if let Some(usage_id) = existing {
-            sqlx::query(
+            let linked = sqlx::query(
                 "UPDATE promotion_usage SET order_id = $1 WHERE id = $2 AND order_id IS NULL",
             )
             .bind(order_id.into_uuid())
             .bind(usage_id)
             .execute(tx.as_mut())
             .await
-            .map_err(map_db_error)?;
+            .map_err(map_db_error)?
+            .rows_affected();
+            if linked == 1 {
+                let promo_id_str = promotion_id.to_string();
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "promotion.usage_linked",
+                        aggregate_type: "promotion",
+                        aggregate_id: &promo_id_str,
+                        payload: serde_json::json!({
+                            "usage_id": usage_id.to_string(),
+                            "promotion_id": promo_id_str,
+                            "coupon_id": coupon_id.to_string(),
+                            "cart_id": cart.id.to_string(),
+                            "order_id": order_id.to_string(),
+                        }),
+                    },
+                )
+                .await?;
+            }
             return Ok(());
         }
 
@@ -1613,19 +1827,62 @@ impl PgPromotionRepository {
         coupon_id: Uuid,
         status: CouponStatus,
     ) -> Result<CouponCode> {
+        let id_str = coupon_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let rows =
             sqlx::query("UPDATE coupon_codes SET status = $1, updated_at = $2 WHERE id = $3")
                 .bind(status.to_string())
                 .bind(Utc::now())
                 .bind(coupon_id)
-                .execute(&self.pool)
+                .execute(tx.as_mut())
                 .await
                 .map_err(map_db_error)?
                 .rows_affected();
-        if rows == 0 {
-            return Err(CommerceError::NotFound);
+        if rows != 1 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM coupon_codes WHERE id = $1)")
+                    .bind(coupon_id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 coupon code row updated, affected {rows}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
         }
-        self.get_coupon_async(coupon_id).await?.ok_or(CommerceError::NotFound)
+
+        let row = sqlx::query_as::<_, CouponRow>(
+            "SELECT id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count,
+                    starts_at, ends_at, metadata, created_at, updated_at
+             FROM coupon_codes WHERE id = $1",
+        )
+        .bind(coupon_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let coupon = Self::row_to_coupon(row)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "coupon_code.status_changed",
+                aggregate_type: "coupon_code",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "coupon_id": id_str,
+                    "promotion_id": coupon.promotion_id.to_string(),
+                    "status": coupon.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(coupon)
     }
 
     /// Usage ledger rows recorded against a cart.

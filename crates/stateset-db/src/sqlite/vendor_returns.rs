@@ -212,7 +212,26 @@ impl stateset_core::VendorReturnRepository for SqliteVendorReturnRepository {
                     ],
                 )?;
             }
-            Self::load_full(tx, &id_str)
+            let created = Self::load_full(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vendor_return.created",
+                    aggregate_type: "vendor_return",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "number": created.number,
+                        "supplier_id": created.supplier_id,
+                        "purchase_order_id": created.purchase_order_id,
+                        "warehouse_id": created.warehouse_id,
+                        "currency": created.currency.to_string(),
+                        "item_count": created.items.len(),
+                        "status": created.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(created)
         })
     }
 
@@ -264,11 +283,27 @@ impl stateset_core::VendorReturnRepository for SqliteVendorReturnRepository {
             if Self::current_status(tx, &id_str)? != VendorReturnStatus::Draft {
                 return Err(Self::conflict("only draft vendor returns can be submitted"));
             }
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE vendor_returns SET status = 'pending', updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &id_str],
             )?;
-            Self::load_full(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let submitted = Self::load_full(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vendor_return.submitted",
+                    aggregate_type: "vendor_return",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": submitted.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(submitted)
         })
     }
 
@@ -297,11 +332,27 @@ impl stateset_core::VendorReturnRepository for SqliteVendorReturnRepository {
             if Self::current_status(tx, &id_str)? == VendorReturnStatus::Processed {
                 return Err(Self::conflict("processed vendor returns cannot be cancelled"));
             }
-            tx.execute(
+            let rows = tx.execute(
                 "UPDATE vendor_returns SET status = 'cancelled', updated_at = ? WHERE id = ?",
                 rusqlite::params![&now, &id_str],
             )?;
-            Self::load_full(tx, &id_str)
+            if rows != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let cancelled = Self::load_full(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "vendor_return.cancelled",
+                    aggregate_type: "vendor_return",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "status": cancelled.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(cancelled)
         })
     }
 }

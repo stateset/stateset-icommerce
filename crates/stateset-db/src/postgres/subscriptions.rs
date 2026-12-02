@@ -669,7 +669,7 @@ impl PgSubscriptionRepository {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
 
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"
             INSERT INTO subscription_plans (
                 id, code, name, description, status,
@@ -709,8 +709,15 @@ impl PgSubscriptionRepository {
         .bind(now)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 subscription plan row inserted, affected {inserted}"
+            )));
+        }
 
+        let item_count = items.as_ref().map_or(0, Vec::len);
         if let Some(items) = items {
             for item in items {
                 let item_id = Uuid::new_v4();
@@ -734,6 +741,25 @@ impl PgSubscriptionRepository {
                 .map_err(map_db_error)?;
             }
         }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "subscription_plan.created",
+                aggregate_type: "subscription_plan",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "plan_id": id_str,
+                    "billing_interval": input.billing_interval.to_string(),
+                    "price": input.price.to_string(),
+                    "currency": currency.to_string(),
+                    "status": PlanStatus::Draft.to_string(),
+                    "item_count": item_count,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -875,7 +901,7 @@ impl PgSubscriptionRepository {
             }
         }
 
-        sqlx::query(
+        let updated = sqlx::query(
             r#"
             UPDATE subscription_plans SET
                 name = COALESCE($1, name),
@@ -910,7 +936,45 @@ impl PgSubscriptionRepository {
         .bind(id)
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM subscription_plans WHERE id = $1)")
+                    .bind(id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 subscription plan row updated, affected {updated}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
+        }
+
+        let status_after: String =
+            sqlx::query_scalar("SELECT status FROM subscription_plans WHERE id = $1")
+                .bind(id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "subscription_plan.updated",
+                aggregate_type: "subscription_plan",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "plan_id": id_str,
+                    "status": status_after,
+                    "price": input.price.map(|d| d.to_string()),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -941,61 +1005,133 @@ impl PgSubscriptionRepository {
         &self,
         input: CreateSubscription,
     ) -> Result<Subscription> {
-        stateset_core::Validate::validate(&input)?;
-        let plan = self.get_plan_async(input.plan_id).await?.ok_or(CommerceError::NotFound)?;
+        self.insert_subscription_async(input, None).await
+    }
 
-        if plan.status != PlanStatus::Active {
-            return Err(CommerceError::ValidationError("Plan is not active".into()));
+    /// Create an externally billed membership after validating its payment in the same transaction.
+    pub async fn insert_paid_membership_async(
+        &self,
+        order: OrderId,
+        payment: stateset_core::PaymentId,
+        input: CreateSubscription,
+    ) -> Result<Subscription> {
+        self.insert_subscription_async(input, Some((order, payment))).await
+    }
+
+    pub async fn record_paid_renewal_async(
+        &self,
+        receipt: stateset_core::PaidMembershipRenewal,
+    ) -> Result<BillingCycle> {
+        receipt.validate()?;
+        let id = receipt.cycle_id();
+        let payment = receipt.payment_id.into_uuid();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = Self::get_subscription_for_update_tx(&mut tx, receipt.subscription_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        receipt.check_membership(&sub)?;
+        let paid = sqlx::query_as::<_,(Decimal,String,DateTime<Utc>)>(
+            "SELECT amount,status,paid_at FROM payments WHERE id=$1 AND customer_id=$2 AND currency=$3
+             AND order_id IS NULL AND invoice_id IS NULL AND status IN ('completed','partially_refunded','refunded') FOR UPDATE"
+        ).bind(payment).bind(sub.customer_id.into_uuid()).bind(sub.currency.as_str()).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?
+         .ok_or_else(|| CommerceError::Conflict("Renewal needs a settled payment for the same customer and currency".into()))?;
+        let (total, payment_status, paid_at) = paid;
+        if receipt.tax > total {
+            return Err(CommerceError::ValidationError("Renewal tax exceeds the payment".into()));
         }
+        let status = if payment_status == "refunded" { "refunded" } else { "paid" };
+        let now = Utc::now();
+        let existing = sqlx::query_as::<_,(Uuid,Uuid,Option<Uuid>,DateTime<Utc>,DateTime<Utc>,Decimal,Decimal,String)>(
+            "SELECT id,subscription_id,payment_id,period_start,period_end,tax,total,status FROM billing_cycles WHERE id=$1 OR payment_id=$2 LIMIT 1 FOR UPDATE"
+        ).bind(id).bind(payment).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
+        if let Some((
+            cycle,
+            subscription,
+            existing_payment,
+            start,
+            end,
+            tax,
+            gross,
+            current_status,
+        )) = existing
+        {
+            if cycle != id
+                || subscription != sub.id.into_uuid()
+                || existing_payment != Some(payment)
+                || !matches!(current_status.as_str(), "paid" | "refunded")
+                || start != receipt.period_start
+                || end != receipt.period_end
+                || tax != receipt.tax
+                || gross != total
+            {
+                return Err(CommerceError::Conflict(
+                    "Renewal invoice or payment was already used for different terms".into(),
+                ));
+            }
+            if status == "refunded" {
+                sqlx::query("UPDATE billing_cycles SET status='refunded', updated_at=$2 WHERE id=$1 AND status='paid'")
+                    .bind(id).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
+            }
+        } else {
+            let number = sqlx::query_scalar::<_, i32>("SELECT COALESCE(MAX(cycle_number),0)+1 FROM billing_cycles WHERE subscription_id=$1")
+                .bind(sub.id.into_uuid()).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+            sqlx::query("INSERT INTO billing_cycles
+                (id,subscription_id,cycle_number,status,period_start,period_end,billed_at,subtotal,discount,tax,total,currency,payment_id,cycle_key,created_at,updated_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,$10,$11,$14,$12,$13,$13)")
+                .bind(id).bind(sub.id.into_uuid()).bind(number).bind(status).bind(receipt.period_start).bind(receipt.period_end)
+                .bind(paid_at).bind(total-receipt.tax).bind(receipt.tax).bind(total).bind(sub.currency.as_str()).bind(Self::cycle_key(sub.id, number)).bind(now).bind(payment)
+                .execute(tx.as_mut()).await.map_err(map_db_error)?;
+            sqlx::query("UPDATE subscriptions SET current_period_start=CASE WHEN $3>current_period_end THEN $2 ELSE current_period_start END,
+                current_period_end=GREATEST(current_period_end,$3),billing_cycle_count=billing_cycle_count+1,updated_at=$4 WHERE id=$1")
+                .bind(sub.id.into_uuid()).bind(receipt.period_start).bind(receipt.period_end).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
+            self.record_event_tx(&mut tx, sub.id, SubscriptionEventType::Renewed, "Externally paid membership renewal",
+                Some(serde_json::json!({"invoice": receipt.invoice_key, "payment": payment, "cycle_number": number})), None).await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
+        self.get_billing_cycle_async(id).await?.ok_or(CommerceError::NotFound)
+    }
 
+    async fn get_plan_on_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<SubscriptionPlan>> {
+        let row = sqlx::query_as::<_, PlanRow>(
+            "SELECT id, code, name, description, status, billing_interval, custom_interval_days,
+                    price, setup_fee, currency, trial_days, trial_requires_payment_method,
+                    min_cycles, max_cycles, discount_percent, discount_amount, metadata,
+                    created_at, updated_at
+             FROM subscription_plans WHERE id = $1 FOR SHARE",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        if let Some(row) = row {
+            let mut plan = Self::row_to_plan(row)?;
+            let item_rows = sqlx::query_as::<_, PlanItemRow>(
+                "SELECT id, plan_id, product_id, variant_id, sku, name, quantity, min_quantity, max_quantity, is_required, unit_price
+                 FROM subscription_plan_items WHERE plan_id = $1",
+            )
+            .bind(id)
+            .fetch_all(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            plan.items = item_rows.into_iter().map(Self::row_to_plan_item).collect();
+            Ok(Some(plan))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn insert_subscription_async(
+        &self,
+        input: CreateSubscription,
+        purchased: Option<(stateset_core::OrderId, stateset_core::PaymentId)>,
+    ) -> Result<Subscription> {
+        stateset_core::Validate::validate(&input)?;
         let now = input.start_date.unwrap_or_else(Utc::now);
-
-        let interval_days = if plan.billing_interval == BillingInterval::Custom {
-            plan.custom_interval_days.unwrap_or(30) as i64
-        } else {
-            plan.billing_interval.days()
-        };
-
         let skip_trial = input.skip_trial.unwrap_or(false);
-        let trial_ends_at = if !skip_trial && plan.trial_days > 0 {
-            Some(now + Duration::days(plan.trial_days as i64))
-        } else {
-            None
-        };
-
-        let current_period_end = if let Some(trial_end) = trial_ends_at {
-            trial_end
-        } else {
-            now + Duration::days(interval_days)
-        };
-
-        let next_billing_date =
-            if trial_ends_at.is_some() { trial_ends_at } else { Some(current_period_end) };
-
-        let status = if trial_ends_at.is_some() {
-            SubscriptionStatus::Trial
-        } else {
-            SubscriptionStatus::Active
-        };
-
-        let price = input.price.unwrap_or(plan.price);
-
-        let items_to_create: Vec<CreateSubscriptionItem> =
-            if let Some(custom_items) = input.items.clone() {
-                custom_items
-            } else {
-                plan.items
-                    .iter()
-                    .map(|pi| CreateSubscriptionItem {
-                        product_id: pi.product_id,
-                        variant_id: pi.variant_id,
-                        sku: pi.sku.clone(),
-                        name: pi.name.clone(),
-                        quantity: pi.quantity,
-                        unit_price: pi.unit_price,
-                    })
-                    .collect()
-            };
 
         let shipping_address = input
             .shipping_address
@@ -1012,10 +1148,87 @@ impl PgSubscriptionRepository {
 
         let mut created_subscription_id = None;
         for attempt in 0..Self::MAX_SUBSCRIPTION_NUMBER_RETRIES {
-            let id = SubscriptionId::new();
+            let id = purchased.map_or_else(SubscriptionId::new, |(order, _)| {
+                Subscription::purchased_id(order, input.plan_id)
+            });
             let subscription_number = generate_subscription_number();
             let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
+            // Load and lock the plan row inside the transaction before guarding
+            // its active status so a concurrent archival cannot race with enrollment.
+            let plan = Self::get_plan_on_tx(&mut tx, input.plan_id)
+                .await?
+                .ok_or(CommerceError::NotFound)?;
+
+            if plan.status != PlanStatus::Active {
+                return Err(CommerceError::ValidationError("Plan is not active".into()));
+            }
+
+            let interval_days = if plan.billing_interval == BillingInterval::Custom {
+                plan.custom_interval_days.unwrap_or(30) as i64
+            } else {
+                plan.billing_interval.days()
+            };
+
+            let trial_ends_at = if !skip_trial && plan.trial_days > 0 {
+                Some(now + Duration::days(plan.trial_days as i64))
+            } else {
+                None
+            };
+
+            let current_period_end = if let Some(trial_end) = trial_ends_at {
+                trial_end
+            } else {
+                now + Duration::days(interval_days)
+            };
+
+            let next_billing_date = if purchased.is_some() {
+                None
+            } else if trial_ends_at.is_some() {
+                trial_ends_at
+            } else {
+                Some(current_period_end)
+            };
+
+            let status = if trial_ends_at.is_some() {
+                SubscriptionStatus::Trial
+            } else {
+                SubscriptionStatus::Active
+            };
+
+            let price = input.price.unwrap_or(plan.price);
+
+            let items_to_create: Vec<CreateSubscriptionItem> =
+                if let Some(custom_items) = input.items.clone() {
+                    custom_items
+                } else {
+                    plan.items
+                        .iter()
+                        .map(|pi| CreateSubscriptionItem {
+                            product_id: pi.product_id,
+                            variant_id: pi.variant_id,
+                            sku: pi.sku.clone(),
+                            name: pi.name.clone(),
+                            quantity: pi.quantity,
+                            unit_price: pi.unit_price,
+                        })
+                        .collect()
+                };
+
+            if let Some((order, payment)) = purchased {
+                let paid = sqlx::query_scalar::<_,Uuid>(
+                    "SELECT p.id FROM payments p JOIN orders o ON o.id = p.order_id
+                     WHERE p.id = $1 AND o.id = $2 AND p.customer_id = $3 AND o.customer_id = $3
+                       AND p.currency = $4 AND o.currency = $4 AND p.status = 'completed' AND p.amount = o.total_amount
+                       AND o.status IN ('confirmed','processing','partially_shipped','shipped','delivered') FOR UPDATE OF o, p"
+                ).bind(payment.into_uuid()).bind(order.into_uuid()).bind(input.customer_id.into_uuid()).bind(plan.currency.as_str())
+                 .fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
+                if paid.is_none() {
+                    return Err(CommerceError::Conflict(
+                        "Membership order is not fully paid".into(),
+                    ));
+                }
+            }
             let insert_result = sqlx::query(
                 r#"
                 INSERT INTO subscriptions (
@@ -1139,6 +1352,16 @@ impl PgSubscriptionRepository {
                 Utc::now(),
             )
             .await?;
+
+            if let Some((order, payment)) = purchased {
+                sqlx::query("UPDATE billing_cycles SET status = 'paid', order_id = $1, payment_id = $2, billed_at = $3 WHERE subscription_id = $4 AND cycle_number = 1")
+                    .bind(order.into_uuid()).bind(payment.into_uuid()).bind(now).bind(id.into_uuid()).execute(tx.as_mut()).await.map_err(map_db_error)?;
+                sqlx::query("UPDATE subscriptions SET billing_cycle_count = 1 WHERE id = $1")
+                    .bind(id.into_uuid())
+                    .execute(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            }
 
             tx.commit().await.map_err(map_db_error)?;
             created_subscription_id = Some(id);
@@ -1284,9 +1507,24 @@ impl PgSubscriptionRepository {
             .map_err(map_db_error)?;
         let mut subs = Vec::with_capacity(rows.len());
         for row in rows {
+            let sub_id_str = row.id.to_string();
             let items =
                 Self::get_subscription_items_on(tx.as_mut(), SubscriptionId::from(row.id)).await?;
             subs.push(Self::row_to_subscription(row, items)?);
+            super::kernel_outbox::record_outbox_fact(
+                &mut tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "subscription.billing_claimed",
+                    aggregate_type: "subscription",
+                    aggregate_id: &sub_id_str,
+                    payload: serde_json::json!({
+                        "subscription_id": sub_id_str,
+                        "worker_id": worker_id,
+                        "lease_until": lease_until.to_rfc3339(),
+                    }),
+                },
+            )
+            .await?;
         }
         tx.commit().await.map_err(map_db_error)?;
         Ok(subs)
@@ -1298,6 +1536,7 @@ impl PgSubscriptionRepository {
         id: SubscriptionId,
         worker_id: &str,
     ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let rows = sqlx::query(
             "UPDATE subscriptions SET
                 billing_lease_owner = NULL, billing_lease_until = NULL, updated_at = $1
@@ -1306,10 +1545,27 @@ impl PgSubscriptionRepository {
         .bind(Utc::now())
         .bind(id.into_uuid())
         .bind(worker_id)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .rows_affected();
+        if rows == 1 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                &mut tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "subscription.billing_claim_released",
+                    aggregate_type: "subscription",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "subscription_id": id_str,
+                        "worker_id": worker_id,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(rows == 1)
     }
 
@@ -1459,7 +1715,7 @@ impl PgSubscriptionRepository {
             }
         }
 
-        sqlx::query(
+        let updated = sqlx::query(
             r#"
             UPDATE subscriptions SET
                 status = COALESCE($1, status),
@@ -1490,7 +1746,45 @@ impl PgSubscriptionRepository {
         .bind(id.into_uuid())
         .execute(tx.as_mut())
         .await
-        .map_err(map_db_error)?;
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM subscriptions WHERE id = $1)")
+                    .bind(id.into_uuid())
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 subscription row updated, affected {updated}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
+        }
+
+        let status_after: String =
+            sqlx::query_scalar("SELECT status FROM subscriptions WHERE id = $1")
+                .bind(id.into_uuid())
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            &mut tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "subscription.updated",
+                aggregate_type: "subscription",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "subscription_id": id_str,
+                    "status": status_after,
+                    "price": input.price.map(|d| d.to_string()),
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(map_db_error)?;
 
@@ -2263,8 +2557,24 @@ impl SubscriptionRepository for PgSubscriptionRepository {
         super::block_on(self.create_subscription_async(input))
     }
 
+    fn insert_paid_membership(
+        &self,
+        order: stateset_core::OrderId,
+        payment: stateset_core::PaymentId,
+        input: CreateSubscription,
+    ) -> Result<Subscription> {
+        super::block_on(self.insert_paid_membership_async(order, payment, input))
+    }
+
     fn get_subscription(&self, id: SubscriptionId) -> Result<Option<Subscription>> {
         super::block_on(self.get_subscription_async(id))
+    }
+
+    fn record_paid_renewal(
+        &self,
+        receipt: stateset_core::PaidMembershipRenewal,
+    ) -> Result<BillingCycle> {
+        super::block_on(self.record_paid_renewal_async(receipt))
     }
 
     fn get_subscription_by_number(&self, number: &str) -> Result<Option<Subscription>> {

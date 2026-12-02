@@ -45,6 +45,10 @@
     "./vercel-ai": {
       "types": "./vercel-ai.d.ts",
       "default": "./vercel-ai.mjs"
+    },
+    "./economic-budget": {
+      "types": "./economic-budget.d.ts",
+      "default": "./economic-budget.mjs"
     }
   },
   "repository": {
@@ -135,7 +139,9 @@
     "*.d.ts",
     "tool-descriptors.json",
     "native-toolkit.mjs",
-    "native-toolkit.d.ts"
+    "native-toolkit.d.ts",
+    "economic-budget.mjs",
+    "economic-budget.d.ts"
   ],
   "publishConfig": {
     "access": "public"

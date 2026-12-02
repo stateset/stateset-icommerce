@@ -298,4 +298,16 @@ impl Segments {
             .is_member(seg.into(), cust.into())
             .map_err(|e| wrap(ErrCode::Internal, "Failed to check segment membership", e))
     }
+
+    #[napi]
+    pub async fn count_members(&self, segment_id: String) -> Result<u32> {
+        let commerce = self.commerce.get()?;
+        let seg: uuid::Uuid =
+            segment_id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid segment UUID"))?;
+        let count = commerce
+            .segments()
+            .count_members(seg.into())
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to count segment members", e))?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
 }

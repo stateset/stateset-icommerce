@@ -287,7 +287,27 @@ impl SqliteFulfillmentRepository {
             ],
         )?;
 
-        Self::read_pick_by_id_tx(tx, &id_str)
+        let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.created",
+                aggregate_type: "pick_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "order_item_id": pick.order_item_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "sku": &pick.sku,
+                    "source_location_id": pick.source_location_id,
+                    "quantity_requested": pick.quantity_requested.to_string(),
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pick)
     }
 
     /// Guard that a pack task is still open for carton changes.
@@ -497,7 +517,24 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                 )?;
             }
 
-            Self::read_wave_by_id_tx(tx, &id_str)
+            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wave.created",
+                    aggregate_type: "wave",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "wave_id": &id_str,
+                        "wave_number": &wave.wave_number,
+                        "warehouse_id": wave.warehouse_id,
+                        "status": wave.status.to_string(),
+                        "order_count": wave.order_count,
+                        "priority": wave.priority,
+                    }),
+                },
+            )?;
+            Ok(wave)
         })
     }
 
@@ -587,7 +624,22 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
             if changed == 0 {
                 return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "release"));
             }
-            Self::read_wave_by_id_tx(tx, &id_str)
+            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wave.released",
+                    aggregate_type: "wave",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "wave_id": &id_str,
+                        "wave_number": &wave.wave_number,
+                        "warehouse_id": wave.warehouse_id,
+                        "status": wave.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(wave)
         })
     }
 
@@ -635,7 +687,24 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                 }
                 return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "complete"));
             }
-            Self::read_wave_by_id_tx(tx, &id_str)
+            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wave.completed",
+                    aggregate_type: "wave",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "wave_id": &id_str,
+                        "wave_number": &wave.wave_number,
+                        "warehouse_id": wave.warehouse_id,
+                        "status": wave.status.to_string(),
+                        "pick_count": wave.pick_count,
+                        "completed_pick_count": wave.completed_pick_count,
+                    }),
+                },
+            )?;
+            Ok(wave)
         })
     }
 
@@ -656,7 +725,22 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
             if changed == 0 {
                 return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "cancel"));
             }
-            Self::read_wave_by_id_tx(tx, &id_str)
+            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wave.cancelled",
+                    aggregate_type: "wave",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "wave_id": &id_str,
+                        "wave_number": &wave.wave_number,
+                        "warehouse_id": wave.warehouse_id,
+                        "status": wave.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(wave)
         })
     }
 
@@ -807,7 +891,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "assign",
                 ));
             }
-            Self::read_pick_by_id_tx(tx, &id_str)
+            let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pick_task.assigned",
+                    aggregate_type: "pick_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pick_task_id": &id_str,
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "status": pick.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(pick)
         })
     }
 
@@ -835,7 +935,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "start",
                 ));
             }
-            Self::read_pick_by_id_tx(tx, &id_str)
+            let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pick_task.started",
+                    aggregate_type: "pick_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pick_task_id": &id_str,
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "status": pick.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(pick)
         })
     }
 
@@ -939,6 +1055,26 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                 )?;
             }
             super::stock_custody::pick(tx, &pick, &now)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pick_task.completed",
+                    aggregate_type: "pick_task",
+                    aggregate_id: &pick_id_str,
+                    payload: serde_json::json!({
+                        "pick_task_id": &pick_id_str,
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "sku": &pick.sku,
+                        "source_location_id": pick.source_location_id,
+                        "quantity_requested": pick.quantity_requested.to_string(),
+                        "quantity_picked": pick.quantity_picked.to_string(),
+                        "quantity_short": pick.quantity_short.to_string(),
+                        "status": pick.status.to_string(),
+                    }),
+                },
+            )?;
             Ok(pick)
         })
     }
@@ -1012,6 +1148,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     params![wave_id.to_string()],
                 )?;
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pick_task.short_reported",
+                    aggregate_type: "pick_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pick_task_id": &id_str,
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "sku": &pick.sku,
+                        "quantity_short": pick.quantity_short.to_string(),
+                        "status": pick.status.to_string(),
+                    }),
+                },
+            )?;
             Ok(pick)
         })
     }
@@ -1048,6 +1201,21 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     params![wave_id.to_string()],
                 )?;
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pick_task.cancelled",
+                    aggregate_type: "pick_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pick_task_id": &id_str,
+                        "wave_id": pick.wave_id.map(|w| w.to_string()),
+                        "order_id": pick.order_id.to_string(),
+                        "warehouse_id": pick.warehouse_id,
+                        "status": pick.status.to_string(),
+                    }),
+                },
+            )?;
             Ok(pick)
         })
     }
@@ -1103,26 +1271,39 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     // ========================================================================
 
     fn create_pack(&self, input: CreatePackTask) -> Result<PackTask> {
-        let conn = self.conn()?;
         let now = Utc::now().to_rfc3339();
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
 
-        conn.execute(
-            "INSERT INTO pack_tasks (id, order_id, status, notes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![
-                id.to_string(),
-                input.order_id.to_string(),
-                PackStatus::Pending.to_string(),
-                input.notes,
-                now,
-            ],
-        )
-        .map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO pack_tasks (id, order_id, status, notes, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![
+                    id_str,
+                    input.order_id.to_string(),
+                    PackStatus::Pending.to_string(),
+                    input.notes,
+                    now,
+                ],
+            )?;
 
-        drop(conn);
-        self.get_pack(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create pack".into()))
+            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pack_task.created",
+                    aggregate_type: "pack_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pack_task_id": &id_str,
+                        "order_id": pack.order_id.to_string(),
+                        "status": pack.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(pack)
+        })
     }
 
     fn get_pack(&self, id: Uuid) -> Result<Option<PackTask>> {
@@ -1200,7 +1381,21 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "assign",
                 ));
             }
-            Self::read_pack_by_id_tx(tx, &id_str)
+            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pack_task.assigned",
+                    aggregate_type: "pack_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pack_task_id": &id_str,
+                        "order_id": pack.order_id.to_string(),
+                        "status": pack.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(pack)
         })
     }
 
@@ -1228,7 +1423,21 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "start",
                 ));
             }
-            Self::read_pack_by_id_tx(tx, &id_str)
+            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pack_task.started",
+                    aggregate_type: "pack_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pack_task_id": &id_str,
+                        "order_id": pack.order_id.to_string(),
+                        "status": pack.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(pack)
         })
     }
 
@@ -1258,7 +1467,22 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "complete",
                 ));
             }
-            Self::read_pack_by_id_tx(tx, &id_str)
+            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pack_task.completed",
+                    aggregate_type: "pack_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pack_task_id": &id_str,
+                        "order_id": pack.order_id.to_string(),
+                        "carton_count": pack.carton_count,
+                        "status": pack.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(pack)
         })
     }
 
@@ -1300,7 +1524,22 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                 params![pack_task_id],
             )?;
 
-            Self::read_carton_by_id_tx(tx, &id_str)
+            let carton = Self::read_carton_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "carton.added",
+                    aggregate_type: "carton",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "carton_id": &id_str,
+                        "pack_task_id": carton.pack_task_id.to_string(),
+                        "carton_number": &carton.carton_number,
+                        "package_type": carton.package_type.to_string(),
+                    }),
+                },
+            )?;
+            Ok(carton)
         })
     }
 
@@ -1339,14 +1578,35 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                 ],
             )?;
 
-            let mut stmt = tx.prepare("SELECT * FROM carton_items WHERE id = ?1")?;
-            let mut rows = stmt.query(params![id_str])?;
-            match rows.next()? {
-                Some(row) => Self::row_to_carton_item(row),
-                None => Err(Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to create carton item".into(),
-                ))),
-            }
+            let item = {
+                let mut stmt = tx.prepare("SELECT * FROM carton_items WHERE id = ?1")?;
+                let mut rows = stmt.query(params![id_str])?;
+                match rows.next()? {
+                    Some(row) => Self::row_to_carton_item(row)?,
+                    None => {
+                        return Err(Self::smuggle(CommerceError::DatabaseError(
+                            "Failed to create carton item".into(),
+                        )));
+                    }
+                }
+            };
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "carton.item_added",
+                    aggregate_type: "carton",
+                    aggregate_id: &carton_id,
+                    payload: serde_json::json!({
+                        "carton_item_id": &id_str,
+                        "carton_id": &carton_id,
+                        "pack_task_id": &pack_task_id,
+                        "sku": &item.sku,
+                        "quantity": item.quantity.to_string(),
+                        "lot_id": item.lot_id.map(|id| id.to_string()),
+                    }),
+                },
+            )?;
+            Ok(item)
         })
     }
 
@@ -1386,7 +1646,22 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
             if changed == 0 {
                 return Err(Self::smuggle(CommerceError::NotFound));
             }
-            Self::read_carton_by_id_tx(tx, &id_str)
+            let carton = Self::read_carton_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "carton.label_printed",
+                    aggregate_type: "carton",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "carton_id": &id_str,
+                        "pack_task_id": carton.pack_task_id.to_string(),
+                        "carton_number": &carton.carton_number,
+                        "label_printed": carton.label_printed,
+                    }),
+                },
+            )?;
+            Ok(carton)
         })
     }
 
@@ -1413,7 +1688,21 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "cancel",
                 ));
             }
-            Self::read_pack_by_id_tx(tx, &id_str)
+            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "pack_task.cancelled",
+                    aggregate_type: "pack_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "pack_task_id": &id_str,
+                        "order_id": pack.order_id.to_string(),
+                        "status": pack.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(pack)
         })
     }
 
@@ -1450,29 +1739,47 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     // ========================================================================
 
     fn create_ship(&self, input: CreateShipTask) -> Result<ShipTask> {
-        let conn = self.conn()?;
         let now = Utc::now().to_rfc3339();
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
 
-        conn.execute(
-            "INSERT INTO ship_tasks (id, order_id, shipment_id, pack_task_id, status, carrier, service_level, notes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-            params![
-                id.to_string(),
-                input.order_id.to_string(),
-                input.shipment_id.to_string(),
-                input.pack_task_id.to_string(),
-                ShipStatus::Pending.to_string(),
-                input.carrier,
-                input.service_level,
-                input.notes,
-                now,
-            ],
-        ).map_err(map_db_error)?;
+        with_immediate_transaction(&self.pool, |tx| {
+            tx.execute(
+                "INSERT INTO ship_tasks (id, order_id, shipment_id, pack_task_id, status, carrier, service_level, notes, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                params![
+                    id_str,
+                    input.order_id.to_string(),
+                    input.shipment_id.to_string(),
+                    input.pack_task_id.to_string(),
+                    ShipStatus::Pending.to_string(),
+                    input.carrier,
+                    input.service_level,
+                    input.notes,
+                    now,
+                ],
+            )?;
 
-        drop(conn);
-        self.get_ship(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create ship task".into()))
+            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ship_task.created",
+                    aggregate_type: "ship_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "ship_task_id": &id_str,
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "carrier": &ship.carrier,
+                        "service_level": &ship.service_level,
+                        "status": ship.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(ship)
+        })
     }
 
     fn get_ship(&self, id: Uuid) -> Result<Option<ShipTask>> {
@@ -1548,7 +1855,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "assign",
                 ));
             }
-            Self::read_ship_by_id_tx(tx, &id_str)
+            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ship_task.assigned",
+                    aggregate_type: "ship_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "ship_task_id": &id_str,
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "status": ship.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(ship)
         })
     }
 
@@ -1575,7 +1898,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "print a label for",
                 ));
             }
-            Self::read_ship_by_id_tx(tx, &id_str)
+            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ship_task.label_printed",
+                    aggregate_type: "ship_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "ship_task_id": &id_str,
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "status": ship.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(ship)
         })
     }
 
@@ -1627,6 +1966,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                 input.shipped_by.as_deref(),
                 &now,
             )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ship_task.completed",
+                    aggregate_type: "ship_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "ship_task_id": &id_str,
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "carrier": &ship.carrier,
+                        "shipping_cost": ship.shipping_cost.map(|d| d.to_string()),
+                        "status": ship.status.to_string(),
+                    }),
+                },
+            )?;
             Ok(ship)
         })
     }
@@ -1653,7 +2009,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
                     "cancel",
                 ));
             }
-            Self::read_ship_by_id_tx(tx, &id_str)
+            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "ship_task.cancelled",
+                    aggregate_type: "ship_task",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "ship_task_id": &id_str,
+                        "order_id": ship.order_id.to_string(),
+                        "shipment_id": ship.shipment_id.to_string(),
+                        "pack_task_id": ship.pack_task_id.to_string(),
+                        "status": ship.status.to_string(),
+                    }),
+                },
+            )?;
+            Ok(ship)
         })
     }
 

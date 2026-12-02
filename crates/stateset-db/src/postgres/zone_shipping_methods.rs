@@ -97,11 +97,13 @@ impl PgZoneShippingMethodRepository {
         input: CreateZoneShippingMethod,
     ) -> Result<ZoneShippingMethod> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
 
         let conditions_json = serde_json::to_value(&input.conditions)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO zone_shipping_methods (id, zone_id, name, carrier, method_type, base_rate, currency,
              min_delivery_days, max_delivery_days, conditions, is_active, created_at, updated_at)
@@ -119,10 +121,29 @@ impl PgZoneShippingMethodRepository {
         .bind(&conditions_json)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "zone_shipping_method.created",
+                aggregate_type: "zone_shipping_method",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "method_id": &id_str,
+                    "zone_id": input.zone_id.to_string(),
+                    "method_type": input.method_type.to_string(),
+                    "base_rate": input.base_rate.to_string(),
+                    "currency": input.currency.as_str(),
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_db_error)?;
         self.get_async(ShippingMethodId::from(id)).await?.ok_or(CommerceError::NotFound)
     }
 
@@ -205,11 +226,28 @@ impl PgZoneShippingMethodRepository {
 
     /// Delete a zone shipping method (async)
     pub async fn delete_async(&self, id: ShippingMethodId) -> Result<()> {
-        sqlx::query("DELETE FROM zone_shipping_methods WHERE id = $1")
+        let id_str = id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM zone_shipping_methods WHERE id = $1")
             .bind(id.into_uuid())
-            .execute(&self.pool)
+            .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "zone_shipping_method.deleted",
+                    aggregate_type: "zone_shipping_method",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "method_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 

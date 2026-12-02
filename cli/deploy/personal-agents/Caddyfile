@@ -1,0 +1,26 @@
+# Unified Production Reverse-Proxy for Personal AI Agents (Meta Muse + Instinct)
+#
+# Replace `commerce.example.com` with your store's real HTTPS domain.
+# Caddy provisions automatic Let's Encrypt TLS certificates and routes:
+#   - /mcp                  -> stateset-mcp-http (Instinct & Muse remote Streamable HTTP MCP)
+#   - /openapi.json         -> stateset-muse     (Meta Muse OpenAPI 3.1)
+#   - /v1/tools/*           -> stateset-muse     (Meta Muse governed tools)
+#   - /oauth/*              -> stateset-muse     (OAuth 2.0 PKCE + DPoP token broker)
+#   - /.well-known/*        -> stateset-muse     (Poppy v1.0, RFC 9728, RFC 8414, JWKS)
+#   - /health               -> stateset-muse     (public health probe)
+
+commerce.example.com {
+  encode zstd gzip
+
+  handle /mcp* {
+    reverse_proxy stateset-mcp:8090 {
+      header_up Host {host}
+    }
+  }
+
+  handle {
+    reverse_proxy stateset-muse:8092 {
+      header_up Host {host}
+    }
+  }
+}

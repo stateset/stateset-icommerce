@@ -2,6 +2,98 @@
 
 The Agent-to-Agent (A2A) Commerce Protocol enables autonomous economic transactions between AI agents. It provides the primitives for agents to discover each other, negotiate terms, exchange value, and resolve disputes — all without human intervention.
 
+## JavaScript money contracts
+
+Direct payments, splits, payment requests and market quotes store decimal amounts
+and integer base units as TEXT.
+Send exact strings, such as `"1.000000000000000001"` ETH; direct payment results
+return `amount: "1.000000000000000001"`,
+`amountSmallest: "1000000000000000001"` and `assetDecimals: 18`.
+Amounts beyond JavaScript's safe-integer and SQLite's signed-integer ranges
+round-trip through these stores. Unknown asset precision, fractional base units
+and contradictory unit/decimal pairs are refused. Network and symbol are pinned;
+token deployment identity remains the operator adapter's responsibility.
+
+Payment balance summaries use exact strings. Scalar totals are `null` when more
+than one asset/network is present; use the per-network buckets or a filter.
+No floating-point SQLite `SUM` is used for direct payments.
+
+Negotiation strategies return decimal strings, distinguish quote item base units
+from human-readable prices, and round to the quoted asset's precision using
+half-to-even rounding. Marketplace ranking compares exact rational scores;
+the displayed numeric score is approximate and does not determine the award.
+
+Other JavaScript A2A paths, including subscriptions, escrow, request line-item
+metadata, SLA penalties and the native x402 intent adapter, still have numeric boundaries.
+Direct chain adapters also have their own network and token limits. These
+boundaries are separate from the native Rust decimal engine.
+
+## Direct payment retries and migration
+
+`a2a_pay` accepts a stable `idempotencyKey`. The SQLite store atomically binds it
+to sender, recipient, amount, asset, network, memo and reference fields. An equal
+retry returns the original payment; changing the request is refused. Keep the
+same key across client and process retries. Integration wrappers forward every
+retry to this durable validation instead of returning a process-local cached
+response. Custom stores must implement the same `createPayment` contract and
+return the persisted record.
+
+External execution requires an atomic `claimPayment(id)`. The claim survives
+process death. A lost response leaves `unknown`; an interrupted claim can remain
+`processing`. Neither status is automatically resent. Sequencer intent IDs are
+stored before remote submission. Inspection exposes the intent ID, money status,
+settlement error and `reconciliationRequired`. A local `pending` record does not
+prove settlement. The full provider lookup/recovery workflow remains incomplete.
+An operator-configured `paymentAuthority` now binds direct transfers to the same
+durable token budgets used by the Node purchase runtime. Legacy runtime `budget`
+options remain in-memory advisory limits; they do not coordinate multiple
+processes. See [shared durable budgets](../durable-purchases.md#shared-durable-budgets-for-purchases-and-a2a).
+
+Direct payment and split calls on governed MCP endpoints use their own store and authority, including for
+nested plans and replay. A runtime registered elsewhere in the process with the
+same wallet cannot replace that authority. This is an opt-in JavaScript payment
+boundary; it does not add A2A payment commands to the native strict kernel catalog.
+Subscription billing on these endpoints refuses execution until its durable
+payment adapter is implemented; legacy billing counters alone are not settlement.
+
+Opening a legacy payment database rebuilds its monetary columns transactionally.
+Original rows and issues are retained in immutable
+`a2a_money_migration_evidence`. Conflicting decimal/base-unit values, unsafe
+legacy integer precision and unknown asset precision are marked
+`reconciliation_required`. They cannot be claimed or included in balance totals.
+Migration does not invent lost precision. Older CLIs expecting numeric payment
+fields require a pre-migration backup.
+
+## Request and quote settlement
+
+`payRequest(id)` and `acceptQuote(id)` use durable payment identities in both the
+direct service and the settlement runtime. A local attempt changes a request to
+`processing` or a quote to `payment_pending`. Only a completed payment with
+settlement evidence changes the request to `paid` or the quote to `accepted`.
+Fulfillment requires that bound, completed payment. Failed quote payments use
+`payment_failed`; unknown outcomes remain pending reconciliation.
+
+Partial payments require an explicit stable `idempotencyKey`. Reuse it for a
+retry, and use a new key for a separate contribution. Pending and unknown attempts
+reserve part of the request total, so concurrent processes cannot overpay it.
+The document's parties, asset, network, amount and terms are bound before dispatch.
+Attached economic terms and terminal payment outcomes cannot be changed.
+
+Payment creation, document binding, shared budget reservation and receipts commit
+together. Completion projects the confirmed amount and captures the configured
+budget in one transaction. Callback notifications enter the durable notification
+queue in that same transaction; a notification worker must run to deliver them.
+Transport delivery can retry, so webhook receivers must deduplicate by notification ID.
+Custom store adapters must provide these atomic document-payment guarantees;
+an application-level counter increment is insufficient.
+
+Legacy request and quote migration preserves original rows and paid counters.
+Unverified payment links, historical paid/accepted states, lost precision and
+contradictory amounts are flagged `reconciliation_required` and cannot execute.
+Inspection exposes the original units and the reconciliation flag; it does not
+invent a confirmed balance. A complete operator reconciliation API for these
+legacy documents remains to be implemented.
+
 ## Why A2A?
 
 Traditional commerce APIs assume one party is a human. A2A assumes both parties are AI agents:
@@ -117,8 +209,9 @@ The A2A protocol stores all state in SQLite:
 |-------|---------|
 | `a2a_payments` | Direct agent-to-agent transfers |
 | `a2a_payment_requests` | Payment requests |
-| `a2a_quotes` | Quote negotiation state |
-| `a2a_quote_line_items` | Quote line items |
+| `a2a_market_quotes` | JavaScript quote negotiation state and exact item base units |
+| `a2a_document_payment_links` | Immutable request/quote payment commitments |
+| `a2a_document_payment_receipts` | Transactional document accounting evidence |
 | `a2a_escrows` | Conditional fund holds |
 | `a2a_subscriptions` | Recurring A2A payments |
 | `a2a_subscription_charges` | Individual charges |
@@ -188,3 +281,7 @@ See individual chapters for tool details:
 - [Event Streaming](event-streaming.md)
 - [Disputes & Resolution](disputes.md)
 - [Marketplace & Discovery](marketplace.md)
+
+Split allocations use the same exact direct-payment path. See
+[Split Payments](splits.md) for allocation rounding, outcome reporting and local
+reconciliation.

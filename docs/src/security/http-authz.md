@@ -106,7 +106,7 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 
 <!-- BEGIN GENERATED ROUTE TABLE (route_policy.rs) -->
 
-537 routes: 30 owned, 9 owned-list, 9 owned-create, 9 public, 475 operator, 5 infra (8 destructive, 67 manage_finance).
+544 routes: 30 owned, 9 owned-list, 9 owned-create, 9 public, 480 operator, 7 infra (8 destructive, 68 manage_finance).
 
 | Method | Path | Action | Access | Ownership rule |
 |---|---|---|---|---|
@@ -305,6 +305,8 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | GET | `/health/deep` | read | infra | outside `/api/v1` |
 | GET | `/metrics` | read | infra | outside `/api/v1` |
 | GET | `/version` | read | infra | outside `/api/v1` |
+| GET | `/.well-known/poppy.json` | read | infra | outside `/api/v1` |
+| GET | `/.well-known/oauth-protected-resource` | read | infra | outside `/api/v1` |
 | POST | `/api/v1/inbound-shipments` | create | operator | customer principals refused (403) |
 | GET | `/api/v1/inbound-shipments` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/inbound-shipments/{id}` | read | operator | customer principals refused (403) |
@@ -344,6 +346,11 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | POST | `/api/v1/invoices/{id}/payments` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/kernel/audit` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/kernel/audit/checkpoint` | list | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/audit/bundle` | read | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/budgets` | list | operator | customer principals refused (403) |
+| POST | `/api/v1/kernel/budgets` | manage_finance | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/budgets/{budget_id}` | read | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/budgets/{budget_id}/commitments` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/lots` | create | operator | customer principals refused (403) |
 | GET | `/api/v1/lots` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/lots/expiring` | list | operator | customer principals refused (403) |

@@ -187,6 +187,24 @@ export const paymentTools = [
   },
 
   {
+    name: 'complete_refund',
+    description:
+      'Record a verified refund as completed, updating payment balances and configured accounting atomically. Does not send funds to a provider.',
+    inputSchema: {
+      refundId: z.string().uuid().describe('Existing refund ID with verified settlement'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Complete refund', params);
+      }
+
+      const refund = await commerce.payments.completeRefund(params.refundId);
+      return { success: true, message: 'Refund completed', refund };
+    },
+  },
+
+  {
     name: 'list_payment_providers',
     description: 'List available payment providers and capabilities for agentic payment flows.',
     inputSchema: {

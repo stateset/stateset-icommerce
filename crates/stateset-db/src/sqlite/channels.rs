@@ -124,6 +124,8 @@ impl ChannelRepository for SqliteChannelRepository {
         let id = ChannelId::new();
         let id_str = id.to_string();
         let now_str = Utc::now().to_rfc3339();
+        let channel_type_str = input.channel_type.to_string();
+        let default_wh_str = input.default_warehouse_id.map(|w| w.to_string());
         let tags_json = serde_json::to_string(&input.tags)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let metadata_json = serde_json::to_string(&input.metadata)
@@ -136,14 +138,28 @@ impl ChannelRepository for SqliteChannelRepository {
                 rusqlite::params![
                     &id_str,
                     &input.name,
-                    input.channel_type.to_string(),
+                    &channel_type_str,
                     &input.integration,
-                    input.default_warehouse_id.map(|w| w.to_string()),
+                    &default_wh_str,
                     &tags_json,
                     &metadata_json,
                     &now_str,
                     &now_str,
                 ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "channel.created",
+                    aggregate_type: "channel",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "channel_id": &id_str,
+                        "channel_type": &channel_type_str,
+                        "status": "active",
+                        "default_warehouse_id": &default_wh_str,
+                    }),
+                },
             )?;
             tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)
         })
@@ -212,7 +228,26 @@ impl ChannelRepository for SqliteChannelRepository {
                 params.iter().map(|p| p.as_ref()).collect();
             tx.execute(&sql, param_refs.as_slice())?;
 
-            tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)
+            let channel = tx.query_row(
+                "SELECT * FROM channels WHERE id = ?",
+                [&id_str],
+                Self::row_to_channel,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "channel.updated",
+                    aggregate_type: "channel",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "channel_id": &id_str,
+                        "channel_type": channel.channel_type.to_string(),
+                        "status": channel.status.to_string(),
+                        "default_warehouse_id": channel.default_warehouse_id.map(|w| w.to_string()),
+                    }),
+                },
+            )?;
+            Ok(channel)
         })
     }
 
@@ -254,8 +289,10 @@ impl ChannelRepository for SqliteChannelRepository {
     fn delete(&self, id: ChannelId) -> Result<()> {
         let id_str = id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            let locked: i32 = tx
-                .query_row("SELECT api_locked FROM channels WHERE id = ?", [&id_str], |r| r.get(0))
+            let (locked, status): (i32, String) = tx
+                .query_row("SELECT api_locked, status FROM channels WHERE id = ?", [&id_str], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
                 .optional()?
                 .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             if locked != 0 {
@@ -264,6 +301,20 @@ impl ChannelRepository for SqliteChannelRepository {
                 )));
             }
             tx.execute("UPDATE channels SET status = 'deleted' WHERE id = ?", [&id_str])?;
+            if status != "deleted" {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "channel.deleted",
+                        aggregate_type: "channel",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "channel_id": &id_str,
+                            "status": "deleted",
+                        }),
+                    },
+                )?;
+            }
             Ok(())
         })
     }
@@ -272,9 +323,24 @@ impl ChannelRepository for SqliteChannelRepository {
         let id_str = id.to_string();
         let now_str = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE channels SET api_locked = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![locked as i32, &now_str, &id_str],
+            )?;
+            if changed == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "channel.lock_changed",
+                    aggregate_type: "channel",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "channel_id": &id_str,
+                        "api_locked": locked,
+                    }),
+                },
             )?;
             tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)
         })
@@ -327,6 +393,21 @@ impl ChannelRepository for SqliteChannelRepository {
                         ],
                     )? as u64;
                 }
+            }
+            if affected > 0 {
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "channel.products_synced",
+                        aggregate_type: "channel",
+                        aggregate_id: &id_str,
+                        payload: serde_json::json!({
+                            "channel_id": &id_str,
+                            "item_count": items.len(),
+                            "affected_count": affected,
+                        }),
+                    },
+                )?;
             }
             Ok(affected)
         })

@@ -61,6 +61,7 @@ export {
   validateChainId,
   validateToken,
   validateAmount,
+  validateExactAmount,
   validateAddress,
   validateEvmAddress,
   validateSolanaAddress,

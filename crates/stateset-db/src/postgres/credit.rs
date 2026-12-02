@@ -311,18 +311,18 @@ impl PgCreditRepository {
         order_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Decimal> {
-        let reserved: Decimal = sqlx::query_scalar(
+        let released: Option<(Uuid, Decimal)> = sqlx::query_as(
             "UPDATE credit_reservations SET status = 'released', released_at = $1
              WHERE customer_id = $2 AND order_id = $3 AND status = 'active'
-             RETURNING amount",
+             RETURNING id, amount",
         )
         .bind(now)
         .bind(customer_id)
         .bind(order_id)
         .fetch_optional(tx.as_mut())
         .await
-        .map_err(map_db_error)?
-        .unwrap_or(Decimal::ZERO);
+        .map_err(map_db_error)?;
+        let reserved = released.as_ref().map_or(Decimal::ZERO, |(_, amount)| *amount);
 
         let remaining_hold: Decimal = sqlx::query_scalar(
             "UPDATE credit_accounts SET hold_amount = GREATEST(0, hold_amount - $1)
@@ -335,6 +335,26 @@ impl PgCreditRepository {
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
+
+        if let Some((reservation_id, amount)) = released {
+            let reservation_str = reservation_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_reservation.released",
+                    aggregate_type: "credit_reservation",
+                    aggregate_id: &reservation_str,
+                    payload: serde_json::json!({
+                        "id": reservation_str,
+                        "customer_id": customer_id,
+                        "order_id": order_id,
+                        "amount": amount.to_string(),
+                        "remaining_hold": remaining_hold.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
 
         Ok(remaining_hold)
     }
@@ -368,6 +388,27 @@ impl PgCreditRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let customer_str = input.customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.transaction_recorded",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "transaction_id": id,
+                    "customer_id": input.customer_id,
+                    "transaction_type": input.transaction_type.to_string(),
+                    "amount": input.amount.to_string(),
+                    "running_balance": running_balance.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id,
+                    "notes": input.notes,
+                }),
+            },
+        )
+        .await?;
 
         Ok(())
     }
@@ -413,6 +454,23 @@ impl PgCreditRepository {
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        let customer_str = input.customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.created",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "id": id,
+                    "customer_id": input.customer_id,
+                    "credit_limit": input.credit_limit.to_string(),
+                    "currency": currency,
+                }),
+            },
+        )
+        .await?;
 
         Ok(())
     }
@@ -601,6 +659,23 @@ impl PgCreditRepository {
         }
 
         Self::recalculate_available_credit_tx(&mut tx, customer_id).await?;
+        let customer_str = customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.updated",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "id": id,
+                    "customer_id": customer_id,
+                    "credit_limit": input.credit_limit.map(|l| l.to_string()),
+                    "status": input.status.map(|s| s.to_string()),
+                    "risk_rating": input.risk_rating.map(|r| r.to_string()),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_credit_account_async(id).await?.ok_or(CommerceError::NotFound)
@@ -701,6 +776,21 @@ impl PgCreditRepository {
                 "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
             )));
         }
+        let customer_str = customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.suspended",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "customer_id": customer_id,
+                    "previous_status": current.to_string(),
+                    "status": CreditAccountStatus::Suspended.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
@@ -738,6 +828,21 @@ impl PgCreditRepository {
                 "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
             )));
         }
+        let customer_str = customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.reactivated",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "customer_id": customer_id,
+                    "previous_status": current.to_string(),
+                    "status": CreditAccountStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
@@ -872,6 +977,23 @@ impl PgCreditRepository {
         // without the `available_credit` it invalidates.
         Self::recalculate_available_credit_tx(&mut tx, customer_id).await?;
         super::credit_control::check_customer(&mut tx, customer_id, Some(order_id)).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_reservation.created",
+                aggregate_type: "credit_reservation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "customer_id": customer_id,
+                    "order_id": order_id,
+                    "amount": amount.to_string(),
+                    "hold_amount": (hold_amount + amount).to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
@@ -1013,6 +1135,25 @@ impl PgCreditRepository {
         .await
         .map_err(map_db_error)?;
 
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_hold.placed",
+                aggregate_type: "credit_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "customer_id": input.customer_id,
+                    "order_id": input.order_id,
+                    "hold_type": input.hold_type.to_string(),
+                    "hold_amount": input.hold_amount.to_string(),
+                    "status": CreditHoldStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
         Ok(CreditHold {
             id,
@@ -1125,6 +1266,20 @@ impl PgCreditRepository {
                 input.hold_id
             )));
         }
+        let hold_id_str = input.hold_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_hold.released",
+                aggregate_type: "credit_hold",
+                aggregate_id: &hold_id_str,
+                payload: serde_json::json!({
+                    "id": hold_id_str,
+                    "status": CreditHoldStatus::Released.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_hold_async(input.hold_id).await?.ok_or(CommerceError::NotFound)
@@ -1152,9 +1307,11 @@ impl PgCreditRepository {
         input: SubmitCreditApplication,
     ) -> Result<CreditApplication> {
         let id = Uuid::new_v4();
+        let id_str = id.to_string();
         let now = Utc::now();
         let application_number = generate_credit_application_number();
 
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO credit_applications (id, application_number, customer_id, requested_limit,
                 approved_limit, status, business_name, tax_id, years_in_business, annual_revenue,
@@ -1176,9 +1333,27 @@ impl PgCreditRepository {
         .bind(now)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_application.submitted",
+                aggregate_type: "credit_application",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_number": application_number,
+                    "customer_id": input.customer_id,
+                    "requested_limit": input.requested_limit.to_string(),
+                    "status": CreditApplicationStatus::Pending.to_string(),
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
 
         self.get_application_async(id).await?.ok_or(CommerceError::NotFound)
     }
@@ -1335,6 +1510,23 @@ impl PgCreditRepository {
             }
         }
 
+        let app_id_str = input.application_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_application.reviewed",
+                aggregate_type: "credit_application",
+                aggregate_id: &app_id_str,
+                payload: serde_json::json!({
+                    "id": app_id_str,
+                    "customer_id": customer_id,
+                    "status": input.status.to_string(),
+                    "approved_limit": input.approved_limit.map(|l| l.to_string()),
+                }),
+            },
+        )
+        .await?;
+
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_application_async(input.application_id).await?.ok_or(CommerceError::NotFound)
@@ -1381,6 +1573,20 @@ impl PgCreditRepository {
                 "Credit application {id} was decided concurrently"
             )));
         }
+        let app_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_application.withdrawn",
+                aggregate_type: "credit_application",
+                aggregate_id: &app_id_str,
+                payload: serde_json::json!({
+                    "id": app_id_str,
+                    "status": CreditApplicationStatus::Withdrawn.to_string(),
+                }),
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db_error)?;
 
         self.get_application_async(id).await?.ok_or(CommerceError::NotFound)

@@ -492,6 +492,159 @@ impl Receiving {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to count receipts", e))?;
         Ok(count as u32)
     }
+
+    #[napi]
+    pub async fn update_receipt(
+        &self,
+        id: String,
+        input: UpdateReceiptInput,
+    ) -> Result<ReceiptOutput> {
+        let commerce = self.commerce.get()?;
+        let receipt = commerce
+            .receiving()
+            .update_receipt(
+                receiving_id(&id)?,
+                stateset_core::UpdateReceipt {
+                    carrier: input.carrier,
+                    tracking_number: input.tracking_number,
+                    expected_date: parse_optional_datetime(input.expected_date, "expected date")?,
+                    notes: input.notes,
+                },
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to update receipt", e))?;
+        Ok(receipt.into())
+    }
+
+    #[napi]
+    pub async fn delete_receipt(&self, id: String) -> Result<()> {
+        let commerce = self.commerce.get()?;
+        commerce
+            .receiving()
+            .delete_receipt(receiving_id(&id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to delete receipt", e))
+    }
+
+    #[napi]
+    pub async fn get_pending_put_aways(&self, receipt_id: String) -> Result<Vec<PutAwayOutput>> {
+        let commerce = self.commerce.get()?;
+        let rows = commerce
+            .receiving()
+            .get_pending_put_aways(receiving_id(&receipt_id)?)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get pending put-aways", e))?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub async fn count_put_aways(&self, filter: Option<PutAwayFilterInput>) -> Result<u32> {
+        let commerce = self.commerce.get()?;
+        let f = filter.unwrap_or_default();
+        let count = commerce
+            .receiving()
+            .count_put_aways(stateset_core::PutAwayFilter {
+                receipt_id: parse_optional_id(f.receipt_id, "receipt")?,
+                warehouse_id: f.warehouse_id,
+                status: parse_optional_enum(f.status, "put-away status")?,
+                assigned_to: f.assigned_to,
+                limit: f.limit,
+                offset: f.offset,
+            })
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to count put-aways", e))?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    #[napi]
+    pub async fn create_receipts_batch(
+        &self,
+        inputs: Vec<CreateReceiptInput>,
+    ) -> Result<ReceiptBatchResultOutput> {
+        let commerce = self.commerce.get()?;
+        let core_inputs: Vec<stateset_core::CreateReceipt> = inputs
+            .into_iter()
+            .map(|input| {
+                Ok(stateset_core::CreateReceipt {
+                    receipt_number: None,
+                    receipt_type: parse_receipt_type(&input.receipt_type)?,
+                    reference_type: input
+                        .purchase_order_id
+                        .as_ref()
+                        .map(|_| "purchase_order".to_string()),
+                    reference_id: parse_optional_id(input.purchase_order_id, "purchase order")?,
+                    supplier_id: parse_optional_id(input.supplier_id, "supplier")?,
+                    warehouse_id: input.warehouse_id,
+                    carrier: input.carrier,
+                    tracking_number: input.tracking_number,
+                    expected_date: None,
+                    notes: None,
+                    created_by: None,
+                    items: input
+                        .items
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(TryInto::try_into)
+                        .collect::<Result<Vec<_>>>()?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let batch = commerce
+            .receiving()
+            .create_receipts_batch(core_inputs)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to create receipts batch", e))?;
+        Ok(ReceiptBatchResultOutput {
+            succeeded: batch.succeeded.into_iter().map(Into::into).collect(),
+            failed: batch
+                .failed
+                .into_iter()
+                .map(|err| ReceiptBatchErrorOutput {
+                    index: u32::try_from(err.index).unwrap_or(u32::MAX),
+                    id: err.id,
+                    error: err.error,
+                })
+                .collect(),
+            total_attempted: u32::try_from(batch.total_attempted).unwrap_or(u32::MAX),
+            success_count: u32::try_from(batch.success_count).unwrap_or(u32::MAX),
+            failure_count: u32::try_from(batch.failure_count).unwrap_or(u32::MAX),
+        })
+    }
+
+    #[napi]
+    pub async fn get_receipts_batch(&self, ids: Vec<String>) -> Result<Vec<ReceiptOutput>> {
+        let commerce = self.commerce.get()?;
+        let uuids: Vec<uuid::Uuid> =
+            ids.iter().map(|s| receiving_id(s)).collect::<Result<Vec<_>>>()?;
+        let receipts = commerce
+            .receiving()
+            .get_receipts_batch(uuids)
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to get receipts batch", e))?;
+        Ok(receipts.into_iter().map(Into::into).collect())
+    }
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UpdateReceiptInput {
+    pub carrier: Option<String>,
+    pub tracking_number: Option<String>,
+    /// RFC 3339 timestamp
+    pub expected_date: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ReceiptBatchErrorOutput {
+    pub index: u32,
+    pub id: Option<String>,
+    pub error: String,
+}
+
+#[napi(object)]
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ReceiptBatchResultOutput {
+    pub succeeded: Vec<ReceiptOutput>,
+    pub failed: Vec<ReceiptBatchErrorOutput>,
+    pub total_attempted: u32,
+    pub success_count: u32,
+    pub failure_count: u32,
 }
 
 #[napi(object)]

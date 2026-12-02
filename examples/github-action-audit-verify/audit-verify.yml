@@ -1,0 +1,44 @@
+# Drop-in GitHub Actions workflow: Verify StateSet iCommerce KernelAudit bundles
+# offline in CI with zero native binaries and zero third-party dependencies.
+#
+# Copy to `.github/workflows/verify-commerce-audit.yml` in your store repository.
+name: Verify Commerce Audit Bundle
+
+on:
+  push:
+    paths:
+      - 'audit/**'
+  pull_request:
+    paths:
+      - 'audit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-audit:
+    name: Offline SHA-256 JCS Audit Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify exported audit bundle (zero-dep offline verifier)
+        run: |
+          if [ -f ./audit/pinned-checkpoint.json ]; then
+            npx -y -p @stateset/cli stateset-verify \
+              --bundle ./audit/audit-bundle.json \
+              --pin ./audit/pinned-checkpoint.json
+          else
+            npx -y -p @stateset/cli stateset-verify \
+              --bundle ./audit/audit-bundle.json
+          fi

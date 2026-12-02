@@ -230,4 +230,11 @@ impl EdiDocuments {
             .map_err(|e| wrap(ErrCode::Internal, "Failed to get EDI summary", e))?;
         Ok(summary.into())
     }
+
+    /// Whether the EDI documents backend is available on this engine build.
+    #[napi]
+    pub async fn is_supported(&self) -> Result<bool> {
+        let commerce = self.commerce.get()?;
+        Ok(commerce.edi_documents().is_supported())
+    }
 }

@@ -25,7 +25,7 @@ import {
   ValidationErrorCodes,
   validateChainId,
   validateToken,
-  validateAmount,
+  validateExactAmount,
   validateAddress,
 } from './validation.js';
 import {
@@ -246,7 +246,13 @@ export async function createPaymentIntent(params, options = {}) {
   validateToken(chainId, tokenSymbol);
   const token = tokenSymbol ? getToken(chainId, tokenSymbol) : getDefaultPaymentToken(chainId);
 
-  validateAmount(amount);
+  const tokenMinAmount =
+    token.decimals === 0 ? '1' : `0.${'0'.repeat(Math.max(0, token.decimals - 1))}1`;
+  const exactAmount = validateExactAmount(amount, {
+    minAmount: tokenMinAmount,
+    maxAmount: options.maxAmount ?? null,
+    maxDecimals: token.decimals,
+  });
   validateAddress(toAddress, chainId);
 
   const fromAddress = await getWalletAddress(agentId, chainId, { configDir });
@@ -262,7 +268,7 @@ export async function createPaymentIntent(params, options = {}) {
     );
   }
 
-  const amountSmallest = toSmallestUnit(amount, token.decimals);
+  const amountSmallest = toSmallestUnit(exactAmount, token.decimals);
   const normalizedAmount = fromSmallestUnit(amountSmallest, token.decimals);
 
   return {
@@ -306,7 +312,18 @@ export async function executePayment(params, options = {}) {
 
   validateChainId(chainId);
   validateToken(chainId, tokenSymbol);
-  validateAmount(amount);
+  const resolvedToken = tokenSymbol
+    ? getToken(chainId, tokenSymbol)
+    : getDefaultPaymentToken(chainId);
+  const tokenMinAmount =
+    resolvedToken.decimals === 0
+      ? '1'
+      : `0.${'0'.repeat(Math.max(0, resolvedToken.decimals - 1))}1`;
+  const exactAmount = validateExactAmount(amount, {
+    minAmount: tokenMinAmount,
+    maxAmount: options.maxAmount ?? null,
+    maxDecimals: resolvedToken.decimals,
+  });
   validateAddress(toAddress, chainId);
 
   if (isZcashChain(chainId)) {
@@ -319,7 +336,7 @@ export async function executePayment(params, options = {}) {
         agentId,
         chainId,
         toAddress,
-        amount,
+        amount: exactAmount,
         tokenSymbol,
         metadata,
       },

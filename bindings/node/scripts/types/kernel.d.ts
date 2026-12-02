@@ -265,6 +265,11 @@ export interface KernelCreateRefundPayload {
   notes?: string | null
 }
 
+/** `payments.complete_refund`: record an existing refund's verified settlement. */
+export interface KernelCompleteRefundPayload {
+  refund_id: string
+}
+
 /** `inventory.reserve` (`ReserveInventory`). */
 export interface KernelReserveInventoryPayload {
   sku: string
@@ -454,6 +459,7 @@ export type KernelCommand =
   | KernelCommandEnvelope<'products.create', KernelCreateProductPayload>
   | KernelCommandEnvelope<'payments.create', KernelCreatePaymentPayload>
   | KernelCommandEnvelope<'payments.create_refund', KernelCreateRefundPayload>
+  | KernelCommandEnvelope<'payments.complete_refund', KernelCompleteRefundPayload>
   | KernelCommandEnvelope<'inventory.reserve', KernelReserveInventoryPayload>
   | KernelCommandEnvelope<'inventory.reservation.confirm', KernelConfirmInventoryReservationPayload>
   | KernelCommandEnvelope<'inventory.reservation.release', KernelReleaseInventoryReservationPayload>
@@ -628,6 +634,24 @@ export interface EconomicBudgetStatus {
   available: MoneyWire
 }
 
+/** Immutable debit recorded against an economic budget (`EconomicBudgetCommitment`). */
+export interface EconomicBudgetCommitment {
+  command_id: string
+  idempotency_key: string
+  budget_id: string
+  amount: MoneyWire
+  created_at: string
+}
+
+/** Filter for operator listing of provisioned economic budgets (`EconomicBudgetFilter`). */
+export interface EconomicBudgetFilter {
+  principal_id?: string | null
+  tenant_id?: string | null
+  store_id?: string | null
+  currency?: string | null
+  limit?: number | null
+}
+
 // ---------------------------------------------------------------------------
 // Checkout snapshot
 // ---------------------------------------------------------------------------
@@ -734,4 +758,72 @@ export interface CheckoutSnapshot {
   cart: CartSnapshot
   /** `"sha256:<hex>"` over the canonical (JCS) cart snapshot, version-tagged. */
   fingerprint: string
+}
+
+// ---------------------------------------------------------------------------
+// Autonomous economic agent runtime (`Commerce.agent`)
+// ---------------------------------------------------------------------------
+
+/** Credential retained with an economic agent's operator-owned identity (`AgentCredential`). */
+export interface AgentCredential {
+  id: string
+  credential_type: string
+  issuer: string
+  issued_at: string
+  expires_at?: string | null
+  claims?: Record<string, string>
+}
+
+/** Operator-owned autonomous agent identity (`EconomicAgent`). */
+export interface EconomicAgent {
+  id: string
+  principal_id: string
+  role: string
+  tenant_id: string
+  store_id: string
+  capabilities?: string[]
+  budget_ids?: string[]
+  credentials?: AgentCredential[]
+  /** Hex-encoded 32-byte Ed25519 verifying key. */
+  public_key?: string | null
+}
+
+/** Exact fiat or non-fiat threshold used in authority tiers (`AuthorityAmount`). */
+export type AuthorityAmount = MoneyWire | AssetAmountWire
+
+/** Bounded authority for one governed command (`EconomicAuthorityRule`). */
+export interface EconomicAuthorityRule {
+  capability: string
+  autonomous_up_to: AuthorityAmount
+  approval_up_to: AuthorityAmount
+  requires_budget?: boolean
+  allowed_counterparty_ids?: string[]
+  /** Optional exact decimal ceiling for units. */
+  max_quantity?: string | null
+}
+
+/** Operator-owned authority document compiled into deny-by-default policy (`EconomicAuthority`). */
+export interface EconomicAuthority {
+  version: string
+  commands?: Record<string, EconomicAuthorityRule>
+  requires_mandate?: boolean
+  requires_signed_authority?: boolean
+  trusted_authority_keys?: Record<string, string>
+}
+
+/** Canonical economic action vocabulary (`EconomicVerb`). */
+export type EconomicVerb = 'quote' | 'buy' | 'sell' | 'pay' | 'fulfill' | 'return' | 'refund' | 'subscribe'
+
+/** Framework-neutral economic intent executed via `EconomicAgentRuntime` (`EconomicIntent`). */
+export interface EconomicIntent {
+  intent_id: string
+  idempotency_key: string
+  verb: EconomicVerb
+  agent_id: string
+  principal_id: string
+  tenant_id: string
+  store_id: string
+  commitment?: EconomicCommitment | null
+  payload: Record<string, unknown>
+  created_at: string
 }

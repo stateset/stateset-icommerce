@@ -13,15 +13,9 @@
 
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createSettlementService } from '../../src/a2a/settlement.js';
 
-// We test settlement.js by injecting a mock chains module via the lazy-loader.
-// To do this, we use a factory approach: import the real module, then monkey-patch
-// the internal loadChains. Alternatively we test the exported function with a
-// module-level mock. Since settlement.js uses dynamic import('../chains/index.js'),
-// we intercept by replacing the module-level _chainsModule cache.
-
-// For testability, we test the public API directly with mock chains injected
-// through the module's lazy loader cache.
+// Exercise the production settlement service with an operator-owned chain transport.
 
 // Helper: create a mock chains module
 function createMockChains(overrides = {}) {
@@ -39,7 +33,7 @@ function createMockChains(overrides = {}) {
     getWalletAddress: async (agentId, chainId) => overrides.walletAddress || '0xMockWallet123',
     getBalance: async (address, chainId, token) => ({
       balanceSmallest: 1000000000n,
-      balanceDecimal: '1000.00',
+      balance: '1000.00',
       symbol: token || 'USDC',
       decimals: 6,
       ...overrides.getBalance,
@@ -58,135 +52,104 @@ function createMockChains(overrides = {}) {
   };
 }
 
-// Since settlement.js uses a module-level lazy loader, we create a wrapper
-// that directly tests the service's behavior with injected chain functions.
-// We import the real createSettlementService and test it, understanding that
-// the lazy import will be called. For unit tests, we mock at a higher level.
-
-// We'll use a test helper that creates a settlement service with overridden
-// chain loading by directly manipulating the module's internals.
-
 describe('Settlement Service', () => {
-  // Since we can't easily mock ES module imports, we test by creating
-  // a self-contained settlement factory that mirrors the real one but
-  // accepts injected chains. This tests the business logic without
-  // requiring real chain SDKs.
-
   function createTestSettlement(config, mockChains) {
-    const {
-      chainId,
-      agentId,
-      simulate = false,
-      configDir = '.stateset',
-      tokenSymbol,
-      onProgress,
-      logger = () => {},
-    } = config;
+    return createSettlementService(config, { loadChains: async () => mockChains });
+  }
 
-    if (!chainId) throw new Error('chainId is required for settlement service');
-    if (!agentId) throw new Error('agentId is required for settlement service');
-
-    let _cachedAddress = null;
-
-    async function getAddress() {
-      if (_cachedAddress) return _cachedAddress;
-      _cachedAddress = await mockChains.getWalletAddress(agentId, chainId, { configDir });
-      return _cachedAddress;
-    }
-
-    async function getBalance() {
-      const address = await getAddress();
-      const token = tokenSymbol || mockChains.getDefaultPaymentToken(chainId)?.symbol;
-      const result = await mockChains.getBalance(address, chainId, token, { configDir });
+  describe('operator asset binding', () => {
+    const payer = `0x${'2'.repeat(40)}`;
+    const token = { symbol: 'USDC', type: 'erc20', address: `0x${'A'.repeat(40)}`, decimals: 6 };
+    const binding = {
+      asset: `eip155:8453/erc20:${token.address.toLowerCase()}`,
+      decimals: 6,
+      payer,
+      network: 'base',
+    };
+    function boundService() {
+      const calls = [];
+      const chains = {
+        ...createMockChains({ walletAddress: payer }),
+        getChain: () => ({ chainId: 8453 }),
+        isEvmChain: () => true,
+        getToken: () => token,
+        executePayment: async (params) => {
+          calls.push(params);
+          return { success: true, txHash: '0xabc' };
+        },
+      };
       return {
-        balance:
-          result.balance ||
-          result.balanceDecimal ||
-          mockChains.fromSmallestUnit(result.balanceSmallest, result.decimals || 6),
-        balanceSmallest: result.balanceSmallest,
-        symbol: result.symbol || token,
+        chains,
+        calls,
+        service: createTestSettlement({ chainId: 'base', agentId: 'a' }, chains),
       };
     }
 
-    async function hasSufficientFunds(amount) {
-      const address = await getAddress();
-      const token = tokenSymbol || mockChains.getDefaultPaymentToken(chainId)?.symbol;
-      return mockChains.hasSufficientBalance(address, chainId, amount, token, { configDir });
+    it('pins chain, token, precision and payer before external execution', async () => {
+      const { service, calls } = boundService();
+      assert.deepEqual(await service.getAssetIdentity('USDC'), {
+        asset: binding.asset,
+        decimals: 6,
+        payer,
+      });
+      const amount = '9007199254740993.000001';
+      const result = await service.settle({
+        toAddress: 'seller',
+        amount,
+        asset: 'USDC',
+        assetBinding: binding,
+      });
+      assert.equal(result.success, true);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].amount, amount);
+      assert.deepEqual(result.assetEvidence, { asset: binding.asset, decimals: 6, payer });
+    });
+
+    for (const wrong of [
+      { asset: 'other-token' },
+      { decimals: 18 },
+      { payer: 'other-payer' },
+      { network: 'ethereum' },
+    ]) {
+      it(`refuses a mismatched ${Object.keys(wrong)[0]} before sending`, async () => {
+        const { service, calls } = boundService();
+        const result = await service.settle({
+          toAddress: 'seller',
+          amount: '1',
+          asset: 'USDC',
+          assetBinding: { ...binding, ...wrong },
+        });
+        assert.equal(result.success, false);
+        assert.match(result.error, /does not match operator binding/);
+        assert.equal(calls.length, 0);
+      });
     }
 
-    async function settle({ toAddress, amount, asset, memo, paymentId }) {
-      try {
-        const token = asset || tokenSymbol || mockChains.getDefaultPaymentToken(chainId)?.symbol;
-        logger(
-          `[settlement] Settling ${amount} ${token} → ${toAddress} on ${chainId}${simulate ? ' (simulate)' : ''}`,
-        );
+    it('refuses an unconfigured zero-address deployment', async () => {
+      const { chains, service, calls } = boundService();
+      chains.getToken = () => ({ ...token, address: `0x${'0'.repeat(40)}` });
+      const result = await service.settle({
+        toAddress: 'seller',
+        amount: '1',
+        asset: 'USDC',
+        assetBinding: binding,
+      });
+      assert.equal(result.success, false);
+      assert.match(result.error, /deployment is not configured/);
+      assert.equal(calls.length, 0);
+    });
 
-        const result = await mockChains.executePayment(
-          {
-            agentId,
-            chainId,
-            toAddress,
-            amount,
-            tokenSymbol: token,
-            metadata: {
-              source: 'a2a_settlement',
-              a2a_payment_id: paymentId || null,
-              memo: memo || null,
-            },
-          },
-          {
-            configDir,
-            simulate,
-            onProgress:
-              onProgress ||
-              ((event) => {
-                logger(`[settlement] ${event.step}: ${event.message}`);
-              }),
-          },
-        );
-
-        if (!result.success) {
-          return {
-            success: false,
-            error: result.error || 'Settlement failed',
-            intentId: result.intentId,
-          };
-        }
-
-        return {
-          success: true,
-          txHash: result.txHash || null,
-          blockNumber: result.blockNumber || null,
-          explorerUrl: result.explorerUrl || null,
-          confirmations: result.confirmations || 0,
-          simulated: result.simulated || false,
-          intentId: result.intentId || null,
-        };
-      } catch (err) {
-        logger(`[settlement] Error: ${err.message}`);
-        return {
-          success: false,
-          error: err.message,
-        };
-      }
-    }
-
-    return {
-      settle,
-      getBalance,
-      getAddress,
-      hasSufficientFunds,
-      get chainId() {
-        return chainId;
-      },
-      get isSimulation() {
-        return simulate;
-      },
-      get agentId() {
-        return agentId;
-      },
-    };
-  }
+    it('checks funds for the selected token instead of the default token', async () => {
+      const { chains, service } = boundService();
+      let checked;
+      chains.hasSufficientBalance = async (_payer, _network, amount, asset) => {
+        checked = { amount, asset };
+        return { sufficient: true };
+      };
+      await service.hasSufficientFunds('1.000000000000000001', 'DAI');
+      assert.deepEqual(checked, { amount: '1.000000000000000001', asset: 'DAI' });
+    });
+  });
 
   // =========================================================================
   // Construction & Validation
@@ -313,7 +276,7 @@ describe('Settlement Service', () => {
       const chains = createMockChains();
       chains.getBalance = async (addr, chain, token) => {
         capturedToken = token;
-        return { balanceSmallest: 500n, balanceDecimal: '500.00', symbol: token, decimals: 6 };
+        return { balanceSmallest: 500n, balance: '500.00', symbol: token, decimals: 6 };
       };
 
       const svc = createTestSettlement(
@@ -338,19 +301,18 @@ describe('Settlement Service', () => {
       assert.equal(capturedToken, 'DAI');
     });
 
-    it('uses fromSmallestUnit when balanceDecimal is missing', async () => {
+    it('preserves an exact large balance from the chain adapter', async () => {
       const chains = createMockChains();
       chains.getBalance = async () => ({
-        balanceSmallest: 2000000n,
+        balanceSmallest: 9007199254740993000001n,
+        balance: '9007199254740993.000001',
         symbol: 'USDC',
         decimals: 6,
-        // no balanceDecimal
       });
-      chains.fromSmallestUnit = (smallest, decimals) => '2.00';
-
       const svc = createTestSettlement({ chainId: 'base', agentId: 'agent-1' }, chains);
       const bal = await svc.getBalance();
-      assert.equal(bal.balance, '2.00');
+      assert.equal(bal.balance, '9007199254740993.000001');
+      assert.equal(bal.balanceSmallest, 9007199254740993000001n);
     });
   });
 

@@ -191,6 +191,18 @@ impl SqliteInboundShipmentRepository {
                     CommerceError::NotFound
                 })));
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "inbound_shipment.status_changed",
+                    aggregate_type: "inbound_shipment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "status": status.to_string(),
+                    }),
+                },
+            )?;
             Self::load_full(tx, &id_str)
         })
     }
@@ -221,6 +233,19 @@ impl SqliteInboundShipmentRepository {
                 )),
             )));
         }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.cancelled",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": observed_status,
+                    "status": "cancelled",
+                }),
+            },
+        )?;
         Ok(())
     }
 }
@@ -267,6 +292,23 @@ impl stateset_core::InboundShipmentRepository for SqliteInboundShipmentRepositor
                     ],
                 )?;
             }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "inbound_shipment.created",
+                    aggregate_type: "inbound_shipment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "number": &number,
+                        "supplier_id": input.supplier_id.to_string(),
+                        "purchase_order_id": input.purchase_order_id.map(|p| p.to_string()),
+                        "warehouse_id": input.warehouse_id.map(|w| w.to_string()),
+                        "status": "pending",
+                        "item_count": input.items.len(),
+                    }),
+                },
+            )?;
             Self::load_full(tx, &id_str)
         })
     }
@@ -390,6 +432,21 @@ impl stateset_core::InboundShipmentRepository for SqliteInboundShipmentRepositor
             tx.execute(
                 "UPDATE inbound_shipments SET status = ?, received_at = COALESCE(?, received_at), updated_at = ? WHERE id = ?",
                 rusqlite::params![derived.to_string(), received_at, &now, &id_str],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "inbound_shipment.line_received",
+                    aggregate_type: "inbound_shipment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": &id_str,
+                        "item_id": &item_str,
+                        "quantity": quantity.to_string(),
+                        "new_received": new_received.to_string(),
+                        "status": derived.to_string(),
+                    }),
+                },
             )?;
             Self::load_full(tx, &id_str)
         })

@@ -9,6 +9,68 @@ FrameworkToolT = TypeVar("FrameworkToolT")
 # Commerce
 # ============================================================================
 
+class KernelAudit:
+    """Native receipt audit. Portable artifacts use lossless JSON text."""
+    def verify_chain(self) -> str: ...
+    def checkpoint(self) -> str: ...
+    def verify_checkpoint(self, checkpoint_json: str) -> bool: ...
+    def export_bundle(self) -> str: ...
+    @staticmethod
+    def verify_bundle(bundle_json: str) -> str: ...
+
+class RedSnapshot:
+    requests: int
+    errors: int
+    duration_total_ms: float
+    error_rate: float
+    avg_duration_ms: float
+    p50_ms: float
+    p95_ms: float
+    p99_ms: float
+
+class MetricsSnapshot:
+    enabled: bool
+    orders_created: int
+    customers_created: int
+    products_created: int
+    returns_requested: int
+    carts_created: int
+    cart_checkouts_completed: int
+    shipments_created: int
+    shipments_delivered: int
+    subscriptions_created: int
+    payments_completed: int
+    inventory_adjustments: int
+    a2a_quotes_created: int
+    a2a_purchases_created: int
+    x402_intents_created: int
+    x402_intents_settled: int
+    policy_evaluations: int
+    policy_denials: int
+    agent_registrations: int
+    webhook_deliveries: int
+    webhook_failures: int
+    order_amount_total: float
+    payment_amount_total: float
+    inventory_delta_total: float
+    red_global: RedSnapshot
+
+class CommerceHealth:
+    healthy: bool
+    backend: str
+    database_reachable: bool
+    database_error: Optional[str]
+    metrics: MetricsSnapshot
+    event_subscribers: int
+    checked_at: str
+
+class EconomicAgentRuntime:
+    """Autonomous economic agent bound to operator-owned authority."""
+    @property
+    def identity(self) -> str: ...
+    def preview_intent(self, intent_json: str) -> str: ...
+    def apply_intent(self, intent_json: str) -> str: ...
+
 class Commerce:
     """Main Commerce instance for local commerce operations."""
 
@@ -36,6 +98,41 @@ class Commerce:
 
     def economic_budget_status(self, budget_id: str) -> str:
         """Return exact committed and available budget balances as JSON."""
+        ...
+
+    def list_economic_budgets(self, filter_json: Optional[str] = None) -> str:
+        """List operator-provisioned durable economic budgets matching an optional JSON filter."""
+        ...
+
+    def list_economic_budget_commitments(
+        self, budget_id: str, limit: Optional[int] = None
+    ) -> str:
+        """List immutable debit commitments recorded against one economic budget as JSON."""
+        ...
+
+    def agent(self, agent_json: str, authority_json: str) -> EconomicAgentRuntime:
+        """Bind an operator-owned economic agent identity and authority to a governed runtime."""
+        ...
+
+    def backend(self) -> str:
+        """Return the active database backend name."""
+        ...
+
+    def health_check(self) -> CommerceHealth:
+        """Run a lightweight, non-mutating engine health check."""
+        ...
+
+    def metrics_snapshot(self) -> MetricsSnapshot:
+        """Capture a point-in-time snapshot of engine counters and RED metrics."""
+        ...
+
+    def calculate_cart_tax(self, cart_id: str) -> TaxCalculationResult:
+        """Calculate tax for a cart using its items and shipping address."""
+        ...
+
+    @property
+    def kernel_audit(self) -> KernelAudit:
+        """Read-only native receipt chain audit and portable export."""
         ...
 
     @property
@@ -175,6 +272,32 @@ class Commerce:
     def erc8004(self) -> Erc8004:
         """Get the erc8004 API."""
         ...
+
+    @property
+    def maintenance(self) -> MaintenanceApi:
+        """Get the database maintenance, backup, restore, export, and import API."""
+        ...
+
+    @property
+    def edi_documents(self) -> EdiDocumentsApi:
+        """Get the EDI documents API."""
+        ...
+
+    @property
+    def x402(self) -> X402Api:
+        """Get the x402 payment protocol, agent cards, and credit ledger API."""
+        ...
+
+    def subscribe_events(self) -> EventSubscription: ...
+    def register_webhook(
+        self,
+        url: str,
+        name: Optional[str] = None,
+        secret: Optional[str] = None,
+        event_types: Optional[List[str]] = None,
+    ) -> str: ...
+    def unregister_webhook(self, id: str) -> bool: ...
+    def list_webhooks(self) -> List[Webhook]: ...
 
     @property
     def revenue_recognition(self) -> RevenueRecognition:
@@ -926,6 +1049,26 @@ class Customer:
         """Get the full name."""
         ...
 
+class CustomerAddress:
+    """Customer shipping or billing address."""
+
+    id: str
+    customer_id: str
+    address_type: str
+    first_name: str
+    last_name: str
+    company: Optional[str]
+    line1: str
+    line2: Optional[str]
+    city: str
+    state: Optional[str]
+    postal_code: str
+    country: str
+    phone: Optional[str]
+    is_default: bool
+    created_at: str
+    updated_at: str
+
 class Customers:
     """Customer management operations."""
 
@@ -965,6 +1108,94 @@ class Customers:
 
     def count(self) -> int:
         """Count customers."""
+        ...
+
+    def update(
+        self,
+        id: str,
+        email: Optional[str] = None,
+        first_name: Optional[str] = None,
+        last_name: Optional[str] = None,
+        phone: Optional[str] = None,
+        status: Optional[str] = None,
+        accepts_marketing: Optional[bool] = None,
+    ) -> Customer:
+        """Update a customer's profile or status."""
+        ...
+
+    def delete(self, id: str) -> None:
+        """Delete a customer by ID."""
+        ...
+
+    def find_or_create(
+        self,
+        email: str,
+        first_name: str,
+        last_name: str,
+        phone: Optional[str] = None,
+        accepts_marketing: Optional[bool] = None,
+    ) -> Customer:
+        """Find a customer by email or create one atomically."""
+        ...
+
+    def add_address(
+        self,
+        customer_id: str,
+        first_name: str,
+        last_name: str,
+        line1: str,
+        city: str,
+        postal_code: str,
+        country: str,
+        address_type: Optional[str] = None,
+        company: Optional[str] = None,
+        line2: Optional[str] = None,
+        state: Optional[str] = None,
+        phone: Optional[str] = None,
+        is_default: Optional[bool] = None,
+    ) -> CustomerAddress:
+        """Add an address for a customer."""
+        ...
+
+    def get_addresses(self, customer_id: str) -> List[CustomerAddress]:
+        """List all addresses for a customer."""
+        ...
+
+    def update_address(
+        self,
+        address_id: str,
+        customer_id: str,
+        first_name: str,
+        last_name: str,
+        line1: str,
+        city: str,
+        postal_code: str,
+        country: str,
+        address_type: Optional[str] = None,
+        company: Optional[str] = None,
+        line2: Optional[str] = None,
+        state: Optional[str] = None,
+        phone: Optional[str] = None,
+        is_default: Optional[bool] = None,
+    ) -> CustomerAddress:
+        """Update an existing customer address."""
+        ...
+
+    def delete_address(self, address_id: str) -> None:
+        """Delete a customer address by ID."""
+        ...
+
+    def set_default_address(
+        self,
+        customer_id: str,
+        address_id: str,
+        address_type: str = "both",
+    ) -> None:
+        """Set a customer's default shipping, billing, or both address."""
+        ...
+
+    def anonymize(self, id: str) -> Customer:
+        """Anonymize a customer record (GDPR right-to-erasure)."""
         ...
 
 # ============================================================================
@@ -1031,6 +1262,14 @@ class CreateOrderItemInput:
         variant_id: Optional[str] = None,
     ) -> None: ...
 
+class ShipmentLineInput:
+    """Line item quantity for partial order shipment (`Orders.ship_lines`)."""
+
+    order_item_id: str
+    quantity: int
+
+    def __init__(self, order_item_id: str, quantity: int) -> None: ...
+
 class Orders:
     """Order management operations."""
 
@@ -1042,6 +1281,19 @@ class Orders:
         notes: Optional[str] = None,
     ) -> Order:
         """Create a new order."""
+        ...
+
+    def create_from_cart_with_coupon(
+        self,
+        cart_id: str,
+        customer_id: str,
+        items: List[CreateOrderItemInput],
+        coupon_code: str,
+        discount_amount: str,
+        currency: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Order:
+        """Create an order from a cart while redeeming a coupon atomically."""
         ...
 
     def get_by_number(self, order_number: str) -> Optional[Order]: ...
@@ -1069,6 +1321,55 @@ class Orders:
     def count(self) -> int:
         """Count orders."""
         ...
+
+    def create_from_cart(
+        self,
+        cart_id: str,
+        customer_id: str,
+        items: List[CreateOrderItemInput],
+        currency: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Order:
+        """Create an order from an existing cart."""
+        ...
+
+    def update(
+        self,
+        id: str,
+        status: Optional[str] = None,
+        fulfillment_status: Optional[str] = None,
+        tracking_number: Optional[str] = None,
+        notes: Optional[str] = None,
+        void_payments: bool = False,
+    ) -> Order:
+        """Update an order's status, fulfillment status, tracking number, or notes."""
+        ...
+
+    def list_for_customer(self, customer_id: str) -> List[Order]: ...
+
+    def delete(self, id: str) -> None: ...
+
+    def add_item(self, order_id: str, item: CreateOrderItemInput) -> OrderItem: ...
+
+    def remove_item(self, order_id: str, item_id: str) -> None: ...
+
+    def remove_item_with(
+        self,
+        order_id: str,
+        item_id: str,
+        allow_overpayment: bool = False,
+    ) -> None: ...
+
+    def cancel_with(self, id: str, void_payments: bool = False) -> Order: ...
+
+    def ship_lines(
+        self,
+        id: str,
+        tracking_number: Optional[str] = None,
+        lines: Optional[List[ShipmentLineInput]] = None,
+    ) -> Order: ...
+
+    def deliver(self, id: str) -> Order: ...
 
 # ============================================================================
 # Products
@@ -1151,6 +1452,66 @@ class Products:
 
     def count(self) -> int:
         """Count products."""
+        ...
+
+    def get_by_slug(self, slug: str) -> Optional[Product]:
+        """Get a product by slug."""
+        ...
+
+    def delete(self, id: str) -> None:
+        """Delete a product by ID."""
+        ...
+
+    def activate(self, id: str) -> Product:
+        """Activate (publish) a product."""
+        ...
+
+    def archive(self, id: str) -> Product:
+        """Archive a product."""
+        ...
+
+    def search(self, query: str) -> List[Product]:
+        """Search products by query string."""
+        ...
+
+    def get_variant(self, id: str) -> Optional[ProductVariant]:
+        """Get a product variant by ID."""
+        ...
+
+    def get_variants(self, product_id: str) -> List[ProductVariant]:
+        """List all variants belonging to a product."""
+        ...
+
+    def add_variant(
+        self,
+        product_id: str,
+        sku: str,
+        price: float,
+        name: Optional[str] = None,
+        compare_at_price: Optional[float] = None,
+        is_default: Optional[bool] = None,
+    ) -> ProductVariant:
+        """Add a variant to an existing product."""
+        ...
+
+    def update_variant(
+        self,
+        id: str,
+        sku: str,
+        price: float,
+        name: Optional[str] = None,
+        compare_at_price: Optional[float] = None,
+        is_default: Optional[bool] = None,
+    ) -> ProductVariant:
+        """Update an existing product variant."""
+        ...
+
+    def delete_variant(self, id: str) -> None:
+        """Delete a product variant by ID."""
+        ...
+
+    def list_active(self) -> List[Product]:
+        """List all active (published) products."""
         ...
 
 # ============================================================================
@@ -1313,6 +1674,20 @@ class Reservation:
     quantity: float
     status: str
 
+class InventoryTransaction:
+    """Inventory transaction audit record. Quantity is an exact decimal string."""
+
+    id: int
+    item_id: int
+    location_id: int
+    transaction_type: str
+    quantity: str
+    reference_type: Optional[str]
+    reference_id: Optional[str]
+    reason: Optional[str]
+    created_by: Optional[str]
+    created_at: str
+
 class Inventory:
     """Inventory management operations."""
 
@@ -1354,6 +1729,46 @@ class Inventory:
         """Release a reservation."""
         ...
 
+    def fulfill_order_stock(self, order_id: str) -> None:
+        """Confirm all active inventory reservations belonging to an order."""
+        ...
+
+    def get_item(self, id: int) -> Optional[InventoryItem]: ...
+
+    def get_item_by_sku(self, sku: str) -> Optional[InventoryItem]: ...
+
+    def list(
+        self,
+        sku: Optional[str] = None,
+        location_id: Optional[int] = None,
+        below_reorder_point: Optional[bool] = None,
+        is_active: Optional[bool] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> List[InventoryItem]: ...
+
+    def adjust_at_location(
+        self, sku: str, location_id: int, quantity: str, reason: str
+    ) -> InventoryTransaction: ...
+
+    def get_reservation(self, reservation_id: str) -> Optional[Reservation]: ...
+
+    def list_reservations_by_reference(
+        self, reference_type: str, reference_id: str
+    ) -> List[Reservation]: ...
+
+    def expire_reservations(
+        self, now: Optional[str] = None, limit: Optional[int] = None
+    ) -> int: ...
+
+    def get_reorder_needed(self) -> List[StockLevel]: ...
+
+    def get_transactions(
+        self, item_id: int, limit: Optional[int] = None
+    ) -> List[InventoryTransaction]: ...
+
+    def has_stock(self, sku: str, quantity: str) -> bool: ...
+
 # ============================================================================
 # Returns
 # ============================================================================
@@ -1365,7 +1780,13 @@ class Return:
     order_id: str
     status: str
     reason: str
+    tracking_number: Optional[str]
+    refund_amount: Optional[str]
+    refund_method: Optional[str]
+    notes: Optional[str]
+    items: List[ReturnItem]
     idempotency_key: Optional[str]
+    version: int
     created_at: str
 
 class CreateReturnItemInput:
@@ -1375,6 +1796,23 @@ class CreateReturnItemInput:
     quantity: int
 
     def __init__(self, order_item_id: str, quantity: int) -> None: ...
+
+class ReturnItem:
+    """A line item within a return request."""
+
+    id: str
+    return_id: str
+    order_item_id: str
+    sku: str
+    name: str
+    quantity: int
+    condition: str
+    refund_amount: str
+    disposition: Optional[str]
+    disposition_at: Optional[str]
+    disposition_by: Optional[str]
+    lot_id: Optional[str]
+    serial_ids: List[str]
 
 class Returns:
     """Return processing operations."""
@@ -1409,6 +1847,57 @@ class Returns:
     def count(self) -> int:
         """Count returns."""
         ...
+
+    def mark_received(self, id: str) -> Return:
+        """Mark an approved return as received."""
+        ...
+
+    def complete(self, id: str) -> Return:
+        """Complete a received return."""
+        ...
+
+    def cancel(self, id: str) -> Return:
+        """Cancel a return request."""
+        ...
+
+    def add_tracking(self, id: str, tracking_number: str) -> Return:
+        """Attach a carrier tracking number to a return."""
+        ...
+
+    def list_for_order(self, order_id: str) -> List[Return]:
+        """List all returns for an order."""
+        ...
+
+    def list_for_customer(self, customer_id: str) -> List[Return]:
+        """List all returns for a customer."""
+        ...
+
+    def list_pending(self) -> List[Return]:
+        """List all pending returns awaiting approval."""
+        ...
+
+    def update(
+        self,
+        id: str,
+        status: Optional[str] = None,
+        tracking_number: Optional[str] = None,
+        refund_amount: Optional[str] = None,
+        refund_method: Optional[str] = None,
+        notes: Optional[str] = None,
+        write_off_undispositioned: bool = False,
+    ) -> Return: ...
+
+    def set_item_disposition(
+        self,
+        return_id: str,
+        item_id: str,
+        disposition: str,
+        warehouse_id: Optional[int] = None,
+        bin_id: Optional[int] = None,
+        disposition_by: Optional[str] = None,
+        lot_id: Optional[str] = None,
+        serial_ids: Optional[List[str]] = None,
+    ) -> ReturnItem: ...
 
 # ============================================================================
 # Gift Cards  (money as exact decimal strings)
@@ -2009,6 +2498,7 @@ class Payment:
     invoice_id: Optional[str]
     customer_id: Optional[str]
     idempotency_key: Optional[str]
+    external_id: Optional[str]
     amount: float
     amount_exact: str
     amount_refunded: float
@@ -2047,6 +2537,7 @@ class Payments:
         customer_id: Optional[str] = None,
         payment_method: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        external_id: Optional[str] = None,
     ) -> Payment: ...
 
     def create_exact(
@@ -2057,6 +2548,7 @@ class Payments:
         customer_id: Optional[str] = None,
         payment_method: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        external_id: Optional[str] = None,
     ) -> Payment: ...
 
     def get(self, id: str) -> Optional[Payment]: ...
@@ -2093,6 +2585,78 @@ class Payments:
 
     def count(self) -> int: ...
 
+    def cancel(self, id: str) -> Payment: ...
+
+    def get_by_external_id(self, external_id: str) -> Optional[Payment]: ...
+
+    def update(
+        self,
+        id: str,
+        status: Optional[str] = None,
+        external_id: Optional[str] = None,
+        failure_reason: Optional[str] = None,
+        failure_code: Optional[str] = None,
+        metadata: Optional[str] = None,
+    ) -> Payment: ...
+
+    def get_by_number(self, payment_number: str) -> Optional[Payment]: ...
+
+    def for_order(self, order_id: str) -> List[Payment]: ...
+
+    def for_invoice(self, invoice_id: str) -> List[Payment]: ...
+
+    def open_captures_for_order(self, order_id: str) -> List[Payment]: ...
+
+    def mark_processing(self, id: str) -> Payment: ...
+
+    def create_payment_method(
+        self,
+        customer_id: str,
+        method_type: Optional[str] = None,
+        is_default: Optional[bool] = None,
+        card_brand: Optional[str] = None,
+        card_last4: Optional[str] = None,
+        card_exp_month: Optional[int] = None,
+        card_exp_year: Optional[int] = None,
+        cardholder_name: Optional[str] = None,
+        bank_name: Optional[str] = None,
+        account_last4: Optional[str] = None,
+        wallet_address: Optional[str] = None,
+        blockchain_network: Optional[str] = None,
+        stablecoin_type: Optional[str] = None,
+        external_id: Optional[str] = None,
+        billing_address: Optional[str] = None,
+    ) -> PaymentMethod: ...
+
+    def get_payment_methods(self, customer_id: str) -> List[PaymentMethod]: ...
+
+    def delete_payment_method(self, id: str) -> None: ...
+
+    def set_default_payment_method(self, customer_id: str, method_id: str) -> None: ...
+
+class PaymentMethod:
+    """A saved customer payment method."""
+
+    id: str
+    customer_id: str
+    method_type: str
+    is_default: bool
+    card_brand: Optional[str]
+    card_last4: Optional[str]
+    card_exp_month: Optional[int]
+    card_exp_year: Optional[int]
+    cardholder_name: Optional[str]
+    bank_name: Optional[str]
+    account_last4: Optional[str]
+    wallet_address: Optional[str]
+    blockchain_network: Optional[str]
+    stablecoin_type: Optional[str]
+    external_id: Optional[str]
+    billing_address: Optional[str]
+    created_at: str
+    updated_at: str
+
+
 # ============================================================================
 # Shipments
 # ============================================================================
@@ -2112,6 +2676,30 @@ class Shipment:
     shipping_address: str
     created_at: str
     updated_at: str
+
+class ShipmentItem:
+    """An item within a shipment."""
+
+    id: str
+    shipment_id: str
+    order_item_id: Optional[str]
+    product_id: Optional[str]
+    sku: str
+    name: str
+    quantity: int
+    created_at: str
+    updated_at: str
+
+class ShipmentEvent:
+    """A tracking event recorded on a shipment."""
+
+    id: str
+    shipment_id: str
+    event_type: str
+    location: Optional[str]
+    description: Optional[str]
+    event_time: str
+    created_at: str
 
 class Shipments:
     """Shipment management operations."""
@@ -2137,6 +2725,85 @@ class Shipments:
     def cancel(self, id: str) -> Shipment: ...
 
     def count(self) -> int: ...
+
+
+    def update(
+        self,
+        id: str,
+        expected_version: Optional[int] = None,
+        status: Optional[str] = None,
+        carrier: Optional[str] = None,
+        tracking_number: Optional[str] = None,
+        recipient_name: Optional[str] = None,
+        recipient_email: Optional[str] = None,
+        recipient_phone: Optional[str] = None,
+        shipping_address: Optional[str] = None,
+        weight_kg: Optional[float] = None,
+        dimensions: Optional[str] = None,
+        shipping_cost: Optional[float] = None,
+        estimated_delivery: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Shipment: ...
+
+    def add_item_with_version(
+        self,
+        shipment_id: str,
+        sku: str,
+        name: str,
+        quantity: int,
+        order_item_id: Optional[str] = None,
+        product_id: Optional[str] = None,
+        expected_version: Optional[int] = None,
+    ) -> ShipmentItem: ...
+
+    def remove_item_with_version(
+        self,
+        item_id: str,
+        expected_version: Optional[int] = None,
+    ) -> None: ...
+
+    def add_item(
+        self,
+        shipment_id: str,
+        sku: str,
+        name: str,
+        quantity: int,
+        order_item_id: Optional[str] = None,
+        product_id: Optional[str] = None,
+    ) -> ShipmentItem: ...
+
+    def remove_item(self, item_id: str) -> None: ...
+
+    def get_by_number(self, shipment_number: str) -> Optional[Shipment]: ...
+
+    def get_by_tracking(self, tracking_number: str) -> Optional[Shipment]: ...
+
+    def for_order(self, order_id: str) -> List[Shipment]: ...
+
+    def get_items(self, shipment_id: str) -> List[ShipmentItem]: ...
+
+    def add_event(
+        self,
+        shipment_id: str,
+        event_type: str,
+        location: Optional[str] = None,
+        description: Optional[str] = None,
+        event_time: Optional[str] = None,
+    ) -> ShipmentEvent: ...
+
+    def get_events(self, shipment_id: str) -> List[ShipmentEvent]: ...
+
+    def mark_processing(self, id: str) -> Shipment: ...
+
+    def mark_ready(self, id: str) -> Shipment: ...
+
+    def mark_in_transit(self, id: str) -> Shipment: ...
+
+    def mark_out_for_delivery(self, id: str) -> Shipment: ...
+
+    def mark_failed(self, id: str) -> Shipment: ...
+
+    def hold(self, id: str) -> Shipment: ...
 
 # ============================================================================
 # Warranties
@@ -2193,6 +2860,7 @@ class Warranties:
 
     def count(self) -> int: ...
 
+
 # ============================================================================
 # Purchase Orders
 # ============================================================================
@@ -2220,6 +2888,42 @@ class PurchaseOrder:
     created_at: str
     updated_at: str
 
+class PurchaseOrderItem:
+    """Purchase order line item data."""
+
+    id: str
+    purchase_order_id: str
+    product_id: Optional[str]
+    sku: str
+    name: str
+    supplier_sku: Optional[str]
+    quantity_ordered: float
+    quantity_ordered_exact: str
+    quantity_received: float
+    quantity_received_exact: str
+    unit_of_measure: Optional[str]
+    unit_cost: float
+    unit_cost_exact: str
+    line_total: float
+    line_total_exact: str
+    notes: Optional[str]
+    created_at: str
+    updated_at: str
+
+class ReceivePurchaseOrderItemInput:
+    """Input for receiving a purchase order line item."""
+
+    item_id: str
+    quantity_received: float
+    notes: Optional[str]
+
+    def __init__(
+        self,
+        item_id: str,
+        quantity_received: float,
+        notes: Optional[str] = None,
+    ) -> None: ...
+
 class PurchaseOrders:
     """Purchase order management operations."""
 
@@ -2229,7 +2933,7 @@ class PurchaseOrders:
 
     def list_suppliers(self) -> List[Supplier]: ...
 
-    def create(self, supplier_id: str) -> PurchaseOrder: ...
+    def create(self, supplier_id: str, items: Optional[List[Any]] = None) -> PurchaseOrder: ...
 
     def get(self, id: str) -> Optional[PurchaseOrder]: ...
 
@@ -2253,7 +2957,19 @@ class PurchaseOrders:
 
     def cancel(self, id: str) -> PurchaseOrder: ...
 
+    def get_items(self, po_id: str) -> List[PurchaseOrderItem]: ...
+
+    def receive(
+        self,
+        po_id: str,
+        warehouse_id: int,
+        receiving_location_id: int,
+        items: List[ReceivePurchaseOrderItemInput],
+        notes: Optional[str] = None,
+    ) -> PurchaseOrder: ...
+
     def count(self) -> int: ...
+
 
 # ============================================================================
 # Invoices
@@ -2279,10 +2995,35 @@ class Invoice:
     created_at: str
     updated_at: str
 
+class InvoiceItem:
+    """Invoice line item. Money and quantity values are exact decimal strings."""
+
+    id: str
+    invoice_id: str
+    order_item_id: Optional[str]
+    product_id: Optional[str]
+    sku: Optional[str]
+    description: str
+    quantity: str
+    unit_of_measure: Optional[str]
+    unit_price: str
+    discount_amount: str
+    tax_amount: str
+    line_total: str
+    sort_order: int
+    created_at: str
+    updated_at: str
+
 class Invoices:
     """Invoice management operations."""
 
-    def create(self, customer_id: str, invoice_type: Optional[str] = None) -> Invoice: ...
+    def create(
+        self,
+        customer_id: str,
+        order_id: Optional[str] = None,
+        billing_email: Optional[str] = None,
+        items: Optional[List[CreateInvoiceItemInput]] = None,
+    ) -> Invoice: ...
 
     def get(self, id: str) -> Optional[Invoice]: ...
 
@@ -2292,11 +3033,65 @@ class Invoices:
 
     def void(self, id: str) -> Invoice: ...
 
-    def record_payment(self, id: str, amount: float, payment_method: str) -> Invoice: ...
+    def record_payment(
+        self,
+        id: str,
+        amount: float,
+        payment_method: Optional[str] = None,
+        reference: Optional[str] = None,
+    ) -> Invoice: ...
 
     def get_overdue(self) -> List[Invoice]: ...
 
     def count(self) -> int: ...
+
+    def get_by_number(self, invoice_number: str) -> Optional[Invoice]: ...
+
+    def update(
+        self,
+        id: str,
+        due_date: Optional[str] = None,
+        payment_terms: Optional[str] = None,
+        billing_name: Optional[str] = None,
+        billing_email: Optional[str] = None,
+        billing_address: Optional[str] = None,
+        billing_city: Optional[str] = None,
+        billing_state: Optional[str] = None,
+        billing_postal_code: Optional[str] = None,
+        billing_country: Optional[str] = None,
+        discount_amount: Optional[str] = None,
+        discount_percent: Optional[str] = None,
+        tax_amount: Optional[str] = None,
+        tax_rate: Optional[str] = None,
+        shipping_amount: Optional[str] = None,
+        po_number: Optional[str] = None,
+        notes: Optional[str] = None,
+        terms: Optional[str] = None,
+        footer: Optional[str] = None,
+    ) -> Invoice: ...
+
+    def for_customer(self, customer_id: str) -> List[Invoice]: ...
+
+    def for_order(self, order_id: str) -> List[Invoice]: ...
+
+    def mark_viewed(self, id: str) -> Invoice: ...
+
+    def write_off(self, id: str) -> Invoice: ...
+
+    def dispute(self, id: str) -> Invoice: ...
+
+    def add_item(self, invoice_id: str, item: CreateInvoiceItemInput) -> InvoiceItem: ...
+
+    def update_item(self, item_id: str, item: CreateInvoiceItemInput) -> InvoiceItem: ...
+
+    def remove_item(self, item_id: str) -> None: ...
+
+    def get_items(self, invoice_id: str) -> List[InvoiceItem]: ...
+
+    def recalculate(self, id: str) -> Invoice: ...
+
+    def customer_balance(self, customer_id: str) -> str: ...
+
 
 # ============================================================================
 # Bill of Materials
@@ -2334,6 +3129,7 @@ class BomApi:
     def activate(self, id: str) -> Bom: ...
 
     def count(self) -> int: ...
+
 
 # ============================================================================
 # Work Orders
@@ -2388,6 +3184,48 @@ class WorkOrders:
     def cancel(self, id: str) -> WorkOrder: ...
 
     def count(self) -> int: ...
+    def update(
+        self,
+        id: str,
+        work_center_id: Optional[str] = None,
+        assigned_to: Optional[str] = None,
+        status: Optional[str] = None,
+        priority: Optional[str] = None,
+        quantity_to_build: Optional[float] = None,
+        quantity_completed: Optional[float] = None,
+        scheduled_start: Optional[str] = None,
+        scheduled_end: Optional[str] = None,
+        actual_start: Optional[str] = None,
+        actual_end: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> WorkOrder: ...
+
+class TaxLineItemInput:
+    """Tax calculation line item input."""
+
+    id: str
+    quantity: float
+    unit_price: float
+    discount_amount: float
+    tax_category: Optional[str]
+    sku: Optional[str]
+    product_id: Optional[str]
+    tax_code: Optional[str]
+    description: Optional[str]
+
+    def __init__(
+        self,
+        id: str,
+        quantity: float,
+        unit_price: float,
+        discount_amount: float = 0.0,
+        tax_category: Optional[str] = None,
+        sku: Optional[str] = None,
+        product_id: Optional[str] = None,
+        tax_code: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> None: ...
+
 
 # ============================================================================
 # Carts
@@ -2558,6 +3396,8 @@ class Carts:
 
     def complete(self, id: str) -> CheckoutResult: ...
 
+    def complete_settled_externally(self, id: str) -> CheckoutResult: ...
+
     def cancel(self, id: str) -> Cart: ...
 
     def abandon(self, id: str) -> Cart: ...
@@ -2577,6 +3417,7 @@ class Carts:
     def get_expired(self) -> List[Cart]: ...
 
     def count(self) -> int: ...
+
 
 # ============================================================================
 # Analytics
@@ -2798,6 +3639,8 @@ class CurrencyOperations:
     def delete_rate(self, id: str) -> None: ...
 
     def convert(self, from_currency: str, to_currency: str, amount: float) -> ConversionResult: ...
+
+    def convert_amount(self, amount: str, from_currency: str, to_currency: str) -> str: ...
 
     def get_settings(self) -> StoreCurrencySettings: ...
 
@@ -3035,6 +3878,40 @@ class CloseMonthStep:
     warnings: List[str]
     failed_item_count: int
 
+class CreateGlAccountInput:
+    """Input for creating a GL account in a batch."""
+
+    account_number: str
+    name: str
+    account_type: str
+    description: Optional[str]
+    currency: Optional[str]
+
+    def __init__(
+        self,
+        account_number: str,
+        name: str,
+        account_type: str,
+        description: Optional[str] = None,
+        currency: Optional[str] = None,
+    ) -> None: ...
+
+class GlAccountBatchError:
+    """One failed item inside a GL account batch create."""
+
+    index: int
+    id: Optional[str]
+    error: str
+
+class GlAccountBatchResult:
+    """Result of creating GL accounts in a batch."""
+
+    succeeded: List[GlAccount]
+    failed: List[GlAccountBatchError]
+    total_attempted: int
+    success_count: int
+    failure_count: int
+
 class CloseMonthReport:
     """Report from a month-end close run."""
 
@@ -3126,6 +4003,61 @@ class GeneralLedgerApi:
         reports warnings instead of collecting them on the report.
         """
         ...
+
+    def update_account(
+        self,
+        id: str,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        parent_account_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> GlAccount: ...
+
+    def delete_account(self, id: str) -> None: ...
+
+    def get_account_hierarchy(self) -> List[GlAccount]: ...
+
+    def create_accounts_batch(
+        self, inputs: List[CreateGlAccountInput]
+    ) -> GlAccountBatchResult: ...
+
+    def get_accounts_batch(self, ids: List[str]) -> List[GlAccount]: ...
+
+    def get_current_period(self) -> Optional[GlPeriod]: ...
+
+    def get_period_for_date(self, date: str) -> Optional[GlPeriod]: ...
+
+    def run_period_close(self, period_id: str, closed_by: str) -> JournalEntry: ...
+
+    def get_journal_entry_by_number(self, number: str) -> Optional[JournalEntry]: ...
+
+    def get_journal_entry_lines(self, journal_entry_id: str) -> List[JournalEntryLine]: ...
+
+    def get_account_transactions(
+        self,
+        account_id: str,
+        period_id: Optional[str] = None,
+        status: Optional[str] = None,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        source_document_type: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> List[JournalEntryLine]: ...
+
+    def auto_post_invoice(self, invoice_id: str) -> JournalEntry: ...
+
+    def auto_post_payment_received(self, payment_id: str) -> JournalEntry: ...
+
+    def auto_post_bill(self, bill_id: str) -> JournalEntry: ...
+
+    def auto_post_bill_payment(self, payment_id: str) -> JournalEntry: ...
+
+    def auto_post_inventory_cost(self, cost_transaction_id: str) -> Optional[JournalEntry]: ...
+
+    def auto_post_credit_memo(self, credit_memo_id: str) -> JournalEntry: ...
+
+    def auto_post_write_off(self, write_off_id: str) -> JournalEntry: ...
 
 # ============================================================================
 # Fixed Assets
@@ -5766,8 +6698,338 @@ class WarehouseLocation:
 class WarehouseApi:
     def create_warehouse(self, code: str, name: str, address: Optional[str] = None) -> Warehouse: ...
     def get_warehouse(self, id: str) -> Optional[Warehouse]: ...
+    def get_warehouse_by_code(self, code: str) -> Optional[Warehouse]: ...
     def list_warehouses(self) -> List[Warehouse]: ...
+    def count_warehouses(self, is_active: Optional[bool] = None) -> int: ...
     def create_location(self, warehouse_id: str, code: str, location_type: Optional[str] = None) -> WarehouseLocation: ...
+    def get_location(self, id: int) -> Optional[WarehouseLocation]: ...
+    def list_locations(
+        self,
+        warehouse_id: Optional[int] = None,
+        location_type: Optional[str] = None,
+        is_pickable: Optional[bool] = None,
+        is_active: Optional[bool] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> List[WarehouseLocation]: ...
+    def get_pickable_locations(self, warehouse_id: int, sku: str) -> List[WarehouseLocation]: ...
+    def get_total_available(self, warehouse_id: int, sku: str) -> float: ...
     def adjust_inventory(self, location_id: int, sku: str, quantity: str, reason: str, lot_id: Optional[str] = None) -> str:
         """Apply an exact decimal quantity adjustment to an explicit stock location."""
         ...
+
+class InspectionItem:
+    id: str
+    inspection_id: str
+    sku: str
+    lot_number: Optional[str]
+    serial_number: Optional[str]
+    quantity_inspected: float
+    quantity_passed: float
+    quantity_failed: float
+    defect_codes: List[str]
+    result: str
+    notes: Optional[str]
+    created_at: str
+
+class BackupManifest:
+    manifest_version: int
+    schema_version: str
+    migration_count: int
+    engine_version: str
+    created_at: str
+    source_path: str
+    size_bytes: int
+    checksum: str
+
+class BackupReport:
+    backup_path: str
+    manifest_path: str
+    manifest: BackupManifest
+
+class RestoreReport:
+    target_path: str
+    schema_version: str
+    size_bytes: int
+    checksum_verified: bool
+    replaced_existing: bool
+
+class ExportReport:
+    total: int
+    counts: Dict[str, int]
+
+class ImportReport:
+    created: Dict[str, int]
+    skipped: Dict[str, int]
+    unsupported_domains: List[str]
+    total_created: int
+
+class MaintenanceApi:
+    def supports_backup(self) -> bool: ...
+    def backup_to(self, backup_path: str) -> BackupReport: ...
+    def restore_from(
+        self,
+        backup_path: str,
+        target_path: str,
+        overwrite: bool = False,
+        skip_checksum: bool = False,
+        allow_newer_schema: bool = False,
+    ) -> RestoreReport: ...
+    def export_to_file_with(
+        self,
+        path: str,
+        domains: Optional[List[str]] = None,
+        page_size: Optional[int] = None,
+        pretty: Optional[bool] = None,
+    ) -> ExportReport: ...
+    def import_from_file(
+        self,
+        path: str,
+        domains: Optional[List[str]] = None,
+        on_conflict: Optional[str] = None,
+        dry_run: Optional[bool] = None,
+    ) -> ImportReport: ...
+    def exportable_domains(self) -> List[str]: ...
+    def importable_domains(self) -> List[str]: ...
+
+class Webhook:
+    id: str
+    name: str
+    url: str
+    has_secret: bool
+    event_types: List[str]
+    active: bool
+    created_at: str
+
+class EventSubscription:
+    def try_recv(self) -> Optional[str]: ...
+
+class EdiDocument:
+    id: str
+    document_type: str
+    direction: str
+    status: str
+    partner: Optional[str]
+    reference: Optional[str]
+    payload: Optional[str]
+    error_message: Optional[str]
+    created_at: str
+    updated_at: str
+
+class EdiCount:
+    key: str
+    count: int
+
+class EdiSummary:
+    total: int
+    by_status: List[EdiCount]
+    by_type: List[EdiCount]
+
+class EdiDocumentsApi:
+    def create(
+        self,
+        document_type: str,
+        direction: Optional[str] = None,
+        partner: Optional[str] = None,
+        reference: Optional[str] = None,
+        payload: Optional[str] = None,
+    ) -> EdiDocument: ...
+    def get(self, id: str) -> Optional[EdiDocument]: ...
+    def list(
+        self,
+        document_type: Optional[str] = None,
+        direction: Optional[str] = None,
+        status: Optional[str] = None,
+        partner: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> List[EdiDocument]: ...
+    def set_status(self, id: str, status: str, error_message: Optional[str] = None) -> EdiDocument: ...
+    def summary(self) -> EdiSummary: ...
+
+class X402Intent:
+    id: str
+    version: str
+    status: str
+    payer_address: str
+    payee_address: str
+    amount: int
+    amount_decimal: float
+    amount_decimal_exact: str
+    asset: str
+    network: str
+    chain_id: int
+    valid_until: int
+    nonce: int
+    signing_hash: Optional[str]
+    tx_hash: Optional[str]
+    block_number: Optional[int]
+    created_at: str
+    updated_at: str
+
+class X402AgentCard:
+    id: str
+    name: str
+    description: Optional[str]
+    wallet_address: str
+    public_key: str
+    supported_networks: List[str]
+    supported_assets: List[str]
+    a2a_skills: List[str]
+    trust_level: str
+    verified_at: Optional[str]
+    endpoint_url: Optional[str]
+    active: bool
+    created_at: str
+    updated_at: str
+
+class X402CreditAccount:
+    id: str
+    payer_address: str
+    asset: str
+    network: str
+    balance: int
+    created_at: str
+    updated_at: str
+
+class X402CreditTransaction:
+    id: str
+    account_id: str
+    payer_address: str
+    asset: str
+    network: str
+    direction: str
+    amount: int
+    balance_after: int
+    reason: Optional[str]
+    reference_id: Optional[str]
+    metadata: Optional[str]
+    created_at: str
+
+class X402Api:
+    def create_intent(
+        self,
+        payer_address: str,
+        payee_address: str,
+        amount: int,
+        asset: Optional[str] = None,
+        network: Optional[str] = None,
+        signature_scheme: Optional[str] = None,
+        nonce: Optional[int] = None,
+        validity_seconds: Optional[int] = None,
+        resource_uri: Optional[str] = None,
+        resource_method: Optional[str] = None,
+        description: Optional[str] = None,
+        cart_id: Optional[str] = None,
+        order_id: Optional[str] = None,
+        invoice_id: Optional[str] = None,
+        merchant_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        metadata: Optional[str] = None,
+    ) -> X402Intent: ...
+    def sign_intent(
+        self,
+        intent_id: str,
+        signature: str,
+        public_key: str,
+        signature_scheme: Optional[str] = None,
+    ) -> X402Intent: ...
+    def get_intent(self, id: str) -> Optional[X402Intent]: ...
+    def list_intents(
+        self,
+        payer_address: Optional[str] = None,
+        payee_address: Optional[str] = None,
+        status: Optional[str] = None,
+        network: Optional[str] = None,
+        asset: Optional[str] = None,
+        order_id: Optional[str] = None,
+        batch_id: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> List[X402Intent]: ...
+    def mark_settled(self, intent_id: str, tx_hash: str, block_number: int) -> X402Intent: ...
+    def get_next_nonce(self, payer_address: str) -> int: ...
+    def register_agent(
+        self,
+        name: str,
+        wallet_address: str,
+        public_key: str,
+        description: Optional[str] = None,
+        supported_networks: Optional[List[str]] = None,
+        supported_assets: Optional[List[str]] = None,
+        a2a_skills: Optional[List[str]] = None,
+        trust_level: Optional[str] = None,
+        endpoint_url: Optional[str] = None,
+        endpoint_protocol: Optional[str] = None,
+        merchant_id: Optional[str] = None,
+        merchant_name: Optional[str] = None,
+        business_category: Optional[str] = None,
+        max_transaction_amount: Optional[int] = None,
+        daily_volume_limit: Optional[int] = None,
+        requires_kyc: Optional[bool] = None,
+        metadata: Optional[str] = None,
+    ) -> X402AgentCard: ...
+    def discover_agents(
+        self,
+        network: Optional[str] = None,
+        asset: Optional[str] = None,
+        skill: Optional[str] = None,
+        trust_level: Optional[str] = None,
+    ) -> List[X402AgentCard]: ...
+    def get_agent(self, id: str) -> Optional[X402AgentCard]: ...
+    def get_agent_by_wallet(self, wallet_address: str) -> Optional[X402AgentCard]: ...
+    def verify_agent(self, id: str) -> X402AgentCard: ...
+    def list_agents(
+        self,
+        wallet_address: Optional[str] = None,
+        trust_level: Optional[str] = None,
+        min_trust_level: Optional[str] = None,
+        network: Optional[str] = None,
+        asset: Optional[str] = None,
+        skill: Optional[str] = None,
+        active: Optional[bool] = None,
+        merchant_id: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> List[X402AgentCard]: ...
+    def get_credit_balance(
+        self,
+        payer_address: str,
+        asset: Optional[str] = None,
+        network: Optional[str] = None,
+    ) -> int: ...
+    def get_credit_account(
+        self,
+        payer_address: str,
+        asset: Optional[str] = None,
+        network: Optional[str] = None,
+    ) -> Optional[X402CreditAccount]: ...
+    def credit_account(
+        self,
+        payer_address: str,
+        amount: int,
+        asset: Optional[str] = None,
+        network: Optional[str] = None,
+        reason: Optional[str] = None,
+        reference_id: Optional[str] = None,
+        metadata: Optional[str] = None,
+    ) -> X402CreditTransaction: ...
+    def debit_account(
+        self,
+        payer_address: str,
+        amount: int,
+        asset: Optional[str] = None,
+        network: Optional[str] = None,
+        reason: Optional[str] = None,
+        reference_id: Optional[str] = None,
+        metadata: Optional[str] = None,
+    ) -> X402CreditTransaction: ...
+    def list_credit_transactions(
+        self,
+        payer_address: Optional[str] = None,
+        asset: Optional[str] = None,
+        network: Optional[str] = None,
+        direction: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> List[X402CreditTransaction]: ...
