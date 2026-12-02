@@ -61,6 +61,25 @@ impl std::fmt::Debug for SequencerHttpTransport {
     }
 }
 
+/// Build the CNSA 2.0 Level 5 `rustls` crypto provider preferring `MLKEM1024`
+/// (NIST Category 5) first, `X25519MLKEM768` (IETF hybrid PQ) second, and
+/// `TLS13_AES_256_GCM_SHA384` (CNSA 2.0 cipher suite) first.
+fn cnsa2_tls_provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::MLKEM1024,
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+    ];
+    provider.cipher_suites = vec![
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+    ];
+    provider
+}
+
 impl SequencerHttpTransport {
     /// Create a transport from explicit identifiers.
     ///
@@ -73,6 +92,7 @@ impl SequencerHttpTransport {
         tenant_id: impl Into<String>,
         store_id: impl Into<String>,
     ) -> Result<Self, SyncError> {
+        let _ = cnsa2_tls_provider().install_default();
         Self::with_client(
             Client::new(),
             base_url,
@@ -1700,5 +1720,25 @@ mod tests {
 
         let error = transport.push_events(&[event]).await.unwrap_err();
         assert!(matches!(error, SyncError::InvalidEvent(_)));
+    }
+
+    #[test]
+    fn pq_tls_provider_prefers_cnsa2_mlkem1024_and_aes256_sha384() {
+        let provider = cnsa2_tls_provider();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::MLKEM1024,
+            "CNSA 2.0 TLS 1.3 provider must prefer NIST Category 5 MLKEM1024 first"
+        );
+        assert_eq!(
+            provider.kx_groups[1].name(),
+            rustls::NamedGroup::X25519MLKEM768,
+            "CNSA 2.0 TLS 1.3 provider must offer hybrid X25519MLKEM768 second"
+        );
+        assert_eq!(
+            provider.cipher_suites[0].suite(),
+            rustls::CipherSuite::TLS13_AES_256_GCM_SHA384,
+            "CNSA 2.0 TLS 1.3 provider must prefer TLS13_AES_256_GCM_SHA384 first"
+        );
     }
 }

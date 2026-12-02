@@ -1,19 +1,24 @@
 name: release-sign
 
-# Sigstore keyless-signing for release artifacts.
+# Sigstore keyless-signing + optional CNSA 2.0 ML-DSA-87 dual-signing for release artifacts.
 #
 # On every annotated `v*` tag push, this workflow:
 #   1. Generates a source-only tarball (git archive of the tag).
-#   2. Generates a CycloneDX SBOM via `cargo cyclonedx` (best-effort).
-#   3. Computes SHA256SUMS over the tarball + SBOM.
+#   2. Generates a CycloneDX SBOM via `cargo cyclonedx` (best-effort) and an
+#      NSA / CNSA 2.0 Cryptographic Bill of Materials (CBOM) via `stateset-verify --crypto-inventory --json`.
+#   3. Computes SHA256SUMS and CNSA 2.0 SHA384SUMS over the tarball, SBOM, and CBOM.
 #   4. Signs SHA256SUMS with `cosign sign-blob` using keyless OIDC
 #      (no long-lived secret; the signing identity is the workflow run's
 #      ephemeral OIDC token, recorded transparently in Rekor).
-#   5. Attaches tarball, SBOM, SHA256SUMS, signature, and certificate
-#      to the GitHub Release for the tag.
+#   5. When `secrets.RELEASE_ML_DSA_87_SEED` (64-char hex 32-byte seed) is set,
+#      dual-signs SHA256SUMS and SHA384SUMS using FIPS 204 ML-DSA-87 (`stateset-pqc-sign`),
+#      self-verifies the PQ signatures offline, and attaches `.mldsa87.sig` + `.mldsa87.pub`.
+#   6. Attaches tarball, SBOM, CBOM, SHA256SUMS, SHA384SUMS, cosign signature/certificate,
+#      and (when enabled) ML-DSA-87 PQ signatures/public key to the GitHub Release.
 #
 # Verification recipe (downstream):
 #
+#   Classical Sigstore verification:
 #     cosign verify-blob \
 #       --certificate stateset-icommerce-${TAG}.SHA256SUMS.pem \
 #       --signature   stateset-icommerce-${TAG}.SHA256SUMS.sig \
@@ -21,6 +26,20 @@ name: release-sign
 #         '^https://github.com/stateset/stateset-icommerce/\.github/workflows/release-sign\.yml@refs/tags/v.*$' \
 #       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
 #       stateset-icommerce-${TAG}.SHA256SUMS
+#
+#   Post-quantum CNSA 2.0 ML-DSA-87 verification (when dual-signed):
+#     cargo run --manifest-path crates/stateset-crypto/Cargo.toml --bin stateset-pqc-sign -- \
+#       verify \
+#       --file stateset-icommerce-${TAG}.SHA384SUMS \
+#       --sig  stateset-icommerce-${TAG}.SHA384SUMS.mldsa87.sig \
+#       --pub  stateset-icommerce-${TAG}.mldsa87.pub
+#
+#   Stateful hash-based RFC 8554 / NIST SP 800-208 LMS-SHA256 verification (offline root of trust):
+#     cargo run --manifest-path crates/stateset-crypto/Cargo.toml --bin stateset-pqc-sign -- \
+#       verify-lms \
+#       --file stateset-icommerce-${TAG}.SHA384SUMS \
+#       --sig  stateset-icommerce-${TAG}.SHA384SUMS.lms.sig \
+#       --pub  stateset-icommerce-${TAG}.lms.pub
 
 on:
   push:
@@ -132,18 +151,35 @@ jobs:
           cargo cyclonedx --format json --override-filename "stateset-icommerce-${TAG}.cdx" --target-only || true
           ls -- *.cdx.json 2>/dev/null || true
 
-      - name: Compute SHA256SUMS
-        id: sums
+      - name: Build CBOM (CNSA 2.0 Cryptographic Bill of Materials)
+        id: cbom
         env:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
+          CBOM="stateset-icommerce-${TAG}.cbom.json"
+          node cli/bin/stateset-verify.js --crypto-inventory --json --root . > "$CBOM"
+          echo "cbom=$CBOM" >> "$GITHUB_OUTPUT"
+
+      - name: Compute SHA256SUMS and SHA384SUMS
+        id: sums
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          CBOM: ${{ steps.cbom.outputs.cbom }}
+        run: |
+          set -euo pipefail
           SUMS="stateset-icommerce-${TAG}.SHA256SUMS"
-          sha256sum "stateset-icommerce-${TAG}.tar.gz" > "$SUMS"
+          SUMS384="stateset-icommerce-${TAG}.SHA384SUMS"
+          sha256sum "stateset-icommerce-${TAG}.tar.gz" "$CBOM" > "$SUMS"
+          sha384sum "stateset-icommerce-${TAG}.tar.gz" "$CBOM" > "$SUMS384"
           for f in *.cdx.json; do
-            [ -e "$f" ] && sha256sum "$f" >> "$SUMS"
+            if [ -e "$f" ]; then
+              sha256sum "$f" >> "$SUMS"
+              sha384sum "$f" >> "$SUMS384"
+            fi
           done
           echo "sums=$SUMS" >> "$GITHUB_OUTPUT"
+          echo "sums384=$SUMS384" >> "$GITHUB_OUTPUT"
           cat "$SUMS"
 
       - name: Sign SHA256SUMS (keyless cosign)
@@ -156,19 +192,52 @@ jobs:
             --output-signature   "${SUMS}.sig" \
             --output-certificate "${SUMS}.pem"
 
+      - name: Dual-sign checksums with CNSA 2.0 ML-DSA-87 (optional key-gated)
+        id: pqc_sign
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          SUMS: ${{ steps.sums.outputs.sums }}
+          SUMS384: ${{ steps.sums.outputs.sums384 }}
+          RELEASE_ML_DSA_87_SEED: ${{ secrets.RELEASE_ML_DSA_87_SEED }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_ML_DSA_87_SEED:-}" ]; then
+            echo "RELEASE_ML_DSA_87_SEED secret not configured; skipping ML-DSA-87 dual-sign (cosign + CBOM remain active)."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PUB="stateset-icommerce-${TAG}.mldsa87.pub"
+          cargo run --release -p stateset-crypto --bin stateset-pqc-sign -- \
+            sign --file "$SUMS" --out-sig "${SUMS}.mldsa87.sig" --out-pub "$PUB"
+          cargo run --release -p stateset-crypto --bin stateset-pqc-sign -- \
+            sign --file "$SUMS384" --out-sig "${SUMS384}.mldsa87.sig" --out-pub "$PUB"
+          cargo run --release -p stateset-crypto --bin stateset-pqc-sign -- \
+            verify --file "$SUMS" --sig "${SUMS}.mldsa87.sig" --pub "$PUB"
+          cargo run --release -p stateset-crypto --bin stateset-pqc-sign -- \
+            verify --file "$SUMS384" --sig "${SUMS384}.mldsa87.sig" --pub "$PUB"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "pub=$PUB" >> "$GITHUB_OUTPUT"
+
       - name: Attach signed artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.target.outputs.tag }}
           SUMS: ${{ steps.sums.outputs.sums }}
+          SUMS384: ${{ steps.sums.outputs.sums384 }}
+          CBOM: ${{ steps.cbom.outputs.cbom }}
           TARBALL: ${{ steps.tarball.outputs.tarball }}
+          PQC_ENABLED: ${{ steps.pqc_sign.outputs.enabled }}
+          PQC_PUB: ${{ steps.pqc_sign.outputs.pub }}
         run: |
           set -euo pipefail
           # Create the release if it doesn't exist; otherwise upload to it.
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             gh release create "$TAG" --title "$TAG" --notes "Signed release. See SECURITY.md for verification."
           fi
-          artifacts=("$TARBALL" "$SUMS" "${SUMS}.sig" "${SUMS}.pem")
+          artifacts=("$TARBALL" "$CBOM" "$SUMS" "$SUMS384" "${SUMS}.sig" "${SUMS}.pem")
+          if [ "${PQC_ENABLED}" = "true" ]; then
+            artifacts+=("${SUMS}.mldsa87.sig" "${SUMS384}.mldsa87.sig" "$PQC_PUB")
+          fi
           shopt -s nullglob
           artifacts+=(*.cdx.json)
           shopt -u nullglob

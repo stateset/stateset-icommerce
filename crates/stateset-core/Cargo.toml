@@ -33,6 +33,7 @@ prometheus = { workspace = true, optional = true }
 
 # Optional embedding service dependencies
 reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 rust_decimal_macros = { workspace = true }
@@ -51,7 +52,7 @@ workspace = true
 
 [features]
 default = []
-embeddings = ["dep:reqwest"]
+embeddings = ["dep:reqwest", "dep:rustls"]
 metrics = ["dep:once_cell", "dep:prometheus"]
 ## Expose test helpers (for use in downstream integration tests)
 test-utils = []

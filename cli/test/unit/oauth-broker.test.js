@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { computePkceS256Challenge, createOAuthBroker } from '../../src/connectors/oauth-broker.js';
-import { computeJwkThumbprint } from '../../src/connectors/poppy.js';
+import { computeJwkThumbprint, createPqDpopProof } from '../../src/connectors/poppy.js';
 
 function b64u(input) {
   return Buffer.from(input)
@@ -154,5 +154,104 @@ describe('Embedded OAuth 2.0 PKCE + DPoP Token Broker (Meta Muse & Instinct)', (
     });
     assert.equal(bad.ok, false);
     assert.equal(bad.error, 'invalid_grant');
+  });
+
+  it('issues, verifies, and revokes CNSA 2.0 ML-DSA-87 & hybrid EdDSA+ML-DSA-87 OAuth tokens + DPoP proofs', () => {
+    for (const alg of ['ML-DSA-87', 'EdDSA+ML-DSA-87']) {
+      const broker = createOAuthBroker({
+        issuer: 'https://shop.cnsa2.example',
+        clients: [
+          {
+            clientId: 'muse-cnsa2',
+            redirectUris: ['https://muse.ai/oauth/callback'],
+            allowedScopes: ['poppy:read', 'poppy:write'],
+          },
+        ],
+        allowApply: true,
+        signingAlg: alg,
+        requirePqDpop: true,
+      });
+
+      const meta = broker.getServerMetadata();
+      assert.equal(meta.access_token_signing_alg, alg);
+      assert.deepEqual(meta.dpop_signing_alg_values_supported, ['ML-DSA-87', 'EdDSA+ML-DSA-87']);
+      const jwks = broker.getJwks();
+      assert.equal(jwks.keys[0].kty, 'AKP');
+      assert.equal(jwks.keys[0].alg, alg);
+
+      const verifier = randomBytes(32).toString('hex');
+      const challenge = computePkceS256Challenge(verifier);
+      const { code } = broker.issueAuthorizationCode({
+        clientId: 'muse-cnsa2',
+        redirectUri: 'https://muse.ai/oauth/callback',
+        codeChallenge: challenge,
+        scope: 'poppy:read poppy:write',
+      });
+
+      // Classical EdDSA DPoP MUST be rejected when requirePqDpop is enabled.
+      const { publicKey: edPub, privateKey: edPriv } = generateKeyPairSync('ed25519');
+      const classicalDpop = makeEdDpop(
+        edPriv,
+        edPub.export({ format: 'jwk' }),
+        'POST',
+        'https://shop.cnsa2.example/oauth/token',
+        Math.floor(Date.now() / 1000),
+      );
+      const rejectedClassical = broker.exchangeAuthorizationCode({
+        code,
+        clientId: 'muse-cnsa2',
+        redirectUri: 'https://muse.ai/oauth/callback',
+        codeVerifier: verifier,
+        dpopHeader: classicalDpop,
+      });
+      assert.equal(rejectedClassical.ok, false);
+      assert.equal(rejectedClassical.error, 'invalid_dpop_proof');
+
+      // Fresh auth code + CNSA 2.0 PQ DPoP proof succeeds end-to-end.
+      const { code: code2 } = broker.issueAuthorizationCode({
+        clientId: 'muse-cnsa2',
+        redirectUri: 'https://muse.ai/oauth/callback',
+        codeChallenge: challenge,
+        scope: 'poppy:read poppy:write',
+      });
+      const pqDpop = createPqDpopProof({
+        method: 'POST',
+        url: 'https://shop.cnsa2.example/oauth/token',
+        alg,
+      });
+      const exchanged = broker.exchangeAuthorizationCode({
+        code: code2,
+        clientId: 'muse-cnsa2',
+        redirectUri: 'https://muse.ai/oauth/callback',
+        codeVerifier: verifier,
+        dpopHeader: pqDpop.proof,
+      });
+      assert.equal(exchanged.ok, true, `exchange failed for ${alg}: ${exchanged.description}`);
+      assert.equal(exchanged.tokenResponse.token_type, 'DPoP');
+
+      const token = exchanged.tokenResponse.access_token;
+      const verified = broker.verifyAccessToken(token, {
+        requiredScope: 'poppy:write',
+        dpopThumbprint: pqDpop.jkt,
+      });
+      assert.equal(verified.valid, true);
+      assert.equal(verified.dpopBound, true);
+
+      // Tampering with PQ JWT signature invalidates token.
+      const parts = token.split('.');
+      const tampered = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -4)}AAAA`;
+      assert.equal(
+        broker.verifyAccessToken(tampered, { dpopThumbprint: pqDpop.jkt }).valid,
+        false,
+      );
+
+      // Revocation works on PQ JWT.
+      const rev = broker.revokeToken(token);
+      assert.equal(rev.revoked, true);
+      assert.equal(
+        broker.verifyAccessToken(token, { dpopThumbprint: pqDpop.jkt }).reason,
+        'token_revoked',
+      );
+    }
   });
 });

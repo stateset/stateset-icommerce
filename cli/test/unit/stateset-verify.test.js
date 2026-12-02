@@ -13,6 +13,7 @@ import {
 } from '../../bin/stateset-verify.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '../../..');
 const VERIFY_BIN = path.resolve(__dirname, '../../bin/stateset-verify.js');
 const VECTORS_PATH = path.resolve(
   __dirname,
@@ -154,6 +155,125 @@ describe('stateset-verify standalone zero-dependency CLI', () => {
       // 6. Help flag exits 0
       const help = execFileSync(process.execPath, [VERIFY_BIN, '--help'], { encoding: 'utf8' });
       assert.match(help, /stateset-verify/);
+      assert.match(help, /--crypto-inventory/);
+
+      // 7. NSA / CNSA 2.0 Cryptographic Inventory (CBOM) — JSON, Markdown, and 100/100 (A+)
+      const cbomJsonRaw = execFileSync(
+        process.execPath,
+        [VERIFY_BIN, '--crypto-inventory', '--json', '--root', REPO_ROOT],
+        { encoding: 'utf8' },
+      );
+      const cbom = JSON.parse(cbomJsonRaw);
+      assert.equal(cbom.schema, 'stateset-cbom-v1');
+      assert.equal(cbom.workspaceDetected, true);
+      assert.equal(cbom.summary.score, 100, `expected 100/100 PQC score, got ${cbom.summary.score}`);
+      assert.equal(cbom.summary.grade, 'A+');
+      assert.equal(cbom.summary.cnsa2ReadyOrEnabled, cbom.summary.totalSurfaces);
+      assert.ok(
+        cbom.surfaces.some(
+          (s) => s.surface.includes('TLS 1.3') && s.cnsa2Status === 'cnsa-2.0-complete',
+        ),
+        'TLS 1.3 should report cnsa-2.0-complete (MLKEM1024 + TLS13_AES_256_GCM_SHA384 + Caddy PQ proxy)',
+      );
+      assert.ok(
+        cbom.surfaces.some(
+          (s) => s.surface.includes('PQ Hard Finality') && s.cnsa2Status === 'cnsa-2.0-complete',
+        ),
+        'Dual-family PQ Hard Finality quorum should report cnsa-2.0-complete',
+      );
+
+      const cbomMd = execFileSync(
+        process.execPath,
+        [VERIFY_BIN, '--crypto-inventory', '--markdown', '--root', REPO_ROOT],
+        { encoding: 'utf8' },
+      );
+      assert.match(cbomMd, /Cryptographic Bill of Materials/);
+      assert.match(cbomMd, /100\/100 \(A\+\)/);
+      assert.match(cbomMd, /MLKEM1024/);
+      assert.match(cbomMd, /LMS-SHA256/);
+
+      // 8. CNSA 2.0 sha384-jcs-v1 audit bundle + ML-DSA-87 signed checkpoint verification
+      const { createHash } = await import('node:crypto');
+      const { vesAgileGenerateSigningKeypair, vesAgileSignEventHash } =
+        await import('@stateset/embedded');
+      const sha384Canon = (val) =>
+        createHash('sha384')
+          .update(
+            JSON.stringify(
+              Object.fromEntries(Object.entries(val).sort(([a], [b]) => a.localeCompare(b))),
+            ),
+          )
+          .digest('hex');
+      const reqHash = '1'.repeat(96);
+      const rcp = { ok: true };
+      const auditHash1 = sha384Canon({
+        algorithm: 'sha384-jcs-v1',
+        previous_audit_hash: null,
+        request_hash: reqHash,
+        receipt: rcp,
+      });
+      const cp384 = {
+        contract_version: '1.0',
+        algorithm: 'sha384-jcs-v1',
+        entries: 1,
+        head_hash: auditHash1,
+        generated_at: '2026-12-02T12:00:00Z',
+      };
+      cp384.checkpoint_hash = sha384Canon(cp384);
+      const bundle384 = {
+        contract_version: '1.0',
+        algorithm: 'sha384-jcs-v1',
+        entries: [
+          {
+            sequence: 1,
+            previous_audit_hash: null,
+            request_hash: reqHash,
+            receipt: rcp,
+            audit_hash: auditHash1,
+          },
+        ],
+        checkpoint: cp384,
+      };
+      assert.equal(verifyAuditBundle(bundle384).valid, true);
+
+      const mldsaKp = vesAgileGenerateSigningKeypair('mldsa87');
+      const cpDigest = createHash('sha256')
+        .update(
+          JSON.stringify(
+            Object.fromEntries(Object.entries(cp384).sort(([a], [b]) => a.localeCompare(b))),
+          ),
+        )
+        .digest();
+      const sigBundle = vesAgileSignEventHash('mldsa87', cpDigest, null, mldsaKp.pqSeed);
+      const signedPqCp = {
+        checkpoint: cp384,
+        signer_id: 'kernel:cnsa2',
+        key_id: 'cnsa2-k1',
+        algorithm: 'mldsa87',
+        signature: sigBundle.pqSignature.toString('hex'),
+      };
+      const pqRegistry = {
+        'cnsa2-k1': {
+          signer_id: 'kernel:cnsa2',
+          pq_public_key_hex: mldsaKp.pqPublicKey.toString('hex'),
+          valid_from: '2026-01-01T00:00:00Z',
+          valid_until: '2028-01-01T00:00:00Z',
+          revoked: false,
+        },
+      };
+      assert.equal(
+        verifySignedCheckpoint(signedPqCp, pqRegistry, 'kernel:cnsa2', '2026-12-02T12:05:00Z'),
+        true,
+      );
+      assert.equal(
+        verifySignedCheckpoint(
+          { ...signedPqCp, signature: `00${signedPqCp.signature.slice(2)}` },
+          pqRegistry,
+          'kernel:cnsa2',
+          '2026-12-02T12:05:00Z',
+        ),
+        false,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

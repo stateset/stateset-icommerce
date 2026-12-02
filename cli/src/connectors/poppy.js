@@ -9,7 +9,34 @@
  *   - GET /.well-known/oauth-protected-resource
  */
 
-import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, verify as cryptoVerify } from 'node:crypto';
+import { createRequire } from 'node:module';
+
+let cachedNativePqc;
+function getNativePqc() {
+  if (cachedNativePqc !== undefined) return cachedNativePqc;
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('@stateset/embedded');
+    if (
+      typeof mod.vesAgileGenerateSigningKeypair === 'function' &&
+      typeof mod.vesAgileSignEventHash === 'function' &&
+      typeof mod.vesAgileVerifyEventSignature === 'function'
+    ) {
+      cachedNativePqc = mod;
+      return cachedNativePqc;
+    }
+  } catch {
+    // Native binding optional for classical-only consumers
+  }
+  cachedNativePqc = null;
+  return null;
+}
+
+const PQ_JWS_TO_VES = {
+  'ML-DSA-87': 'mldsa87',
+  'EdDSA+ML-DSA-87': 'ed25519+mldsa87',
+};
 
 export const POPPY_PROTOCOL_VERSION = '1.0';
 
@@ -50,6 +77,12 @@ export function computeJwkThumbprint(jwk) {
     canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
   } else if (jwk.kty === 'OKP' && jwk.crv && jwk.x) {
     canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x });
+  } else if (jwk.kty === 'AKP' && jwk.alg && jwk.pub) {
+    // draft-ietf-jose-pqc Algorithm Key Pair (AKP) canonical RFC 7638 members
+    const members = jwk.ed25519_x
+      ? { alg: jwk.alg, ed25519_x: jwk.ed25519_x, kty: jwk.kty, pub: jwk.pub }
+      : { alg: jwk.alg, kty: jwk.kty, pub: jwk.pub };
+    canonical = JSON.stringify(members);
   } else if (jwk.kty === 'RSA' && jwk.e && jwk.n) {
     canonical = JSON.stringify({ e: jwk.e, kty: jwk.kty, n: jwk.n });
   } else {
@@ -187,12 +220,74 @@ export function parsePoppySessionHeader(headerValue) {
 }
 
 /**
+ * Generate a CNSA 2.0 Post-Quantum (`ML-DSA-87` or hybrid `EdDSA+ML-DSA-87`)
+ * RFC 9449 DPoP proof JWT using the native `@stateset/embedded` FIPS 204 engine.
+ */
+export function createPqDpopProof({
+  method,
+  url,
+  alg = 'ML-DSA-87',
+  keypair = null,
+  jti = randomUUID(),
+  iat = Math.floor(Date.now() / 1000),
+} = {}) {
+  const vesAlg = PQ_JWS_TO_VES[alg];
+  if (!vesAlg) {
+    throw new Error(
+      `Unsupported PQ DPoP algorithm: ${alg} (expected ML-DSA-87 or EdDSA+ML-DSA-87)`,
+    );
+  }
+  const native = getNativePqc();
+  if (!native) {
+    throw new Error('PQ DPoP signing requires native @stateset/embedded PQC support');
+  }
+  const kp = keypair ?? native.vesAgileGenerateSigningKeypair(vesAlg);
+  const jwk = {
+    kty: 'AKP',
+    alg,
+    pub: base64UrlEncode(kp.pqPublicKey),
+    ...(kp.ed25519PublicKey ? { ed25519_x: base64UrlEncode(kp.ed25519PublicKey) } : {}),
+  };
+  const headerB64 = base64UrlEncode(JSON.stringify({ typ: 'dpop+jwt', alg, jwk }));
+  const payloadB64 = base64UrlEncode(
+    JSON.stringify({
+      jti,
+      htm: String(method || 'POST').toUpperCase(),
+      htu: url,
+      iat,
+    }),
+  );
+  const digest = createHash('sha256').update(`${headerB64}.${payloadB64}`, 'utf8').digest();
+  const sigBundle = native.vesAgileSignEventHash(
+    vesAlg,
+    digest,
+    kp.ed25519PrivateKey ?? null,
+    kp.pqSeed,
+  );
+  const rawSig = sigBundle.ed25519Signature
+    ? Buffer.concat([sigBundle.ed25519Signature, sigBundle.pqSignature])
+    : sigBundle.pqSignature;
+  return {
+    proof: `${headerB64}.${payloadB64}.${base64UrlEncode(rawSig)}`,
+    jwk,
+    jkt: computeJwkThumbprint(jwk),
+    keypair: kp,
+  };
+}
+
+/**
  * Cryptographically verify an RFC 9449 DPoP proof JWT (`DPoP` request header)
- * using ES256 (P-256) or EdDSA (Ed25519) via Node.js built-in `node:crypto`.
+ * using CNSA 2.0 `ML-DSA-87`, hybrid `EdDSA+ML-DSA-87`, or classical `ES256`/`EdDSA`.
  */
 export function verifyDpopProof(
   dpopHeader,
-  { method, url, nowSeconds = Math.floor(Date.now() / 1000), maxAgeSeconds = 300 } = {},
+  {
+    method,
+    url,
+    nowSeconds = Math.floor(Date.now() / 1000),
+    maxAgeSeconds = 300,
+    requirePq = false,
+  } = {},
 ) {
   if (typeof dpopHeader !== 'string' || dpopHeader.trim() === '') {
     return { valid: false, reason: 'missing_dpop_header' };
@@ -216,10 +311,13 @@ export function verifyDpopProof(
   if (header?.typ !== 'dpop+jwt') {
     return { valid: false, reason: 'invalid_dpop_typ' };
   }
-  if (!['ES256', 'EdDSA'].includes(header?.alg)) {
+  const allowedAlgs = requirePq
+    ? ['ML-DSA-87', 'EdDSA+ML-DSA-87']
+    : ['ML-DSA-87', 'EdDSA+ML-DSA-87', 'ES256', 'EdDSA'];
+  if (!allowedAlgs.includes(header?.alg)) {
     return { valid: false, reason: 'unsupported_dpop_alg' };
   }
-  if (!header?.jwk || header.jwk.d !== undefined) {
+  if (!header?.jwk || header.jwk.d !== undefined || header.jwk.priv !== undefined) {
     return { valid: false, reason: 'invalid_dpop_jwk' };
   }
 
@@ -248,17 +346,46 @@ export function verifyDpopProof(
   }
 
   try {
-    const publicKey = createPublicKey({ key: header.jwk, format: 'jwk' });
     const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8');
-    const verified =
-      header.alg === 'EdDSA'
-        ? cryptoVerify(null, signingInput, publicKey, signature)
-        : cryptoVerify(
-            'sha256',
-            signingInput,
-            { key: publicKey, dsaEncoding: 'ieee-p1363' },
-            signature,
-          );
+    let verified = false;
+    if (PQ_JWS_TO_VES[header.alg]) {
+      const native = getNativePqc();
+      if (!native || header.jwk.kty !== 'AKP' || header.jwk.alg !== header.alg || !header.jwk.pub) {
+        return { valid: false, reason: 'pq_dpop_unavailable_or_invalid_jwk' };
+      }
+      const vesAlg = PQ_JWS_TO_VES[header.alg];
+      const digest = createHash('sha256').update(signingInput).digest();
+      const pqPub = base64UrlDecode(header.jwk.pub);
+      if (header.alg === 'EdDSA+ML-DSA-87') {
+        if (!header.jwk.ed25519_x || signature.length <= 64) {
+          return { valid: false, reason: 'invalid_hybrid_dpop_material' };
+        }
+        const edPub = base64UrlDecode(header.jwk.ed25519_x);
+        const edSig = signature.subarray(0, 64);
+        const pqSig = signature.subarray(64);
+        verified = native.vesAgileVerifyEventSignature(vesAlg, digest, edSig, pqSig, edPub, pqPub);
+      } else {
+        verified = native.vesAgileVerifyEventSignature(
+          vesAlg,
+          digest,
+          null,
+          signature,
+          null,
+          pqPub,
+        );
+      }
+    } else {
+      const publicKey = createPublicKey({ key: header.jwk, format: 'jwk' });
+      verified =
+        header.alg === 'EdDSA'
+          ? cryptoVerify(null, signingInput, publicKey, signature)
+          : cryptoVerify(
+              'sha256',
+              signingInput,
+              { key: publicKey, dsaEncoding: 'ieee-p1363' },
+              signature,
+            );
+    }
 
     if (!verified) {
       return { valid: false, reason: 'dpop_signature_invalid' };
@@ -269,6 +396,7 @@ export function verifyDpopProof(
       jti: payload.jti,
       iat: payload.iat,
       alg: header.alg,
+      postQuantum: Boolean(PQ_JWS_TO_VES[header.alg]),
     };
   } catch {
     return { valid: false, reason: 'dpop_verification_error' };

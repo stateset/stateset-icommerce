@@ -20,8 +20,8 @@
 //! };
 //!
 //! let commerce = Commerce::new("./store.db")?;
-//! # let x402_signature_bundle = stateset_core::X402SignatureBundle { ml_dsa_65_signature: vec![] };
-//! # let x402_public_key_bundle = stateset_core::X402PublicKeyBundle { ml_dsa_65_public_key: vec![] };
+//! # let x402_signature_bundle = stateset_core::X402SignatureBundle { ml_dsa_65_signature: vec![], ..Default::default() };
+//! # let x402_public_key_bundle = stateset_core::X402PublicKeyBundle { ml_dsa_65_public_key: vec![], ..Default::default() };
 //!
 //! // Create a payment intent for 100 USDC (amounts are in the asset's
 //! // smallest unit: 1 USDC = 1_000_000)
@@ -294,8 +294,8 @@ impl X402 {
     /// # use stateset_embedded::*;
     /// # let commerce = Commerce::new(":memory:")?;
     /// # let intent = commerce.x402().get_intent(uuid::Uuid::new_v4())?.unwrap();
-    /// # let x402_signature_bundle = stateset_core::X402SignatureBundle { ml_dsa_65_signature: vec![] };
-    /// # let x402_public_key_bundle = stateset_core::X402PublicKeyBundle { ml_dsa_65_public_key: vec![] };
+    /// # let x402_signature_bundle = stateset_core::X402SignatureBundle { ml_dsa_65_signature: vec![], ..Default::default() };
+    /// # let x402_public_key_bundle = stateset_core::X402PublicKeyBundle { ml_dsa_65_public_key: vec![], ..Default::default() };
     /// let signed = commerce.x402().sign_intent(intent.id, SignX402PaymentIntent {
     ///     intent_id: intent.id,
     ///     signature_scheme: None,

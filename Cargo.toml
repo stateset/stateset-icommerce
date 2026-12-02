@@ -199,15 +199,16 @@ scheduled-thread-pool = ">=0.2, <0.2.8"
 
 # Database (PostgreSQL)
 # Avoid `sqlx` default features (notably `any`), which pull in MySQL and other
-# unused database stacks. This keeps `cargo audit` green and dependency trees
-# smaller while still supporting PostgreSQL.
-sqlx = { version = "0.8.1", default-features = false, features = ["runtime-tokio", "postgres", "macros", "json", "uuid", "chrono", "rust_decimal", "tls-rustls-ring-native-roots"] }
+# unused database stacks. Standardize on `rustls` + `aws-lc-rs` with
+# `prefer-post-quantum` so TLS 1.3 negotiates hybrid PQ key exchange (X25519MLKEM768).
+sqlx = { version = "0.8.1", default-features = false, features = ["runtime-tokio", "postgres", "macros", "json", "uuid", "chrono", "rust_decimal", "tls-rustls-aws-lc-rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 
-# HTTP client (for embeddings service)
-# Use rustls TLS to avoid a hard runtime dependency on OpenSSL (libssl.so.1.1),
-# which breaks in minimal container images and newer distros.
-reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
+# HTTP client & TLS provider
+# Use rustls with aws-lc-rs + prefer-post-quantum (hybrid X25519MLKEM768 TLS 1.3)
+# and no OpenSSL runtime dependency.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "logging", "std", "tls12"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls-webpki-roots-no-provider"] }
 
 # Proc-macro support
 syn = { version = "2", features = ["full", "extra-traits"] }

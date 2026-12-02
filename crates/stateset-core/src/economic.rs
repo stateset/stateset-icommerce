@@ -410,6 +410,19 @@ impl EconomicAuthority {
         self
     }
 
+    /// Trust a post-quantum or hybrid authority key (`ML-DSA-87`, `Ed25519+ML-DSA-87`, etc.)
+    /// under a stable key ID.
+    #[must_use]
+    pub fn with_trusted_pq_authority_key(
+        mut self,
+        key_id: impl Into<String>,
+        public_key: &stateset_crypto::pqc::AgileSigningPublicKey,
+    ) -> Self {
+        self.trusted_authority_keys
+            .insert(key_id.into(), crate::kernel::encode_pq_authority_key(public_key));
+        self
+    }
+
     /// Compile the ergonomic authority document into the kernel's canonical
     /// command policy. Commands absent from the result remain denied.
     pub fn compile(&self, agent: &EconomicAgent) -> Result<KernelPolicy, KernelContractError> {
@@ -419,19 +432,13 @@ impl EconomicAuthority {
         }
         let mut policy = KernelPolicy::new(&self.version);
         for (key_id, encoded) in &self.trusted_authority_keys {
-            let decoded = hex::decode(encoded).map_err(|error| {
+            let parsed = crate::kernel::parse_pq_authority_key(encoded).map_err(|err| {
                 KernelContractError::InvalidField(
                     "authority.trusted_authority_keys",
-                    error.to_string(),
+                    err.to_string(),
                 )
             })?;
-            let key = <[u8; 32]>::try_from(decoded.as_slice()).map_err(|_| {
-                KernelContractError::InvalidField(
-                    "authority.trusted_authority_keys",
-                    "Ed25519 public keys must contain exactly 32 bytes".into(),
-                )
-            })?;
-            policy = policy.with_trusted_authority_key(key_id, key);
+            policy = policy.with_trusted_pq_authority_key(key_id, &parsed);
         }
         for (command, authority) in &self.commands {
             if command.trim().is_empty() {
@@ -642,6 +649,20 @@ pub struct EconomicReceiptKey {
     pub revoked: bool,
 }
 
+/// Operator-owned identity and lifecycle of a crypto-agile / post-quantum
+/// receipt verification key (`ML-DSA-87`, `Ed25519+ML-DSA-87`, `ML-DSA-65`,
+/// `SLH-DSA-SHA2-128s`, or classical `Ed25519`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgileReceiptKey {
+    pub signer_id: String,
+    pub roles: BTreeSet<String>,
+    pub public_key: stateset_crypto::pqc::AgileSigningPublicKey,
+    pub valid_from: DateTime<Utc>,
+    pub valid_until: DateTime<Utc>,
+    /// Revocation is immediate, including receipts signed before revocation.
+    pub revoked: bool,
+}
+
 /// Canonical, result-bound proof of an economic action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EconomicReceipt {
@@ -742,6 +763,114 @@ impl EconomicReceipt {
             signature: hex::encode(signature.to_bytes()),
         });
         Ok(())
+    }
+
+    /// Add or replace one post-quantum, hybrid, or classical agile co-signature
+    /// (`mldsa87`, `ed25519+mldsa87`, `mldsa65`, `ed25519+mldsa65`, `slh-dsa-sha2-128s`,
+    /// `ed25519+slh-dsa-sha2-128s`, or `ed25519`).
+    pub fn sign_agile(
+        &mut self,
+        signer_id: impl Into<String>,
+        key_id: impl Into<String>,
+        key: &stateset_crypto::pqc::AgileSigningPrivateKey,
+    ) -> Result<(), KernelContractError> {
+        self.validate()?;
+        let signer_id = signer_id.into();
+        let key_id = key_id.into();
+        let hash = self.signing_hash()?;
+        let bundle = stateset_crypto::pqc::agile_sign_event_hash(&hash, key).map_err(|err| {
+            KernelContractError::InvalidField("receipt.signatures", err.to_string())
+        })?;
+        let signature = crate::kernel::encode_agile_signature_payload(&bundle);
+        self.signatures
+            .retain(|existing| existing.signer_id != signer_id || existing.key_id != key_id);
+        self.signatures.push(EconomicReceiptSignature {
+            signer_id,
+            key_id,
+            algorithm: bundle.algorithm.as_str().into(),
+            signature,
+        });
+        Ok(())
+    }
+
+    /// Verify agile (post-quantum, hybrid, or classical) receipt signatures against
+    /// trusted keys indexed by key ID. Fails closed on algorithm mismatch.
+    #[must_use]
+    pub fn verify_agile_signatures(
+        &self,
+        trusted_keys: &BTreeMap<String, stateset_crypto::pqc::AgileSigningPublicKey>,
+    ) -> bool {
+        if self.signatures.is_empty() || self.validate().is_err() {
+            return false;
+        }
+        let Ok(hash) = self.signing_hash() else {
+            return false;
+        };
+        self.signatures.iter().all(|record| {
+            let Some(public_key) = trusted_keys.get(&record.key_id) else {
+                return false;
+            };
+            let Ok(alg) = record.algorithm.parse::<stateset_crypto::pqc::SignatureAlgorithm>()
+            else {
+                return false;
+            };
+            if alg != public_key.algorithm {
+                return false;
+            }
+            let Some(bundle) = crate::kernel::parse_agile_signature_payload(alg, &record.signature)
+            else {
+                return false;
+            };
+            stateset_crypto::pqc::agile_verify_event_signature(&hash, &bundle, public_key)
+        })
+    }
+
+    /// Verify agile/post-quantum signatures plus operator-required counterparty roles,
+    /// key validity windows, revocation, and optional CNSA 2.0 Level 5 enforcement
+    /// (`require_cnsa2 = true` rejects anything weaker than `ML-DSA-87`).
+    #[must_use]
+    pub fn verify_authorized_agile_signatures(
+        &self,
+        trusted_keys: &BTreeMap<String, AgileReceiptKey>,
+        required_signers: &BTreeMap<String, String>,
+        now: DateTime<Utc>,
+        require_cnsa2: bool,
+    ) -> bool {
+        if required_signers.is_empty()
+            || self.timestamp > now
+            || required_signers
+                .iter()
+                .any(|(role, signer)| role.trim().is_empty() || signer.trim().is_empty())
+        {
+            return false;
+        }
+        let mut keys = BTreeMap::new();
+        let mut observed = BTreeSet::new();
+        for signature in &self.signatures {
+            let Some(key) = trusted_keys.get(&signature.key_id) else {
+                return false;
+            };
+            if require_cnsa2 && !key.public_key.algorithm.is_cnsa2_compliant() {
+                return false;
+            }
+            if key.revoked
+                || key.signer_id != signature.signer_id
+                || key.signer_id.trim().is_empty()
+                || key.valid_from > self.timestamp
+                || self.timestamp >= key.valid_until
+                || now >= key.valid_until
+                || keys.insert(signature.key_id.clone(), key.public_key.clone()).is_some()
+            {
+                return false;
+            }
+            for role in &key.roles {
+                observed.insert((role.clone(), key.signer_id.clone()));
+            }
+        }
+        required_signers
+            .iter()
+            .all(|(role, signer)| observed.contains(&(role.clone(), signer.clone())))
+            && self.verify_agile_signatures(&keys)
     }
 
     /// Verify signature bytes only against keys indexed by key ID.
@@ -1100,5 +1229,111 @@ mod tests {
         assert_eq!(policy.commands.len(), 3);
         assert!(policy.commands.values().all(|rule| rule.requires_mandate));
         assert!(policy.commands.values().all(|rule| rule.requires_signed_authority));
+    }
+
+    #[test]
+    fn economic_receipt_supports_cnsa2_ml_dsa_87_and_hybrid_co_signing() {
+        use stateset_crypto::pqc::{SignatureAlgorithm, generate_agile_signing_keypair};
+
+        let now = Utc::now();
+        let merchant_kp = generate_agile_signing_keypair(SignatureAlgorithm::Ed25519MlDsa87)
+            .expect("merchant hybrid L5 keypair");
+        let settler_kp = generate_agile_signing_keypair(SignatureAlgorithm::MlDsa87)
+            .expect("settler strict L5 keypair");
+        let legacy_kp =
+            generate_agile_signing_keypair(SignatureAlgorithm::MlDsa65).expect("legacy L3 keypair");
+
+        let mut receipt = EconomicReceipt {
+            contract_version: crate::KERNEL_CONTRACT_VERSION.into(),
+            receipt_id: Uuid::new_v4(),
+            command_id: Uuid::new_v4(),
+            command_type: "order.create".into(),
+            status: ExecutionStatus::Succeeded,
+            agent_id: "agent:buyer".into(),
+            principal_id: Some("user:owner".into()),
+            intent: "purchase hardware".into(),
+            commitment: None,
+            decision: None,
+            result_hash: Some("a".repeat(64)),
+            settlement: None,
+            tax: None,
+            audit_hash: Some("b".repeat(64)),
+            timestamp: now - chrono::Duration::seconds(5),
+            signatures: Vec::new(),
+        };
+
+        receipt
+            .sign_agile("agent:merchant", "merchant-cnsa2-k1", &merchant_kp.private)
+            .expect("merchant sign");
+        receipt
+            .sign_agile("service:settler", "settler-cnsa2-k1", &settler_kp.private)
+            .expect("settler sign");
+
+        let trusted = BTreeMap::from([
+            (
+                "merchant-cnsa2-k1".into(),
+                AgileReceiptKey {
+                    signer_id: "agent:merchant".into(),
+                    roles: BTreeSet::from(["merchant".into()]),
+                    public_key: merchant_kp.public.clone(),
+                    valid_from: now - chrono::Duration::hours(1),
+                    valid_until: now + chrono::Duration::hours(1),
+                    revoked: false,
+                },
+            ),
+            (
+                "settler-cnsa2-k1".into(),
+                AgileReceiptKey {
+                    signer_id: "service:settler".into(),
+                    roles: BTreeSet::from(["settler".into()]),
+                    public_key: settler_kp.public.clone(),
+                    valid_from: now - chrono::Duration::hours(1),
+                    valid_until: now + chrono::Duration::hours(1),
+                    revoked: false,
+                },
+            ),
+        ]);
+        let required = BTreeMap::from([
+            ("merchant".into(), "agent:merchant".into()),
+            ("settler".into(), "service:settler".into()),
+        ]);
+
+        assert!(receipt.verify_authorized_agile_signatures(&trusted, &required, now, true));
+
+        // Tampering with intent invalidates CNSA 2.0 co-signatures.
+        let mut tampered = receipt.clone();
+        tampered.intent = "forged".into();
+        assert!(!tampered.verify_authorized_agile_signatures(&trusted, &required, now, true));
+
+        // Level 3 ML-DSA-65 passes general agile check, but fails strict CNSA 2.0 enforcement.
+        let mut l3_receipt = receipt;
+        l3_receipt.signatures.clear();
+        l3_receipt
+            .sign_agile("agent:merchant", "merchant-l3", &legacy_kp.private)
+            .expect("l3 sign");
+        let l3_trusted = BTreeMap::from([(
+            "merchant-l3".into(),
+            AgileReceiptKey {
+                signer_id: "agent:merchant".into(),
+                roles: BTreeSet::from(["merchant".into()]),
+                public_key: legacy_kp.public,
+                valid_from: now - chrono::Duration::hours(1),
+                valid_until: now + chrono::Duration::hours(1),
+                revoked: false,
+            },
+        )]);
+        let l3_required = BTreeMap::from([("merchant".into(), "agent:merchant".into())]);
+        assert!(l3_receipt.verify_authorized_agile_signatures(
+            &l3_trusted,
+            &l3_required,
+            now,
+            false
+        ));
+        assert!(!l3_receipt.verify_authorized_agile_signatures(
+            &l3_trusted,
+            &l3_required,
+            now,
+            true
+        ));
     }
 }

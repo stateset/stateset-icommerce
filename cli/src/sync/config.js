@@ -538,17 +538,13 @@ export function updateSyncConfig(updates, cwd = process.cwd()) {
     updated.sync?.securityProfile ?? DEFAULT_CONFIG.sync.securityProfile,
   );
 
-  // Prevent profile downgrades that remove post-quantum protection
-  // (hybrid→legacy or pqc-strict→legacy) unless force flag is set.
-  //
-  // Both `hybrid` and `pqc-strict` carry full post-quantum protection; moving
-  // from `pqc-strict` (lattice-only) to `hybrid` (classical + lattice) retains
-  // post-quantum security while adding a classical hedge against lattice
-  // cryptanalysis breakthroughs, so it is permitted without forcing.
+  // Prevent profile downgrades that weaken post-quantum protection
+  // (cnsa-2.0→hybrid/pqc-strict/legacy, hybrid→legacy, or pqc-strict→legacy)
+  // unless force flag is set.
   const currentProfile = resolveSecurityProfile(
     current.sync?.securityProfile ?? DEFAULT_CONFIG.sync.securityProfile,
   );
-  const PROFILE_PQC_STRENGTH = { legacy: 0, hybrid: 1, 'pqc-strict': 1 };
+  const PROFILE_PQC_STRENGTH = { legacy: 0, hybrid: 1, 'pqc-strict': 1, 'cnsa-2.0': 2 };
   if (
     (PROFILE_PQC_STRENGTH[securityProfile] ?? 0) < (PROFILE_PQC_STRENGTH[currentProfile] ?? 0) &&
     !updates._forceProfileDowngrade

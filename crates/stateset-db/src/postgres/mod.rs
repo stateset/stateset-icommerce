@@ -255,6 +255,19 @@ impl PostgresDatabase {
         max_connections: u32,
         acquire_timeout_secs: u64,
     ) -> Result<Self, CommerceError> {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![
+            rustls::crypto::aws_lc_rs::kx_group::MLKEM1024,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+        ];
+        provider.cipher_suites = vec![
+            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+        ];
+        let _ = provider.install_default();
         let url = url.into();
         let connect_options = parse_secure_connect_options(&url)?;
         let pool = PgPoolOptions::new()

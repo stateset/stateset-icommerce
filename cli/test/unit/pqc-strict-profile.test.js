@@ -438,6 +438,58 @@ describe('Crypto-agile Level 5 and SLH-DSA profile allowlists', () => {
       },
     };
     assert.doesNotThrow(() => assertEventMatchesSecurityProfile(event, 'pqc-strict'));
+    assert.doesNotThrow(() => assertEventMatchesSecurityProfile(event, 'cnsa-2.0'));
+  });
+
+  it('cnsa-2.0 accepts Level 5 hybrid transition and rejects Level 3 ML-DSA-65 / ML-KEM-768', () => {
+    const level5Hybrid = {
+      agentSignatureScheme: SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+      agentSignatureBundle: {
+        ed25519Signature: Buffer.alloc(64, 1),
+        pqSignature: Buffer.alloc(4627, 2),
+      },
+      payloadKind: 1,
+      payloadEncrypted: {
+        keyWrapParams: { scheme: KEY_WRAP_SCHEME_X25519_ML_KEM_1024 },
+        recipientWraps: [
+          {
+            recipientKid: 1,
+            wrapScheme: KEY_WRAP_SCHEME_X25519_ML_KEM_1024,
+            x25519Enc: Buffer.alloc(32, 3),
+            pqKemCiphertext: Buffer.alloc(1568, 4),
+            wrappedKey: Buffer.alloc(48, 5),
+          },
+        ],
+      },
+    };
+    assert.doesNotThrow(() => assertEventMatchesSecurityProfile(level5Hybrid, 'cnsa-2.0'));
+
+    const level3Strict = {
+      agentSignatureScheme: SIGNATURE_SCHEME_ML_DSA_65,
+      agentSignatureBundle: { mlDsa65Signature: Buffer.alloc(3309, 2) },
+    };
+    assert.throws(() => assertEventMatchesSecurityProfile(level3Strict, 'cnsa-2.0'), /cnsa-2\.0/);
+
+    const level3HybridPayload = {
+      agentSignatureScheme: SIGNATURE_SCHEME_ML_DSA_87,
+      agentSignatureBundle: { pqSignature: Buffer.alloc(4627, 2) },
+      payloadKind: 1,
+      payloadEncrypted: {
+        keyWrapParams: { scheme: KEY_WRAP_SCHEME_ML_KEM_768 },
+        recipientWraps: [
+          {
+            recipientKid: 1,
+            wrapScheme: KEY_WRAP_SCHEME_ML_KEM_768,
+            mlKemCiphertext: Buffer.alloc(1088, 4),
+            wrappedKey: Buffer.alloc(48, 5),
+          },
+        ],
+      },
+    };
+    assert.throws(
+      () => assertEventMatchesSecurityProfile(level3HybridPayload, 'cnsa-2.0'),
+      /ML-KEM-1024/,
+    );
   });
 
   it('accepts hash-based SLH-DSA receipts and key registrations in hybrid and pqc-strict', () => {

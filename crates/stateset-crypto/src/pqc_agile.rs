@@ -18,7 +18,7 @@ use base64::Engine;
 use hkdf::Hkdf;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 use subtle::ConstantTimeEq;
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
@@ -58,11 +58,15 @@ const WRAP_HYBRID_L3_INFO_PREFIX: &[u8] = b"VES_PQC_WRAP_HYBRID_V1";
 const WRAP_STRICT_L3_INFO_PREFIX: &[u8] = b"VES_PQC_WRAP_STRICT_V1";
 const WRAP_HYBRID_L5_INFO_PREFIX: &[u8] = b"VES_PQC_WRAP_HYBRID_L5_V1";
 const WRAP_STRICT_L5_INFO_PREFIX: &[u8] = b"VES_PQC_WRAP_STRICT_L5_V1";
+const WRAP_CNSA2_HYBRID_INFO_PREFIX: &[u8] = b"VES_PQC_WRAP_CNSA2_HYBRID_SHA384_V1";
+const WRAP_CNSA2_STRICT_INFO_PREFIX: &[u8] = b"VES_PQC_WRAP_CNSA2_STRICT_SHA384_V1";
 
 const HYBRID_L3_HKDF_SALT: &[u8] = b"VES_PQC_HYBRID_HKDF_SALT_V1";
 const STRICT_L3_HKDF_SALT: &[u8] = b"VES_PQC_STRICT_HKDF_SALT_V1";
 const HYBRID_L5_HKDF_SALT: &[u8] = b"VES_PQC_HYBRID_L5_HKDF_SALT_V1";
 const STRICT_L5_HKDF_SALT: &[u8] = b"VES_PQC_STRICT_L5_HKDF_SALT_V1";
+const CNSA2_HYBRID_HKDF_SALT: &[u8] = b"VES_PQC_CNSA2_HYBRID_HKDF_SHA384_SALT_V1";
+const CNSA2_STRICT_HKDF_SALT: &[u8] = b"VES_PQC_CNSA2_STRICT_HKDF_SHA384_SALT_V1";
 
 const POP_V1_DOMAIN: &[u8] = b"VES_POP_V1";
 const POP_V2_DOMAIN: &[u8] = b"VES_POP_V2";
@@ -80,6 +84,10 @@ pub const STRICT_L5_SIGNATURE_SCHEME: &str = "mldsa87";
 pub const STRICT_L5_KEM_SCHEME: &str = "mlkem1024";
 /// PQC-strict Level 5 key-wrap identifier (`ML-KEM-1024 + HKDF-SHA256`).
 pub const STRICT_L5_WRAP_SCHEME: &str = "mlkem1024+hkdf-sha256";
+/// CNSA 2.0 strict key-wrap identifier (`ML-KEM-1024 + HKDF-SHA384`).
+pub const CNSA2_WRAP_SCHEME: &str = "mlkem1024+hkdf-sha384";
+/// CNSA 2.0 hybrid transition key-wrap identifier (`X25519 + ML-KEM-1024 + HKDF-SHA384`).
+pub const CNSA2_HYBRID_WRAP_SCHEME: &str = "x25519+mlkem1024+hkdf-sha384";
 /// Hybrid stateless hash-based signature scheme (`Ed25519 + SLH-DSA-SHA2-128s`).
 pub const HYBRID_SLH_DSA_SHA2_128S_SIGNATURE_SCHEME: &str = "ed25519+slh-dsa-sha2-128s";
 /// Strict stateless hash-based signature scheme (`SLH-DSA-SHA2-128s`).
@@ -119,9 +127,9 @@ pub enum PqcSecurityLevel {
     /// NIST Category 1 (128-bit PQ, e.g. `SLH-DSA-SHA2-128s`).
     Level1,
     /// NIST Category 3 (`ML-DSA-65` / `ML-KEM-768`).
-    #[default]
     Level3,
-    /// NIST Category 5 (`ML-DSA-87` / `ML-KEM-1024`).
+    /// NIST Category 5 (`ML-DSA-87` / `ML-KEM-1024`, CNSA 2.0 default).
+    #[default]
     Level5,
 }
 
@@ -207,6 +215,12 @@ impl SignatureAlgorithm {
         }
     }
 
+    /// Returns `true` if this algorithm meets NSA CNSA 2.0 Level 5 (`ML-DSA-87` strict or hybrid transition).
+    #[must_use]
+    pub const fn is_cnsa2_compliant(self) -> bool {
+        matches!(self, Self::MlDsa87 | Self::Ed25519MlDsa87)
+    }
+
     /// Return the recommended signing algorithm for a security profile and PQC level.
     #[must_use]
     pub const fn for_profile(profile: SecurityProfile, level: PqcSecurityLevel) -> Self {
@@ -218,6 +232,7 @@ impl SignatureAlgorithm {
             (SecurityProfile::PqcStrict, PqcSecurityLevel::Level1) => Self::SlhDsaSha2_128s,
             (SecurityProfile::PqcStrict, PqcSecurityLevel::Level3) => Self::MlDsa65,
             (SecurityProfile::PqcStrict, PqcSecurityLevel::Level5) => Self::MlDsa87,
+            (SecurityProfile::Cnsa2, _) => Self::MlDsa87,
         }
     }
 
@@ -228,6 +243,7 @@ impl SignatureAlgorithm {
             SecurityProfile::Legacy => true,
             SecurityProfile::Hybrid => self.is_hybrid(),
             SecurityProfile::PqcStrict => self.is_strict_pqc(),
+            SecurityProfile::Cnsa2 => self.is_cnsa2_compliant(),
         }
     }
 }
@@ -317,8 +333,10 @@ impl KemAlgorithm {
             "x25519-hkdf-sha256" => Some(Self::X25519),
             "mlkem768+hkdf-sha256" => Some(Self::MlKem768),
             "x25519+mlkem768+hkdf-sha256" => Some(Self::X25519MlKem768),
-            "mlkem1024+hkdf-sha256" => Some(Self::MlKem1024),
-            "x25519+mlkem1024+hkdf-sha256" => Some(Self::X25519MlKem1024),
+            "mlkem1024+hkdf-sha256" | "mlkem1024+hkdf-sha384" => Some(Self::MlKem1024),
+            "x25519+mlkem1024+hkdf-sha256" | "x25519+mlkem1024+hkdf-sha384" => {
+                Some(Self::X25519MlKem1024)
+            }
             _ => None,
         }
     }
@@ -351,6 +369,22 @@ impl KemAlgorithm {
         }
     }
 
+    /// Returns `true` if this KEM meets NSA CNSA 2.0 Level 5 (`ML-KEM-1024` strict or hybrid transition).
+    #[must_use]
+    pub const fn is_cnsa2_compliant(self) -> bool {
+        matches!(self, Self::MlKem1024 | Self::X25519MlKem1024)
+    }
+
+    /// Return the CNSA 2.0 HKDF-SHA384 recipient `wrap_alg` identifier for Level 5 KEMs.
+    #[must_use]
+    pub const fn cnsa2_wrap_scheme_str(self) -> Option<&'static str> {
+        match self {
+            Self::MlKem1024 => Some(CNSA2_WRAP_SCHEME),
+            Self::X25519MlKem1024 => Some(CNSA2_HYBRID_WRAP_SCHEME),
+            Self::X25519 | Self::MlKem768 | Self::X25519MlKem768 => None,
+        }
+    }
+
     /// Return the recommended KEM for a security profile and PQC level.
     #[must_use]
     pub const fn for_profile(profile: SecurityProfile, level: PqcSecurityLevel) -> Self {
@@ -363,7 +397,8 @@ impl KemAlgorithm {
             (SecurityProfile::PqcStrict, PqcSecurityLevel::Level1 | PqcSecurityLevel::Level3) => {
                 Self::MlKem768
             }
-            (SecurityProfile::PqcStrict, PqcSecurityLevel::Level5) => Self::MlKem1024,
+            (SecurityProfile::PqcStrict, PqcSecurityLevel::Level5)
+            | (SecurityProfile::Cnsa2, _) => Self::MlKem1024,
         }
     }
 
@@ -374,6 +409,7 @@ impl KemAlgorithm {
             SecurityProfile::Legacy => true,
             SecurityProfile::Hybrid => self.is_hybrid(),
             SecurityProfile::PqcStrict => self.is_strict_pqc(),
+            SecurityProfile::Cnsa2 => self.is_cnsa2_compliant(),
         }
     }
 
@@ -1359,6 +1395,57 @@ fn hkdf_derive_wrap_key(
     Ok(wrapping_key)
 }
 
+/// Compute a CNSA 2.0-compliant SHA-384 digest (48 bytes).
+#[must_use]
+pub fn compute_sha384_digest(bytes: &[u8]) -> [u8; 48] {
+    Sha384::digest(bytes).into()
+}
+
+/// Compute a domain-separated CNSA 2.0 SHA-384 event signing hash (`VES_EVENTSIG_SHA384_V1`).
+#[must_use]
+pub fn compute_event_signing_hash_sha384(canonical_event_bytes: &[u8]) -> [u8; 48] {
+    let mut hasher = Sha384::new();
+    hasher.update(crate::domain::EVENTSIG_SHA384);
+    hasher.update(canonical_event_bytes);
+    hasher.finalize().into()
+}
+
+/// Compute a domain-separated CNSA 2.0 SHA-384 receipt hash (`VES_RECEIPT_SHA384_V1`).
+#[must_use]
+pub fn compute_receipt_hash_sha384(canonical_receipt_bytes: &[u8]) -> [u8; 48] {
+    let mut hasher = Sha384::new();
+    hasher.update(crate::domain::RECEIPT_SHA384);
+    hasher.update(canonical_receipt_bytes);
+    hasher.finalize().into()
+}
+
+fn hkdf_sha384_derive_wrap_key(
+    shared_secret: &[u8],
+    algorithm: KemAlgorithm,
+    info: &[u8],
+) -> Result<Zeroizing<[u8; KEY_SIZE]>, CryptoError> {
+    let (salt, prefix) = match algorithm {
+        KemAlgorithm::MlKem1024 => (CNSA2_STRICT_HKDF_SALT, WRAP_CNSA2_STRICT_INFO_PREFIX),
+        KemAlgorithm::X25519MlKem1024 => (CNSA2_HYBRID_HKDF_SALT, WRAP_CNSA2_HYBRID_INFO_PREFIX),
+        _ => {
+            return Err(CryptoError::KeyWrapError(format!(
+                "KEM {algorithm} is not CNSA 2.0 compliant (requires ML-KEM-1024)"
+            )));
+        }
+    };
+
+    let mut derived_info = Vec::with_capacity(prefix.len() + info.len());
+    derived_info.extend_from_slice(prefix);
+    derived_info.extend_from_slice(info);
+
+    let hk = Hkdf::<Sha384>::new(Some(salt), shared_secret);
+    let mut wrapping_key = Zeroizing::new([0u8; KEY_SIZE]);
+    hk.expand(&derived_info, wrapping_key.as_mut()).map_err(|error| {
+        CryptoError::KeyWrapError(format!("HKDF-SHA384 expand failed for wrap key: {error}"))
+    })?;
+    Ok(wrapping_key)
+}
+
 /// Generate a post-quantum or hybrid recipient keypair for the requested [`KemAlgorithm`].
 ///
 /// # Errors
@@ -1488,6 +1575,106 @@ pub fn wrap_dek_agile(
     })
 }
 
+/// Wrap a 32-byte DEK using CNSA 2.0 Level 5 KEM (`ML-KEM-1024` strict or `X25519 + ML-KEM-1024`
+/// hybrid transition) with **HKDF-SHA384** key derivation and **AES-256-GCM**.
+///
+/// Rejects any KEM weaker than NIST Category 5 (`ML-KEM-1024`).
+///
+/// # Errors
+///
+/// Returns [`CryptoError::KeyWrapError`] if the recipient key is not CNSA 2.0 compliant or
+/// wrapping fails.
+pub fn wrap_dek_cnsa2(
+    dek: &[u8; 32],
+    recipient_public_key: &AgileRecipientPublicKey,
+    info: &[u8],
+) -> Result<AgileWrappedDek, CryptoError> {
+    let algorithm = recipient_public_key.algorithm;
+    let wrap_alg = algorithm.cnsa2_wrap_scheme_str().ok_or_else(|| {
+        CryptoError::KeyWrapError(format!(
+            "wrap_dek_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {algorithm}"
+        ))
+    })?;
+
+    let mut rng = rand::thread_rng();
+    let mut ml_kem_random = Zeroizing::new([0u8; 32]);
+    rng.fill_bytes(ml_kem_random.as_mut());
+
+    let ek = MlKem1024EncapsulationKey::from_bytes(&recipient_public_key.pq_public_key)?;
+    let (pq_kem_ct, ml_kem_ss) = ek.encapsulate_deterministic(&ml_kem_random);
+
+    let (x25519_enc, wrapping_key) = if algorithm.is_hybrid() {
+        let recipient_x25519 = recipient_public_key.x25519_public_key.ok_or_else(|| {
+            CryptoError::KeyWrapError("Hybrid KEM recipient requires x25519_public_key".to_string())
+        })?;
+        let ephemeral_secret = EphemeralSecret::random_from_rng(&mut rng);
+        let ephemeral_public = X25519PublicKey::from(&ephemeral_secret);
+        let x25519_ss = ephemeral_secret.diffie_hellman(&X25519PublicKey::from(recipient_x25519));
+
+        let mut combined_ss = Zeroizing::new([0u8; 64]);
+        combined_ss[..32].copy_from_slice(&ml_kem_ss);
+        combined_ss[32..].copy_from_slice(x25519_ss.as_bytes());
+        let wk = hkdf_sha384_derive_wrap_key(&*combined_ss, algorithm, info)?;
+        (Some(*ephemeral_public.as_bytes()), wk)
+    } else {
+        if recipient_public_key.x25519_public_key.is_some() {
+            return Err(CryptoError::KeyWrapError(
+                "Strict CNSA 2.0 ML-KEM-1024 recipient must not include x25519_public_key"
+                    .to_string(),
+            ));
+        }
+        let ml_kem_ss = Zeroizing::new(ml_kem_ss);
+        let wk = hkdf_sha384_derive_wrap_key(&*ml_kem_ss, algorithm, info)?;
+        (None, wk)
+    };
+
+    let mut wrap_nonce = [0u8; NONCE_SIZE];
+    rng.fill_bytes(&mut wrap_nonce);
+
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*wrapping_key));
+    let wrapped_key = cipher
+        .encrypt(
+            Nonce::from_slice(&wrap_nonce),
+            aes_gcm::aead::Payload { msg: dek.as_ref(), aad: info },
+        )
+        .map_err(|error| CryptoError::KeyWrapError(error.to_string()))?;
+
+    Ok(AgileWrappedDek {
+        recipient_kid: recipient_public_key.kid,
+        algorithm,
+        wrap_alg: Cow::Borrowed(wrap_alg),
+        x25519_enc,
+        pq_kem_ct,
+        wrap_nonce,
+        wrapped_key,
+    })
+}
+
+/// Unwrap a 32-byte DEK wrapped with CNSA 2.0 (`ML-KEM-1024` + `HKDF-SHA384` + `AES-256-GCM`).
+///
+/// # Errors
+///
+/// Returns [`CryptoError::KeyWrapError`] on non-CNSA-2.0 scheme, invalid ciphertext, or tag failure.
+pub fn unwrap_dek_cnsa2(
+    wrapped: &AgileWrappedDek,
+    recipient_private_key: &AgileRecipientPrivateKey,
+    info: &[u8],
+) -> Result<[u8; 32], CryptoError> {
+    let algorithm = recipient_private_key.algorithm;
+    let expected_wrap = algorithm.cnsa2_wrap_scheme_str().ok_or_else(|| {
+        CryptoError::KeyWrapError(format!(
+            "unwrap_dek_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {algorithm}"
+        ))
+    })?;
+    if wrapped.algorithm != algorithm || wrapped.wrap_alg != expected_wrap {
+        return Err(CryptoError::KeyWrapError(format!(
+            "CNSA 2.0 wrapped DEK algorithm mismatch: expected {expected_wrap}, got {}",
+            wrapped.wrap_alg
+        )));
+    }
+    unwrap_dek_agile(wrapped, recipient_private_key, info)
+}
+
 /// Unwrap a 32-byte DEK using the recipient's configured post-quantum or hybrid private key.
 ///
 /// # Errors
@@ -1500,7 +1687,11 @@ pub fn unwrap_dek_agile(
     info: &[u8],
 ) -> Result<[u8; 32], CryptoError> {
     let algorithm = recipient_private_key.algorithm;
-    if wrapped.algorithm != algorithm || wrapped.wrap_alg != algorithm.wrap_scheme_str() {
+    let is_cnsa2_sha384 =
+        algorithm.cnsa2_wrap_scheme_str().is_some_and(|cnsa2_wrap| wrapped.wrap_alg == cnsa2_wrap);
+    if wrapped.algorithm != algorithm
+        || (!is_cnsa2_sha384 && wrapped.wrap_alg != algorithm.wrap_scheme_str())
+    {
         return Err(CryptoError::KeyWrapError(format!(
             "Wrapped DEK algorithm mismatch: expected {}, got {}",
             algorithm.wrap_scheme_str(),
@@ -1539,14 +1730,22 @@ pub fn unwrap_dek_agile(
         let mut combined_ss = Zeroizing::new([0u8; 64]);
         combined_ss[..32].copy_from_slice(&*ml_kem_ss);
         combined_ss[32..].copy_from_slice(x25519_ss.as_bytes());
-        hkdf_derive_wrap_key(&*combined_ss, algorithm, info)?
+        if is_cnsa2_sha384 {
+            hkdf_sha384_derive_wrap_key(&*combined_ss, algorithm, info)?
+        } else {
+            hkdf_derive_wrap_key(&*combined_ss, algorithm, info)?
+        }
     } else {
         if wrapped.x25519_enc.is_some() {
             return Err(CryptoError::KeyWrapError(
                 "Strict PQC wrapped DEK must not contain x25519_enc".to_string(),
             ));
         }
-        hkdf_derive_wrap_key(&*ml_kem_ss, algorithm, info)?
+        if is_cnsa2_sha384 {
+            hkdf_sha384_derive_wrap_key(&*ml_kem_ss, algorithm, info)?
+        } else {
+            hkdf_derive_wrap_key(&*ml_kem_ss, algorithm, info)?
+        }
     };
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*wrapping_key));
@@ -1658,12 +1857,163 @@ fn agile_wrapped_dek_from_json(value: &serde_json::Value) -> Result<AgileWrapped
     Ok(AgileWrappedDek {
         recipient_kid,
         algorithm,
-        wrap_alg: Cow::Borrowed(algorithm.wrap_scheme_str()),
+        wrap_alg: Cow::Owned(wrap_alg_str.to_string()),
         x25519_enc,
         pq_kem_ct,
         wrap_nonce,
         wrapped_key,
     })
+}
+
+/// Encrypt a JSON payload using full **NSA CNSA 2.0** parameters:
+/// `AES-256-GCM` + `ML-KEM-1024` (or `X25519+ML-KEM-1024` transition) + `HKDF-SHA384`.
+///
+/// Rejects any recipient key weaker than NIST Category 5 (`ML-KEM-1024`).
+///
+/// # Errors
+///
+/// Returns an error if any recipient is not CNSA 2.0 Level 5, recipients have mixed
+/// algorithms, or encryption/wrapping fails.
+pub fn encrypt_payload_cnsa2(
+    payload: &serde_json::Value,
+    aad_params: &PayloadAadParams<'_>,
+    recipient_keys: &[AgileRecipientPublicKey],
+) -> Result<AgileEncryptionResult, CryptoError> {
+    let first = recipient_keys.first().ok_or(CryptoError::NoRecipients)?;
+    let algorithm = first.algorithm;
+    if !algorithm.is_cnsa2_compliant() {
+        return Err(CryptoError::EncryptionError(format!(
+            "encrypt_payload_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {algorithm}"
+        )));
+    }
+    for key in recipient_keys {
+        if key.algorithm != algorithm {
+            return Err(CryptoError::EncryptionError(
+                "All CNSA 2.0 recipients in one envelope must share the same Level 5 KEM algorithm"
+                    .to_string(),
+            ));
+        }
+    }
+
+    let mut seen_kids = HashSet::with_capacity(recipient_keys.len());
+    for key in recipient_keys {
+        if !seen_kids.insert(key.kid) {
+            return Err(CryptoError::EncryptionError(format!(
+                "Duplicate recipient kid {}",
+                key.kid
+            )));
+        }
+    }
+
+    let mut rng = rand::thread_rng();
+    let mut salt = [0u8; SALT_SIZE];
+    let mut dek = Zeroizing::new([0u8; KEY_SIZE]);
+    let mut nonce = [0u8; NONCE_SIZE];
+    rng.fill_bytes(&mut salt);
+    rng.fill_bytes(dek.as_mut());
+    rng.fill_bytes(&mut nonce);
+
+    let canonical = canonicalize_json(payload)?;
+    let mut plaintext = Vec::with_capacity(SALT_SIZE + canonical.len());
+    plaintext.extend_from_slice(&salt);
+    plaintext.extend_from_slice(canonical.as_bytes());
+    let payload_plain_hash = compute_payload_plain_hash(payload, Some(&salt))?;
+    let payload_aad = compute_payload_aad(&PayloadAadParams {
+        payload_plain_hash: &payload_plain_hash,
+        ..*aad_params
+    })?;
+
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*dek));
+    let encrypted = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            aes_gcm::aead::Payload { msg: plaintext.as_slice(), aad: &payload_aad },
+        )
+        .map_err(|error| CryptoError::EncryptionError(error.to_string()))?;
+
+    let ct_len = encrypted.len().saturating_sub(TAG_SIZE);
+    let ciphertext = &encrypted[..ct_len];
+    let tag = &encrypted[ct_len..];
+
+    let mut sorted_keys: Vec<&AgileRecipientPublicKey> = recipient_keys.iter().collect();
+    sorted_keys.sort_by_key(|key| key.kid);
+    let mut recipient_wraps = Vec::with_capacity(sorted_keys.len());
+    for key in sorted_keys {
+        recipient_wraps.push(wrap_dek_cnsa2(&dek, key, &payload_aad)?);
+    }
+
+    let recipients_json: Vec<serde_json::Value> =
+        recipient_wraps.iter().map(agile_wrapped_dek_to_json).collect();
+    let recipients_hash = compute_recipients_hash(&recipients_json)?;
+    let payload_cipher_hash = compute_payload_cipher_hash(Some(&PayloadCipherParams {
+        nonce: &nonce,
+        payload_aad: &payload_aad,
+        ciphertext,
+        tag,
+        recipients_hash: &recipients_hash,
+    }));
+
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let payload_encrypted = serde_json::json!({
+        "enc_version": AGILE_ENC_VERSION,
+        "aead": PAYLOAD_AEAD_ALGORITHM,
+        "nonce_b64u": b64.encode(nonce),
+        "ciphertext_b64u": b64.encode(ciphertext),
+        "tag_b64u": b64.encode(tag),
+        "hpke": {
+            "mode": if algorithm.is_hybrid() { "hybrid-cnsa2" } else { "pqc-cnsa2" },
+            "kem": algorithm.as_str(),
+            "kdf": "HKDF-SHA384",
+            "aead": WRAP_AEAD_ALGORITHM,
+        },
+        "profile": "cnsa-2.0",
+        "recipients": recipients_json,
+    });
+
+    Ok(AgileEncryptionResult {
+        algorithm,
+        payload_encrypted,
+        salt,
+        payload_plain_hash,
+        payload_cipher_hash,
+    })
+}
+
+/// Decrypt a CNSA 2.0 encrypted payload, enforcing `ML-KEM-1024` + `HKDF-SHA384` + `AES-256-GCM`.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::DecryptionError`] if the envelope is not CNSA 2.0 compliant,
+/// the recipient key is below Level 5, or decryption/authentication fails.
+pub fn decrypt_payload_cnsa2(
+    payload_encrypted: &serde_json::Value,
+    payload_aad: &[u8; 32],
+    recipient_kid: u32,
+    recipient_private_key: &AgileRecipientPrivateKey,
+    expected_plain_hash: &[u8; 32],
+) -> Result<serde_json::Value, CryptoError> {
+    if !recipient_private_key.algorithm.is_cnsa2_compliant() {
+        return Err(CryptoError::DecryptionError(format!(
+            "decrypt_payload_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {}",
+            recipient_private_key.algorithm
+        )));
+    }
+    let kdf = payload_encrypted
+        .get("hpke")
+        .and_then(|hpke| hpke.get("kdf"))
+        .and_then(serde_json::Value::as_str);
+    if kdf != Some("HKDF-SHA384") {
+        return Err(CryptoError::DecryptionError(
+            "CNSA 2.0 payload decryption requires HKDF-SHA384 envelope".to_string(),
+        ));
+    }
+    decrypt_payload_agile(
+        payload_encrypted,
+        payload_aad,
+        recipient_kid,
+        recipient_private_key,
+        expected_plain_hash,
+    )
 }
 
 /// Encrypt a JSON payload using AES-256-GCM and crypto-agile post-quantum or
@@ -2327,5 +2677,107 @@ mod tests {
         let pk2 = test_vector_slh_dsa_sha2_128s_public_key(&TEST_VECTOR_SLH_DSA_SEED);
         assert_eq!(pk1, pk2);
         assert_eq!(pk1.len(), SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN);
+    }
+
+    #[test]
+    fn cnsa2_profile_enforces_level5_and_hkdf_sha384() {
+        assert_eq!(serde_json::to_string(&SecurityProfile::Cnsa2).unwrap(), "\"cnsa-2.0\"");
+        assert_eq!(
+            serde_json::from_str::<SecurityProfile>("\"cnsa-2.0\"").unwrap(),
+            SecurityProfile::Cnsa2
+        );
+
+        assert_eq!(
+            SignatureAlgorithm::for_profile(SecurityProfile::Cnsa2, PqcSecurityLevel::Level3),
+            SignatureAlgorithm::MlDsa87
+        );
+        assert_eq!(
+            KemAlgorithm::for_profile(SecurityProfile::Cnsa2, PqcSecurityLevel::Level3),
+            KemAlgorithm::MlKem1024
+        );
+
+        assert!(SignatureAlgorithm::MlDsa87.matches_profile(SecurityProfile::Cnsa2));
+        assert!(SignatureAlgorithm::Ed25519MlDsa87.matches_profile(SecurityProfile::Cnsa2));
+        assert!(!SignatureAlgorithm::MlDsa65.matches_profile(SecurityProfile::Cnsa2));
+        assert!(!SignatureAlgorithm::Ed25519MlDsa65.matches_profile(SecurityProfile::Cnsa2));
+        assert!(!SignatureAlgorithm::Ed25519.matches_profile(SecurityProfile::Cnsa2));
+
+        assert!(KemAlgorithm::MlKem1024.matches_profile(SecurityProfile::Cnsa2));
+        assert!(KemAlgorithm::X25519MlKem1024.matches_profile(SecurityProfile::Cnsa2));
+        assert!(!KemAlgorithm::MlKem768.matches_profile(SecurityProfile::Cnsa2));
+        assert!(!KemAlgorithm::X25519MlKem768.matches_profile(SecurityProfile::Cnsa2));
+
+        // Round-trip CNSA 2.0 HKDF-SHA384 DEK wrap/unwrap for both strict ML-KEM-1024 and hybrid transition.
+        let dek = [0x42u8; 32];
+        let info = b"tenant:acme|store:prod|cnsa2";
+        for alg in [KemAlgorithm::MlKem1024, KemAlgorithm::X25519MlKem1024] {
+            let kp = generate_agile_recipient_keypair(7, alg).unwrap();
+            let wrapped = wrap_dek_cnsa2(&dek, &kp.public, info).unwrap();
+            assert_eq!(wrapped.wrap_alg.as_ref(), alg.cnsa2_wrap_scheme_str().unwrap());
+            assert_eq!(KemAlgorithm::from_wrap_scheme(&wrapped.wrap_alg), Some(alg));
+
+            let unwrapped = unwrap_dek_cnsa2(&wrapped, &kp.private, info).unwrap();
+            assert_eq!(unwrapped, dek);
+            // unwrap_dek_agile transparently handles CNSA 2.0 HKDF-SHA384 wrapped DEKs too.
+            let unwrapped_agile = unwrap_dek_agile(&wrapped, &kp.private, info).unwrap();
+            assert_eq!(unwrapped_agile, dek);
+
+            // Tampered AAD fails.
+            assert!(unwrap_dek_cnsa2(&wrapped, &kp.private, b"tampered-info").is_err());
+
+            // Non-CNSA SHA-256 wrap must be rejected by unwrap_dek_cnsa2.
+            let sha256_wrapped = wrap_dek_agile(&dek, &kp.public, info).unwrap();
+            assert!(unwrap_dek_cnsa2(&sha256_wrapped, &kp.private, info).is_err());
+        }
+
+        // Level 3 ML-KEM-768 MUST be rejected by wrap_dek_cnsa2.
+        let l3_kp = generate_agile_recipient_keypair(8, KemAlgorithm::MlKem768).unwrap();
+        assert!(wrap_dek_cnsa2(&dek, &l3_kp.public, info).is_err());
+
+        // SHA-384 digest sanity (FIPS 180-4 empty vector prefix: 38b060a751ac9638...).
+        let empty_sha384 = compute_sha384_digest(b"");
+        assert_eq!(empty_sha384.len(), 48);
+        assert_eq!(&empty_sha384[..4], &[0x38, 0xb0, 0x60, 0xa7]);
+
+        // Domain-separated SHA-384 event vs receipt hashes are distinct.
+        let ev_h = compute_event_signing_hash_sha384(b"{}");
+        let rc_h = compute_receipt_hash_sha384(b"{}");
+        assert_ne!(ev_h, rc_h);
+
+        // Full CNSA 2.0 payload encryption/decryption roundtrip (ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM).
+        assert_eq!(PqcSecurityLevel::default(), PqcSecurityLevel::Level5);
+        let recipient = generate_agile_recipient_keypair(99, KemAlgorithm::MlKem1024).unwrap();
+        let nil_id = "00000000-0000-0000-0000-000000000000";
+        let aad = PayloadAadParams {
+            ves_version: 1,
+            tenant_id: nil_id,
+            store_id: nil_id,
+            event_id: nil_id,
+            source_agent_id: nil_id,
+            agent_key_id: 1,
+            entity_type: "order",
+            entity_id: "ORD-CNSA2",
+            event_type: "order.created",
+            created_at: "2026-12-02T00:00:00Z",
+            payload_plain_hash: &[0u8; 32],
+        };
+        let payload = serde_json::json!({ "order": "ORD-CNSA2", "amount": "499.00" });
+        let enc = encrypt_payload_cnsa2(&payload, &aad, &[recipient.public]).unwrap();
+        assert_eq!(enc.payload_encrypted["hpke"]["kdf"], "HKDF-SHA384");
+        assert_eq!(enc.payload_encrypted["profile"], "cnsa-2.0");
+        let computed_aad = compute_payload_aad(&PayloadAadParams {
+            payload_plain_hash: &enc.payload_plain_hash,
+            ..aad
+        })
+        .unwrap();
+        let dec = decrypt_payload_cnsa2(
+            &enc.payload_encrypted,
+            &computed_aad,
+            99,
+            &recipient.private,
+            &enc.payload_plain_hash,
+        )
+        .unwrap();
+        assert_eq!(dec, payload);
     }
 }

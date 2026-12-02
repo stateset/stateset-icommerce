@@ -94,6 +94,38 @@ see [docs/src/guides/erp-upgrade.md](docs/src/guides/erp-upgrade.md).
 - Embedded OAuth 2.0 PKCE (S256) + RFC 9449 DPoP sender-constrained tokens
   and RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource`)
   on `stateset-mcp-http`, `stateset-muse`, and native `stateset-http`.
+- **CNSA 2.0 Post-Quantum Hardening (`100/100 A+`):**
+  - Switched Rust TLS 1.3 transport (`sqlx`, `reqwest`, `stateset-sync`,
+    `stateset-db`, `stateset-embedded`, `stateset-core`) to `rustls 0.23` with
+    the `aws-lc-rs` provider and a dedicated CNSA 2.0 Level 5 provider
+    preferring `MLKEM1024` (#1), `X25519MLKEM768` (#2), and
+    `TLS13_AES_256_GCM_SHA384` (#1), plus a PQ TLS 1.3 Caddy ingress config
+    (`cli/deploy/personal-agents/Caddyfile`).
+  - Added first-class `cnsa-2.0` Level 5 profile (`SecurityProfile::Cnsa2`,
+    `PqcSecurityLevel::Level5` default, `ML-DSA-87`, `ML-KEM-1024`,
+    `HKDF-SHA384`, `SHA-384`, `encrypt_payload_cnsa2` / `decrypt_payload_cnsa2`,
+    and CLI sync `cnsa-2.0` with downgrade protection) across `stateset-crypto`,
+    `x402` (`X402SignatureScheme::{MlDsa87, Ed25519MlDsa87}`), and `cli/src/sync/`.
+  - Implemented pure zero-unsafe Rust **RFC 8554 / NIST SP 800-208 stateful
+    `LMS-SHA256`** (`crates/stateset-crypto/src/lms.rs`, monotonic leaf-index
+    exhaustion guard) and wired `keygen-lms` / `sign-lms` / `verify-lms` into
+    `stateset-pqc-sign` and `.github/workflows/release-sign.yml` alongside
+    `ML-DSA-87` and Sigstore cosign.
+  - Added **dual-family PQ hard finality quorum anchoring**
+    (`crates/stateset-crypto/src/pq_finality.rs`, `PqFinalityCheckpoint` over
+    `SHA-384` Merkle roots requiring `t-of-n` distinct witnesses across both
+    `ModuleLattice` (`ML-DSA-87`) and `HashBased` (`LMS-SHA256` / `SLH-DSA`)).
+  - Added post-quantum `ML-DSA-87` and hybrid `Ed25519+ML-DSA-87` signing and
+    verification to `EconomicReceipt` (`sign_agile`,
+    `verify_authorized_agile_signatures`), `KernelPolicy` / `EconomicAuthority`
+    (`with_trusted_pq_authority_key`, `sign_authority_agile`), and embedded
+    OAuth 2.0 access JWTs & RFC 9449 DPoP proofs (`AKP` JWK, `createPqDpopProof`,
+    `requirePqDpop` in `cli/src/connectors/{oauth-broker.js,poppy.js}`).
+  - Extended offline audit verifiers (`stateset-verify` and Python
+    `verify_audit_bundle.py`) with CNSA 2.0 `sha384-jcs-v1` hash chains,
+    `mldsa87` / `ed25519+mldsa87` signed checkpoints, and a live `0–100`
+    NSA/CNSA 2.0 Cryptographic Bill of Materials (CBOM) grader via
+    `stateset-verify --crypto-inventory [--json | --markdown]`.
 
 ### Added
 

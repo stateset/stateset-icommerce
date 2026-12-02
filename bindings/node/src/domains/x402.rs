@@ -1279,11 +1279,13 @@ impl X402 {
                     signature_bundle: input.signature_bundle.map(|bundle| {
                         stateset_core::X402SignatureBundle {
                             ml_dsa_65_signature: bundle.ml_dsa_65_signature.as_ref().to_vec(),
+                            ..Default::default()
                         }
                     }),
                     public_key_bundle: input.public_key_bundle.map(|bundle| {
                         stateset_core::X402PublicKeyBundle {
                             ml_dsa_65_public_key: bundle.ml_dsa_65_public_key.as_ref().to_vec(),
+                            ..Default::default()
                         }
                     }),
                 },

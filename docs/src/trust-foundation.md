@@ -67,7 +67,7 @@ The remaining [release gates](kernel-release-gates.md) are explicit.
 | `local acceptance` | The local runtime accepted the operation and persisted it | application policy, local DB, local runtime | implemented in this repo |
 | `pq soft finality` | Hybrid or PQ receipt plus local proof and payload-binding validation | PQC migration, signed receipts, verifier discipline | documented migration target, partially implemented |
 | `classical hard finality` | A batch commitment is anchored on an EVM-compatible chain and can be independently checked | sequencer, anchor service, SET Chain / EVM substrate | documented for adjacent repos |
-| `pq hard finality` | Hard finality with quantum-resistant anchoring or attestations | new PQ anchoring substrate, PQ transparency log, or PQ bridge | open gap |
+| `pq hard finality` | Hard finality via dual-family PQ witness quorum (`ML-DSA-87` + `LMS-SHA256` / `SLH-DSA` over `SHA-384` roots) | `stateset-crypto::pq_finality` (in-repo); external public EVM L2 anchoring remains classical | implemented in this repo (`pq_finality`); external EVM bridge open |
 
 The current PQC specification is explicit about this boundary:
 
@@ -79,13 +79,15 @@ That means the stack can make a truthful PQ migration claim only up to the soft-
 
 ## Residual Classical Dependencies
 
-The repo and its companion specs still carry classical dependencies that must be stated plainly:
+The repo and its companion specs maintain explicit cryptographic boundaries:
 
-- EVM anchoring remains a classical hard-finality mechanism.
-- The exact-EVM x402 path remains shaped around classical/EVM settlement semantics.
-- The STARK proof plane is PQ-friendly, but it does not replace signature, KEM, receipt, or chain-finality layers.
+- **Transport TLS 1.3** across Rust (`sqlx`, `reqwest`, `stateset-sync`, `stateset-db`, `stateset-embedded`, `stateset-core`) uses `rustls 0.23` + `aws-lc-rs` preferring **CNSA 2.0 Level 5 `MLKEM1024`** + **`TLS13_AES_256_GCM_SHA384`** first (`X25519MLKEM768` second), paired with a PQ TLS 1.3 Caddy reverse-proxy config ([Caddyfile](../../cli/deploy/personal-agents/Caddyfile)) for Node HTTP servers.
+- **CNSA 2.0 Level 5 primitives & profiles** (`ML-DSA-87`, `ML-KEM-1024`, `HKDF-SHA384`, `SHA-384`, `AES-256-GCM`, and RFC 8554 / NIST SP 800-208 stateful `LMS-SHA256`) are implemented in `stateset-crypto`, wired into `x402`, `EconomicReceipt`, `KernelPolicy`, CLI sync (`cnsa-2.0`), OAuth 2.0 / RFC 9449 DPoP (`ML-DSA-87` & `EdDSA+ML-DSA-87`), offline verifiers (`sha384-jcs-v1` + `mldsa87`), and `stateset-pqc-sign`. Run `stateset-verify --crypto-inventory` for the live `0–100` CBOM.
+- **Dual-family PQ hard finality** (`stateset-crypto::pq_finality::PqFinalityCheckpoint`) provides zero-classical quorum anchoring combining `ML-DSA-87` + `LMS-SHA256`/`SLH-DSA` witnesses over `SHA-384` roots; external public **EVM L2 chain anchoring** (`secp256k1`) and exact-EVM `x402` on-chain settlement in adjacent repos remain classical.
+- **Live release signing keys** (`RELEASE_ML_DSA_87_SEED` and offline RFC 8554 LMS keys) are operator-provisioned outside this public repository; keyless `cosign` remains active alongside them.
+- **The STARK proof plane** is PQ-friendly, but it does not replace signature, KEM, receipt, or quorum-finality layers.
 
-Do not collapse those into a single "post-quantum" claim.
+Do not collapse external EVM anchoring into a "post-quantum" claim.
 
 ## Compatibility Contract
 
@@ -112,7 +114,7 @@ The `v1.0.0` compatibility contract is frozen and remains active:
 
 | Area | Status | Evidence in or from this repo | What is still missing |
 |------|--------|-------------------------------|-----------------------|
-| PQC control-plane migration | partially implemented / documented | `docs/PQC_INITIAL_SPEC.md` defines hybrid and strict PQ profiles and rollout phases | public hard-finality design, x402 PQ authorization path, public implementation evidence across all components |
+| PQC control-plane, transport & CNSA 2.0 | implemented (`100/100 A+` in-repo CBOM) | `stateset-crypto` (`ML-DSA-87`, `ML-KEM-1024`, `HKDF-SHA384`, `SHA-384`, RFC 8554 `LMS-SHA256`, `SLH-DSA-SHA2-128s`, `PqFinalityCheckpoint`), `rustls` + `aws-lc-rs` (`MLKEM1024` + `TLS13_AES_256_GCM_SHA384`), PQ Caddy ingress, `cnsa-2.0` sync profile, `ML-DSA-87` on `x402`, `EconomicReceipt`, `KernelPolicy`, OAuth/DPoP, `sha384-jcs-v1` Node/Python verifiers, `stateset-pqc-sign` (`ML-DSA-87` + `LMS`), and `stateset-verify --crypto-inventory` CBOM | external public EVM L2 chain anchoring (`secp256k1` in adjacent `set` repo), operator provisioning of live offline LMS/ML-DSA-87 release keys, stable upstream `slh-dsa` crate release |
 | Finality model | documented | `docs/PQC_INITIAL_SPEC.md` and trilogy docs distinguish soft vs hard finality | `pq hard finality` definition and deployment plan |
 | Security disclosure process | implemented in this repo | `SECURITY.md` defines reporting channel and response targets | public advisory index, CVE process, bug bounty |
 | Independent security audits | open gap | no public third-party audit reports are linked from this repo | published audit reports and remediation tracking |

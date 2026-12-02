@@ -45,8 +45,10 @@ use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use stateset_crypto::pqc::{
+    AgileSignatureBundle, AgileSigningKeypair, AgileSigningPublicKey,
     HybridSignatureBundle as PqcHybridSignatureBundle, HybridSigningKeypair,
-    HybridSigningPublicKey, StrictSigningKeypair, StrictSigningPublicKey, hybrid_sign_event_hash,
+    HybridSigningPublicKey, SignatureAlgorithm, StrictSigningKeypair, StrictSigningPublicKey,
+    agile_sign_event_hash, agile_verify_event_signature, hybrid_sign_event_hash,
     hybrid_verify_event_signature, strict_sign_event_hash, strict_verify_event_signature,
 };
 use strum::{Display, EnumString};
@@ -287,26 +289,56 @@ pub enum X402SignatureScheme {
     /// Legacy Ed25519 only.
     #[default]
     Ed25519,
-    /// PQC-strict ML-DSA-65 only.
+    /// PQC-strict ML-DSA-65 only (NIST Category 3).
     MlDsa65,
-    /// Hybrid Ed25519 + ML-DSA-65.
+    /// Hybrid Ed25519 + ML-DSA-65 (NIST Category 3).
     Ed25519MlDsa65,
+    /// CNSA 2.0 strict ML-DSA-87 only (NIST Category 5).
+    MlDsa87,
+    /// CNSA 2.0 transition hybrid Ed25519 + ML-DSA-87 (NIST Category 5).
+    Ed25519MlDsa87,
+}
+
+impl X402SignatureScheme {
+    /// Returns `true` if this x402 scheme meets NSA CNSA 2.0 Level 5 (`ML-DSA-87`).
+    #[must_use]
+    pub const fn is_cnsa2_compliant(self) -> bool {
+        matches!(self, Self::MlDsa87 | Self::Ed25519MlDsa87)
+    }
 }
 
 /// Additional PQC signature material for hybrid and strict x402 signatures.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct X402SignatureBundle {
-    /// ML-DSA-65 signature bytes.
-    #[serde(with = "hex")]
+    /// ML-DSA-65 signature bytes (empty when using Level 5 `ml_dsa_87_signature`).
+    #[serde(default, with = "hex")]
     pub ml_dsa_65_signature: Vec<u8>,
+    /// CNSA 2.0 Level 5 ML-DSA-87 signature bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
+    pub ml_dsa_87_signature: Vec<u8>,
+}
+
+impl X402SignatureBundle {
+    /// Return the active post-quantum signature bytes for Merkle leaf binding.
+    #[must_use]
+    pub fn pq_signature_bytes(&self) -> &[u8] {
+        if !self.ml_dsa_87_signature.is_empty() {
+            &self.ml_dsa_87_signature
+        } else {
+            &self.ml_dsa_65_signature
+        }
+    }
 }
 
 /// Additional PQC public-key material for hybrid and strict x402 signatures.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct X402PublicKeyBundle {
-    /// ML-DSA-65 public key bytes.
-    #[serde(with = "hex")]
+    /// ML-DSA-65 public key bytes (empty when using Level 5 `ml_dsa_87_public_key`).
+    #[serde(default, with = "hex")]
     pub ml_dsa_65_public_key: Vec<u8>,
+    /// CNSA 2.0 Level 5 ML-DSA-87 public key bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
+    pub ml_dsa_87_public_key: Vec<u8>,
 }
 
 /// x402 Payment Intent - A signed off-chain payment request
@@ -541,7 +573,7 @@ impl X402PaymentIntent {
             ml_dsa_65_signature: self
                 .payer_signature_bundle
                 .as_ref()
-                .map(|bundle| bundle.ml_dsa_65_signature.as_slice()),
+                .map(X402SignatureBundle::pq_signature_bytes),
         })
     }
 
@@ -687,10 +719,10 @@ impl X402PaymentIntent {
                         .as_ref()
                         .is_some_and(|public_key| !public_key.is_empty())
             }
-            X402SignatureScheme::MlDsa65 => {
+            X402SignatureScheme::MlDsa65 | X402SignatureScheme::MlDsa87 => {
                 self.payer_signature_bundle.is_some() && self.payer_public_key_bundle.is_some()
             }
-            X402SignatureScheme::Ed25519MlDsa65 => {
+            X402SignatureScheme::Ed25519MlDsa65 | X402SignatureScheme::Ed25519MlDsa87 => {
                 self.payer_signature.as_ref().is_some_and(|signature| !signature.is_empty())
                     && self
                         .payer_public_key
@@ -819,10 +851,13 @@ impl X402PaymentIntent {
         self.payer_signature_scheme = Some(X402SignatureScheme::Ed25519MlDsa65);
         self.payer_signature = Some(hex0x(signature.ed25519_signature));
         self.payer_public_key = Some(hex0x(keypair.public.ed25519_public_key));
-        self.payer_signature_bundle =
-            Some(X402SignatureBundle { ml_dsa_65_signature: signature.ml_dsa_65_signature });
+        self.payer_signature_bundle = Some(X402SignatureBundle {
+            ml_dsa_65_signature: signature.ml_dsa_65_signature,
+            ml_dsa_87_signature: Vec::new(),
+        });
         self.payer_public_key_bundle = Some(X402PublicKeyBundle {
             ml_dsa_65_public_key: keypair.public.ml_dsa_65_public_key.clone(),
+            ml_dsa_87_public_key: Vec::new(),
         });
         self.status = X402IntentStatus::Signed;
         Ok(())
@@ -841,9 +876,83 @@ impl X402PaymentIntent {
         self.payer_signature_scheme = Some(X402SignatureScheme::MlDsa65);
         self.payer_signature = None;
         self.payer_public_key = None;
-        self.payer_signature_bundle = Some(X402SignatureBundle { ml_dsa_65_signature: signature });
+        self.payer_signature_bundle = Some(X402SignatureBundle {
+            ml_dsa_65_signature: signature,
+            ml_dsa_87_signature: Vec::new(),
+        });
         self.payer_public_key_bundle = Some(X402PublicKeyBundle {
             ml_dsa_65_public_key: keypair.public.ml_dsa_65_public_key.clone(),
+            ml_dsa_87_public_key: Vec::new(),
+        });
+        self.status = X402IntentStatus::Signed;
+        Ok(())
+    }
+
+    /// Sign the intent using CNSA 2.0 transition hybrid `Ed25519 + ML-DSA-87`.
+    pub fn sign_with_hybrid_level5(
+        &mut self,
+        keypair: &AgileSigningKeypair,
+    ) -> Result<(), X402CryptoError> {
+        if keypair.public.algorithm != SignatureAlgorithm::Ed25519MlDsa87
+            || keypair.private.algorithm != SignatureAlgorithm::Ed25519MlDsa87
+        {
+            return Err(X402CryptoError::InvalidKey(
+                "sign_with_hybrid_level5 requires an Ed25519+ML-DSA-87 keypair".to_string(),
+            ));
+        }
+        let signing_hash = self.sequencer_signing_hash();
+        let bundle = agile_sign_event_hash(&signing_hash, &keypair.private)
+            .map_err(|e| X402CryptoError::InvalidKey(e.to_string()))?;
+        let ed_sig =
+            bundle.ed25519_signature.ok_or(X402CryptoError::MissingField("ed25519_signature"))?;
+        let ed_pub = keypair
+            .public
+            .ed25519_public_key
+            .ok_or_else(|| X402CryptoError::InvalidKey("missing Ed25519 public key".into()))?;
+
+        self.signing_hash = Some(hex0x(signing_hash));
+        self.payer_signature_scheme = Some(X402SignatureScheme::Ed25519MlDsa87);
+        self.payer_signature = Some(hex0x(ed_sig));
+        self.payer_public_key = Some(hex0x(ed_pub));
+        self.payer_signature_bundle = Some(X402SignatureBundle {
+            ml_dsa_65_signature: Vec::new(),
+            ml_dsa_87_signature: bundle.pq_signature,
+        });
+        self.payer_public_key_bundle = Some(X402PublicKeyBundle {
+            ml_dsa_65_public_key: Vec::new(),
+            ml_dsa_87_public_key: keypair.public.pq_public_key.clone(),
+        });
+        self.status = X402IntentStatus::Signed;
+        Ok(())
+    }
+
+    /// Sign the intent using CNSA 2.0 strict `ML-DSA-87` (NIST Category 5).
+    pub fn sign_with_ml_dsa_87(
+        &mut self,
+        keypair: &AgileSigningKeypair,
+    ) -> Result<(), X402CryptoError> {
+        if keypair.public.algorithm != SignatureAlgorithm::MlDsa87
+            || keypair.private.algorithm != SignatureAlgorithm::MlDsa87
+        {
+            return Err(X402CryptoError::InvalidKey(
+                "sign_with_ml_dsa_87 requires a strict ML-DSA-87 keypair".to_string(),
+            ));
+        }
+        let signing_hash = self.sequencer_signing_hash();
+        let bundle = agile_sign_event_hash(&signing_hash, &keypair.private)
+            .map_err(|e| X402CryptoError::InvalidKey(e.to_string()))?;
+
+        self.signing_hash = Some(hex0x(signing_hash));
+        self.payer_signature_scheme = Some(X402SignatureScheme::MlDsa87);
+        self.payer_signature = None;
+        self.payer_public_key = None;
+        self.payer_signature_bundle = Some(X402SignatureBundle {
+            ml_dsa_65_signature: Vec::new(),
+            ml_dsa_87_signature: bundle.pq_signature,
+        });
+        self.payer_public_key_bundle = Some(X402PublicKeyBundle {
+            ml_dsa_65_public_key: Vec::new(),
+            ml_dsa_87_public_key: keypair.public.pq_public_key.clone(),
         });
         self.status = X402IntentStatus::Signed;
         Ok(())
@@ -921,6 +1030,56 @@ impl X402PaymentIntent {
                 };
 
                 Ok(hybrid_verify_event_signature(&signing_hash, &signature, &public_key))
+            }
+            X402SignatureScheme::MlDsa87 => {
+                let signature_bundle = self
+                    .payer_signature_bundle
+                    .as_ref()
+                    .ok_or(X402CryptoError::MissingField("payer_signature_bundle"))?;
+                let public_key_bundle = self
+                    .payer_public_key_bundle
+                    .as_ref()
+                    .ok_or(X402CryptoError::MissingField("payer_public_key_bundle"))?;
+                let signature = AgileSignatureBundle {
+                    algorithm: SignatureAlgorithm::MlDsa87,
+                    ed25519_signature: None,
+                    pq_signature: signature_bundle.ml_dsa_87_signature.clone(),
+                };
+                let public_key = AgileSigningPublicKey {
+                    algorithm: SignatureAlgorithm::MlDsa87,
+                    ed25519_public_key: None,
+                    pq_public_key: public_key_bundle.ml_dsa_87_public_key.clone(),
+                };
+                Ok(agile_verify_event_signature(&signing_hash, &signature, &public_key))
+            }
+            X402SignatureScheme::Ed25519MlDsa87 => {
+                let signature_hex = self
+                    .payer_signature
+                    .as_deref()
+                    .ok_or(X402CryptoError::MissingField("payer_signature"))?;
+                let public_key_hex = self
+                    .payer_public_key
+                    .as_deref()
+                    .ok_or(X402CryptoError::MissingField("payer_public_key"))?;
+                let signature_bundle = self
+                    .payer_signature_bundle
+                    .as_ref()
+                    .ok_or(X402CryptoError::MissingField("payer_signature_bundle"))?;
+                let public_key_bundle = self
+                    .payer_public_key_bundle
+                    .as_ref()
+                    .ok_or(X402CryptoError::MissingField("payer_public_key_bundle"))?;
+                let signature = AgileSignatureBundle {
+                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                    ed25519_signature: Some(decode_hex_array::<64>(signature_hex)?),
+                    pq_signature: signature_bundle.ml_dsa_87_signature.clone(),
+                };
+                let public_key = AgileSigningPublicKey {
+                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                    ed25519_public_key: Some(decode_hex_array::<32>(public_key_hex)?),
+                    pq_public_key: public_key_bundle.ml_dsa_87_public_key.clone(),
+                };
+                Ok(agile_verify_event_signature(&signing_hash, &signature, &public_key))
             }
         }
     }
@@ -1130,7 +1289,7 @@ impl X402PaymentReceipt {
             ml_dsa_65_signature: self
                 .payer_signature_bundle
                 .as_ref()
-                .map(|bundle| bundle.ml_dsa_65_signature.as_slice()),
+                .map(X402SignatureBundle::pq_signature_bytes),
         }
     }
 
@@ -1743,6 +1902,57 @@ mod tests {
         assert!(intent.payer_signature.is_none());
         assert!(intent.payer_public_key.is_none());
         assert!(intent.verify_signature().unwrap());
+    }
+
+    #[test]
+    fn test_x402_cnsa2_level5_ml_dsa_87_signing_and_verification() {
+        use stateset_crypto::pqc::generate_agile_signing_keypair;
+
+        // CNSA 2.0 strict ML-DSA-87
+        let mut strict_intent = X402PaymentIntent::new(
+            "0x1234567890abcdef1234567890abcdef12345678",
+            "0xabcdef1234567890abcdef1234567890abcdef12",
+            2_500_000,
+            X402Asset::Usdc,
+            X402Network::SetChain,
+        )
+        .with_resource("/cnsa2/strict", "POST")
+        .with_nonce(101);
+        let strict_kp = generate_agile_signing_keypair(SignatureAlgorithm::MlDsa87).unwrap();
+        strict_intent.sign_with_ml_dsa_87(&strict_kp).unwrap();
+
+        assert_eq!(strict_intent.payer_signature_scheme, Some(X402SignatureScheme::MlDsa87));
+        assert!(strict_intent.signature_scheme().is_cnsa2_compliant());
+        assert!(strict_intent.is_signed());
+        assert!(strict_intent.verify_signature().unwrap());
+
+        // Tampering with amount must invalidate signature.
+        let mut tampered = strict_intent.clone();
+        tampered.amount += 1;
+        assert!(!tampered.verify_signature().unwrap());
+
+        // CNSA 2.0 transition hybrid Ed25519 + ML-DSA-87
+        let mut hybrid_intent = X402PaymentIntent::new(
+            "0x1234567890abcdef1234567890abcdef12345678",
+            "0xabcdef1234567890abcdef1234567890abcdef12",
+            2_500_000,
+            X402Asset::Usdc,
+            X402Network::SetChain,
+        )
+        .with_resource("/cnsa2/hybrid", "POST")
+        .with_nonce(102);
+        let hybrid_kp = generate_agile_signing_keypair(SignatureAlgorithm::Ed25519MlDsa87).unwrap();
+        hybrid_intent.sign_with_hybrid_level5(&hybrid_kp).unwrap();
+
+        assert_eq!(hybrid_intent.payer_signature_scheme, Some(X402SignatureScheme::Ed25519MlDsa87));
+        assert!(hybrid_intent.signature_scheme().is_cnsa2_compliant());
+        assert!(hybrid_intent.is_signed());
+        assert!(hybrid_intent.verify_signature().unwrap());
+
+        // Tampering with ML-DSA-87 bytes in hybrid mode must fail even when Ed25519 is intact.
+        let mut tampered_pq = hybrid_intent;
+        tampered_pq.payer_signature_bundle.as_mut().unwrap().ml_dsa_87_signature[0] ^= 0xff;
+        assert!(!tampered_pq.verify_signature().unwrap());
     }
 
     #[test]

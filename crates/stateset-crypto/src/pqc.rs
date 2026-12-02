@@ -23,21 +23,25 @@
 pub use crate::pqc_agile::{
     AgileEncryptionResult, AgileRecipientKeypair, AgileRecipientPrivateKey,
     AgileRecipientPublicKey, AgileSignatureBundle, AgileSigningKeypair, AgileSigningPrivateKey,
-    AgileSigningPublicKey, AgileWrappedDek, BatchRootSigningParams, HYBRID_L5_KEM_SCHEME,
-    HYBRID_L5_SIGNATURE_SCHEME, HYBRID_L5_WRAP_SCHEME, HYBRID_SLH_DSA_SHA2_128S_SIGNATURE_SCHEME,
-    KemAlgorithm, ML_DSA_65_PUBLIC_KEY_LEN, ML_DSA_65_SIGNATURE_LEN, ML_DSA_87_PUBLIC_KEY_LEN,
-    ML_DSA_87_SIGNATURE_LEN, ML_KEM_768_CIPHERTEXT_LEN, ML_KEM_768_PUBLIC_KEY_LEN,
-    ML_KEM_1024_CIPHERTEXT_LEN, ML_KEM_1024_PUBLIC_KEY_LEN, PqcSecurityLevel,
-    SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN, SLH_DSA_SHA2_128S_SEED_LEN, SLH_DSA_SHA2_128S_SIGNATURE_LEN,
-    SLH_DSA_SHA2_128S_SIGNING_KEY_LEN, STRICT_L5_KEM_SCHEME, STRICT_L5_SIGNATURE_SCHEME,
-    STRICT_L5_WRAP_SCHEME, STRICT_SLH_DSA_SHA2_128S_SIGNATURE_SCHEME, SignatureAlgorithm,
-    TEST_VECTOR_SLH_DSA_SEED, agile_generate_signing_pop, agile_sign_event_hash,
-    agile_sign_receipt_hash, agile_verify_event_signature, agile_verify_receipt_signature,
-    agile_verify_signing_pop, compute_batch_root_signing_hash, decrypt_payload_agile,
-    encrypt_payload_agile, generate_agile_recipient_keypair, generate_agile_signing_keypair,
-    sign_batch_commitment_root, test_vector_ml_dsa_87_public_key,
-    test_vector_ml_kem_1024_public_key, test_vector_slh_dsa_sha2_128s_public_key, unwrap_dek_agile,
+    AgileSigningPublicKey, AgileWrappedDek, BatchRootSigningParams, CNSA2_HYBRID_WRAP_SCHEME,
+    CNSA2_WRAP_SCHEME, HYBRID_L5_KEM_SCHEME, HYBRID_L5_SIGNATURE_SCHEME, HYBRID_L5_WRAP_SCHEME,
+    HYBRID_SLH_DSA_SHA2_128S_SIGNATURE_SCHEME, KemAlgorithm, ML_DSA_65_PUBLIC_KEY_LEN,
+    ML_DSA_65_SIGNATURE_LEN, ML_DSA_87_PUBLIC_KEY_LEN, ML_DSA_87_SIGNATURE_LEN,
+    ML_KEM_768_CIPHERTEXT_LEN, ML_KEM_768_PUBLIC_KEY_LEN, ML_KEM_1024_CIPHERTEXT_LEN,
+    ML_KEM_1024_PUBLIC_KEY_LEN, PqcSecurityLevel, SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN,
+    SLH_DSA_SHA2_128S_SEED_LEN, SLH_DSA_SHA2_128S_SIGNATURE_LEN, SLH_DSA_SHA2_128S_SIGNING_KEY_LEN,
+    STRICT_L5_KEM_SCHEME, STRICT_L5_SIGNATURE_SCHEME, STRICT_L5_WRAP_SCHEME,
+    STRICT_SLH_DSA_SHA2_128S_SIGNATURE_SCHEME, SignatureAlgorithm, TEST_VECTOR_SLH_DSA_SEED,
+    agile_generate_signing_pop, agile_sign_event_hash, agile_sign_receipt_hash,
+    agile_verify_event_signature, agile_verify_receipt_signature, agile_verify_signing_pop,
+    compute_batch_root_signing_hash, compute_event_signing_hash_sha384,
+    compute_receipt_hash_sha384, compute_sha384_digest, decrypt_payload_agile,
+    decrypt_payload_cnsa2, encrypt_payload_agile, encrypt_payload_cnsa2,
+    generate_agile_recipient_keypair, generate_agile_signing_keypair, sign_batch_commitment_root,
+    test_vector_ml_dsa_87_public_key, test_vector_ml_kem_1024_public_key,
+    test_vector_slh_dsa_sha2_128s_public_key, unwrap_dek_agile, unwrap_dek_cnsa2,
     verify_batch_commitment_root, verify_batch_commitment_root_hash_based, wrap_dek_agile,
+    wrap_dek_cnsa2,
 };
 
 use std::borrow::Cow;
@@ -98,10 +102,13 @@ pub const STRICT_WRAP_SCHEME: &str = "mlkem768+hkdf-sha256";
 pub enum SecurityProfile {
     /// Classical Ed25519 / X25519 only.
     Legacy,
-    /// Hybrid classical + PQ: `ed25519+mldsa65` / `x25519+mlkem768`.
+    /// Hybrid classical + PQ: `ed25519+mldsa65` / `x25519+mlkem768` (or Level 5).
     Hybrid,
-    /// PQ-only: `mldsa65` / `mlkem768`.
+    /// PQ-only: `mldsa65` / `mlkem768` (or Level 5).
     PqcStrict,
+    /// NSA CNSA 2.0 Level 5 profile: `ML-DSA-87` / `ML-KEM-1024` (strict or transition hybrid).
+    #[serde(rename = "cnsa-2.0")]
+    Cnsa2,
 }
 
 /// Public component of a hybrid Ed25519 + ML-DSA-65 keypair.

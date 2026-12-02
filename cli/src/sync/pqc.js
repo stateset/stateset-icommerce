@@ -5,11 +5,13 @@
 export const SECURITY_PROFILE_LEGACY = 'legacy';
 export const SECURITY_PROFILE_HYBRID = 'hybrid';
 export const SECURITY_PROFILE_PQC_STRICT = 'pqc-strict';
+export const SECURITY_PROFILE_CNSA2 = 'cnsa-2.0';
 
 const SECURITY_PROFILES = new Set([
   SECURITY_PROFILE_LEGACY,
   SECURITY_PROFILE_HYBRID,
   SECURITY_PROFILE_PQC_STRICT,
+  SECURITY_PROFILE_CNSA2,
 ]);
 
 export const SIGNATURE_SCHEME_UNSPECIFIED = 0;
@@ -96,6 +98,38 @@ export const STRICT_ENCRYPTION_KEY_ALGORITHMS = new Set([
   KEY_ALGORITHM_ML_KEM_768,
   KEY_ALGORITHM_ML_KEM_1024,
 ]);
+
+/** CNSA 2.0 Level 5 signature schemes (ML-DSA-87 strict or transition hybrid). */
+export const CNSA2_SIGNATURE_SCHEMES = new Set([
+  SIGNATURE_SCHEME_ML_DSA_87,
+  SIGNATURE_SCHEME_ED25519_ML_DSA_87,
+]);
+
+/** CNSA 2.0 Level 5 KEM key-wrap schemes (ML-KEM-1024 strict or transition hybrid). */
+export const CNSA2_KEY_WRAP_SCHEMES = new Set([
+  KEY_WRAP_SCHEME_ML_KEM_1024,
+  KEY_WRAP_SCHEME_X25519_ML_KEM_1024,
+]);
+
+/** CNSA 2.0 Level 5 signing key algorithms (ML-DSA-87). */
+export const CNSA2_SIGNING_KEY_ALGORITHMS = new Set([
+  KEY_ALGORITHM_ML_DSA_87,
+  KEY_ALGORITHM_ED25519_ML_DSA_87,
+]);
+
+/** CNSA 2.0 Level 5 encryption key algorithms (ML-KEM-1024). */
+export const CNSA2_ENCRYPTION_KEY_ALGORITHMS = new Set([
+  KEY_ALGORITHM_ML_KEM_1024,
+  KEY_ALGORITHM_X25519_ML_KEM_1024,
+]);
+
+export function isCnsa2SignatureScheme(scheme) {
+  return CNSA2_SIGNATURE_SCHEMES.has(Number(scheme ?? SIGNATURE_SCHEME_UNSPECIFIED));
+}
+
+export function isCnsa2KeyWrapScheme(scheme) {
+  return CNSA2_KEY_WRAP_SCHEMES.has(Number(scheme ?? KEY_WRAP_SCHEME_UNSPECIFIED));
+}
 
 export function isHybridSignatureScheme(scheme) {
   return HYBRID_SIGNATURE_SCHEMES.has(Number(scheme ?? SIGNATURE_SCHEME_UNSPECIFIED));
@@ -430,13 +464,119 @@ function assertStrictKeyRegistration(keyRegistration) {
   throw new Error('pqc-strict profile requires explicit signing or encryption key registration');
 }
 
+function assertCnsa2SignatureBundle(event) {
+  const bundle = normalizeSignatureBundle(event.agentSignatureBundle);
+  const scheme = Number(event.agentSignatureScheme ?? SIGNATURE_SCHEME_UNSPECIFIED);
+  if (!CNSA2_SIGNATURE_SCHEMES.has(scheme)) {
+    throw new Error(
+      'cnsa-2.0 profile requires ML-DSA-87 (SIGNATURE_SCHEME_ML_DSA_87 or SIGNATURE_SCHEME_ED25519_ML_DSA_87)',
+    );
+  }
+  if (!hasPqSignatureForScheme(bundle, scheme)) {
+    throw new Error('cnsa-2.0 profile requires an ML-DSA-87 signature component');
+  }
+  if (scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_87 && !hasMaterial(bundle?.ed25519Signature)) {
+    throw new Error(
+      'cnsa-2.0 hybrid transition scheme requires both Ed25519 and ML-DSA-87 signature components',
+    );
+  }
+  if (
+    scheme === SIGNATURE_SCHEME_ML_DSA_87 &&
+    (hasMaterial(bundle?.ed25519Signature) || hasMaterial(event.agentSignature ?? event.signature))
+  ) {
+    throw new Error('cnsa-2.0 strict ML-DSA-87 scheme rejects Ed25519 signature material');
+  }
+}
+
+function assertCnsa2EncryptedPayload(payloadEncrypted) {
+  const scheme = getPayloadWrapScheme(payloadEncrypted);
+  if (!CNSA2_KEY_WRAP_SCHEMES.has(scheme)) {
+    throw new Error('cnsa-2.0 profile requires ML-KEM-1024 or X25519+ML-KEM-1024 recipient wraps');
+  }
+
+  const wraps = normalizeRecipientWraps(payloadEncrypted);
+  if (wraps.length === 0) {
+    throw new Error('cnsa-2.0 profile requires at least one recipient wrap');
+  }
+  for (const wrap of wraps) {
+    if (!CNSA2_KEY_WRAP_SCHEMES.has(wrap.wrapScheme) || wrap.wrapScheme !== scheme) {
+      throw new Error(
+        'cnsa-2.0 profile requires every recipient wrap to match the envelope ML-KEM-1024 scheme',
+      );
+    }
+    if (!hasPqKemCiphertext(wrap) || !hasMaterial(wrap.wrappedKey)) {
+      throw new Error('cnsa-2.0 profile requires ML-KEM-1024 ciphertext and wrapped-key material');
+    }
+    if (scheme === KEY_WRAP_SCHEME_X25519_ML_KEM_1024 && !hasMaterial(wrap.x25519Enc)) {
+      throw new Error('cnsa-2.0 hybrid transition scheme requires X25519 and ML-KEM-1024 material');
+    }
+    if (scheme === KEY_WRAP_SCHEME_ML_KEM_1024 && hasMaterial(wrap.x25519Enc)) {
+      throw new Error('cnsa-2.0 strict ML-KEM-1024 scheme rejects X25519 recipient-wrap material');
+    }
+  }
+}
+
+function assertCnsa2KeyRegistration(keyRegistration) {
+  const keyType = Number(keyRegistration.keyType ?? 0);
+  const keyAlgorithm = Number(keyRegistration.keyAlgorithm ?? KEY_ALGORITHM_UNSPECIFIED);
+  const bundle = normalizePublicKeyBundle(keyRegistration.publicKeyBundle);
+
+  if (keyType === KEY_TYPE_SIGNING) {
+    if (!CNSA2_SIGNING_KEY_ALGORITHMS.has(keyAlgorithm)) {
+      throw new Error(
+        'cnsa-2.0 profile requires KEY_ALGORITHM_ML_DSA_87 or KEY_ALGORITHM_ED25519_ML_DSA_87',
+      );
+    }
+    if (!hasPqSigningPublicKeyForAlgorithm(bundle, keyAlgorithm)) {
+      throw new Error('cnsa-2.0 profile requires an ML-DSA-87 signing public key');
+    }
+    if (
+      keyAlgorithm === KEY_ALGORITHM_ED25519_ML_DSA_87 &&
+      !hasMaterial(bundle?.ed25519PublicKey)
+    ) {
+      throw new Error(
+        'cnsa-2.0 hybrid transition key requires both Ed25519 and ML-DSA-87 public keys',
+      );
+    }
+    if (keyAlgorithm === KEY_ALGORITHM_ML_DSA_87 && hasMaterial(bundle?.ed25519PublicKey)) {
+      throw new Error('cnsa-2.0 strict ML-DSA-87 key rejects Ed25519 signing public keys');
+    }
+    return;
+  }
+
+  if (keyType === KEY_TYPE_ENCRYPTION) {
+    if (!CNSA2_ENCRYPTION_KEY_ALGORITHMS.has(keyAlgorithm)) {
+      throw new Error(
+        'cnsa-2.0 profile requires KEY_ALGORITHM_ML_KEM_1024 or KEY_ALGORITHM_X25519_ML_KEM_1024',
+      );
+    }
+    if (!hasPqEncryptionPublicKeyForAlgorithm(bundle, keyAlgorithm)) {
+      throw new Error('cnsa-2.0 profile requires an ML-KEM-1024 encryption public key');
+    }
+    if (
+      keyAlgorithm === KEY_ALGORITHM_X25519_ML_KEM_1024 &&
+      !hasMaterial(bundle?.x25519PublicKey)
+    ) {
+      throw new Error(
+        'cnsa-2.0 hybrid transition key requires both X25519 and ML-KEM-1024 public keys',
+      );
+    }
+    if (keyAlgorithm === KEY_ALGORITHM_ML_KEM_1024 && hasMaterial(bundle?.x25519PublicKey)) {
+      throw new Error('cnsa-2.0 strict ML-KEM-1024 key rejects X25519 encryption public keys');
+    }
+    return;
+  }
+
+  throw new Error('cnsa-2.0 profile requires explicit signing or encryption key registration');
+}
+
 export function resolveSecurityProfile(profile = SECURITY_PROFILE_HYBRID) {
   const normalized = String(profile ?? SECURITY_PROFILE_HYBRID)
     .trim()
     .toLowerCase();
   if (!SECURITY_PROFILES.has(normalized)) {
     throw new Error(
-      `Unsupported sync security profile: ${profile}. Expected legacy, hybrid, or pqc-strict`,
+      `Unsupported sync security profile: ${profile}. Expected legacy, hybrid, pqc-strict, or cnsa-2.0`,
     );
   }
   return normalized;
@@ -478,6 +618,8 @@ export function assertEventMatchesSecurityProfile(event, profile) {
 
   if (resolvedProfile === SECURITY_PROFILE_HYBRID) {
     assertHybridSignatureBundle(event);
+  } else if (resolvedProfile === SECURITY_PROFILE_CNSA2) {
+    assertCnsa2SignatureBundle(event);
   } else {
     assertStrictSignatureBundle(event);
   }
@@ -497,6 +639,8 @@ export function assertEventMatchesSecurityProfile(event, profile) {
 
   if (resolvedProfile === SECURITY_PROFILE_HYBRID) {
     assertHybridEncryptedPayload(payloadEncrypted);
+  } else if (resolvedProfile === SECURITY_PROFILE_CNSA2) {
+    assertCnsa2EncryptedPayload(payloadEncrypted);
   } else {
     assertStrictEncryptedPayload(payloadEncrypted);
   }
@@ -510,6 +654,8 @@ export function assertKeyRegistrationMatchesSecurityProfile(keyRegistration, pro
 
   if (resolvedProfile === SECURITY_PROFILE_HYBRID) {
     assertHybridKeyRegistration(keyRegistration);
+  } else if (resolvedProfile === SECURITY_PROFILE_CNSA2) {
+    assertCnsa2KeyRegistration(keyRegistration);
   } else {
     assertStrictKeyRegistration(keyRegistration);
   }
@@ -518,7 +664,7 @@ export function assertKeyRegistrationMatchesSecurityProfile(keyRegistration, pro
 /**
  * Assert that a receipt signature bundle matches the active security profile.
  * @param {Object} receipt - The receipt object with signature fields.
- * @param {string} profile - The security profile ('legacy', 'hybrid', 'pqc-strict').
+ * @param {string} profile - The security profile ('legacy', 'hybrid', 'pqc-strict', 'cnsa-2.0').
  * @throws {Error} If the receipt signature does not match the profile.
  */
 export function assertReceiptMatchesSecurityProfile(receipt, profile) {
@@ -541,6 +687,23 @@ export function assertReceiptMatchesSecurityProfile(receipt, profile) {
         'Hybrid profile requires both Ed25519 and post-quantum receipt signature components',
       );
     }
+  } else if (resolvedProfile === SECURITY_PROFILE_CNSA2) {
+    if (!CNSA2_SIGNATURE_SCHEMES.has(scheme)) {
+      throw new Error(
+        'cnsa-2.0 profile requires ML-DSA-87 (SIGNATURE_SCHEME_ML_DSA_87 or SIGNATURE_SCHEME_ED25519_ML_DSA_87) for receipts',
+      );
+    }
+    if (!hasPqSignatureForScheme(bundle, scheme)) {
+      throw new Error('cnsa-2.0 profile requires an ML-DSA-87 receipt signature component');
+    }
+    if (scheme === SIGNATURE_SCHEME_ED25519_ML_DSA_87 && !hasMaterial(bundle?.ed25519Signature)) {
+      throw new Error(
+        'cnsa-2.0 hybrid transition receipt requires both Ed25519 and ML-DSA-87 signature components',
+      );
+    }
+    if (scheme === SIGNATURE_SCHEME_ML_DSA_87 && hasMaterial(bundle?.ed25519Signature)) {
+      throw new Error('cnsa-2.0 strict ML-DSA-87 receipt rejects Ed25519 signature material');
+    }
   } else {
     if (!STRICT_SIGNATURE_SCHEMES.has(scheme)) {
       throw new Error(
@@ -559,7 +722,7 @@ export function assertReceiptMatchesSecurityProfile(receipt, profile) {
 /**
  * Return the profile label string for metrics recording.
  * @param {string} [profile='hybrid'] - The security profile.
- * @returns {'legacy' | 'hybrid' | 'pqc-strict'}
+ * @returns {'legacy' | 'hybrid' | 'pqc-strict' | 'cnsa-2.0'}
  */
 export function profileMetricLabel(profile) {
   return resolveSecurityProfile(profile);

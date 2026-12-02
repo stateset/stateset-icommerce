@@ -910,6 +910,18 @@ impl KernelPolicy {
         self
     }
 
+    /// Trust a post-quantum or hybrid authority key (`ML-DSA-87`, `Ed25519+ML-DSA-87`,
+    /// `ML-DSA-65`, `Ed25519+ML-DSA-65`, or `SLH-DSA`) under a stable key ID.
+    #[must_use]
+    pub fn with_trusted_pq_authority_key(
+        mut self,
+        key_id: impl Into<String>,
+        public_key: &stateset_crypto::pqc::AgileSigningPublicKey,
+    ) -> Self {
+        self.trusted_authority_keys.insert(key_id.into(), encode_pq_authority_key(public_key));
+        self
+    }
+
     /// Evaluate a command without side effects.
     #[must_use]
     pub fn evaluate<T: Serialize>(
@@ -1293,17 +1305,220 @@ pub fn authority_signing_hash<T: Serialize>(
     Ok(Sha256::digest(canonical.as_bytes()).into())
 }
 
+/// Encode a post-quantum or hybrid authority public key into the self-describing
+/// `<algorithm>:<payload>` string stored in [`KernelPolicy::trusted_authority_keys`].
+///
+/// Format:
+/// - Strict PQ (`mldsa87`, `mldsa65`, `slh-dsa-sha2-128s`): `"<alg>:<pq_pub_hex>"`
+/// - Hybrid (`ed25519+mldsa87`, `ed25519+mldsa65`, `ed25519+slh-dsa-sha2-128s`):
+///   `"<alg>:<ed25519_pub_hex>+<pq_pub_hex>"`
+/// - Classical (`ed25519`): `"<64-hex>"` (legacy compatible)
+#[must_use]
+pub fn encode_pq_authority_key(public_key: &stateset_crypto::pqc::AgileSigningPublicKey) -> String {
+    match public_key.algorithm {
+        stateset_crypto::pqc::SignatureAlgorithm::Ed25519 => {
+            public_key.ed25519_public_key.map_or_else(String::new, hex::encode)
+        }
+        alg if alg.is_hybrid() => format!(
+            "{}:{}+{}",
+            alg.as_str(),
+            public_key.ed25519_public_key.map_or_else(String::new, hex::encode),
+            hex::encode(&public_key.pq_public_key),
+        ),
+        alg => format!("{}:{}", alg.as_str(), hex::encode(&public_key.pq_public_key)),
+    }
+}
+
+/// Parse an encoded trusted authority public key (`<alg>:<payload>` or legacy 64-hex Ed25519).
+pub fn parse_pq_authority_key(
+    encoded: &str,
+) -> Result<stateset_crypto::pqc::AgileSigningPublicKey, KernelContractError> {
+    use stateset_crypto::pqc::{AgileSigningPublicKey, SignatureAlgorithm};
+
+    if let Some((alg_str, payload)) = encoded.split_once(':') {
+        let algorithm: SignatureAlgorithm = alg_str.parse().map_err(|_| {
+            KernelContractError::InvalidField(
+                "trusted_authority_keys",
+                format!("unsupported authority key algorithm: {alg_str}"),
+            )
+        })?;
+        if algorithm == SignatureAlgorithm::Ed25519 {
+            let bytes = hex::decode(payload).map_err(|error| {
+                KernelContractError::InvalidField("trusted_authority_keys", error.to_string())
+            })?;
+            let ed: [u8; 32] = bytes.try_into().map_err(|_| {
+                KernelContractError::InvalidField(
+                    "trusted_authority_keys",
+                    "Ed25519 public keys must contain exactly 32 bytes".into(),
+                )
+            })?;
+            return Ok(AgileSigningPublicKey {
+                algorithm,
+                ed25519_public_key: Some(ed),
+                pq_public_key: Vec::new(),
+            });
+        }
+        if algorithm.is_hybrid() {
+            let (ed_hex, pq_hex) = payload.split_once('+').ok_or_else(|| {
+                KernelContractError::InvalidField(
+                    "trusted_authority_keys",
+                    "hybrid PQ authority key must be formatted as <alg>:<ed25519_hex>+<pq_hex>"
+                        .into(),
+                )
+            })?;
+            let ed_bytes = hex::decode(ed_hex).map_err(|error| {
+                KernelContractError::InvalidField("trusted_authority_keys", error.to_string())
+            })?;
+            let ed: [u8; 32] = ed_bytes.try_into().map_err(|_| {
+                KernelContractError::InvalidField(
+                    "trusted_authority_keys",
+                    "hybrid authority Ed25519 key must contain exactly 32 bytes".into(),
+                )
+            })?;
+            let pq_public_key = hex::decode(pq_hex).map_err(|error| {
+                KernelContractError::InvalidField("trusted_authority_keys", error.to_string())
+            })?;
+            if pq_public_key.is_empty() {
+                return Err(KernelContractError::InvalidField(
+                    "trusted_authority_keys",
+                    "post-quantum authority public key must not be empty".into(),
+                ));
+            }
+            return Ok(AgileSigningPublicKey {
+                algorithm,
+                ed25519_public_key: Some(ed),
+                pq_public_key,
+            });
+        }
+        let pq_public_key = hex::decode(payload).map_err(|error| {
+            KernelContractError::InvalidField("trusted_authority_keys", error.to_string())
+        })?;
+        if pq_public_key.is_empty() {
+            return Err(KernelContractError::InvalidField(
+                "trusted_authority_keys",
+                "post-quantum authority public key must not be empty".into(),
+            ));
+        }
+        return Ok(AgileSigningPublicKey { algorithm, ed25519_public_key: None, pq_public_key });
+    }
+
+    let decoded = hex::decode(encoded).map_err(|error| {
+        KernelContractError::InvalidField("trusted_authority_keys", error.to_string())
+    })?;
+    let ed: [u8; 32] = decoded.try_into().map_err(|_| {
+        KernelContractError::InvalidField(
+            "trusted_authority_keys",
+            "Ed25519 public keys must contain exactly 32 bytes".into(),
+        )
+    })?;
+    Ok(AgileSigningPublicKey {
+        algorithm: SignatureAlgorithm::Ed25519,
+        ed25519_public_key: Some(ed),
+        pq_public_key: Vec::new(),
+    })
+}
+
+/// Encode an agile post-quantum or classical signature payload string.
+///
+/// - `ed25519`: raw 128-char hex
+/// - strict PQ (`mldsa87`, `mldsa65`, `slh-dsa-sha2-128s`): raw hex of PQ signature bytes
+/// - hybrid (`ed25519+mldsa87`, ...): `"<ed25519_hex>+<pq_hex>"`
+#[must_use]
+pub fn encode_agile_signature_payload(
+    bundle: &stateset_crypto::pqc::AgileSignatureBundle,
+) -> String {
+    match bundle.algorithm {
+        stateset_crypto::pqc::SignatureAlgorithm::Ed25519 => {
+            bundle.ed25519_signature.map_or_else(String::new, hex::encode)
+        }
+        alg if alg.is_hybrid() => format!(
+            "{}+{}",
+            bundle.ed25519_signature.map_or_else(String::new, hex::encode),
+            hex::encode(&bundle.pq_signature),
+        ),
+        _ => hex::encode(&bundle.pq_signature),
+    }
+}
+
+/// Decode an agile signature payload string for a declared algorithm.
+pub fn parse_agile_signature_payload(
+    algorithm: stateset_crypto::pqc::SignatureAlgorithm,
+    payload: &str,
+) -> Option<stateset_crypto::pqc::AgileSignatureBundle> {
+    use stateset_crypto::pqc::{AgileSignatureBundle, SignatureAlgorithm};
+
+    if algorithm == SignatureAlgorithm::Ed25519 {
+        let sig: [u8; 64] = hex::decode(payload).ok()?.try_into().ok()?;
+        return Some(AgileSignatureBundle {
+            algorithm,
+            ed25519_signature: Some(sig),
+            pq_signature: Vec::new(),
+        });
+    }
+    if algorithm.is_hybrid() {
+        let (ed_hex, pq_hex) = payload.split_once('+')?;
+        let ed: [u8; 64] = hex::decode(ed_hex).ok()?.try_into().ok()?;
+        let pq_signature = hex::decode(pq_hex).ok()?;
+        if pq_signature.is_empty() {
+            return None;
+        }
+        return Some(AgileSignatureBundle { algorithm, ed25519_signature: Some(ed), pq_signature });
+    }
+    let pq_signature = hex::decode(payload).ok()?;
+    if pq_signature.is_empty() {
+        return None;
+    }
+    Some(AgileSignatureBundle { algorithm, ed25519_signature: None, pq_signature })
+}
+
+/// Sign a command's [`authority_signing_hash`] with an agile post-quantum or hybrid
+/// authority key (`ML-DSA-87`, `Ed25519+ML-DSA-87`, etc.) and return the encoded
+/// [`AuthorityEvidence::signature`] value (`<alg>:<payload>` for PQ/hybrid, raw hex for Ed25519).
+pub fn sign_authority_agile<T: Serialize>(
+    command: &CommandEnvelope<T>,
+    private_key: &stateset_crypto::pqc::AgileSigningPrivateKey,
+) -> Result<String, KernelContractError> {
+    let hash = authority_signing_hash(command)?;
+    let bundle = stateset_crypto::pqc::agile_sign_event_hash(&hash, private_key)
+        .map_err(|err| KernelContractError::InvalidField("authority.signature", err.to_string()))?;
+    let payload = encode_agile_signature_payload(&bundle);
+    if bundle.algorithm == stateset_crypto::pqc::SignatureAlgorithm::Ed25519 {
+        Ok(payload)
+    } else {
+        Ok(format!("{}:{payload}", bundle.algorithm.as_str()))
+    }
+}
+
 fn verify_authority<T: Serialize>(
     command: &CommandEnvelope<T>,
     authority: &AuthorityEvidence,
-    public_key_hex: &str,
+    public_key_encoded: &str,
 ) -> bool {
     let Ok(hash) = authority_signing_hash(command) else { return false };
-    let Ok(public_key) = hex::decode(public_key_hex) else { return false };
-    let Ok(public_key): Result<[u8; 32], _> = public_key.try_into() else { return false };
-    let Ok(signature) = hex::decode(&authority.signature) else { return false };
-    let Ok(signature): Result<[u8; 64], _> = signature.try_into() else { return false };
-    stateset_crypto::sign::verify_event_signature(&hash, &signature, &public_key)
+    let Ok(public_key) = parse_pq_authority_key(public_key_encoded) else { return false };
+
+    if public_key.algorithm == stateset_crypto::pqc::SignatureAlgorithm::Ed25519 {
+        let Some(ed_pub) = public_key.ed25519_public_key else { return false };
+        let Ok(signature) = hex::decode(&authority.signature) else { return false };
+        let Ok(signature): Result<[u8; 64], _> = signature.try_into() else { return false };
+        return stateset_crypto::sign::verify_event_signature(&hash, &signature, &ed_pub);
+    }
+
+    // PQ/hybrid trusted keys MUST carry a matching `<alg>:<payload>` signature prefix,
+    // failing closed on algorithm mismatch / downgrade attempts.
+    let Some((sig_alg_str, sig_payload)) = authority.signature.split_once(':') else {
+        return false;
+    };
+    let Ok(sig_alg) = sig_alg_str.parse::<stateset_crypto::pqc::SignatureAlgorithm>() else {
+        return false;
+    };
+    if sig_alg != public_key.algorithm {
+        return false;
+    }
+    let Some(bundle) = parse_agile_signature_payload(sig_alg, sig_payload) else {
+        return false;
+    };
+    stateset_crypto::pqc::agile_verify_event_signature(&hash, &bundle, &public_key)
 }
 
 /// Durable, machine-readable outcome of a command.
@@ -1859,5 +2074,85 @@ mod tests {
                 .reason_codes
                 .contains(&"policy.authority_not_yet_valid".to_string())
         );
+    }
+
+    #[test]
+    fn kernel_policy_verifies_cnsa2_ml_dsa_87_and_hybrid_authorities() {
+        use stateset_crypto::pqc::{SignatureAlgorithm, generate_agile_signing_keypair};
+
+        let now = Utc::now();
+        for alg in [SignatureAlgorithm::MlDsa87, SignatureAlgorithm::Ed25519MlDsa87] {
+            let keypair = generate_agile_signing_keypair(alg).expect("generate PQ keypair");
+            let policy = KernelPolicy::new("policy.cnsa2.v1")
+                .with_trusted_pq_authority_key("auth-cnsa2-1", &keypair.public)
+                .allow(
+                    "order.create",
+                    KernelCommandPolicy::requiring(["order.write"])
+                        .with_mandate()
+                        .with_signed_authority(),
+                );
+
+            let principal = KernelPrincipal {
+                id: "agent:buyer".into(),
+                kind: PrincipalKind::Agent,
+                tenant_id: Some("tenant-1".into()),
+                delegated_by: Some("user:owner".into()),
+                capabilities: vec!["order.write".into()],
+            };
+            let mandate = EconomicMandate::new(
+                "mandate-pq-1",
+                "agent:buyer",
+                "user:owner",
+                "buy",
+                ["order.create"],
+                now - chrono::Duration::minutes(5),
+                now + chrono::Duration::minutes(30),
+            )
+            .for_scope("tenant-1", "store-1");
+            let mut command = CommandEnvelope::preview(
+                "order.create",
+                "idem-pq-1",
+                principal,
+                serde_json::json!({}),
+            )
+            .with_mandate(mandate);
+            command.store_id = Some("store-1".into());
+            command.authority = Some(AuthorityEvidence {
+                issuer: "user:owner".into(),
+                key_id: "auth-cnsa2-1".into(),
+                issued_at: now - chrono::Duration::minutes(1),
+                expires_at: now + chrono::Duration::minutes(10),
+                signature: String::new(),
+            });
+            let sig = sign_authority_agile(&command, &keypair.private).expect("PQ sign authority");
+            command.authority.as_mut().expect("authority").signature = sig;
+
+            let decision = policy.evaluate(&command, now);
+            assert!(
+                decision.allowed,
+                "CNSA 2.0 {alg} authority should be allowed, reasons: {:?}",
+                decision.reason_codes
+            );
+
+            // Tampering with payload must reject PQ signature.
+            let mut tampered = command.clone();
+            tampered.payload = serde_json::json!({ "tampered": true });
+            assert!(
+                policy
+                    .evaluate(&tampered, now)
+                    .reason_codes
+                    .contains(&"policy.authority_signature_invalid".to_string())
+            );
+
+            // Algorithm downgrade attempt (classical Ed25519 hex against a PQ key) must fail closed.
+            let mut downgrade = command;
+            downgrade.authority.as_mut().expect("authority").signature = hex::encode([0x11_u8; 64]);
+            assert!(
+                policy
+                    .evaluate(&downgrade, now)
+                    .reason_codes
+                    .contains(&"policy.authority_signature_invalid".to_string())
+            );
+        }
     }
 }

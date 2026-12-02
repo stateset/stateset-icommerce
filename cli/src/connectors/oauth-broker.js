@@ -21,7 +21,34 @@ import {
   timingSafeEqual,
   verify as cryptoVerify,
 } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { verifyDpopProof } from './poppy.js';
+
+let cachedNativePqc;
+function getNativePqc() {
+  if (cachedNativePqc !== undefined) return cachedNativePqc;
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('@stateset/embedded');
+    if (
+      typeof mod.vesAgileGenerateSigningKeypair === 'function' &&
+      typeof mod.vesAgileSignEventHash === 'function' &&
+      typeof mod.vesAgileVerifyEventSignature === 'function'
+    ) {
+      cachedNativePqc = mod;
+      return cachedNativePqc;
+    }
+  } catch {
+    // Optional native PQC engine
+  }
+  cachedNativePqc = null;
+  return null;
+}
+
+const PQ_SIGNING_ALGS = {
+  'ML-DSA-87': 'mldsa87',
+  'EdDSA+ML-DSA-87': 'ed25519+mldsa87',
+};
 
 function b64uEncode(buf) {
   return Buffer.from(buf)
@@ -110,17 +137,46 @@ export function createOAuthBroker({
   accessTokenTtlSeconds = 3600,
   authCodeTtlSeconds = 300,
   allowApply = false,
+  signingAlg = 'EdDSA',
+  requirePqDpop = false,
 } = {}) {
   const issuerOrigin = new URL(issuer).origin;
   const audienceOrigin = new URL(audience).origin;
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const kid = `stateset-oauth-${randomBytes(6).toString('hex')}`;
-  const publicJwk = {
-    ...publicKey.export({ format: 'jwk' }),
-    kid,
-    use: 'sig',
-    alg: 'EdDSA',
-  };
+
+  const pqVesAlg = PQ_SIGNING_ALGS[signingAlg] ?? null;
+  let publicKey = null;
+  let privateKey = null;
+  let pqKeypair = null;
+  let publicJwk;
+
+  if (pqVesAlg) {
+    const native = getNativePqc();
+    if (!native) {
+      throw new Error(`OAuth signingAlg '${signingAlg}' requires native @stateset/embedded PQC`);
+    }
+    pqKeypair = native.vesAgileGenerateSigningKeypair(pqVesAlg);
+    publicJwk = {
+      kty: 'AKP',
+      kid,
+      use: 'sig',
+      alg: signingAlg,
+      pub: b64uEncode(pqKeypair.pqPublicKey),
+      ...(pqKeypair.ed25519PublicKey ? { ed25519_x: b64uEncode(pqKeypair.ed25519PublicKey) } : {}),
+    };
+  } else if (signingAlg === 'EdDSA') {
+    ({ publicKey, privateKey } = generateKeyPairSync('ed25519'));
+    publicJwk = {
+      ...publicKey.export({ format: 'jwk' }),
+      kid,
+      use: 'sig',
+      alg: 'EdDSA',
+    };
+  } else {
+    throw new Error(
+      `Unsupported OAuth signingAlg '${signingAlg}' (expected EdDSA, ML-DSA-87, or EdDSA+ML-DSA-87)`,
+    );
+  }
 
   const clientMap = new Map();
   for (const c of clients) {
@@ -247,7 +303,10 @@ export function createOAuthBroker({
       grant_types_supported: ['authorization_code'],
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none'],
-      dpop_signing_alg_values_supported: ['ES256', 'EdDSA'],
+      access_token_signing_alg: signingAlg,
+      dpop_signing_alg_values_supported: requirePqDpop
+        ? ['ML-DSA-87', 'EdDSA+ML-DSA-87']
+        : ['ML-DSA-87', 'EdDSA+ML-DSA-87', 'ES256', 'EdDSA'],
       scopes_supported: scopes,
     };
   }
@@ -257,10 +316,55 @@ export function createOAuthBroker({
   }
 
   function signJwt(payload) {
-    const header = b64uEncode(JSON.stringify({ typ: 'at+jwt', alg: 'EdDSA', kid }));
+    const header = b64uEncode(JSON.stringify({ typ: 'at+jwt', alg: signingAlg, kid }));
     const body = b64uEncode(JSON.stringify(payload));
-    const sig = cryptoSign(null, Buffer.from(`${header}.${body}`, 'utf8'), privateKey);
+    const signingInput = Buffer.from(`${header}.${body}`, 'utf8');
+    if (pqVesAlg) {
+      const native = getNativePqc();
+      const digest = createHash('sha256').update(signingInput).digest();
+      const sigBundle = native.vesAgileSignEventHash(
+        pqVesAlg,
+        digest,
+        pqKeypair.ed25519PrivateKey ?? null,
+        pqKeypair.pqSeed,
+      );
+      const rawSig = sigBundle.ed25519Signature
+        ? Buffer.concat([sigBundle.ed25519Signature, sigBundle.pqSignature])
+        : sigBundle.pqSignature;
+      return `${header}.${body}.${b64uEncode(rawSig)}`;
+    }
+    const sig = cryptoSign(null, signingInput, privateKey);
     return `${header}.${body}.${b64uEncode(sig)}`;
+  }
+
+  function verifyJwtSignature(headerObj, signingInput, sigBytes) {
+    if (headerObj?.alg !== signingAlg || headerObj?.kid !== kid) {
+      return false;
+    }
+    if (pqVesAlg) {
+      const native = getNativePqc();
+      const digest = createHash('sha256').update(signingInput).digest();
+      if (signingAlg === 'EdDSA+ML-DSA-87') {
+        if (sigBytes.length <= 64) return false;
+        return native.vesAgileVerifyEventSignature(
+          pqVesAlg,
+          digest,
+          sigBytes.subarray(0, 64),
+          sigBytes.subarray(64),
+          pqKeypair.ed25519PublicKey,
+          pqKeypair.pqPublicKey,
+        );
+      }
+      return native.vesAgileVerifyEventSignature(
+        pqVesAlg,
+        digest,
+        null,
+        sigBytes,
+        null,
+        pqKeypair.pqPublicKey,
+      );
+    }
+    return cryptoVerify(null, signingInput, publicKey, sigBytes);
   }
 
   /**
@@ -362,6 +466,7 @@ export function createOAuthBroker({
         method: 'POST',
         url: tokenUrl,
         nowSeconds: Math.floor(nowMs / 1000),
+        requirePq: requirePqDpop,
       });
       if (!dpop.valid) {
         return {
@@ -371,6 +476,12 @@ export function createOAuthBroker({
         };
       }
       cnf = { jkt: dpop.jkt };
+    } else if (requirePqDpop) {
+      return {
+        ok: false,
+        error: 'invalid_dpop_proof',
+        description: 'Post-quantum DPoP proof (ML-DSA-87 or EdDSA+ML-DSA-87) is required',
+      };
     }
 
     const nowSec = Math.floor(nowMs / 1000);
@@ -421,14 +532,13 @@ export function createOAuthBroker({
       return { valid: false, reason: 'invalid_jwt_encoding' };
     }
 
-    if (header?.alg !== 'EdDSA' || header?.kid !== kid) {
+    if (header?.alg !== signingAlg || header?.kid !== kid) {
       return { valid: false, reason: 'unknown_signing_key' };
     }
 
-    const verified = cryptoVerify(
-      null,
+    const verified = verifyJwtSignature(
+      header,
       Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8'),
-      publicKey,
       sig,
     );
     if (!verified) return { valid: false, reason: 'invalid_signature' };
@@ -472,8 +582,8 @@ export function createOAuthBroker({
       const header = JSON.parse(b64uDecode(parts[0]).toString('utf8'));
       const payload = JSON.parse(b64uDecode(parts[1]).toString('utf8'));
       const sig = b64uDecode(parts[2]);
-      if (header?.alg !== 'EdDSA' || header?.kid !== kid) return { revoked: false, jti: null };
-      const ok = cryptoVerify(null, Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8'), publicKey, sig);
+      if (header?.alg !== signingAlg || header?.kid !== kid) return { revoked: false, jti: null };
+      const ok = verifyJwtSignature(header, Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8'), sig);
       if (ok && typeof payload?.jti === 'string') {
         revokedJtis.add(payload.jti);
         return { revoked: true, jti: payload.jti };

@@ -19,6 +19,11 @@ workspace = true
 default = ["pqc"]
 pqc = ["dep:ml-kem", "dep:ml-dsa", "dep:slh-dsa"]
 
+[[bin]]
+name = "stateset-pqc-sign"
+path = "src/bin/stateset-pqc-sign.rs"
+required-features = ["pqc"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

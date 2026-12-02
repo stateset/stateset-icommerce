@@ -231,4 +231,24 @@ describe('securityProfile transition policy', () => {
     );
     assert.equal(forced.sync.securityProfile, 'legacy');
   });
+
+  it('allows upgrading hybrid -> cnsa-2.0 and blocks downgrading cnsa-2.0 -> hybrid/pqc-strict/legacy', () => {
+    const dir = makeTempDir();
+    createSyncConfig({ ...IDENTITY, securityProfile: 'hybrid' }, dir);
+    const upgraded = updateSyncConfig({ sync: { securityProfile: 'cnsa-2.0' } }, dir);
+    assert.equal(upgraded.sync.securityProfile, 'cnsa-2.0');
+
+    assert.throws(
+      () => updateSyncConfig({ sync: { securityProfile: 'hybrid' } }, dir),
+      /not allowed/,
+    );
+    assert.throws(
+      () => updateSyncConfig({ sync: { securityProfile: 'pqc-strict' } }, dir),
+      /not allowed/,
+    );
+    assert.throws(
+      () => updateSyncConfig({ sync: { securityProfile: 'legacy' } }, dir),
+      /not allowed/,
+    );
+  });
 });

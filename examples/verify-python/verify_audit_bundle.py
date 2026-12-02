@@ -44,32 +44,49 @@ def canonical_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def hash_hex(value: Any, algorithm: str = "sha256-jcs-v1") -> str:
+    raw = canonical_json(value).encode("utf-8")
+    if algorithm == "sha384-jcs-v1":
+        return hashlib.sha384(raw).hexdigest()
+    return hashlib.sha256(raw).hexdigest()
+
+
 def sha256_hex(value: Any) -> str:
-    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+    return hash_hex(value, "sha256-jcs-v1")
 
 
-def receipt_audit_hash(previous_hash: str | None, request_hash: str, receipt: Any) -> str:
-    return sha256_hex(
+def receipt_audit_hash(
+    previous_hash: str | None,
+    request_hash: str,
+    receipt: Any,
+    algorithm: str = "sha256-jcs-v1",
+) -> str:
+    return hash_hex(
         {
-            "algorithm": "sha256-jcs-v1",
+            "algorithm": algorithm,
             "previous_audit_hash": previous_hash,
             "request_hash": request_hash,
             "receipt": receipt,
-        }
+        },
+        algorithm,
     )
 
 
 def checkpoint_hash_is_valid(checkpoint: Any) -> bool:
     if not isinstance(checkpoint, dict):
         return False
-    expected = sha256_hex(
+    algorithm = checkpoint.get("algorithm")
+    if algorithm not in ("sha256-jcs-v1", "sha384-jcs-v1"):
+        return False
+    expected = hash_hex(
         {
             "contract_version": checkpoint.get("contract_version"),
-            "algorithm": checkpoint.get("algorithm"),
+            "algorithm": algorithm,
             "entries": checkpoint.get("entries"),
             "head_hash": checkpoint.get("head_hash"),
             "generated_at": checkpoint.get("generated_at"),
-        }
+        },
+        algorithm,
     )
     return checkpoint.get("checkpoint_hash") == expected
 
@@ -77,12 +94,13 @@ def checkpoint_hash_is_valid(checkpoint: Any) -> bool:
 def verify_audit_bundle(bundle: Any) -> dict[str, Any]:
     if not isinstance(bundle, dict):
         raise ValueError("audit bundle must be a JSON object")
+    algorithm = bundle.get("algorithm")
     if (
         bundle.get("contract_version") != "1.0"
-        or bundle.get("algorithm") != "sha256-jcs-v1"
+        or algorithm not in ("sha256-jcs-v1", "sha384-jcs-v1")
     ):
         raise ValueError(
-            f"unsupported audit bundle contract {bundle.get('contract_version')} / algorithm {bundle.get('algorithm')}"
+            f"unsupported audit bundle contract {bundle.get('contract_version')} / algorithm {algorithm}"
         )
     entries_list = bundle.get("entries")
     if not isinstance(entries_list, list):
@@ -95,7 +113,9 @@ def verify_audit_bundle(bundle: Any) -> dict[str, Any]:
     for entry in entries_list:
         count += 1
         seq = entry.get("sequence")
-        computed = receipt_audit_hash(previous, entry.get("request_hash"), entry.get("receipt"))
+        computed = receipt_audit_hash(
+            previous, entry.get("request_hash"), entry.get("receipt"), algorithm
+        )
         if (
             (last_sequence is not None and seq <= last_sequence)
             or entry.get("previous_audit_hash") != previous

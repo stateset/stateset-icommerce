@@ -16,7 +16,10 @@
 pub mod canonicalize;
 pub mod encrypt;
 pub mod hash;
+pub mod lms;
 pub mod merkle;
+#[cfg(feature = "pqc")]
+pub mod pq_finality;
 #[cfg(feature = "pqc")]
 pub mod pqc;
 pub mod sign;
@@ -55,6 +58,12 @@ pub mod domain {
     pub const RECEIPT: &[u8] = b"VES_RECEIPT_V1";
     /// Batch commitment root signature domain prefix (PQ hard finality)
     pub const BATCH_ROOT: &[u8] = b"VES_BATCH_ROOT_V1";
+    /// CNSA 2.0 SHA-384 event signing hash domain prefix
+    pub const EVENTSIG_SHA384: &[u8] = b"VES_EVENTSIG_SHA384_V1";
+    /// CNSA 2.0 SHA-384 receipt hash domain prefix
+    pub const RECEIPT_SHA384: &[u8] = b"VES_RECEIPT_SHA384_V1";
+    /// CNSA 2.0 SHA-384 dual-family PQ hard finality quorum checkpoint domain prefix
+    pub const PQ_FINALITY_SHA384: &[u8] = b"VES_PQ_FINALITY_SHA384_V1";
 }
 
 /// 32 bytes of zeros -- used for plaintext payloads in cipher hash field

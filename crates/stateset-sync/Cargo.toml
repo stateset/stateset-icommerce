@@ -22,6 +22,7 @@ hex = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
 stateset-crypto = { workspace = true }
 tempfile = { workspace = true }
 tracing = "0.1"
