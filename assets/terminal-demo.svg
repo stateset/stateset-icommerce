@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" width="1080" height="560" role="img" aria-label="StateSet iCommerce 10-second live terminal demo output">
+  <defs>
+    <linearGradient id="termBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0b111c"/>
+      <stop offset="100%" stop-color="#070b12"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1080" height="560" rx="16" fill="url(#termBg)" stroke="#334155" stroke-width="1.5"/>
+  <!-- Title bar -->
+  <path d="M 1 16 Q 1 1 16 1 L 1064 1 Q 1079 1 1079 16 L 1079 42 L 1 42 Z" fill="#111927"/>
+  <line x1="1" y1="42" x2="1079" y2="42" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="24" cy="22" r="6" fill="#ef4444"/>
+  <circle cx="44" cy="22" r="6" fill="#f59e0b"/>
+  <circle cx="64" cy="22" r="6" fill="#10b981"/>
+  <text x="540" y="26" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13">npx -y -p @stateset/cli stateset-demo  —  0 network calls · 0 API keys</text>
+
+  <!-- Terminal body -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5">
+    <text x="28" y="76" fill="#38bdf8">$ npx -y -p @stateset/cli stateset-demo</text>
+
+    <text x="28" y="112" fill="#22d3ee" font-weight="700">ACT 1 · Zero-Network Store Boot (Single SQLite File)</text>
+    <text x="44" y="136" fill="#6ee7b7">✓</text>
+    <text x="64" y="136" fill="#e2e8f0">Engine loaded in 97 ms (in-process Rust native binding)</text>
+    <text x="44" y="158" fill="#6ee7b7">✓</text>
+    <text x="64" y="158" fill="#e2e8f0">Seeded SKU EDGE-KIT-01 ($49.99, qty 5,000) + customer ada@stateset.local</text>
+
+    <text x="28" y="196" fill="#22d3ee" font-weight="700">ACT 2 · Live Embedded Benchmark (Zero Network, Real SQLite WAL)</text>
+    <text x="44" y="220" fill="#6ee7b7">⚡</text>
+    <text x="68" y="220" fill="#e2e8f0">Stock lookups  (400×):  153.1 µs/op   </text>
+    <text x="435" y="220" fill="#34d399" font-weight="700">6,534 ops/sec (Node N-API; 19.0 µs pure Rust)</text>
+    <text x="44" y="242" fill="#6ee7b7">⚡</text>
+    <text x="68" y="242" fill="#e2e8f0">Full orders    (120×):    2.48 ms/op   </text>
+    <text x="435" y="242" fill="#34d399" font-weight="700">403 orders/sec (Node N-API; 463 µs pure Rust)</text>
+
+    <text x="28" y="280" fill="#22d3ee" font-weight="700">ACT 3 · Rogue AI Agent vs. Operator Trust Kernel ($200.00 Hard Budget)</text>
+    <text x="44" y="304" fill="#fbbf24">◐ [PREVIEW]  Agent previews customer create   → PREVIEWED (0 rows written)</text>
+    <text x="44" y="326" fill="#6ee7b7">✓ [APPLY]    Governed payment $125.50 USD     → SUCCEEDED (receipt f75456ab…, $74.50 left)</text>
+    <text x="44" y="348" fill="#38bdf8">🛡 [ATTACK 1] Double-spend replay ($125.50)    → DEDUPLICATED (same receipt, $0 double-charged)</text>
+    <text x="44" y="370" fill="#fb7185" font-weight="700">⛔ [ATTACK 2] Prompt-injected $9,999.00 spend  → BLOCKED (kernel.budget_exceeded)</text>
+    <text x="44" y="392" fill="#fb7185" font-weight="700">⛔ [ATTACK 3] Cross-tenant escalation attempt  → BLOCKED (kernel.policy_denied)</text>
+    <text x="44" y="414" fill="#6ee7b7">✓ [SETTLED]  Exact decimal partial refund     → $25.50 refunded of $125.50 (0 float drift)</text>
+
+    <text x="28" y="452" fill="#22d3ee" font-weight="700">ACT 4 · Offline SHA-256 Audit Chain &amp; 1-Cent Tamper Detection</text>
+    <text x="44" y="476" fill="#6ee7b7">✓ DB closed. Zero-dep offline verifier:       VALID (8 receipts, head 9c576a02fe486fdf…)</text>
+    <text x="44" y="498" fill="#fb7185" font-weight="700">🚨 Tampered 1 cent ($125.50 → $125.49):       CAUGHT (hash_chain_mismatch at seq #3)</text>
+
+    <rect x="28" y="516" width="1024" height="28" rx="6" fill="#064e3b" fill-opacity="0.55" stroke="#10b981" stroke-opacity="0.5"/>
+    <text x="42" y="535" fill="#6ee7b7" font-weight="700">ALL PROOFS PASSED in 1.33s — zero network calls, zero API keys, 1 SQLite file.</text>
+  </g>
+</svg>

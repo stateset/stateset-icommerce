@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 370" width="1080" height="370" role="img" aria-label="StateSet iCommerce measured Criterion latency benchmarks">
+  <defs>
+    <linearGradient id="bar1" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="bar2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1080" height="370" rx="16" fill="#0b111c" stroke="#334155" stroke-width="1.5"/>
+
+  <text x="32" y="40" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="21" font-weight="700">Measured Embedded Rust Performance (Offline Criterion Medians)</text>
+  <text x="32" y="63" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">Local single-node SQLite · Intel i7-1195G7 · rustc 1.90.0 · See docs/src/guides/benchmarks.md to reproduce</text>
+
+  <!-- Rows -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">
+    <!-- Row 1 -->
+    <text x="32" y="108" fill="#e2e8f0">128-bit Decimal Money Add</text>
+    <rect x="330" y="92" width="540" height="22" rx="6" fill="#172033"/>
+    <rect x="330" y="92" width="16" height="22" rx="6" fill="url(#bar1)"/>
+    <text x="888" y="108" fill="#6ee7b7" font-weight="700">12.5 ns   (~80M op/s)</text>
+
+    <!-- Row 2 -->
+    <text x="32" y="150" fill="#e2e8f0">Policy Eval (Complex Rules)</text>
+    <rect x="330" y="134" width="540" height="22" rx="6" fill="#172033"/>
+    <rect x="330" y="134" width="32" height="22" rx="6" fill="url(#bar1)"/>
+    <text x="888" y="150" fill="#6ee7b7" font-weight="700">3.32 µs  (~301k op/s)</text>
+
+    <!-- Row 3 -->
+    <text x="32" y="192" fill="#e2e8f0">Inventory Stock Lookup</text>
+    <rect x="330" y="176" width="540" height="22" rx="6" fill="#172033"/>
+    <rect x="330" y="176" width="76" height="22" rx="6" fill="url(#bar1)"/>
+    <text x="888" y="192" fill="#6ee7b7" font-weight="700">19.0 µs  (~52.5k op/s)</text>
+
+    <!-- Row 4 -->
+    <text x="32" y="234" fill="#e2e8f0">Sales Analytics Summary</text>
+    <rect x="330" y="218" width="540" height="22" rx="6" fill="#172033"/>
+    <rect x="330" y="218" width="136" height="22" rx="6" fill="url(#bar1)"/>
+    <text x="888" y="234" fill="#7dd3fc" font-weight="700">60.6 µs  (~16.5k op/s)</text>
+
+    <!-- Row 5 -->
+    <text x="32" y="276" fill="#e2e8f0">ML-DSA-65 Post-Quantum Sign</text>
+    <rect x="330" y="260" width="540" height="22" rx="6" fill="#172033"/>
+    <rect x="330" y="260" width="380" height="22" rx="6" fill="url(#bar2)"/>
+    <text x="888" y="276" fill="#c4b5fd" font-weight="700">346 µs   (~2,891/s)</text>
+
+    <!-- Row 6 -->
+    <text x="32" y="318" fill="#e2e8f0">Create Order (SQLite Write)</text>
+    <rect x="330" y="302" width="540" height="22" rx="6" fill="#172033"/>
+    <rect x="330" y="302" width="504" height="22" rx="6" fill="url(#bar2)"/>
+    <text x="888" y="318" fill="#7dd3fc" font-weight="700">463 µs   (~2,160/s)</text>
+  </g>
+
+  <text x="32" y="352" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">Lower latency is better · Event bus: 11.08M events/sec · Merkle tree (10k leaves): 1.79 ms · Reproducible via scripts/ci/perf_regression_gate.sh</text>
+</svg>

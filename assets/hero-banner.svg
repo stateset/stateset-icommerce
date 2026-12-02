@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="StateSet iCommerce — The SQLite of Commerce">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070b12"/>
+      <stop offset="55%" stop-color="#0c1524"/>
+      <stop offset="100%" stop-color="#08131a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="18%" cy="15%" r="48%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="85%" cy="22%" r="45%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94a3b8" stroke-opacity="0.07" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="360" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="360" rx="18" fill="url(#grid)"/>
+  <rect width="1200" height="360" rx="18" fill="url(#glow1)"/>
+  <rect width="1200" height="360" rx="18" fill="url(#glow2)"/>
+  <rect x="1" y="1" width="1198" height="358" rx="17" fill="none" stroke="#38bdf8" stroke-opacity="0.24" stroke-width="1.5"/>
+
+  <!-- Top accent bar -->
+  <rect x="48" y="38" width="96" height="4" rx="2" fill="url(#accent)"/>
+  <text x="158" y="45" fill="#7dd3fc" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.6">EMBEDDED RUST COMMERCE KERNEL · SQLITE / POSTGRES · MIT OR APACHE-2.0</text>
+
+  <!-- Title -->
+  <text x="48" y="114" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="52" font-weight="800" letter-spacing="-1">StateSet iCommerce</text>
+  <text x="48" y="156" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">The SQLite of Commerce — Built So AI Agents Can't Bankrupt You.</text>
+
+  <!-- Subtitle -->
+  <text x="48" y="196" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17">Orders, inventory, checkout, payments, refunds, subscriptions, WMS &amp; double-entry finance inside one file.</text>
+  <text x="48" y="220" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17">Deny-by-default agent authority, exact 128-bit decimal budgets, and offline-verifiable SHA-256 receipts.</text>
+
+  <!-- Proof metric pills -->
+  <g transform="translate(48, 254)">
+    <rect width="252" height="68" rx="12" fill="#0f1a2b" stroke="#10b981" stroke-opacity="0.45"/>
+    <text x="18" y="30" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="800">19.0 µs</text>
+    <text x="18" y="52" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13">Stock lookup (~52.5k ops/s)</text>
+
+    <g transform="translate(270, 0)">
+      <rect width="252" height="68" rx="12" fill="#0f1a2b" stroke="#38bdf8" stroke-opacity="0.45"/>
+      <text x="18" y="30" fill="#7dd3fc" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="800">463 µs</text>
+      <text x="18" y="52" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13">Full SQLite order (~2,160/s)</text>
+    </g>
+
+    <g transform="translate(540, 0)">
+      <rect width="268" height="68" rx="12" fill="#0f1a2b" stroke="#a78bfa" stroke-opacity="0.45"/>
+      <text x="18" y="30" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="800">0 API Keys</text>
+      <text x="18" y="52" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13">Airplane-mode local SQLite file</text>
+    </g>
+
+    <g transform="translate(826, 0)">
+      <rect width="278" height="68" rx="12" fill="#0f1a2b" stroke="#f59e0b" stroke-opacity="0.45"/>
+      <text x="18" y="30" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="800">SHA-256 JCS</text>
+      <text x="18" y="52" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13">Offline tamper-evident receipts</text>
+    </g>
+  </g>
+</svg>
