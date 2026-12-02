@@ -827,7 +827,7 @@ impl EconomicReceipt {
 
     /// Verify agile/post-quantum signatures plus operator-required counterparty roles,
     /// key validity windows, revocation, and optional CNSA 2.0 Level 5 enforcement
-    /// (`require_cnsa2 = true` rejects anything weaker than `ML-DSA-87`).
+    /// (`require_cnsa2 = true` rejects anything but `ML-DSA-87` alone, including its `Ed25519` hybrid).
     #[must_use]
     pub fn verify_authorized_agile_signatures(
         &self,
@@ -1232,7 +1232,7 @@ mod tests {
     }
 
     #[test]
-    fn economic_receipt_supports_cnsa2_ml_dsa_87_and_hybrid_co_signing() {
+    fn economic_receipt_cnsa2_requires_ml_dsa_87_without_a_classical_half() {
         use stateset_crypto::pqc::{SignatureAlgorithm, generate_agile_signing_keypair};
 
         let now = Utc::now();
@@ -1298,6 +1298,24 @@ mod tests {
             ("settler".into(), "service:settler".into()),
         ]);
 
+        // A hybrid Ed25519+ML-DSA-87 co-signer verifies, but is not CNSA 2.0: EdDSA is in
+        // neither CNSA suite, so strict enforcement refuses the receipt.
+        assert!(receipt.verify_authorized_agile_signatures(&trusted, &required, now, false));
+        assert!(!receipt.verify_authorized_agile_signatures(&trusted, &required, now, true));
+
+        // With both parties on ML-DSA-87 alone, strict enforcement passes.
+        let merchant_strict_kp = generate_agile_signing_keypair(SignatureAlgorithm::MlDsa87)
+            .expect("merchant strict L5 keypair");
+        receipt.signatures.clear();
+        receipt
+            .sign_agile("agent:merchant", "merchant-cnsa2-k1", &merchant_strict_kp.private)
+            .expect("merchant strict sign");
+        receipt
+            .sign_agile("service:settler", "settler-cnsa2-k1", &settler_kp.private)
+            .expect("settler sign");
+        let mut trusted = trusted;
+        trusted.get_mut("merchant-cnsa2-k1").expect("merchant key").public_key =
+            merchant_strict_kp.public;
         assert!(receipt.verify_authorized_agile_signatures(&trusted, &required, now, true));
 
         // Tampering with intent invalidates CNSA 2.0 co-signatures.

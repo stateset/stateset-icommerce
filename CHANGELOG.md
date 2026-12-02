@@ -23,6 +23,23 @@ This project follows Keep a Changelog and Semantic Versioning.
 - A bare `0x` is no longer treated as signature or key material by the sync
   profile checks.
 
+### Changed
+
+- **`cnsa-2.0` no longer admits the Ed25519 and X25519 Level 5 hybrids.**
+  `SignatureAlgorithm::is_cnsa2_compliant`, `KemAlgorithm::is_cnsa2_compliant`
+  and `X402SignatureScheme::is_cnsa2_compliant` now return `true` only for
+  `ML-DSA-87` and `ML-KEM-1024`. `SecurityProfile::Cnsa2`, `wrap_dek_cnsa2`,
+  `encrypt_payload_cnsa2`, `verify_authorized_agile_signatures(.., true)` and
+  the CLI sync `cnsa-2.0` checks follow. NSA's December 2026 advisory
+  *Immediate Actions to Push Toward Post-Quantum* lists EdDSA and elliptic
+  curves other than P-384 and P-521 among the algorithms to replace. The
+  hybrids remain available under the `hybrid` profile. This is a behaviour
+  change from 1.41.0, where those checks accepted the hybrids: callers that
+  relied on a hybrid key passing a CNSA 2.0 check must move to `ML-DSA-87` /
+  `ML-KEM-1024` keys or to the `hybrid` profile.
+- Documentation states that the Rust TLS provider keeps non-CNSA fallbacks
+  (`X25519MLKEM768`, `X25519`, ChaCha20-Poly1305) after `MLKEM1024` and P-384.
+
 ## [1.41.0] - 2026-12-02
 
 The ERP fix plan (59 corrections so documents move stock, the ledger posts the

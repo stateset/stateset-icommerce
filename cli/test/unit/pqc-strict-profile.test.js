@@ -441,7 +441,7 @@ describe('Crypto-agile Level 5 and SLH-DSA profile allowlists', () => {
     assert.doesNotThrow(() => assertEventMatchesSecurityProfile(event, 'cnsa-2.0'));
   });
 
-  it('cnsa-2.0 accepts Level 5 hybrid transition and rejects Level 3 ML-DSA-65 / ML-KEM-768', () => {
+  it('cnsa-2.0 rejects the Ed25519/X25519 Level 5 hybrids and Level 3 ML-DSA-65 / ML-KEM-768', () => {
     const level5Hybrid = {
       agentSignatureScheme: SIGNATURE_SCHEME_ED25519_ML_DSA_87,
       agentSignatureBundle: {
@@ -462,7 +462,26 @@ describe('Crypto-agile Level 5 and SLH-DSA profile allowlists', () => {
         ],
       },
     };
-    assert.doesNotThrow(() => assertEventMatchesSecurityProfile(level5Hybrid, 'cnsa-2.0'));
+    // EdDSA and Curve25519 are in neither CNSA suite, so the hybrids belong
+    // to the `hybrid` profile, not `cnsa-2.0`.
+    assert.throws(
+      () => assertEventMatchesSecurityProfile(level5Hybrid, 'cnsa-2.0'),
+      /SIGNATURE_SCHEME_ML_DSA_87 with no Ed25519 component/,
+    );
+    assert.doesNotThrow(() => assertEventMatchesSecurityProfile(level5Hybrid, 'hybrid'));
+    assert.throws(
+      () =>
+        assertEventMatchesSecurityProfile(
+          {
+            agentSignatureScheme: SIGNATURE_SCHEME_ML_DSA_87,
+            agentSignatureBundle: { pqSignature: Buffer.alloc(4627, 2) },
+            payloadKind: 1,
+            payloadEncrypted: level5Hybrid.payloadEncrypted,
+          },
+          'cnsa-2.0',
+        ),
+      /no X25519 share/,
+    );
 
     const level3Strict = {
       agentSignatureScheme: SIGNATURE_SCHEME_ML_DSA_65,
