@@ -6,6 +6,23 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI sync `cnsa-2.0` profile now generates and signs with CNSA 2.0 keys.**
+  The profile was validated on push but key generation and outbox signing had
+  no branch for it, so both fell through to legacy Ed25519 and every push was
+  refused. `AgentKeyManager` now generates ML-DSA-87 signing keys and
+  ML-KEM-1024 encryption keys with no classical half, whatever
+  `pqcSecurityLevel` is set to, and the outbox signs with ML-DSA-87 alone. The
+  legacy `agentSignature` field is left empty; the signature travels in
+  `agentSignatureBundle.pqSignature`. Signing with a classical or
+  Ed25519-hybrid key under `cnsa-2.0` is an error rather than a fallback.
+- Encrypted payloads are refused under `cnsa-2.0` instead of being wrapped
+  with X25519. ML-KEM-1024 + HKDF-SHA384 wrapping is not yet exposed to the
+  CLI or accepted by the sequencer.
+- A bare `0x` is no longer treated as signature or key material by the sync
+  profile checks.
+
 ## [1.41.0] - 2026-12-02
 
 The ERP fix plan (59 corrections so documents move stock, the ledger posts the

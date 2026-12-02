@@ -156,7 +156,9 @@ function hasMaterial(value) {
     return false;
   }
   if (typeof value === 'string') {
-    return value.trim().length > 0;
+    // A bare "0x" is an empty byte string, not material.
+    const trimmed = value.trim();
+    return trimmed.length > 0 && trimmed.toLowerCase() !== '0x';
   }
   if (value instanceof Uint8Array) {
     return value.length > 0;

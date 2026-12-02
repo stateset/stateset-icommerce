@@ -41,6 +41,7 @@ import {
   SECURITY_PROFILE_LEGACY,
   SECURITY_PROFILE_HYBRID,
   SECURITY_PROFILE_PQC_STRICT,
+  SECURITY_PROFILE_CNSA2,
   resolveSecurityProfile,
 } from './pqc.js';
 import { getRotationPolicyManager } from './rotation-policy.js';
@@ -114,7 +115,7 @@ function getLegacyKeyAlgorithm(keyType) {
 export class AgentKeyManager {
   /**
    * @param {string} configDir - Base config directory (default: .stateset)
-   * @param {{securityProfile?: 'legacy' | 'hybrid' | 'pqc-strict', pqcSecurityLevel?: 'level3' | 'level5' | 'slh-dsa'}} [options]
+   * @param {{securityProfile?: 'legacy' | 'hybrid' | 'pqc-strict' | 'cnsa-2.0', pqcSecurityLevel?: 'level3' | 'level5' | 'slh-dsa'}} [options]
    */
   constructor(configDir = '.stateset', options = {}) {
     this.keysDir = path.join(configDir, 'keys');
@@ -256,7 +257,11 @@ export class AgentKeyManager {
         },
         createdAt: new Date().toISOString(),
       };
-    } else if (securityProfile === SECURITY_PROFILE_PQC_STRICT && pqcLevel === 'level5') {
+    } else if (
+      securityProfile === SECURITY_PROFILE_CNSA2 ||
+      (securityProfile === SECURITY_PROFILE_PQC_STRICT && pqcLevel === 'level5')
+    ) {
+      // cnsa-2.0 admits only ML-DSA-87, whatever pqcSecurityLevel says.
       const agile = generateAgileSigningKeypair('mldsa87');
       keyPair = {
         keyId,
@@ -481,7 +486,11 @@ export class AgentKeyManager {
         },
         createdAt: new Date().toISOString(),
       };
-    } else if (securityProfile === SECURITY_PROFILE_PQC_STRICT && pqcLevel === 'level5') {
+    } else if (
+      securityProfile === SECURITY_PROFILE_CNSA2 ||
+      (securityProfile === SECURITY_PROFILE_PQC_STRICT && pqcLevel === 'level5')
+    ) {
+      // cnsa-2.0 admits only ML-KEM-1024, whatever pqcSecurityLevel says.
       const agile = generateAgileRecipientKeypair(keyId, 'mlkem1024');
       keyPair = {
         keyId,
