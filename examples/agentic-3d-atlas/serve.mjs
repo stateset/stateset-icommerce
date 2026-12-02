@@ -24,7 +24,7 @@ const MIME = {
 
 function readLiveTelemetry() {
   const result = {
-    version: '1.40.1',
+    version: '1.41.0',
     mcpTotal: 1007,
     governedCommands: 37,
     agents: 20,

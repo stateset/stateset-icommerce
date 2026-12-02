@@ -1,9 +1,9 @@
 // Authoritative StateSet iCommerce Agentic Commerce Architecture Dataset
-// Grounded in v1.40.1: 1,007 Commerce MCP tools (210 core / 533 extended / 264 experimental),
+// Grounded in v1.41.0: 1,007 Commerce MCP tools (210 core / 533 extended / 264 experimental),
 // 37 governed kernel commands, 20 autonomous agents, 10 language bindings, 31 workspace crates.
 
 export const ENGINE_METRICS = {
-  version: '1.40.1',
+  version: '1.41.0',
   storage: 'Embedded SQLite WAL / Optional PostgreSQL',
   protocol: 'MCP Streamable HTTP 2026-07-28',
   mcpTotal: 1007,
@@ -757,7 +757,7 @@ export const SCENARIOS = [
         decision: 'ALLOW',
         amount: '0.00 USD',
         narrative: 'Zero external servers required: Rust core + SQLite WAL + Kernel Policy Gate + Hash-Chained Audit Ledger in one embedded binary.',
-        payload: { engine: 'stateset-icommerce', version: '1.40.1', crates: 31, governedCommands: 37 },
+        payload: { engine: 'stateset-icommerce', version: '1.41.0', crates: 31, governedCommands: 37 },
         outbox: { event_type: 'tour.station', station: 'kernel-core' },
       },
       {

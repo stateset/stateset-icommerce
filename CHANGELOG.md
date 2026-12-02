@@ -6,11 +6,16 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
-The ERP fix plan: 59 corrections so that documents move stock, the ledger
-posts the right accounts, payables and receivables settle their balances,
-and finance writes carry an authenticated identity. Back up and reconcile
-existing stores before upgrading; see
-[docs/src/guides/erp-upgrade.md](docs/src/guides/erp-upgrade.md).
+## [1.41.0] - 2026-12-02
+
+The ERP fix plan (59 corrections so documents move stock, the ledger posts the
+right accounts, payables and receivables settle their balances, and finance
+writes carry an authenticated identity) plus the **Poppy v1.0 Personal Agent
+Commerce** stack (OAuth 2.0 PKCE + RFC 9449 DPoP, Instinct & Meta Muse
+discovery, self-healing Poppy Readiness Grader, offline `sha256-jcs-v1` audit
+verification, 1-click cloud sandbox gateway, Interactive Playground, and WebGL2
+3D Architecture Atlas). Back up and reconcile existing stores before upgrading;
+see [docs/src/guides/erp-upgrade.md](docs/src/guides/erp-upgrade.md).
 
 ### Breaking changes
 
@@ -22,7 +27,7 @@ existing stores before upgrading; see
   and write-offs, journal posting, voids, reversals and period control,
   posting settings, asset postings, prepayments, vendor credits, payment
   obligations, credit and cost accounting use a new `manage_finance` action
-  class (Admin level). That includes 42 routes 1.40.1 allowed at operator
+  class (Admin level). That includes 42 routes 1.40.0 allowed at operator
   level, such as voiding and reversing journal entries, month-end close and
   voiding AP payments. Customer principals are refused it. Request-body
   `approved_by`, `posted_by`, `closed_by` and `locked_by` no longer set audit
@@ -48,51 +53,6 @@ existing stores before upgrading; see
 - **Error classes.** Applying a missing payment returns `NotFound`; applying
   to a closed or voided invoice returns `Conflict`; a deleted stock location
   returns `NotFound`.
-
-### Fixed
-
-- Stock follows the documents on both databases: transfer orders, work
-  orders, vendor returns, PO receipts, backorders and cycle counts post
-  through one transactional stock ledger. Cycle counts compare against
-  stored stock, put-aways check the receipt line, quarantined lots and
-  quality holds block picking, and the first Postgres put-away of a SKU no
-  longer loses a concurrent one.
-- Correct books: invoices post net sales, sales tax and shipping
-  separately; contract invoices credit unearned revenue; receipts post to
-  goods received not invoiced instead of cost of goods sold; reversed
-  entries stay in every report; depreciation is dated at each period end;
-  every posting keeps one currency with its historical rate; period close is
-  atomic and serialized against posting; inventory is valued by each SKU's
-  cost method.
-- Payables and receivables: prepayments and vendor credits settle the bill
-  they apply to; payment application is locked and validated; a partial
-  write-off writes off only its amount; bills with payments can't be
-  cancelled; customer credit limits are enforced; statements reconcile.
-- Postgres stock ledgers (physical, bin, lot, receiving, picking and cost
-  quantities) store exact quantities, like balances and reservations already
-  did (migration 131). Fractional quantities had been rounded to four
-  decimals and drifted between ledgers.
-- Stock posting no longer creates placeholder warehouses with an empty
-  address, which broke warehouse reads and data export.
-- The sequencer client sends agent key registrations as camelCase, the
-  sequencer's DTO.
-
-### Added
-
-- HTTP routes for cost accounting, customer credit, posting settings, period
-  reclose, account balances, receipts from purchase orders, put-away
-  assign, start and cancel, backorder allocation, lot transfer, adjust and
-  split, and work-order materials.
-- MCP tools to receive and put away goods, create and reverse journal
-  entries, close, lock, reopen and reclose periods, read and set posting
-  settings, run AP payment runs, apply AR payments and write-offs, and route
-  work orders. The finance and operations profiles are smoke-gated.
-- Admin screens to approve and pay bills, apply AR payments and credits,
-  write off and reverse, edit posting settings, and manage BOMs, production
-  batches and item costs.
-- Migrations: SQLite 102–123, Postgres 108–131.
-
-## [1.40.1] - 2026-10-27
 
 ### Security
 
@@ -131,6 +91,59 @@ existing stores before upgrading; see
   `@modelcontextprotocol/node` 2.0.0 is affected by GHSA-f897-62hf-6gxq
   (high: HTTP server transports and handlers did not limit request body
   size or JSON-RPC batch length).
+- Embedded OAuth 2.0 PKCE (S256) + RFC 9449 DPoP sender-constrained tokens
+  and RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource`)
+  on `stateset-mcp-http`, `stateset-muse`, and native `stateset-http`.
+
+### Added
+
+- **ERP HTTP, MCP, Admin & Migrations:**
+  - HTTP routes for cost accounting, customer credit, posting settings, period
+    reclose, account balances, receipts from purchase orders, put-away
+    assign, start and cancel, backorder allocation, lot transfer, adjust and
+    split, and work-order materials.
+  - MCP tools to receive and put away goods, create and reverse journal
+    entries, close, lock, reopen and reclose periods, read and set posting
+    settings, run AP payment runs, apply AR payments and write-offs, and route
+    work orders. The finance and operations profiles are smoke-gated.
+  - Admin screens to approve and pay bills, apply AR payments and credits,
+    write off and reverse, edit posting settings, and manage BOMs, production
+    batches and item costs.
+  - Migrations: SQLite 102–123, Postgres 108–131.
+- **Poppy v1.0 Personal Agent Commerce (Instinct & Meta Muse):**
+  - Native Rust `GET /.well-known/poppy.json` and
+    `GET /.well-known/oauth-protected-resource` endpoints in `stateset-http`.
+  - `stateset-poppy-check`: Poppy v1.0 readiness grader (`0–100`) with
+    `--badge` Shields SVG export, `--min-score` CI gate, `--fix <dir>`
+    self-healing 7-file upgrade kit generator, and concurrent multi-origin
+    `--markdown` leaderboard mode.
+  - `stateset-muse` (`--enable-oauth`), `stateset-mcp-http --enable-oauth`,
+    and `cli/src/connectors/oauth-broker.js` for zero-external-IdP OAuth 2.0
+    PKCE + RFC 9449 DPoP onboarding.
+  - `create-stateset-app` Poppy discovery (`/.well-known/poppy.json`),
+    JSON-LD `Product`/`Offer` microdata, Stripe Link/Checkout integration,
+    and merchant operations console.
+  - Single-port 1-click cloud sandbox gateway (`cli/deploy/personal-agents/`)
+    for Fly.io, Render, and Docker Compose scoring `100/100 (A+)`.
+  - Zero-dependency Poppy middleware for Node/Express (`examples/poppy-middleware/poppy-middleware.mjs`)
+    and Python FastAPI ASGI / Flask WSGI (`examples/poppy-middleware/poppy_middleware.py`),
+    plus merchant GitHub Action (`examples/github-action-poppy-check/poppy-check.yml`).
+- **Developer Experience, Verification & Launch Surfaces:**
+  - `stateset-demo`, `stateset-install-mcp`, `stateset-dev`, `stateset-verify`,
+    `stateset-migrate --emit-poppy-kit`, and StateSet Studio (`stateset-studio`)
+    with live `/api/poppy` grading and `/api/audit-bundle` export.
+  - Zero-dependency offline `sha256-jcs-v1` audit bundle verifiers in Node
+    (`scripts/ci/audit_bundle_verifier.mjs`), browser (`playground/verifier.js`),
+    and Python stdlib (`examples/verify-python/verify_audit_bundle.py`) with
+    byte-for-byte hash parity.
+  - 6-tab zero-backend Interactive Playground (`playground/`) with Red-Team
+    CTF, offline receipt verifier, Poppy v1.0 Readiness Lab with live SVG
+    badge download, shareable `#poppy=` / `#verifier=` permalinks, and a
+    WebGL2 3D Engine Architecture Atlas (`examples/agentic-3d-atlas/`)
+    deployed via GitHub Pages (`.github/workflows/pages-playground.yml`).
+  - Claude Desktop `.mcpb` packager (`extensions/mcpb/`, `scripts/launch/build-mcpb.mjs`),
+    extracted npm tarball consumer verification (`scripts/launch/verify-packed-tarballs.mjs`),
+    and unified launch preflight (`npm run check:launch`).
 
 ### Changed
 
@@ -141,6 +154,31 @@ existing stores before upgrading; see
 
 ### Fixed
 
+- Stock follows the documents on both databases: transfer orders, work
+  orders, vendor returns, PO receipts, backorders and cycle counts post
+  through one transactional stock ledger. Cycle counts compare against
+  stored stock, put-aways check the receipt line, quarantined lots and
+  quality holds block picking, and the first Postgres put-away of a SKU no
+  longer loses a concurrent one.
+- Correct books: invoices post net sales, sales tax and shipping
+  separately; contract invoices credit unearned revenue; receipts post to
+  goods received not invoiced instead of cost of goods sold; reversed
+  entries stay in every report; depreciation is dated at each period end;
+  every posting keeps one currency with its historical rate; period close is
+  atomic and serialized against posting; inventory is valued by each SKU's
+  cost method.
+- Payables and receivables: prepayments and vendor credits settle the bill
+  they apply to; payment application is locked and validated; a partial
+  write-off writes off only its amount; bills with payments can't be
+  cancelled; customer credit limits are enforced; statements reconcile.
+- Postgres stock ledgers (physical, bin, lot, receiving, picking and cost
+  quantities) store exact quantities, like balances and reservations already
+  did (migration 131). Fractional quantities had been rounded to four
+  decimals and drifted between ledgers.
+- Stock posting no longer creates placeholder warehouses with an empty
+  address, which broke warehouse reads and data export.
+- The sequencer client sends agent key registrations as camelCase, the
+  sequencer's DTO.
 - `stateset-db` caps `scheduled-thread-pool` (r2d2's pool) below 0.2.8. That
   release needs `parking_lot` 0.13, which requires Rust 1.95, and declares no
   `rust-version`, so a fresh `cargo add stateset-sdk` failed to build on the
