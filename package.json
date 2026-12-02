@@ -93,7 +93,9 @@
     "prettier": "^3.8.1"
   },
   "overrides": {
-    "@humanfs/node": "0.16.8"
+    "@humanfs/node": "0.16.8",
+    "cross-spawn": "^7.1.2",
+    "fast-uri": "^3.1.9"
   },
   "dependencies": {
     "@clack/prompts": "^1.0.1"
