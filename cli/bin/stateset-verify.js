@@ -620,8 +620,11 @@ export function buildCryptoInventory(options = {}) {
     ],
     [
       'Payload Encryption',
-      syncOutboxJs?.includes('cnsa-2.0 profile does not support encrypted payloads yet'),
-      'CLI cannot encrypt under cnsa-2.0: the Node binding exposes the HKDF-SHA256 wrap only',
+      syncConfigJs?.includes('securityProfile: SECURITY_PROFILE_HYBRID') ||
+        !syncOutboxJs?.includes('cnsa2: true'),
+      syncOutboxJs?.includes('cnsa2: true')
+        ? 'CLI sync defaults to the hybrid profile, which wraps payload keys with X25519 + ML-KEM and HKDF-SHA256; the ML-KEM-1024 + HKDF-SHA384 wrap is opt-in via cnsa-2.0'
+        : 'CLI cannot encrypt under cnsa-2.0',
     ],
     [
       'Transport Security',

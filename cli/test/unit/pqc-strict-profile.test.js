@@ -438,6 +438,11 @@ describe('Crypto-agile Level 5 and SLH-DSA profile allowlists', () => {
       },
     };
     assert.doesNotThrow(() => assertEventMatchesSecurityProfile(event, 'pqc-strict'));
+    // cnsa-2.0 also requires the wrap to derive its key with HKDF-SHA384.
+    assert.throws(() => assertEventMatchesSecurityProfile(event, 'cnsa-2.0'), /HKDF-SHA384/);
+    event.payloadEncrypted.keyWrapParams.kdf = 'HKDF-SHA256';
+    assert.throws(() => assertEventMatchesSecurityProfile(event, 'cnsa-2.0'), /HKDF-SHA384/);
+    event.payloadEncrypted.keyWrapParams.kdf = 'HKDF-SHA384';
     assert.doesNotThrow(() => assertEventMatchesSecurityProfile(event, 'cnsa-2.0'));
   });
 

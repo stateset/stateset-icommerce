@@ -17,9 +17,16 @@ This project follows Keep a Changelog and Semantic Versioning.
   legacy `agentSignature` field is left empty; the signature travels in
   `agentSignatureBundle.pqSignature`. Signing with a classical or
   Ed25519-hybrid key under `cnsa-2.0` is an error rather than a fallback.
-- Encrypted payloads are refused under `cnsa-2.0` instead of being wrapped
-  with X25519. ML-KEM-1024 + HKDF-SHA384 wrapping is not yet exposed to the
-  CLI through the Node binding.
+- Encrypted payloads under `cnsa-2.0` are wrapped with ML-KEM-1024 and
+  HKDF-SHA384 instead of X25519. `@stateset/embedded` gains
+  `vesCnsa2EncryptPayload` and `vesCnsa2DecryptPayload`; the CLI needs a
+  native binding that has them and reports an error otherwise, with no
+  fallback. On receive, `cnsa-2.0` refuses an ML-KEM-1024 envelope whose key
+  derivation is not HKDF-SHA384.
+- Every ML-KEM-1024 encrypted event (`enc_version` 4, hybrid or pure) failed
+  payload integrity on receive, and so failed signature verification: the
+  validator only knew `enc_version` 1 to 3. It now knows the four Level 5
+  suites and binds the key derivation name.
 - A bare `0x` is no longer treated as signature or key material by the sync
   profile checks.
 - `stateset-verify --crypto-inventory` no longer reports a surface as

@@ -483,6 +483,15 @@ function assertCnsa2EncryptedPayload(payloadEncrypted) {
   if (!CNSA2_KEY_WRAP_SCHEMES.has(scheme)) {
     throw new Error('cnsa-2.0 profile requires ML-KEM-1024 recipient wraps with no X25519 share');
   }
+  // ML-KEM-1024 wrapped with HKDF-SHA256 is a pqc-strict envelope. CNSA 2.0
+  // requires SHA-384 or SHA-512, so the key derivation must say HKDF-SHA384.
+  const kdf =
+    payloadEncrypted.hpke?.kdf ??
+    payloadEncrypted.keyWrapParams?.kdf ??
+    payloadEncrypted.key_wrap_params?.kdf;
+  if (kdf !== 'HKDF-SHA384') {
+    throw new Error('cnsa-2.0 profile requires HKDF-SHA384 key wrapping');
+  }
 
   const wraps = normalizeRecipientWraps(payloadEncrypted);
   if (wraps.length === 0) {

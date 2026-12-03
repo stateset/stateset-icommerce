@@ -4293,8 +4293,21 @@ export declare function vesAgileVerifySigningPop(algorithm: string, ed25519Signa
 export declare function vesAgileGenerateRecipientKeypair(kid: number, algorithm: string): AgileRecipientKeypairOutput
 /** Encrypt a JSON payload using crypto-agile PQ or hybrid KEM recipient wrapping. */
 export declare function vesAgileEncryptPayload(payloadJson: string, aadParams: HybridPayloadAadParamsInput, recipients: Array<AgileRecipientPublicKeyInput>): AgileEncryptionResultOutput
+/**
+ * Encrypt a JSON payload for the CNSA 2.0 profile: `ML-KEM-1024` recipients with
+ * no classical share, wrapped with `HKDF-SHA384` and `AES-256-GCM`.
+ *
+ * Rejects any other recipient algorithm, including `x25519+mlkem1024`.
+ */
+export declare function vesCnsa2EncryptPayload(payloadJson: string, aadParams: HybridPayloadAadParamsInput, recipients: Array<AgileRecipientPublicKeyInput>): AgileEncryptionResultOutput
 /** Decrypt a crypto-agile encrypted payload (`enc_version` 2, 3, or 4). */
 export declare function vesAgileDecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer, recipientKid: number, recipientPrivateKey: AgileRecipientPrivateKeyInput, expectedPlainHash: Buffer): string
+/**
+ * Decrypt a payload under the CNSA 2.0 profile. Refuses any envelope that is not
+ * `ML-KEM-1024` with no classical share and `HKDF-SHA384`, so a weaker envelope
+ * addressed to the same key cannot be accepted.
+ */
+export declare function vesCnsa2DecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer, recipientKid: number, recipientPrivateKey: AgileRecipientPrivateKeyInput, expectedPlainHash: Buffer): string
 /**
  * Sign a sequencer batch commitment Merkle root (supports hash-based `SLH-DSA-SHA2-128s`
  * for PQ hard finality).
