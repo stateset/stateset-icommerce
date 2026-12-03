@@ -29,6 +29,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   suites and binds the key derivation name.
 - A bare `0x` is no longer treated as signature or key material by the sync
   profile checks.
+- `SequencerClient.pull` over REST read `/api/v1/events`, the sequencer's
+  legacy log, which never contains events pushed through the VES ingest
+  endpoint. It now reads `/api/v1/ves/events`, and accepts that endpoint's
+  shape: the agent id and sequencing time inside the envelope, signature
+  material as byte arrays, and a zero-filled legacy signature field on
+  post-quantum-only events. The VES list does not return receipt hashes, so
+  receipts are not checked on a REST pull. gRPC is unaffected.
 - `stateset-verify --crypto-inventory` no longer reports a surface as
   `cnsa-2.0-complete` while it still enables or defaults to algorithms outside
   CNSA 2.0 (Ed25519, X25519, ChaCha20-Poly1305, SHA-256). Such surfaces report

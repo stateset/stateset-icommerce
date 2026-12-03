@@ -173,16 +173,49 @@ function toSnakeCaseSignatureBundle(bundle) {
   return out;
 }
 
+// The sequencer returns stored signature material as a JSON array of bytes.
+// Everything downstream (profile checks, verification) reads hex strings.
+function wireBytesToHex(value) {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+  if (!value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+    throw new Error('Sequencer returned malformed signature bytes');
+  }
+  return `0x${Buffer.from(value).toString('hex')}`;
+}
+
+const PQ_ONLY_SIGNATURE_SCHEMES = new Set([
+  SIGNATURE_SCHEME_ML_DSA_65,
+  SIGNATURE_SCHEME_ML_DSA_87,
+  SIGNATURE_SCHEME_SLH_DSA_SHA2_128S,
+]);
+
+// A post-quantum-only event has no Ed25519 signature. The sequencer stores a
+// fixed-width field, so it comes back as 64 zero bytes; read that as empty
+// rather than as Ed25519 material. Any other value is left for the profile
+// check to refuse.
+function legacySignatureFromWire(signature, scheme) {
+  if (
+    PQ_ONLY_SIGNATURE_SCHEMES.has(Number(scheme)) &&
+    typeof signature === 'string' &&
+    /^(?:0x)?(?:00){64}$/.test(signature)
+  ) {
+    return '0x';
+  }
+  return signature;
+}
+
 function fromSnakeCaseSignatureBundle(bundle) {
   if (!bundle) {
     return null;
   }
 
   const out = {
-    ed25519Signature: bundle.ed25519_signature ?? bundle.ed25519Signature ?? null,
-    mlDsa65Signature: bundle.ml_dsa_65_signature ?? bundle.mlDsa65Signature ?? null,
+    ed25519Signature: wireBytesToHex(bundle.ed25519_signature ?? bundle.ed25519Signature ?? null),
+    mlDsa65Signature: wireBytesToHex(bundle.ml_dsa_65_signature ?? bundle.mlDsa65Signature ?? null),
   };
-  const pqSignature = bundle.pq_signature ?? bundle.pqSignature ?? null;
+  const pqSignature = wireBytesToHex(bundle.pq_signature ?? bundle.pqSignature ?? null);
   if (pqSignature !== null) {
     out.pqSignature = pqSignature;
   }
@@ -706,7 +739,10 @@ export class SequencerClient {
       limit: limit.toString(),
     });
 
-    const response = await this._request('GET', `/api/v1/events?${params}`);
+    // Events pushed through /api/v1/ves/events/ingest are read back from the
+    // VES log. /api/v1/events is the sequencer's separate legacy log and never
+    // contains them.
+    const response = await this._request('GET', `/api/v1/ves/events?${params}`);
 
     const events = (response.events || []).map((e) => ({
       envelope: {
@@ -730,18 +766,20 @@ export class SequencerClient {
           '0000000000000000000000000000000000000000000000000000000000000000',
         // VES v1.0 signature fields (may be null for legacy events)
         agentKeyId: e.envelope.agent_key_id || 0,
-        agentSignature:
+        agentSignature: legacySignatureFromWire(
           e.envelope.agent_signature ||
-          '0000000000000000000000000000000000000000000000000000000000000000',
+            '0000000000000000000000000000000000000000000000000000000000000000',
+          e.envelope.agent_signature_scheme,
+        ),
         agentSignatureScheme: e.envelope.agent_signature_scheme || 0,
         agentSignatureBundle: fromSnakeCaseSignatureBundle(e.envelope.agent_signature_bundle),
         // Metadata
         baseVersion: e.envelope.base_version,
         createdAt: e.envelope.created_at,
-        sourceAgent: e.envelope.source_agent,
+        sourceAgent: e.envelope.source_agent ?? e.envelope.source_agent_id,
       },
       sequenceNumber: e.envelope.sequence_number,
-      sequencedAt: e.sequenced_at,
+      sequencedAt: e.sequenced_at ?? e.envelope.sequenced_at,
       receiptHash: e.receipt_hash,
       receiptSignatureScheme: e.receipt_signature_scheme || 0,
       receiptSignatureBundle: fromSnakeCaseSignatureBundle(e.receipt_signature_bundle),
