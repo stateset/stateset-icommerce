@@ -85,6 +85,19 @@ create them; provision them outside the agent endpoint.
 }
 ```
 
+**Outside agents with their own identity** (`stateset-mcp-http` only): by
+default every caller of the HTTP endpoint acts as the one principal in
+`--kernel-principal`. Add `--agent-issuers ./agent-issuers.json` and a caller
+that presents a verified identity token — today a
+[Skyfire](https://docs.skyfire.xyz) KYA token in the `kyapay-token` header —
+runs as its own principal (`agent:skyfire:<agent id>`) instead, and its
+receipts name it. The token only says _who_ is calling; the capabilities and
+tenant come from the operator's issuer file and the kernel policy, never from
+token claims. A token that fails verification is always a 401, even alongside
+a valid API key. This is identity only: payment claims on a token are ignored
+and nothing is charged. Example:
+[`kernel/examples/agent-issuers.json`](kernel/examples/agent-issuers.json).
+
 **Over HTTP instead** (hosted deployments, remote agents): `stateset-mcp-http`
 serves the same tools via MCP Streamable HTTP at protocol revision 2026-07-28,
 stateless by construction — no session ids, no per-client state, a fresh server

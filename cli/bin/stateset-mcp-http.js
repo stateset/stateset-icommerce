@@ -49,6 +49,7 @@
  *   - `stateset-mcp-events`  stdio + HTTP event-stream sidecar
  */
 import { createServer } from 'node:http';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { parseArgs } from 'node:util';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,6 +63,13 @@ import {
   createApiKeyGuard,
   keyFingerprint,
 } from '../src/mcp/http-api-keys.js';
+import {
+  AGENT_ISSUERS_ENV,
+  AgentTokenError,
+  createAgentIdentityResolver,
+  loadAgentIssuers,
+  writeAgentTokenRejection,
+} from '../src/mcp/http-agent-identity.js';
 import { DEFAULT_MCP_TOOL_PROFILE } from '../src/mcp/default-tool-profile.js';
 import { listenUrl, parseListenPort, requestPath } from '../src/mcp/http-listen.js';
 import { createOriginGuard } from '../src/mcp/http-origins.js';
@@ -96,6 +104,13 @@ OPTIONS:
   --kernel-store-id <id> Logical store scope (env STATESET_KERNEL_STORE_ID)
   --kernel-allow-legacy-writes
                          Expose writes without typed commands (unsafe migration only)
+  --agent-issuers <path> Operator-owned JSON of trusted agent identity issuers
+                         (env ${AGENT_ISSUERS_ENV}). A caller presenting a
+                         verified identity token (e.g. a Skyfire KYA token in
+                         the kyapay-token header) runs as its own kernel
+                         principal, with the capabilities this file grants,
+                         instead of --kernel-principal. Requires strict kernel
+                         configuration. An invalid token is always a 401.
   --allowed-host <host>  Allowed Host header hostname (repeatable); DNS-rebinding
                          protection. Default: localhost-only on a loopback bind.
                          REQUIRED for any non-loopback --host.
@@ -154,6 +169,7 @@ async function main() {
       'kernel-principal': { type: 'string' },
       'kernel-store-id': { type: 'string' },
       'kernel-allow-legacy-writes': { type: 'boolean', default: false },
+      'agent-issuers': { type: 'string' },
       'allowed-host': { type: 'string', multiple: true },
       'allowed-origin': { type: 'string', multiple: true },
       'insecure-allow-any-host': { type: 'boolean', default: false },
@@ -219,6 +235,25 @@ async function main() {
     allowLegacyWrites: values['kernel-allow-legacy-writes'],
     requireForApply: values.apply,
   });
+
+  // Verified agent identity: callers presenting a token from a trusted issuer
+  // run as their own principal. That only means something when the kernel is
+  // the write boundary, so it refuses to start without strict kernel config.
+  const agentIssuers = loadAgentIssuers({ path: values['agent-issuers'] });
+  if (agentIssuers && !(kernel && kernel.strict)) {
+    throw new Error(
+      '--agent-issuers requires strict kernel configuration (--kernel-policy, ' +
+        '--kernel-principal, --kernel-store-id, without --kernel-allow-legacy-writes): ' +
+        'a per-caller principal is only enforced by the kernel.',
+    );
+  }
+  const agentIdentity = agentIssuers ? createAgentIdentityResolver(agentIssuers) : null;
+  /** Per-request caller context, read by the per-request server factory. */
+  const requestContext = new AsyncLocalStorage();
+  const kernelForRequest = () => {
+    const principal = requestContext.getStore()?.principal;
+    return principal ? { ...kernel, principal } : kernel;
+  };
 
   // Writes are safe by default only when the store is ephemeral. A durable --db
   // needs explicit --apply regardless of auth: a key proves who the caller is,
@@ -292,7 +327,7 @@ async function main() {
         commerce,
         dbPath: storageDbPath,
         allowApply,
-        kernel,
+        kernel: kernelForRequest(),
         toolProfile: values.profile,
         toolDomains: values.domains
           ? values.domains
@@ -385,6 +420,7 @@ async function main() {
           seeded: seed && ephemeralDb,
           writes: allowApply ? 'shared-store' : 'read-only',
           kernel: kernel ? (kernel.strict ? 'strict' : 'legacy-writes') : 'not-configured',
+          agentIssuers: agentIdentity ? agentIdentity.issuerNames : [],
           uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
         });
         return;
@@ -602,8 +638,26 @@ async function main() {
         }
       }
 
-      let oauthAuthed = false;
-      if (oauthBroker && typeof req.headers.authorization === 'string') {
+      // A presented agent identity token is verified before any other
+      // credential. Valid: the request runs as that agent's principal. Invalid:
+      // 401, with no fallback to the operator principal even if a good API key
+      // is also present.
+      let agentCaller = null;
+      if (agentIdentity) {
+        try {
+          const presented = agentIdentity.extract(req);
+          if (presented) {
+            agentCaller = await agentIdentity.verify(presented.token, presented.header);
+          }
+        } catch (error) {
+          if (!(error instanceof AgentTokenError)) throw error;
+          writeAgentTokenRejection(res, error.reason);
+          return;
+        }
+      }
+
+      let oauthAuthed = Boolean(agentCaller);
+      if (!oauthAuthed && oauthBroker && typeof req.headers.authorization === 'string') {
         const m = /^(Bearer|DPoP)\s+([A-Za-z0-9_.-]+)$/i.exec(req.headers.authorization.trim());
         if (m) {
           const scheme = m[1].toLowerCase();
@@ -649,7 +703,9 @@ async function main() {
         return;
       }
 
-      await mcpHandler(req, res);
+      await requestContext.run({ principal: agentCaller?.principal ?? null }, () =>
+        mcpHandler(req, res),
+      );
     })().catch((error) => {
       console.error(`[stateset-mcp-http] request error: ${error.message}`);
       if (!res.headersSent) {
@@ -694,6 +750,7 @@ async function main() {
       `legacy 2025 clients: ${values['strict-protocol'] ? 'rejected' : 'served statelessly'}, ` +
       `hosts: ${explicitHosts.length > 0 ? explicitHosts.join(',') : loopback ? 'localhost' : 'ANY (insecure)'}, ` +
       `auth: ${validateAuth ? `required (${apiKeys.length} key${apiKeys.length === 1 ? '' : 's'}: ${apiKeys.map(keyFingerprint).join(',')})` : loopback ? 'off' : 'OFF (insecure)'}, ` +
+      `agent issuers: ${agentIdentity ? agentIdentity.issuerNames.join(',') : 'none'}, ` +
       `origins: ${allowedOrigins.length > 0 ? allowedOrigins.join(',') : loopback ? 'localhost (HTTP(S), any port)' : 'none (Origin-bearing requests rejected)'})`,
   );
 }
