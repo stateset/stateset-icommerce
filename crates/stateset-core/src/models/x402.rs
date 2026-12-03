@@ -300,10 +300,11 @@ pub enum X402SignatureScheme {
 }
 
 impl X402SignatureScheme {
-    /// Returns `true` if this x402 scheme meets NSA CNSA 2.0 Level 5 (`ML-DSA-87`).
+    /// Returns `true` if this x402 scheme is `ML-DSA-87` alone, the only signature NSA CNSA 2.0
+    /// approves. The `Ed25519` hybrid does not qualify because `EdDSA` is not a CNSA algorithm.
     #[must_use]
     pub const fn is_cnsa2_compliant(self) -> bool {
-        matches!(self, Self::MlDsa87 | Self::Ed25519MlDsa87)
+        matches!(self, Self::MlDsa87)
     }
 }
 
@@ -1945,7 +1946,8 @@ mod tests {
         hybrid_intent.sign_with_hybrid_level5(&hybrid_kp).unwrap();
 
         assert_eq!(hybrid_intent.payer_signature_scheme, Some(X402SignatureScheme::Ed25519MlDsa87));
-        assert!(hybrid_intent.signature_scheme().is_cnsa2_compliant());
+        // Level 5 hybrid is a transition scheme, not CNSA 2.0: EdDSA is not a CNSA algorithm.
+        assert!(!hybrid_intent.signature_scheme().is_cnsa2_compliant());
         assert!(hybrid_intent.is_signed());
         assert!(hybrid_intent.verify_signature().unwrap());
 

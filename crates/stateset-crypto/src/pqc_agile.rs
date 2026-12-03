@@ -215,10 +215,13 @@ impl SignatureAlgorithm {
         }
     }
 
-    /// Returns `true` if this algorithm meets NSA CNSA 2.0 Level 5 (`ML-DSA-87` strict or hybrid transition).
+    /// Returns `true` if this algorithm is `ML-DSA-87` alone, the only signature NSA CNSA 2.0 approves.
+    ///
+    /// The `Ed25519` + `ML-DSA-87` hybrid does not qualify: `EdDSA` is in neither CNSA 2.0 nor
+    /// CNSA 1.0, and NSA's December 2026 advisory lists it among the algorithms to replace.
     #[must_use]
     pub const fn is_cnsa2_compliant(self) -> bool {
-        matches!(self, Self::MlDsa87 | Self::Ed25519MlDsa87)
+        matches!(self, Self::MlDsa87)
     }
 
     /// Return the recommended signing algorithm for a security profile and PQC level.
@@ -369,10 +372,11 @@ impl KemAlgorithm {
         }
     }
 
-    /// Returns `true` if this KEM meets NSA CNSA 2.0 Level 5 (`ML-KEM-1024` strict or hybrid transition).
+    /// Returns `true` if this KEM is `ML-KEM-1024` alone, the only key establishment NSA CNSA 2.0
+    /// approves. The `X25519` hybrid does not qualify: Curve25519 is in neither CNSA suite.
     #[must_use]
     pub const fn is_cnsa2_compliant(self) -> bool {
-        matches!(self, Self::MlKem1024 | Self::X25519MlKem1024)
+        matches!(self, Self::MlKem1024)
     }
 
     /// Return the CNSA 2.0 HKDF-SHA384 recipient `wrap_alg` identifier for Level 5 KEMs.
@@ -1590,11 +1594,14 @@ pub fn wrap_dek_cnsa2(
     info: &[u8],
 ) -> Result<AgileWrappedDek, CryptoError> {
     let algorithm = recipient_public_key.algorithm;
-    let wrap_alg = algorithm.cnsa2_wrap_scheme_str().ok_or_else(|| {
-        CryptoError::KeyWrapError(format!(
-            "wrap_dek_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {algorithm}"
-        ))
-    })?;
+    let wrap_alg = algorithm
+        .cnsa2_wrap_scheme_str()
+        .filter(|_| algorithm.is_cnsa2_compliant())
+        .ok_or_else(|| {
+            CryptoError::KeyWrapError(format!(
+                "wrap_dek_cnsa2 requires ML-KEM-1024 with no classical share, got {algorithm}"
+            ))
+        })?;
 
     let mut rng = rand::thread_rng();
     let mut ml_kem_random = Zeroizing::new([0u8; 32]);
@@ -1661,11 +1668,14 @@ pub fn unwrap_dek_cnsa2(
     info: &[u8],
 ) -> Result<[u8; 32], CryptoError> {
     let algorithm = recipient_private_key.algorithm;
-    let expected_wrap = algorithm.cnsa2_wrap_scheme_str().ok_or_else(|| {
-        CryptoError::KeyWrapError(format!(
-            "unwrap_dek_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {algorithm}"
-        ))
-    })?;
+    let expected_wrap = algorithm
+        .cnsa2_wrap_scheme_str()
+        .filter(|_| algorithm.is_cnsa2_compliant())
+        .ok_or_else(|| {
+            CryptoError::KeyWrapError(format!(
+                "unwrap_dek_cnsa2 requires ML-KEM-1024 with no classical share, got {algorithm}"
+            ))
+        })?;
     if wrapped.algorithm != algorithm || wrapped.wrap_alg != expected_wrap {
         return Err(CryptoError::KeyWrapError(format!(
             "CNSA 2.0 wrapped DEK algorithm mismatch: expected {expected_wrap}, got {}",
@@ -1883,7 +1893,7 @@ pub fn encrypt_payload_cnsa2(
     let algorithm = first.algorithm;
     if !algorithm.is_cnsa2_compliant() {
         return Err(CryptoError::EncryptionError(format!(
-            "encrypt_payload_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {algorithm}"
+            "encrypt_payload_cnsa2 requires ML-KEM-1024 with no classical share, got {algorithm}"
         )));
     }
     for key in recipient_keys {
@@ -1994,7 +2004,7 @@ pub fn decrypt_payload_cnsa2(
 ) -> Result<serde_json::Value, CryptoError> {
     if !recipient_private_key.algorithm.is_cnsa2_compliant() {
         return Err(CryptoError::DecryptionError(format!(
-            "decrypt_payload_cnsa2 requires ML-KEM-1024 or X25519+ML-KEM-1024, got {}",
+            "decrypt_payload_cnsa2 requires ML-KEM-1024 with no classical share, got {}",
             recipient_private_key.algorithm
         )));
     }
@@ -2697,20 +2707,24 @@ mod tests {
         );
 
         assert!(SignatureAlgorithm::MlDsa87.matches_profile(SecurityProfile::Cnsa2));
-        assert!(SignatureAlgorithm::Ed25519MlDsa87.matches_profile(SecurityProfile::Cnsa2));
+        // EdDSA is in neither CNSA suite, so the hybrid is a `hybrid`-profile algorithm only.
+        assert!(!SignatureAlgorithm::Ed25519MlDsa87.matches_profile(SecurityProfile::Cnsa2));
+        assert!(SignatureAlgorithm::Ed25519MlDsa87.matches_profile(SecurityProfile::Hybrid));
         assert!(!SignatureAlgorithm::MlDsa65.matches_profile(SecurityProfile::Cnsa2));
         assert!(!SignatureAlgorithm::Ed25519MlDsa65.matches_profile(SecurityProfile::Cnsa2));
         assert!(!SignatureAlgorithm::Ed25519.matches_profile(SecurityProfile::Cnsa2));
 
         assert!(KemAlgorithm::MlKem1024.matches_profile(SecurityProfile::Cnsa2));
-        assert!(KemAlgorithm::X25519MlKem1024.matches_profile(SecurityProfile::Cnsa2));
+        assert!(!KemAlgorithm::X25519MlKem1024.matches_profile(SecurityProfile::Cnsa2));
+        assert!(KemAlgorithm::X25519MlKem1024.matches_profile(SecurityProfile::Hybrid));
         assert!(!KemAlgorithm::MlKem768.matches_profile(SecurityProfile::Cnsa2));
         assert!(!KemAlgorithm::X25519MlKem768.matches_profile(SecurityProfile::Cnsa2));
 
-        // Round-trip CNSA 2.0 HKDF-SHA384 DEK wrap/unwrap for both strict ML-KEM-1024 and hybrid transition.
+        // Round-trip CNSA 2.0 HKDF-SHA384 DEK wrap/unwrap for ML-KEM-1024.
         let dek = [0x42u8; 32];
         let info = b"tenant:acme|store:prod|cnsa2";
-        for alg in [KemAlgorithm::MlKem1024, KemAlgorithm::X25519MlKem1024] {
+        {
+            let alg = KemAlgorithm::MlKem1024;
             let kp = generate_agile_recipient_keypair(7, alg).unwrap();
             let wrapped = wrap_dek_cnsa2(&dek, &kp.public, info).unwrap();
             assert_eq!(wrapped.wrap_alg.as_ref(), alg.cnsa2_wrap_scheme_str().unwrap());
@@ -2729,6 +2743,12 @@ mod tests {
             let sha256_wrapped = wrap_dek_agile(&dek, &kp.public, info).unwrap();
             assert!(unwrap_dek_cnsa2(&sha256_wrapped, &kp.private, info).is_err());
         }
+
+        // The X25519 hybrid MUST be rejected by the CNSA 2.0 wrap and payload APIs.
+        let hybrid_kp = generate_agile_recipient_keypair(9, KemAlgorithm::X25519MlKem1024).unwrap();
+        assert!(wrap_dek_cnsa2(&dek, &hybrid_kp.public, info).is_err());
+        let hybrid_sha256 = wrap_dek_agile(&dek, &hybrid_kp.public, info).unwrap();
+        assert!(unwrap_dek_cnsa2(&hybrid_sha256, &hybrid_kp.private, info).is_err());
 
         // Level 3 ML-KEM-768 MUST be rejected by wrap_dek_cnsa2.
         let l3_kp = generate_agile_recipient_keypair(8, KemAlgorithm::MlKem768).unwrap();

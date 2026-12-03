@@ -386,6 +386,9 @@ export function buildCryptoInventory(options = {}) {
   const syncPqcJs = readOptionalText(join(cliRoot, 'src', 'sync', 'pqc.js'));
   const oauthBrokerJs = readOptionalText(join(cliRoot, 'src', 'connectors', 'oauth-broker.js'));
   const poppyJs = readOptionalText(join(cliRoot, 'src', 'connectors', 'poppy.js'));
+  const syncConfigJs = readOptionalText(join(cliRoot, 'src', 'sync', 'config.js'));
+  const syncCryptoJs = readOptionalText(join(cliRoot, 'src', 'sync', 'crypto.js'));
+  const syncOutboxJs = readOptionalText(join(cliRoot, 'src', 'sync', 'outbox.js'));
 
   const hasAwsLcPqTls = Boolean(
     rootCargo &&
@@ -598,6 +601,66 @@ export function buildCryptoInventory(options = {}) {
     },
   ];
 
+  // CNSA 2.0 admits ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512
+  // only. NSA's December 2026 advisory (PP-26-4956) lists EdDSA and curves
+  // other than P-384/P-521 among the algorithms to replace, so a surface that
+  // still enables or defaults to them is not complete, whatever it prefers.
+  const GAP_PENALTY = 2;
+  const knownGaps = [
+    [
+      'Event & Receipt Signatures',
+      syncConfigJs?.includes('securityProfile: SECURITY_PROFILE_HYBRID'),
+      'CLI sync defaults to the hybrid profile (Ed25519 + ML-DSA); cnsa-2.0 is opt-in',
+    ],
+    [
+      'Event & Receipt Signatures',
+      syncCryptoJs?.includes("createHash('sha256')") &&
+        !syncCryptoJs.includes("createHash('sha384')"),
+      'VES event, receipt and Merkle hashes are SHA-256, not SHA-384',
+    ],
+    [
+      'Payload Encryption',
+      syncConfigJs?.includes('securityProfile: SECURITY_PROFILE_HYBRID') ||
+        !syncOutboxJs?.includes('cnsa2: true'),
+      syncOutboxJs?.includes('cnsa2: true')
+        ? 'CLI sync defaults to the hybrid profile, which wraps payload keys with X25519 + ML-KEM and HKDF-SHA256; the ML-KEM-1024 + HKDF-SHA384 wrap is opt-in via cnsa-2.0'
+        : 'CLI cannot encrypt under cnsa-2.0',
+    ],
+    [
+      'Transport Security',
+      httpTransportRs?.includes('kx_group::X25519'),
+      'Rust TLS provider keeps X25519MLKEM768, X25519 and ChaCha20-Poly1305 as fallbacks',
+    ],
+    [
+      'Transport Security',
+      hasCaddyPqTls && !/mlkem1024/i.test(caddyfile),
+      'Caddy ingress offers X25519MLKEM768 and X25519, and no ML-KEM-1024',
+    ],
+    [
+      'x402 Payment Intents',
+      hasX402MlDsa87 && x402Rs.includes('Ed25519'),
+      'Ed25519 and Ed25519 hybrids are accepted unless the caller checks is_cnsa2_compliant',
+    ],
+    [
+      'Trust Kernel Authority',
+      hasEconomicPq && hasKernelPq && economicRs.includes('Ed25519'),
+      'Ed25519 and Ed25519 hybrids are accepted unless CNSA 2.0 verification is requested',
+    ],
+    [
+      'Embedded OAuth 2.0',
+      hasPqOauth && oauthBrokerJs.includes('requirePqDpop = false'),
+      'ML-DSA-87 DPoP is opt-in (requirePqDpop); EdDSA and ES256 are accepted by default',
+    ],
+  ];
+  for (const s of surfaces) {
+    s.gaps = knownGaps.filter(([name, hit]) => hit && s.surface.startsWith(name)).map((g) => g[2]);
+    if (s.gaps.length > 0 && s.cnsa2Status === 'cnsa-2.0-complete') {
+      s.cnsa2Status = 'cnsa-2.0-available';
+      s.points = Math.max(0, s.points - GAP_PENALTY * s.gaps.length);
+    }
+  }
+  const openGaps = surfaces.flatMap((s) => s.gaps);
+
   const score = surfaces.reduce((acc, s) => acc + s.points, 0);
   const maxScore = surfaces.reduce((acc, s) => acc + s.maxPoints, 0);
   const normalizedScore = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
@@ -608,10 +671,16 @@ export function buildCryptoInventory(options = {}) {
     grade: gradeForScore(normalizedScore),
     totalSurfaces: surfaces.length,
     cnsa2ReadyOrEnabled: surfaces.filter((s) =>
-      ['cnsa-2.0-complete', 'ready-opt-in', 'pq-hybrid-enabled', 'dual-signed-ml-dsa-87'].includes(
-        s.cnsa2Status,
-      ),
+      [
+        'cnsa-2.0-complete',
+        'cnsa-2.0-available',
+        'ready-opt-in',
+        'pq-hybrid-enabled',
+        'dual-signed-ml-dsa-87',
+      ].includes(s.cnsa2Status),
     ).length,
+    cnsa2Complete: surfaces.filter((s) => s.cnsa2Status === 'cnsa-2.0-complete').length,
+    openCnsa2Gaps: openGaps.length,
     residualClassicalGaps: surfaces.filter((s) =>
       ['classical-gap', 'residual-classical-hard-finality'].includes(s.cnsa2Status),
     ).length,
@@ -631,8 +700,13 @@ export function buildCryptoInventory(options = {}) {
     surfaces,
     claimsBoundary: {
       defensible:
-        'Full CNSA 2.0 Level 5 stack: MLKEM1024 + AES-256-GCM-SHA384 TLS 1.3, ML-DSA-87 + RFC 8554 LMS-SHA256 signing, dual-family PQ hard finality quorum, ML-DSA-87 OAuth/DPoP, and sha384-jcs-v1 offline verification',
+        openGaps.length === 0
+          ? 'Full CNSA 2.0 Level 5 stack: MLKEM1024 + AES-256-GCM-SHA384 TLS 1.3, ML-DSA-87 + RFC 8554 LMS-SHA256 signing, dual-family PQ hard finality quorum, ML-DSA-87 OAuth/DPoP, and sha384-jcs-v1 offline verification'
+          : 'CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87, LMS-SHA256, AES-256-GCM, SHA-384) are implemented and preferred or selectable on every surface. Surfaces marked cnsa-2.0-available still enable or default to algorithms outside CNSA 2.0; see the gaps',
       notClaimed: [
+        ...(openGaps.length > 0
+          ? ['Exclusive use of CNSA 2.0 algorithms on the surfaces with open gaps']
+          : []),
         'External third-party EVM L1/L2 secp256k1 blockchains remain classical until upstream consensus upgrades',
         'FIPS 140-3 CMVP laboratory hardware validation of pure-Rust software modules',
       ],
@@ -647,7 +721,7 @@ export function formatCryptoInventoryMarkdown(inventory) {
     `- **Standard:** ${inventory.standard}`,
     `- **PQC Readiness Score:** **${inventory.summary.score}/${inventory.summary.maxScore} (${inventory.summary.grade})**`,
     `- **Generated:** ${inventory.generatedAt}`,
-    `- **Summary:** ${inventory.summary.cnsa2ReadyOrEnabled}/${inventory.summary.totalSurfaces} surfaces CNSA 2.0 ready/enabled; ${inventory.summary.residualClassicalGaps} residual classical surface(s)`,
+    `- **Summary:** ${inventory.summary.cnsa2Complete}/${inventory.summary.totalSurfaces} surfaces CNSA 2.0 complete; ${inventory.summary.cnsa2ReadyOrEnabled}/${inventory.summary.totalSurfaces} ready or available; ${inventory.summary.openCnsa2Gaps} open gap(s); ${inventory.summary.residualClassicalGaps} residual classical surface(s)`,
     '',
     '| Surface | Algorithms | CNSA 2.0 Status | Score | Evidence |',
     '| --- | --- | --- | ---: | --- |',
@@ -656,6 +730,13 @@ export function formatCryptoInventoryMarkdown(inventory) {
     lines.push(
       `| ${row.surface} | ${row.algorithms.join(', ')} | \`${row.cnsa2Status}\` | ${row.points}/${row.maxPoints} | ${row.evidence} |`,
     );
+  }
+  const gapRows = inventory.surfaces.filter((s) => s.gaps?.length > 0);
+  if (gapRows.length > 0) {
+    lines.push('', '### Open CNSA 2.0 Gaps');
+    for (const row of gapRows) {
+      for (const gap of row.gaps) lines.push(`- **${row.surface}:** ${gap}`);
+    }
   }
   lines.push(
     '',

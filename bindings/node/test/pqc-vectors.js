@@ -16,6 +16,8 @@ const {
   vesAgileGenerateRecipientKeypair,
   vesAgileEncryptPayload,
   vesAgileDecryptPayload,
+  vesCnsa2EncryptPayload,
+  vesCnsa2DecryptPayload,
   vesSignBatchCommitmentRoot,
   vesVerifyBatchCommitmentRoot,
 } = require('../index.js');
@@ -209,6 +211,82 @@ test('Agile Level 5 KEM encrypt/decrypt roundtrips for x25519+mlkem1024 and mlke
       encrypted.payloadPlainHash,
     );
     assert.deepStrictEqual(JSON.parse(decrypted), { order_id: 'ORD-L5', amount: '149.95' });
+  }
+});
+
+test('CNSA 2.0 payload encryption is ML-KEM-1024 + HKDF-SHA384 and refuses anything else', () => {
+  const payload = JSON.stringify({ order_id: 'ORD-CNSA', amount: '149.95' });
+  const aad = {
+    vesVersion: 1,
+    tenantId: '11111111-1111-1111-1111-111111111111',
+    storeId: '22222222-2222-2222-2222-222222222222',
+    eventId: '33333333-3333-3333-3333-333333333333',
+    sourceAgentId: '44444444-4444-4444-4444-444444444444',
+    agentKeyId: 1,
+    entityType: 'order',
+    entityId: 'ORD-CNSA',
+    eventType: 'order.created',
+    createdAt: '2026-12-02T00:00:00Z',
+    payloadPlainHash: Buffer.alloc(32, 0),
+  };
+  const rk = vesAgileGenerateRecipientKeypair(7, 'mlkem1024');
+  const recipient = { kid: 7, algorithm: 'mlkem1024', pqPublicKey: rk.pqPublicKey };
+  const privateKey = { algorithm: 'mlkem1024', pqSeed: rk.pqSeed };
+
+  const encrypted = vesCnsa2EncryptPayload(payload, aad, [recipient]);
+  const envelope = JSON.parse(encrypted.payloadEncryptedJson);
+  assert.strictEqual(envelope.enc_version, 4);
+  assert.strictEqual(envelope.profile, 'cnsa-2.0');
+  assert.deepStrictEqual(envelope.hpke, {
+    mode: 'pqc-cnsa2',
+    kem: 'mlkem1024',
+    kdf: 'HKDF-SHA384',
+    aead: 'AES-256-GCM',
+  });
+  assert.strictEqual(envelope.recipients[0].wrap_alg, 'mlkem1024+hkdf-sha384');
+
+  const aadHash = computePayloadAad({ ...aad, payloadPlainHash: encrypted.payloadPlainHash });
+  const decrypted = vesCnsa2DecryptPayload(
+    encrypted.payloadEncryptedJson,
+    aadHash,
+    7,
+    privateKey,
+    encrypted.payloadPlainHash,
+  );
+  assert.deepStrictEqual(JSON.parse(decrypted), { order_id: 'ORD-CNSA', amount: '149.95' });
+
+  // The agile decrypt reads the same envelope; the CNSA 2.0 decrypt does not
+  // read an HKDF-SHA256 envelope addressed to the same key.
+  const sha256 = vesAgileEncryptPayload(payload, aad, [recipient]);
+  const sha256Aad = computePayloadAad({ ...aad, payloadPlainHash: sha256.payloadPlainHash });
+  assert.throws(
+    () =>
+      vesCnsa2DecryptPayload(
+        sha256.payloadEncryptedJson,
+        sha256Aad,
+        7,
+        privateKey,
+        sha256.payloadPlainHash,
+      ),
+    /HKDF-SHA384/,
+  );
+
+  // Hybrid and Level 3 recipients are refused.
+  for (const algorithm of ['x25519+mlkem1024', 'mlkem768']) {
+    const other = vesAgileGenerateRecipientKeypair(8, algorithm);
+    assert.throws(
+      () =>
+        vesCnsa2EncryptPayload(payload, aad, [
+          {
+            kid: 8,
+            algorithm,
+            x25519PublicKey: other.x25519PublicKey ?? undefined,
+            pqPublicKey: other.pqPublicKey,
+          },
+        ]),
+      /ML-KEM-1024 with no classical share/,
+      algorithm,
+    );
   }
 });
 

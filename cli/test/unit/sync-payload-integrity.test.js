@@ -4,8 +4,11 @@ import crypto from 'node:crypto';
 import { verifyPayloadIntegrity } from '../../src/sync/payload-integrity.js';
 import {
   encryptPayload,
+  encryptPayloadAgile,
   encryptPayloadHybrid,
   encryptPayloadStrict,
+  generateAgileRecipientKeypair,
+  hasNativeCnsa2EncryptionSupport,
   generateHybridRecipientKeypair,
   generateStrictRecipientKeypair,
   computePayloadPlainHash,
@@ -59,11 +62,41 @@ test('plaintext integrity binds exact payload and requires the zero cipher hash'
     assert.equal(verifyPayloadIntegrity({ ...envelope, ...patch }), false);
 });
 
-for (const profile of ['legacy', 'hybrid', 'pqc-strict']) {
-  test(`${profile} encrypted integrity matches real encryption and rejects wire tampering`, async () => {
+// The Level 5 suites all travel as enc_version 4 and are told apart by
+// hpke.mode. Before they were listed in the validator, every ML-KEM-1024
+// envelope failed integrity and so failed signature verification on receive.
+const LEVEL5 = {
+  'hybrid-level5': { algorithm: 'x25519+mlkem1024', cnsa2: false },
+  'pqc-strict-level5': { algorithm: 'mlkem1024', cnsa2: false },
+  'cnsa-2.0': { algorithm: 'mlkem1024', cnsa2: true },
+};
+
+for (const profile of ['legacy', 'hybrid', 'pqc-strict', ...Object.keys(LEVEL5)]) {
+  test(`${profile} encrypted integrity matches real encryption and rejects wire tampering`, async (t) => {
     const aad = { ...base, sourceAgentId: base.sourceAgent };
     let encrypted;
-    if (profile === 'legacy') {
+    if (LEVEL5[profile]) {
+      const { algorithm, cnsa2 } = LEVEL5[profile];
+      if (cnsa2 && !hasNativeCnsa2EncryptionSupport()) {
+        t.skip('native CNSA 2.0 payload encryption unavailable');
+        return;
+      }
+      const key = generateAgileRecipientKeypair(1, algorithm);
+      encrypted = encryptPayloadAgile(
+        { amount: '19.99' },
+        aad,
+        [
+          {
+            kid: 1,
+            algorithm,
+            x25519PublicKey: key.x25519PublicKey,
+            pqPublicKey: key.pqPublicKey,
+          },
+        ],
+        { cnsa2 },
+      );
+      assert.equal(encrypted.payloadEncrypted.enc_version, 4);
+    } else if (profile === 'legacy') {
       const { publicKey } = crypto.generateKeyPairSync('x25519');
       encrypted = encryptPayload({ amount: '19.99' }, aad, [
         { kid: 1, publicKey: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32) },
@@ -165,6 +198,14 @@ for (const profile of ['legacy', 'hybrid', 'pqc-strict']) {
       });
       mutations.push((p) => {
         p.keyWrapParams.scheme = 1;
+      });
+      // Relabelling the key derivation must not verify: SHA-256 and SHA-384
+      // envelopes are different suites.
+      mutations.push((p) => {
+        p.hpke.kdf = p.hpke.kdf === 'HKDF-SHA384' ? 'HKDF-SHA256' : 'HKDF-SHA384';
+      });
+      mutations.push((p) => {
+        p.keyWrapParams.kdf = p.hpke.kdf === 'HKDF-SHA384' ? 'HKDF-SHA256' : 'HKDF-SHA384';
       });
     }
     for (const mutate of mutations) {

@@ -893,7 +893,7 @@ describe('SequencerClient — connection generation', () => {
 describe('SequencerClient — pull', () => {
   afterEach(() => restoreFetch());
 
-  it('calls GET /api/v1/events with correct query params', async () => {
+  it('calls GET /api/v1/ves/events with correct query params', async () => {
     let capturedUrl;
     mockFetch((url) => {
       capturedUrl = url;
@@ -906,7 +906,8 @@ describe('SequencerClient — pull', () => {
     await client.pull(5, 50);
 
     const url = new URL(capturedUrl);
-    assert.strictEqual(url.pathname, '/api/v1/events');
+    // Pushed events live in the VES log; /api/v1/events is the legacy log.
+    assert.strictEqual(url.pathname, '/api/v1/ves/events');
     assert.strictEqual(url.searchParams.get('tenant_id'), UUID2);
     assert.strictEqual(url.searchParams.get('store_id'), UUID3);
     assert.strictEqual(url.searchParams.get('from'), '5');
@@ -947,6 +948,50 @@ describe('SequencerClient — pull', () => {
     assert.strictEqual(ev.sequenceNumber, 7);
     assert.strictEqual(ev.sequencedAt, '2024-01-01T00:00:01Z');
     assert.strictEqual(ev.receiptHash, 'abc123');
+  });
+
+  it('reads the VES log shape: fields inside the envelope and signature bytes as arrays', async () => {
+    // What GET /api/v1/ves/events returns for a post-quantum-only event: the
+    // agent and sequencing time inside the envelope, the ML-DSA-87 signature
+    // as a JSON byte array, and a zero-filled legacy signature field.
+    const serverEvent = makeServerEvent(3);
+    delete serverEvent.sequenced_at;
+    delete serverEvent.envelope.source_agent;
+    serverEvent.envelope.source_agent_id = UUID1;
+    serverEvent.envelope.sequenced_at = '2026-12-02T00:00:01Z';
+    serverEvent.envelope.agent_signature = `0x${'00'.repeat(64)}`;
+    serverEvent.envelope.agent_signature_scheme = 4;
+    serverEvent.envelope.agent_signature_bundle = {
+      ed25519_signature: null,
+      ml_dsa_65_signature: null,
+      pq_signature: [1, 2, 255],
+    };
+    mockFetch(() => okResponse({ events: [serverEvent], head_sequence: 3 }));
+
+    const result = await new SequencerClient(makeConfig()).pull(3);
+    const ev = result.events[0];
+    assert.strictEqual(ev.envelope.sourceAgent, UUID1);
+    assert.strictEqual(ev.sequencedAt, '2026-12-02T00:00:01Z');
+    assert.strictEqual(ev.envelope.agentSignatureBundle.pqSignature, '0x0102ff');
+    assert.strictEqual(ev.envelope.agentSignature, '0x', 'zero-filled field is not material');
+  });
+
+  it('keeps a zero-filled legacy signature when the scheme has an Ed25519 half', async () => {
+    const serverEvent = makeServerEvent(4);
+    serverEvent.envelope.agent_signature = '00'.repeat(64);
+    serverEvent.envelope.agent_signature_scheme = 1;
+    mockFetch(() => okResponse({ events: [serverEvent], head_sequence: 4 }));
+
+    const result = await new SequencerClient(makeConfig()).pull(4);
+    assert.strictEqual(result.events[0].envelope.agentSignature, '00'.repeat(64));
+  });
+
+  it('refuses malformed signature byte arrays', async () => {
+    const serverEvent = makeServerEvent(5);
+    serverEvent.envelope.agent_signature_bundle = { pq_signature: [1, 256] };
+    mockFetch(() => okResponse({ events: [serverEvent], head_sequence: 5 }));
+
+    await assert.rejects(new SequencerClient(makeConfig()).pull(5), /malformed signature bytes/);
   });
 
   it('falls back to payload_hash for payloadPlainHash (legacy compat)', async () => {

@@ -6,6 +6,61 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI sync `cnsa-2.0` profile now generates and signs with CNSA 2.0 keys.**
+  The profile was validated on push but key generation and outbox signing had
+  no branch for it, so both fell through to legacy Ed25519 and every push was
+  refused. `AgentKeyManager` now generates ML-DSA-87 signing keys and
+  ML-KEM-1024 encryption keys with no classical half, whatever
+  `pqcSecurityLevel` is set to, and the outbox signs with ML-DSA-87 alone. The
+  legacy `agentSignature` field is left empty; the signature travels in
+  `agentSignatureBundle.pqSignature`. Signing with a classical or
+  Ed25519-hybrid key under `cnsa-2.0` is an error rather than a fallback.
+- Encrypted payloads under `cnsa-2.0` are wrapped with ML-KEM-1024 and
+  HKDF-SHA384 instead of X25519. `@stateset/embedded` gains
+  `vesCnsa2EncryptPayload` and `vesCnsa2DecryptPayload`; the CLI needs a
+  native binding that has them and reports an error otherwise, with no
+  fallback. On receive, `cnsa-2.0` refuses an ML-KEM-1024 envelope whose key
+  derivation is not HKDF-SHA384.
+- Every ML-KEM-1024 encrypted event (`enc_version` 4, hybrid or pure) failed
+  payload integrity on receive, and so failed signature verification: the
+  validator only knew `enc_version` 1 to 3. It now knows the four Level 5
+  suites and binds the key derivation name.
+- A bare `0x` is no longer treated as signature or key material by the sync
+  profile checks.
+- `SequencerClient.pull` over REST read `/api/v1/events`, the sequencer's
+  legacy log, which never contains events pushed through the VES ingest
+  endpoint. It now reads `/api/v1/ves/events`, and accepts that endpoint's
+  shape: the agent id and sequencing time inside the envelope, signature
+  material as byte arrays, and a zero-filled legacy signature field on
+  post-quantum-only events. The VES list does not return receipt hashes, so
+  receipts are not checked on a REST pull. gRPC is unaffected.
+- `stateset-verify --crypto-inventory` no longer reports a surface as
+  `cnsa-2.0-complete` while it still enables or defaults to algorithms outside
+  CNSA 2.0 (Ed25519, X25519, ChaCha20-Poly1305, SHA-256). Such surfaces report
+  `cnsa-2.0-available`, list their gaps, and lose two points per gap. The
+  repository's own score moves from 100 to 84 with no change to the
+  cryptography; `summary` gains `cnsa2Complete` and `openCnsa2Gaps`, and each
+  surface gains `gaps`.
+
+### Changed
+
+- **`cnsa-2.0` no longer admits the Ed25519 and X25519 Level 5 hybrids.**
+  `SignatureAlgorithm::is_cnsa2_compliant`, `KemAlgorithm::is_cnsa2_compliant`
+  and `X402SignatureScheme::is_cnsa2_compliant` now return `true` only for
+  `ML-DSA-87` and `ML-KEM-1024`. `SecurityProfile::Cnsa2`, `wrap_dek_cnsa2`,
+  `encrypt_payload_cnsa2`, `verify_authorized_agile_signatures(.., true)` and
+  the CLI sync `cnsa-2.0` checks follow. NSA's December 2026 advisory
+  *Immediate Actions to Push Toward Post-Quantum* lists EdDSA and elliptic
+  curves other than P-384 and P-521 among the algorithms to replace. The
+  hybrids remain available under the `hybrid` profile. This is a behaviour
+  change from 1.41.0, where those checks accepted the hybrids: callers that
+  relied on a hybrid key passing a CNSA 2.0 check must move to `ML-DSA-87` /
+  `ML-KEM-1024` keys or to the `hybrid` profile.
+- Documentation states that the Rust TLS provider keeps non-CNSA fallbacks
+  (`X25519MLKEM768`, `X25519`, ChaCha20-Poly1305) after `MLKEM1024` and P-384.
+
 ## [1.41.0] - 2026-12-02
 
 The ERP fix plan (59 corrections so documents move stock, the ledger posts the

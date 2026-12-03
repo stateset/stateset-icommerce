@@ -725,6 +725,28 @@ pub fn ves_agile_encrypt_payload(
     aad_params: HybridPayloadAadParamsInput,
     recipients: Vec<AgileRecipientPublicKeyInput>,
 ) -> Result<AgileEncryptionResultOutput> {
+    agile_encrypt_payload(payload_json, aad_params, recipients, false)
+}
+
+/// Encrypt a JSON payload for the CNSA 2.0 profile: `ML-KEM-1024` recipients with
+/// no classical share, wrapped with `HKDF-SHA384` and `AES-256-GCM`.
+///
+/// Rejects any other recipient algorithm, including `x25519+mlkem1024`.
+#[napi]
+pub fn ves_cnsa2_encrypt_payload(
+    payload_json: String,
+    aad_params: HybridPayloadAadParamsInput,
+    recipients: Vec<AgileRecipientPublicKeyInput>,
+) -> Result<AgileEncryptionResultOutput> {
+    agile_encrypt_payload(payload_json, aad_params, recipients, true)
+}
+
+fn agile_encrypt_payload(
+    payload_json: String,
+    aad_params: HybridPayloadAadParamsInput,
+    recipients: Vec<AgileRecipientPublicKeyInput>,
+    cnsa2: bool,
+) -> Result<AgileEncryptionResultOutput> {
     guard(|| {
         if aad_params.payload_plain_hash.len() != 32 {
             return Err(coded(ErrCode::Validation, "payload_plain_hash must be 32 bytes"));
@@ -761,9 +783,13 @@ pub fn ves_agile_encrypt_payload(
             payload_plain_hash: &payload_plain_hash,
         };
 
-        let encrypted =
+        let encrypted = if cnsa2 {
+            stateset_crypto::pqc::encrypt_payload_cnsa2(&payload, &aad, &recipient_keys)
+                .map_err(|e| wrap(ErrCode::Validation, "CNSA 2.0 payload encryption failed", e))?
+        } else {
             stateset_crypto::pqc::encrypt_payload_agile(&payload, &aad, &recipient_keys)
-                .map_err(|e| wrap(ErrCode::Internal, "Agile payload encryption failed", e))?;
+                .map_err(|e| wrap(ErrCode::Internal, "Agile payload encryption failed", e))?
+        };
 
         Ok(AgileEncryptionResultOutput {
             algorithm: encrypted.algorithm.as_str().to_string(),
@@ -784,6 +810,45 @@ pub fn ves_agile_decrypt_payload(
     recipient_kid: u32,
     recipient_private_key: AgileRecipientPrivateKeyInput,
     expected_plain_hash: Buffer,
+) -> Result<String> {
+    agile_decrypt_payload(
+        payload_encrypted_json,
+        payload_aad,
+        recipient_kid,
+        recipient_private_key,
+        expected_plain_hash,
+        false,
+    )
+}
+
+/// Decrypt a payload under the CNSA 2.0 profile. Refuses any envelope that is not
+/// `ML-KEM-1024` with no classical share and `HKDF-SHA384`, so a weaker envelope
+/// addressed to the same key cannot be accepted.
+#[napi]
+pub fn ves_cnsa2_decrypt_payload(
+    payload_encrypted_json: String,
+    payload_aad: Buffer,
+    recipient_kid: u32,
+    recipient_private_key: AgileRecipientPrivateKeyInput,
+    expected_plain_hash: Buffer,
+) -> Result<String> {
+    agile_decrypt_payload(
+        payload_encrypted_json,
+        payload_aad,
+        recipient_kid,
+        recipient_private_key,
+        expected_plain_hash,
+        true,
+    )
+}
+
+fn agile_decrypt_payload(
+    payload_encrypted_json: String,
+    payload_aad: Buffer,
+    recipient_kid: u32,
+    recipient_private_key: AgileRecipientPrivateKeyInput,
+    expected_plain_hash: Buffer,
+    cnsa2: bool,
 ) -> Result<String> {
     guard(|| {
         if payload_aad.len() != 32 {
@@ -811,14 +876,25 @@ pub fn ves_agile_decrypt_payload(
             pq_seed: recipient_private_key.pq_seed.as_ref().to_vec(),
         };
 
-        let decrypted = stateset_crypto::pqc::decrypt_payload_agile(
-            &payload_encrypted,
-            &aad_arr,
-            recipient_kid,
-            &priv_key,
-            &hash_arr,
-        )
-        .map_err(|e| wrap(ErrCode::Internal, "Agile payload decryption failed", e))?;
+        let decrypted = if cnsa2 {
+            stateset_crypto::pqc::decrypt_payload_cnsa2(
+                &payload_encrypted,
+                &aad_arr,
+                recipient_kid,
+                &priv_key,
+                &hash_arr,
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "CNSA 2.0 payload decryption failed", e))?
+        } else {
+            stateset_crypto::pqc::decrypt_payload_agile(
+                &payload_encrypted,
+                &aad_arr,
+                recipient_kid,
+                &priv_key,
+                &hash_arr,
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Agile payload decryption failed", e))?
+        };
 
         serde_json::to_string(&decrypted)
             .map_err(|e| wrap(ErrCode::Internal, "Failed to serialize", e))

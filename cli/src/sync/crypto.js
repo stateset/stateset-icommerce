@@ -174,6 +174,10 @@ import crypto from 'crypto';
  *   ves_agile_encrypt_payload?: (...args: any[]) => any,
  *   vesAgileDecryptPayload?: (...args: any[]) => any,
  *   ves_agile_decrypt_payload?: (...args: any[]) => any,
+ *   vesCnsa2EncryptPayload?: (...args: any[]) => any,
+ *   ves_cnsa2_encrypt_payload?: (...args: any[]) => any,
+ *   vesCnsa2DecryptPayload?: (...args: any[]) => any,
+ *   ves_cnsa2_decrypt_payload?: (...args: any[]) => any,
  *   vesSignBatchCommitmentRoot?: (...args: any[]) => any,
  *   ves_sign_batch_commitment_root?: (...args: any[]) => any,
  *   vesVerifyBatchCommitmentRoot?: (...args: any[]) => any,
@@ -349,6 +353,23 @@ function getNativeAgileEncryptPayload() {
 
 function getNativeAgileDecryptPayload() {
   return _native?.vesAgileDecryptPayload || _native?.ves_agile_decrypt_payload || null;
+}
+
+function getNativeCnsa2EncryptPayload() {
+  return _native?.vesCnsa2EncryptPayload || _native?.ves_cnsa2_encrypt_payload || null;
+}
+
+function getNativeCnsa2DecryptPayload() {
+  return _native?.vesCnsa2DecryptPayload || _native?.ves_cnsa2_decrypt_payload || null;
+}
+
+/**
+ * Return true when the native binding can wrap and unwrap payload keys with
+ * ML-KEM-1024 + HKDF-SHA384, as the cnsa-2.0 profile requires.
+ * @returns {boolean}
+ */
+export function hasNativeCnsa2EncryptionSupport() {
+  return Boolean(getNativeCnsa2EncryptPayload() && getNativeCnsa2DecryptPayload());
 }
 
 function getNativeSignBatchCommitmentRoot() {
@@ -1586,12 +1607,18 @@ export function generateAgileRecipientKeypair(kid, algorithm) {
  * @param {Object} payload
  * @param {PayloadAadParams} aadParams
  * @param {Array<{kid: number, algorithm: string, x25519PublicKey?: Buffer | null, pqPublicKey: Buffer}>} recipientKeys
+ * @param {{ cnsa2?: boolean }} [options] - `cnsa2` wraps with HKDF-SHA384 and accepts only `mlkem1024` recipients
  * @returns {EncryptionResult}
  */
-export function encryptPayloadAgile(payload, aadParams, recipientKeys) {
-  const nativeFn = getNativeAgileEncryptPayload();
+export function encryptPayloadAgile(payload, aadParams, recipientKeys, options = {}) {
+  const cnsa2 = options.cnsa2 === true;
+  const nativeFn = cnsa2 ? getNativeCnsa2EncryptPayload() : getNativeAgileEncryptPayload();
   if (!nativeFn) {
-    throw new Error('Crypto-agile payload encryption requires native @stateset/embedded support');
+    throw new Error(
+      cnsa2
+        ? 'CNSA 2.0 payload encryption (ML-KEM-1024 + HKDF-SHA384) requires a newer native @stateset/embedded'
+        : 'Crypto-agile payload encryption requires native @stateset/embedded support',
+    );
   }
   if (recipientKeys.length === 0) {
     throw new Error('At least one recipient required');
@@ -1633,7 +1660,7 @@ export function encryptPayloadAgile(payload, aadParams, recipientKeys) {
     : [];
   payloadEncrypted.keyWrapParams = {
     scheme: wrapScheme,
-    kdf: 'HKDF-SHA256',
+    kdf: payloadEncrypted.hpke?.kdf ?? 'HKDF-SHA256',
     aead: 'AES-256-GCM',
   };
   payloadEncrypted.recipientWraps = recipientEntries.map((recipient) => ({
@@ -1660,6 +1687,7 @@ export function encryptPayloadAgile(payload, aadParams, recipientKeys) {
  * @param {number} recipientKid
  * @param {{ algorithm: string, x25519PrivateKey?: Buffer | string | null, pqSeed: Buffer | string }} recipientPrivateKey
  * @param {Buffer | string} expectedPlainHash
+ * @param {{ cnsa2?: boolean }} [options] - `cnsa2` refuses any envelope that is not ML-KEM-1024 + HKDF-SHA384
  * @returns {Object}
  */
 export function decryptPayloadAgile(
@@ -1668,10 +1696,16 @@ export function decryptPayloadAgile(
   recipientKid,
   recipientPrivateKey,
   expectedPlainHash,
+  options = {},
 ) {
-  const nativeFn = getNativeAgileDecryptPayload();
+  const cnsa2 = options.cnsa2 === true;
+  const nativeFn = cnsa2 ? getNativeCnsa2DecryptPayload() : getNativeAgileDecryptPayload();
   if (!nativeFn) {
-    throw new Error('Crypto-agile payload decryption requires native @stateset/embedded support');
+    throw new Error(
+      cnsa2
+        ? 'CNSA 2.0 payload decryption (ML-KEM-1024 + HKDF-SHA384) requires a newer native @stateset/embedded'
+        : 'Crypto-agile payload decryption requires native @stateset/embedded support',
+    );
   }
   const xPriv = readHybridField(recipientPrivateKey, 'x25519PrivateKey', 'x25519_private_key');
   const pqSeed =

@@ -106,7 +106,9 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`vesAgileVerifySigningPop`](#vesagileverifysigningpop)
   - [`vesAgileGenerateRecipientKeypair`](#vesagilegeneraterecipientkeypair)
   - [`vesAgileEncryptPayload`](#vesagileencryptpayload)
+  - [`vesCnsa2EncryptPayload`](#vescnsa2encryptpayload)
   - [`vesAgileDecryptPayload`](#vesagiledecryptpayload)
+  - [`vesCnsa2DecryptPayload`](#vescnsa2decryptpayload)
   - [`vesSignBatchCommitmentRoot`](#vessignbatchcommitmentroot)
   - [`vesVerifyBatchCommitmentRoot`](#vesverifybatchcommitmentroot)
   - [`vesTestVectorMlDsa87PublicKey`](#vestestvectormldsa87publickey)
@@ -8064,6 +8066,19 @@ Encrypt a JSON payload using crypto-agile PQ or hybrid KEM recipient wrapping.
 
 Types: [`HybridPayloadAadParamsInput`](#hybridpayloadaadparamsinput), [`AgileRecipientPublicKeyInput`](#agilerecipientpublickeyinput), [`AgileEncryptionResultOutput`](#agileencryptionresultoutput)
 
+### vesCnsa2EncryptPayload
+
+```ts
+function vesCnsa2EncryptPayload(payloadJson: string, aadParams: HybridPayloadAadParamsInput, recipients: Array<AgileRecipientPublicKeyInput>): AgileEncryptionResultOutput
+```
+
+Encrypt a JSON payload for the CNSA 2.0 profile: `ML-KEM-1024` recipients with
+no classical share, wrapped with `HKDF-SHA384` and `AES-256-GCM`.
+
+Rejects any other recipient algorithm, including `x25519+mlkem1024`.
+
+Types: [`HybridPayloadAadParamsInput`](#hybridpayloadaadparamsinput), [`AgileRecipientPublicKeyInput`](#agilerecipientpublickeyinput), [`AgileEncryptionResultOutput`](#agileencryptionresultoutput)
+
 ### vesAgileDecryptPayload
 
 ```ts
@@ -8071,6 +8086,18 @@ function vesAgileDecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer
 ```
 
 Decrypt a crypto-agile encrypted payload (`enc_version` 2, 3, or 4).
+
+Types: [`AgileRecipientPrivateKeyInput`](#agilerecipientprivatekeyinput)
+
+### vesCnsa2DecryptPayload
+
+```ts
+function vesCnsa2DecryptPayload(payloadEncryptedJson: string, payloadAad: Buffer, recipientKid: number, recipientPrivateKey: AgileRecipientPrivateKeyInput, expectedPlainHash: Buffer): string
+```
+
+Decrypt a payload under the CNSA 2.0 profile. Refuses any envelope that is not
+`ML-KEM-1024` with no classical share and `HKDF-SHA384`, so a weaker envelope
+addressed to the same key cannot be accepted.
 
 Types: [`AgileRecipientPrivateKeyInput`](#agilerecipientprivatekeyinput)
 

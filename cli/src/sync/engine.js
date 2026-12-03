@@ -29,8 +29,10 @@ import {
   KEY_WRAP_SCHEME_X25519_HKDF_SHA256,
   KEY_WRAP_SCHEME_X25519_ML_KEM_768,
   KEY_WRAP_SCHEME_X25519_ML_KEM_1024,
+  SECURITY_PROFILE_CNSA2,
   getPayloadWrapScheme,
   assertEventMatchesSecurityProfile,
+  resolveSecurityProfile,
 } from './pqc.js';
 
 function collectRecipientKeyIds(payloadEncrypted) {
@@ -1134,6 +1136,12 @@ export class SyncEngine extends EventEmitter {
         );
       }
 
+      // Under cnsa-2.0 the envelope must also use HKDF-SHA384; the same key
+      // wrapped with HKDF-SHA256 is a pqc-strict envelope and is refused.
+      const cnsa2 =
+        resolveSecurityProfile(
+          this.config?.securityProfile ?? this.config?.sync?.securityProfile,
+        ) === SECURITY_PROFILE_CNSA2;
       payload = decryptPayloadAgile(
         event.payloadEncrypted,
         payloadAad,
@@ -1143,8 +1151,9 @@ export class SyncEngine extends EventEmitter {
           pqSeed: encryptionKey.privateKeyBundle.pqSeed,
         },
         payloadPlainHash,
+        { cnsa2 },
       );
-      encryptionProfile = 'pqc-strict';
+      encryptionProfile = cnsa2 ? 'cnsa-2.0' : 'pqc-strict';
     } else {
       throw new Error(`Unsupported payload wrap scheme: ${wrapScheme}`);
     }

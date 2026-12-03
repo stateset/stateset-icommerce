@@ -38,6 +38,7 @@ import {
   SECURITY_PROFILE_HYBRID,
   SECURITY_PROFILE_LEGACY,
   SECURITY_PROFILE_PQC_STRICT,
+  SECURITY_PROFILE_CNSA2,
   SIGNATURE_SCHEME_ED25519_ML_DSA_65,
   SIGNATURE_SCHEME_ED25519_ML_DSA_87,
   SIGNATURE_SCHEME_ED25519_SLH_DSA_SHA2_128S,
@@ -400,9 +401,9 @@ export class Outbox {
       getKeyManager(this.configDir, { securityProfile: this.securityProfile });
     this._initialized = false;
     /** @type {{ legacy: number, hybrid: number, 'pqc-strict': number }} */
-    this._signatureProfileCounts = { legacy: 0, hybrid: 0, 'pqc-strict': 0 };
+    this._signatureProfileCounts = { legacy: 0, hybrid: 0, 'pqc-strict': 0, 'cnsa-2.0': 0 };
     /** @type {{ legacy: number, hybrid: number, 'pqc-strict': number }} */
-    this._encryptionProfileCounts = { legacy: 0, hybrid: 0, 'pqc-strict': 0 };
+    this._encryptionProfileCounts = { legacy: 0, hybrid: 0, 'pqc-strict': 0, 'cnsa-2.0': 0 };
   }
 
   /**
@@ -593,6 +594,39 @@ export class Outbox {
 
     const recipientKid = Number(options.recipientKeyId ?? signingKey.keyId);
 
+    if (this.securityProfile === SECURITY_PROFILE_CNSA2) {
+      // CNSA 2.0 wraps the payload key with ML-KEM-1024 and HKDF-SHA384 and
+      // nothing else. A recipient without an ML-KEM-1024 key, or a native
+      // binding without that wrap, is an error: there is no X25519 or
+      // HKDF-SHA256 fallback under this profile.
+      const recipientBundle =
+        this._normalizeRecipientPublicKeyBundle(options.recipientPublicKeyBundle) ||
+        this._normalizeRecipientPublicKeyBundle(options.recipientPublicKey);
+      if (!recipientBundle?.pqEncryptionPublicKey) {
+        throw new Error(
+          'cnsa-2.0 payload encryption requires recipientPublicKeyBundle with an ML-KEM-1024 pqEncryptionPublicKey',
+        );
+      }
+      const encrypted = encryptPayloadAgile(
+        payload,
+        aadParams,
+        [
+          {
+            kid: recipientKid,
+            algorithm: 'mlkem1024',
+            pqPublicKey: recipientBundle.pqEncryptionPublicKey,
+          },
+        ],
+        { cnsa2: true },
+      );
+      return {
+        payloadKind: 1,
+        payloadEncrypted: encrypted.payloadEncrypted,
+        payloadPlainHash: encrypted.payloadPlainHash,
+        payloadCipherHash: encrypted.payloadCipherHash,
+      };
+    }
+
     if (this.securityProfile === SECURITY_PROFILE_HYBRID) {
       const recipientBundle =
         this._normalizeRecipientPublicKeyBundle(options.recipientPublicKeyBundle) ||
@@ -739,6 +773,32 @@ export class Outbox {
           mlDsa65Signature: bufferToHex(bundle.mlDsa65Signature),
         },
       };
+    }
+
+    if (this.securityProfile === SECURITY_PROFILE_CNSA2) {
+      if (signingKey.keyAlgorithm === KEY_ALGORITHM_ML_DSA_87) {
+        if (!signingKey.privateKeyBundle?.pqSeed) {
+          throw new Error('cnsa-2.0 signing requires an ML-DSA-87 privateKeyBundle with pqSeed');
+        }
+        const bundle = signEventHashAgile('mldsa87', eventSigningHash, signingKey.privateKeyBundle);
+        // The legacy signature field is for Ed25519 only. A CNSA 2.0 event
+        // has no classical signature, so the field is left empty and the
+        // ML-DSA-87 signature travels in the bundle.
+        return {
+          agentSignature: Buffer.alloc(0),
+          agentSignatureScheme: SIGNATURE_SCHEME_ML_DSA_87,
+          agentSignatureBundle: {
+            pqSignature: bufferToHex(bundle.pqSignature),
+          },
+        };
+      }
+
+      // Never fall through to a classical signature under cnsa-2.0. That
+      // includes the Ed25519 + ML-DSA-87 hybrid: EdDSA is not a CNSA
+      // algorithm and the sequencer's cnsa-2.0 profile refuses it.
+      throw new Error(
+        'cnsa-2.0 profile requires an ML-DSA-87 signing key with no Ed25519 component (KEY_ALGORITHM_ML_DSA_87)',
+      );
     }
 
     if (this.securityProfile === SECURITY_PROFILE_PQC_STRICT) {

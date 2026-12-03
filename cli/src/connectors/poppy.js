@@ -220,7 +220,7 @@ export function parsePoppySessionHeader(headerValue) {
 }
 
 /**
- * Generate a CNSA 2.0 Post-Quantum (`ML-DSA-87` or hybrid `EdDSA+ML-DSA-87`)
+ * Generate a post-quantum (`ML-DSA-87`, the CNSA 2.0 choice, or hybrid `EdDSA+ML-DSA-87`)
  * RFC 9449 DPoP proof JWT using the native `@stateset/embedded` FIPS 204 engine.
  */
 export function createPqDpopProof({

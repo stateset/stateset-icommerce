@@ -25,6 +25,16 @@ function base64Bytes(value, length) {
   return bytes;
 }
 
+const ENVELOPE_SUITES = [
+  { version: 1, scheme: 1, mode: 'base', kem: 'X25519-HKDF-SHA256', kdf: 'HKDF-SHA256' },
+  { version: 2, scheme: 3, mode: 'hybrid-base', kem: 'x25519+mlkem768', kdf: 'HKDF-SHA256' },
+  { version: 3, scheme: 2, mode: 'pqc-base', kem: 'mlkem768', kdf: 'HKDF-SHA256' },
+  { version: 4, scheme: 5, mode: 'hybrid-agile', kem: 'x25519+mlkem1024', kdf: 'HKDF-SHA256' },
+  { version: 4, scheme: 4, mode: 'pqc-agile', kem: 'mlkem1024', kdf: 'HKDF-SHA256' },
+  { version: 4, scheme: 5, mode: 'hybrid-cnsa2', kem: 'x25519+mlkem1024', kdf: 'HKDF-SHA384' },
+  { version: 4, scheme: 4, mode: 'pqc-cnsa2', kem: 'mlkem1024', kdf: 'HKDF-SHA384' },
+];
+
 // Verify the content addressed by the signed hashes without requiring a
 // recipient private key. Salted plaintext hashes are checked during decryption.
 export function verifyPayloadIntegrity(envelope) {
@@ -53,16 +63,14 @@ export function verifyPayloadIntegrity(envelope) {
     if (!encrypted || encrypted.aead !== 'AES-256-GCM') return false;
     const version = encrypted.enc_version;
     if (!Number.isInteger(version)) return false;
-    const expected = {
-      1: { scheme: 1, mode: 'base', kem: 'X25519-HKDF-SHA256' },
-      2: { scheme: 3, mode: 'hybrid-base', kem: 'x25519+mlkem768' },
-      3: { scheme: 2, mode: 'pqc-base', kem: 'mlkem768' },
-    }[version];
+    // enc_version 4 covers the ML-KEM-1024 suites, told apart by hpke.mode.
+    const expected = ENVELOPE_SUITES.find(
+      (suite) => suite.version === version && suite.mode === encrypted.hpke?.mode,
+    );
     if (
       !expected ||
-      encrypted.hpke?.mode !== expected.mode ||
       encrypted.hpke?.kem !== expected.kem ||
-      encrypted.hpke?.kdf !== 'HKDF-SHA256' ||
+      encrypted.hpke?.kdf !== expected.kdf ||
       encrypted.hpke?.aead !== 'AES-256-GCM'
     )
       return false;
@@ -70,7 +78,7 @@ export function verifyPayloadIntegrity(envelope) {
       if (
         params &&
         (Number(params.scheme) !== expected.scheme ||
-          params.kdf !== 'HKDF-SHA256' ||
+          params.kdf !== expected.kdf ||
           params.aead !== 'AES-256-GCM')
       )
         return false;
