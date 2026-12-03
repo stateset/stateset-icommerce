@@ -19,7 +19,7 @@ This project follows Keep a Changelog and Semantic Versioning.
   Ed25519-hybrid key under `cnsa-2.0` is an error rather than a fallback.
 - Encrypted payloads are refused under `cnsa-2.0` instead of being wrapped
   with X25519. ML-KEM-1024 + HKDF-SHA384 wrapping is not yet exposed to the
-  CLI or accepted by the sequencer.
+  CLI through the Node binding.
 - A bare `0x` is no longer treated as signature or key material by the sync
   profile checks.
 

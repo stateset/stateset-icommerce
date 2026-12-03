@@ -595,9 +595,9 @@ export class Outbox {
     const recipientKid = Number(options.recipientKeyId ?? signingKey.keyId);
 
     if (this.securityProfile === SECURITY_PROFILE_CNSA2) {
-      // CNSA 2.0 needs ML-KEM-1024 with HKDF-SHA384. That wrap is not exposed
-      // to this client yet and the sequencer does not accept ML-KEM recipient
-      // entries, so refuse here instead of falling back to X25519.
+      // CNSA 2.0 needs ML-KEM-1024 with HKDF-SHA384. The native binding only
+      // exposes the HKDF-SHA256 wrap to this client, so refuse here instead
+      // of falling back to X25519 or sending a wrap the profile rejects.
       throw new Error(
         'cnsa-2.0 profile does not support encrypted payloads yet (ML-KEM-1024 + HKDF-SHA384 wrapping is unavailable); send the event unencrypted or use another profile',
       );
