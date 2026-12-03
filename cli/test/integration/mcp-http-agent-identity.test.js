@@ -152,6 +152,10 @@ describe('stateset-mcp-http verified agent identity E2E', () => {
               // Deliberately narrower than the operator principal, which also
               // holds products.create.
               capabilities: ['customers.create'],
+              // Naming a write tool here makes it visible, never authorised:
+              // the kernel still requires the capability. Used below to prove
+              // the kernel layer refuses independently of tool scoping.
+              read_tools: ['list_products', 'create_product'],
             },
           },
         ],
@@ -218,6 +222,51 @@ describe('stateset-mcp-http verified agent identity E2E', () => {
       3,
     );
     assert.equal(operatorProduct.payload?.success, true, JSON.stringify(operatorProduct.json));
+  });
+
+  it('offers an agent only its granted writes and listed reads', async () => {
+    const agent = { 'kyapay-token': await token() };
+    const operator = { Authorization: `Bearer ${API_KEY}` };
+    const listTools = async (headers) => {
+      const res = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Method': 'tools/list',
+          'MCP-Protocol-Version': '2026-07-28',
+          ...headers,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/list',
+          params: { _meta: ENVELOPE },
+        }),
+      });
+      return parseBody(await res.text()).result.tools.map((tool) => tool.name);
+    };
+
+    const agentTools = await listTools(agent);
+    const operatorTools = await listTools(operator);
+    assert.ok(agentTools.includes('create_customer'), 'granted write is offered');
+    assert.ok(agentTools.includes('list_products'), 'listed read is offered');
+    for (const hidden of ['list_customers', 'get_customer', 'list_orders', 'create_refund']) {
+      assert.ok(!agentTools.includes(hidden), `${hidden} must not be offered to the agent`);
+      assert.ok(operatorTools.includes(hidden), `${hidden} stays available to the operator`);
+    }
+
+    // Hidden is not enough: calling an unlisted read directly must fail too,
+    // and must not leak the customer the agent itself created earlier.
+    const read = await callTool(base, 'list_customers', {}, agent, 11);
+    assert.ok(!JSON.stringify(read.json).includes('agent-made@example.com'), 'no customer data');
+    assert.ok(read.json.error || read.isError, JSON.stringify(read.json));
+
+    const allowedRead = await callTool(base, 'list_products', {}, agent, 12);
+    assert.ok(!allowedRead.json.error && !allowedRead.isError, JSON.stringify(allowedRead.json));
+
+    const operatorRead = await callTool(base, 'list_customers', {}, operator, 13);
+    assert.ok(JSON.stringify(operatorRead.json).includes('agent-made@example.com'));
   });
 
   it('never falls back to the operator when a presented token is bad', async () => {

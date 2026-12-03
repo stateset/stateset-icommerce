@@ -70,6 +70,22 @@ describe('parseAgentIssuers', () => {
     assert.throws(() => parseAgentIssuers(issuerDoc({ headers: ['Authorization'] })), /operator/);
   });
 
+  it('scopes reads to an explicit list and refuses entries that widen past reads', () => {
+    const principal = { tenant_id: 'tenant:acme', capabilities: ['carts.create'] };
+    const [none] = parseAgentIssuers(issuerDoc({ principal }));
+    assert.deepEqual(none.readTools, []);
+    const [some] = parseAgentIssuers(
+      issuerDoc({ principal: { ...principal, read_tools: ['list_products', 'read:*'] } }),
+    );
+    assert.deepEqual(some.readTools, ['list_products', 'read:*']);
+    for (const bad of ['*', 'permission:write']) {
+      assert.throws(
+        () => parseAgentIssuers(issuerDoc({ principal: { ...principal, read_tools: [bad] } })),
+        /widen/,
+      );
+    }
+  });
+
   it('requires a principal block, and rejects unknown presets and duplicates', () => {
     assert.throws(() => parseAgentIssuers(issuerDoc({ principal: undefined })), /principal/);
     assert.throws(
@@ -141,6 +157,7 @@ describe('createAgentIdentityResolver', () => {
     assert.equal(result.principal.tenant_id, 'tenant:acme');
     assert.deepEqual(result.principal.capabilities, ['customers.create', 'carts.create']);
     assert.match(result.principal.delegated_by, /^user:skyfire:[0-9a-f]{32}$/);
+    assert.deepEqual(result.toolScope, ['customers.create', 'carts.create']);
     assert.ok(!JSON.stringify(result).toLowerCase().includes('maryjane'), 'email must not leak');
   });
 

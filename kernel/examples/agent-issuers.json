@@ -7,6 +7,14 @@
       "max_token_lifetime_seconds": 86400,
       "principal": {
         "tenant_id": "tenant:replace-me",
+        "read_tools": [
+          "list_products",
+          "get_product",
+          "get_product_variant",
+          "get_cart",
+          "get_shipping_rates",
+          "validate_coupon"
+        ],
         "capabilities": [
           "customers.create",
           "carts.create",

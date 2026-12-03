@@ -93,7 +93,9 @@ that presents a verified identity token — today a
 runs as its own principal (`agent:skyfire:<agent id>`) instead, and its
 receipts name it. The token only says _who_ is calling; the capabilities and
 tenant come from the operator's issuer file and the kernel policy, never from
-token claims. A token that fails verification is always a 401, even alongside
+token claims. The agent is offered only the governed writes it holds a
+capability for plus the read tools listed under `principal.read_tools`; with
+none listed it can read nothing. A token that fails verification is always a 401, even alongside
 a valid API key. This is identity only: payment claims on a token are ignored
 and nothing is charged. Example:
 [`kernel/examples/agent-issuers.json`](kernel/examples/agent-issuers.json).

@@ -16,6 +16,10 @@
  *   - WHAT the caller may do comes from the operator's issuer file
  *     (capabilities, tenant) and the kernel policy. No capability, tenant or
  *     spending limit is ever read from a token claim or a tool argument.
+ *   - The kernel policy governs writes only, so the agent's tool surface is
+ *     also narrowed: it is offered, and may call, only the governed writes it
+ *     holds a capability for plus the read tools the operator lists in
+ *     `principal.read_tools`. With none listed it can read nothing.
  *
  * A presented token that fails verification is a hard 401. It never falls
  * back to the operator principal: an agent that tried to identify itself and
@@ -169,6 +173,18 @@ function normalizeIssuer(raw, index) {
     throw new Error(`${label}.principal.capabilities must be an array (it may be empty).`);
   }
   const capabilities = [...new Set(stringList(principal.capabilities, `${label}.capabilities`))];
+  // The kernel governs writes only. Reads are scoped here: an agent sees no
+  // read tool unless the operator lists it (a tool name, `<domain>.*`, or
+  // `read:*` for every read tool).
+  const readTools = [...new Set(stringList(principal.read_tools, `${label}.read_tools`))];
+  for (const entry of readTools) {
+    if (entry === '*' || entry.startsWith('permission:')) {
+      throw new Error(
+        `${label}.principal.read_tools entry "${entry}" would widen more than reads; list ` +
+          'tool names, "<domain>.*" or "read:*".',
+      );
+    }
+  }
 
   const maxLifetime = merged.max_token_lifetime_seconds ?? null;
   if (maxLifetime !== null && !(Number.isInteger(maxLifetime) && maxLifetime > 0)) {
@@ -191,6 +207,7 @@ function normalizeIssuer(raw, index) {
     maxLifetime,
     tenantId: principal.tenant_id.trim(),
     capabilities,
+    readTools,
   };
 }
 
@@ -385,6 +402,9 @@ export function createAgentIdentityResolver(issuers, options = {}) {
         delegated_by: `user:${issuer.name}:${humanDigest}`,
         capabilities: [...issuer.capabilities],
       },
+      // Tool surface for this request: governed writes the agent holds a
+      // capability for, plus the read tools the operator listed.
+      toolScope: [...issuer.capabilities, ...issuer.readTools],
     };
   }
 

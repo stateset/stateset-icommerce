@@ -109,7 +109,9 @@ OPTIONS:
                          verified identity token (e.g. a Skyfire KYA token in
                          the kyapay-token header) runs as its own kernel
                          principal, with the capabilities this file grants,
-                         instead of --kernel-principal. Requires strict kernel
+                         instead of --kernel-principal, and is offered only
+                         those writes plus the read tools the file lists.
+                         Requires strict kernel
                          configuration. An invalid token is always a 401.
   --allowed-host <host>  Allowed Host header hostname (repeatable); DNS-rebinding
                          protection. Default: localhost-only on a loopback bind.
@@ -328,6 +330,9 @@ async function main() {
         dbPath: storageDbPath,
         allowApply,
         kernel: kernelForRequest(),
+        // An agent caller is offered only its granted writes and the read
+        // tools its issuer lists; the operator keeps the full profile.
+        capabilities: requestContext.getStore()?.toolScope ?? null,
         toolProfile: values.profile,
         toolDomains: values.domains
           ? values.domains
@@ -703,8 +708,12 @@ async function main() {
         return;
       }
 
-      await requestContext.run({ principal: agentCaller?.principal ?? null }, () =>
-        mcpHandler(req, res),
+      await requestContext.run(
+        {
+          principal: agentCaller?.principal ?? null,
+          toolScope: agentCaller?.toolScope ?? null,
+        },
+        () => mcpHandler(req, res),
       );
     })().catch((error) => {
       console.error(`[stateset-mcp-http] request error: ${error.message}`);
