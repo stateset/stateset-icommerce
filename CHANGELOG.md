@@ -22,6 +22,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   CLI through the Node binding.
 - A bare `0x` is no longer treated as signature or key material by the sync
   profile checks.
+- `stateset-verify --crypto-inventory` no longer reports a surface as
+  `cnsa-2.0-complete` while it still enables or defaults to algorithms outside
+  CNSA 2.0 (Ed25519, X25519, ChaCha20-Poly1305, SHA-256). Such surfaces report
+  `cnsa-2.0-available`, list their gaps, and lose two points per gap. The
+  repository's own score moves from 100 to 84 with no change to the
+  cryptography; `summary` gains `cnsa2Complete` and `openCnsa2Gaps`, and each
+  surface gains `gaps`.
 
 ### Changed
 

@@ -15,10 +15,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const VERIFY_BIN = path.resolve(__dirname, '../../bin/stateset-verify.js');
-const VECTORS_PATH = path.resolve(
-  __dirname,
-  '../../../bindings/test-vectors/audit-bundle-v1.json',
-);
+const VECTORS_PATH = path.resolve(__dirname, '../../../bindings/test-vectors/audit-bundle-v1.json');
 
 async function buildGovernedBundle() {
   const commerce = new Commerce(':memory:');
@@ -157,7 +154,7 @@ describe('stateset-verify standalone zero-dependency CLI', () => {
       assert.match(help, /stateset-verify/);
       assert.match(help, /--crypto-inventory/);
 
-      // 7. NSA / CNSA 2.0 Cryptographic Inventory (CBOM) — JSON, Markdown, and 100/100 (A+)
+      // 7. NSA / CNSA 2.0 Cryptographic Inventory (CBOM) — JSON, Markdown, and gap reporting
       const cbomJsonRaw = execFileSync(
         process.execPath,
         [VERIFY_BIN, '--crypto-inventory', '--json', '--root', REPO_ROOT],
@@ -166,15 +163,28 @@ describe('stateset-verify standalone zero-dependency CLI', () => {
       const cbom = JSON.parse(cbomJsonRaw);
       assert.equal(cbom.schema, 'stateset-cbom-v1');
       assert.equal(cbom.workspaceDetected, true);
-      assert.equal(cbom.summary.score, 100, `expected 100/100 PQC score, got ${cbom.summary.score}`);
-      assert.equal(cbom.summary.grade, 'A+');
       assert.equal(cbom.summary.cnsa2ReadyOrEnabled, cbom.summary.totalSurfaces);
+      // A surface that still enables or defaults to algorithms outside CNSA 2.0
+      // (Ed25519, X25519, ChaCha20, SHA-256) is reported as available, not
+      // complete, and every such gap costs points.
+      const gapCount = cbom.surfaces.reduce((n, s) => n + s.gaps.length, 0);
+      assert.equal(cbom.summary.openCnsa2Gaps, gapCount);
+      assert.equal(cbom.summary.score, 100 - 2 * gapCount);
+      for (const s of cbom.surfaces) {
+        assert.equal(
+          s.cnsa2Status === 'cnsa-2.0-complete',
+          s.gaps.length === 0,
+          `${s.surface}: complete must mean no open gaps`,
+        );
+      }
+      const tls = cbom.surfaces.find((s) => s.surface.includes('TLS 1.3'));
+      assert.equal(tls.cnsa2Status, 'cnsa-2.0-available');
       assert.ok(
-        cbom.surfaces.some(
-          (s) => s.surface.includes('TLS 1.3') && s.cnsa2Status === 'cnsa-2.0-complete',
-        ),
-        'TLS 1.3 should report cnsa-2.0-complete (MLKEM1024 + TLS13_AES_256_GCM_SHA384 + Caddy PQ proxy)',
+        tls.gaps.some((g) => g.includes('X25519')),
+        'TLS should name its X25519 fallbacks as a CNSA 2.0 gap',
       );
+      assert.ok(cbom.summary.score < 100, 'open gaps must keep the score below 100');
+      assert.match(cbom.claimsBoundary.notClaimed.join(' '), /Exclusive use of CNSA 2\.0/);
       assert.ok(
         cbom.surfaces.some(
           (s) => s.surface.includes('PQ Hard Finality') && s.cnsa2Status === 'cnsa-2.0-complete',
@@ -188,7 +198,8 @@ describe('stateset-verify standalone zero-dependency CLI', () => {
         { encoding: 'utf8' },
       );
       assert.match(cbomMd, /Cryptographic Bill of Materials/);
-      assert.match(cbomMd, /100\/100 \(A\+\)/);
+      assert.match(cbomMd, new RegExp(`${cbom.summary.score}/100 \\(${cbom.summary.grade}\\)`));
+      assert.match(cbomMd, /Open CNSA 2\.0 Gaps/);
       assert.match(cbomMd, /MLKEM1024/);
       assert.match(cbomMd, /LMS-SHA256/);
 
