@@ -186,7 +186,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-audit
-        uses: taiki-e/install-action@1e67dedb5e3c590e1c9d9272ace46ef689da250d
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
         with:
           tool: cargo-audit
       - name: Setup Node.js
@@ -210,7 +210,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-deny
-        uses: taiki-e/install-action@1e67dedb5e3c590e1c9d9272ace46ef689da250d
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
         with:
           tool: cargo-deny
       - name: cargo-deny
@@ -240,7 +240,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check typos
-        uses: crate-ci/typos@78bc6fb2c0d734235d57a2d6b9de923cc325ebdd
+        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba
 
   shellcheck:
     name: Shellcheck
@@ -1225,7 +1225,7 @@ jobs:
           override: true
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@1e67dedb5e3c590e1c9d9272ace46ef689da250d
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
         with:
           tool: cargo-llvm-cov
 
@@ -1586,7 +1586,7 @@ jobs:
       - lean
     steps:
       - name: Decide whether the needed jobs succeeded or failed
-        uses: re-actors/alls-green@05ac9388f0aebcb5727afa17fcccfecd6f8ec5fe
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35
         with:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: dependency-review
