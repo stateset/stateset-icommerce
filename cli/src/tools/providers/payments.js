@@ -16,6 +16,18 @@ import {
 
 const DEFAULT_PAYMENT_PROVIDER = 'deterministic-mock';
 
+const PAYMENT_PROVIDER_ALIASES = Object.freeze({
+  'checkout.com': 'checkout-com',
+  checkout_com: 'checkout-com',
+  checkoutcom: 'checkout-com',
+});
+
+function normalizeProviderId(providerId) {
+  if (!providerId) return providerId;
+  const key = String(providerId).trim().toLowerCase();
+  return PAYMENT_PROVIDER_ALIASES[key] || key;
+}
+
 const PAYMENT_PROVIDERS = Object.freeze([
   {
     id: 'deterministic-mock',
@@ -36,7 +48,24 @@ const PAYMENT_PROVIDERS = Object.freeze([
   },
   {
     id: 'stripe',
-    name: 'Stripe Interop Adapter',
+    name: 'Stripe Payment Adapter',
+    mode: 'shadow',
+    status: 'shadow',
+    capabilities: [
+      'intents',
+      'capture',
+      'cancel',
+      'refund',
+      'idempotency',
+      'webhooks',
+      'settlement',
+      'reconciliation',
+    ],
+    description: 'Stripe PaymentIntents adapter for staged rollout from shadow mode to production.',
+  },
+  {
+    id: 'checkout-com',
+    name: 'Checkout.com Payment Adapter',
     mode: 'shadow',
     status: 'shadow',
     capabilities: [
@@ -50,7 +79,25 @@ const PAYMENT_PROVIDERS = Object.freeze([
       'reconciliation',
     ],
     description:
-      'Stripe-compatible adapter skeleton for staged rollout from shadow mode to production.',
+      'Checkout.com Payments API adapter with delayed capture, refunds, voids, and Cko-Signature webhook ingestion.',
+  },
+  {
+    id: 'adyen',
+    name: 'Adyen Payment Adapter',
+    mode: 'shadow',
+    status: 'shadow',
+    capabilities: [
+      'intents',
+      'capture',
+      'cancel',
+      'refund',
+      'idempotency',
+      'webhooks',
+      'settlement',
+      'reconciliation',
+    ],
+    description:
+      'Adyen Checkout API v71 adapter with delayed capture, refunds, cancellations, and HMAC-SHA256 webhook ingestion.',
   },
 ]);
 
@@ -146,11 +193,19 @@ function normalizeEventType(eventType) {
 }
 
 function deriveExternalIntentId(payload = {}) {
+  const adyenItem =
+    payload.NotificationRequestItem ||
+    payload.notificationItems?.[0]?.NotificationRequestItem ||
+    null;
   const candidate =
     payload.providerIntentId ||
     payload.paymentIntentId ||
     payload.payment_intent ||
     payload.intent_id ||
+    payload.originalReference ||
+    payload.pspReference ||
+    adyenItem?.originalReference ||
+    adyenItem?.pspReference ||
     payload.data?.object?.id ||
     payload.data?.id ||
     payload.object?.id ||
@@ -335,7 +390,8 @@ export function listPaymentIntents({ providerId, status, orderId, customerId, li
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let intents = Array.from(paymentIntents.values());
   if (providerId) {
-    intents = intents.filter((intent) => intent.providerId === providerId);
+    const normalizedProviderId = normalizeProviderId(providerId);
+    intents = intents.filter((intent) => intent.providerId === normalizedProviderId);
   }
   if (status) {
     intents = intents.filter((intent) => intent.status === status);
@@ -364,7 +420,10 @@ export function listPaymentSettlements({
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let settlements = Array.from(settlementsById.values());
   if (providerId) {
-    settlements = settlements.filter((settlement) => settlement.providerId === providerId);
+    const normalizedProviderId = normalizeProviderId(providerId);
+    settlements = settlements.filter(
+      (settlement) => settlement.providerId === normalizedProviderId,
+    );
   }
   if (status) {
     settlements = settlements.filter((settlement) => settlement.status === status);
@@ -402,7 +461,8 @@ export function listPaymentSettlementBatches({
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let batches = Array.from(settlementBatchesById.values());
   if (providerId) {
-    batches = batches.filter((batch) => batch.providerId === providerId);
+    const normalizedProviderId = normalizeProviderId(providerId);
+    batches = batches.filter((batch) => batch.providerId === normalizedProviderId);
   }
   if (status) {
     batches = batches.filter((batch) => batch.status === status);
@@ -448,7 +508,11 @@ export function createPaymentSettlementBatch({
   includeZeroBalances = false,
   idempotencyKey,
 } = {}) {
-  const provider = ensureProvider(PAYMENT_PROVIDERS, providerId, DEFAULT_PAYMENT_PROVIDER);
+  const provider = ensureProvider(
+    PAYMENT_PROVIDERS,
+    normalizeProviderId(providerId),
+    DEFAULT_PAYMENT_PROVIDER,
+  );
   const normalizedIntentIds = Array.isArray(intentIds) && intentIds.length > 0 ? intentIds : null;
   const normalizedSettledAt = settledAt ? new Date(settledAt).toISOString() : nowIso();
   const batchIdempotencyKey = idempotencyKey ? `${provider.id}:${idempotencyKey}` : null;
@@ -614,7 +678,8 @@ export function reconcilePaymentProvider({
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let intents = Array.from(paymentIntents.values());
   if (providerId) {
-    intents = intents.filter((intent) => intent.providerId === providerId);
+    const normalizedProviderId = normalizeProviderId(providerId);
+    intents = intents.filter((intent) => intent.providerId === normalizedProviderId);
   }
   if (status) {
     intents = intents.filter((intent) => intent.status === status);
@@ -739,7 +804,11 @@ export function createPaymentIntent({
     throw new Error('captureMethod must be either "manual" or "automatic"');
   }
 
-  const provider = ensureProvider(PAYMENT_PROVIDERS, providerId, DEFAULT_PAYMENT_PROVIDER);
+  const provider = ensureProvider(
+    PAYMENT_PROVIDERS,
+    normalizeProviderId(providerId),
+    DEFAULT_PAYMENT_PROVIDER,
+  );
   const normalizedCurrency = currencyCode(currency);
   const amountValue = paymentAmount(amount, normalizedCurrency);
   const requestKey = idempotencyKey ? `create:${provider.id}:${idempotencyKey}` : null;
@@ -852,7 +921,11 @@ export function ingestPaymentProviderWebhook({
     throw new Error('eventType is required');
   }
 
-  const provider = ensureProvider(PAYMENT_PROVIDERS, providerId, DEFAULT_PAYMENT_PROVIDER);
+  const provider = ensureProvider(
+    PAYMENT_PROVIDERS,
+    normalizeProviderId(providerId),
+    DEFAULT_PAYMENT_PROVIDER,
+  );
   const normalizedEventType = normalizeEventType(eventType);
   const resolvedEventId = deriveWebhookEventId(provider.id, normalizedEventType, eventId, payload);
   const webhookKey = `${provider.id}:${resolvedEventId}`;
@@ -883,6 +956,9 @@ export function ingestPaymentProviderWebhook({
       'payment_intent.succeeded',
       'charge.succeeded',
       'payment.captured',
+      'payment_captured',
+      'payment_paid',
+      'capture',
       'checkout.completed',
     ].includes(normalizedEventType)
   ) {
@@ -925,9 +1001,15 @@ export function ingestPaymentProviderWebhook({
       reason = 'intent_already_fully_captured';
     }
   } else if (
-    ['payment_intent.payment_failed', 'charge.failed', 'payment.failed'].includes(
-      normalizedEventType,
-    )
+    [
+      'payment_intent.payment_failed',
+      'charge.failed',
+      'payment.failed',
+      'payment_declined',
+      'payment_capture_declined',
+      'capture_failed',
+      'authorisation_failed',
+    ].includes(normalizedEventType)
   ) {
     if (!intent) {
       const missingIntentResult = {
@@ -950,9 +1032,16 @@ export function ingestPaymentProviderWebhook({
     applied = true;
     action = 'marked_failed';
   } else if (
-    ['payment_intent.canceled', 'payment_intent.cancelled', 'payment.canceled'].includes(
-      normalizedEventType,
-    )
+    [
+      'payment_intent.canceled',
+      'payment_intent.cancelled',
+      'payment.canceled',
+      'payment_canceled',
+      'payment_voided',
+      'payment_expired',
+      'cancellation',
+      'cancel_or_refund',
+    ].includes(normalizedEventType)
   ) {
     if (!intent) {
       const missingIntentResult = {
@@ -983,7 +1072,13 @@ export function ingestPaymentProviderWebhook({
       action = 'canceled';
     }
   } else if (
-    ['charge.refunded', 'refund.succeeded', 'payment.refunded'].includes(normalizedEventType)
+    [
+      'charge.refunded',
+      'refund.succeeded',
+      'payment.refunded',
+      'payment_refunded',
+      'refund',
+    ].includes(normalizedEventType)
   ) {
     if (!intent) {
       const missingIntentResult = {
@@ -1025,9 +1120,13 @@ export function ingestPaymentProviderWebhook({
       action = 'refunded';
     }
   } else if (
-    ['payout.created', 'payout.paid', 'payment.settled', 'balance.available'].includes(
-      normalizedEventType,
-    )
+    [
+      'payout.created',
+      'payout.paid',
+      'payment.settled',
+      'balance.available',
+      'payout_thirdparty',
+    ].includes(normalizedEventType)
   ) {
     const resolvedIntentIds = resolveSettlementIntentIds(provider.id, payload);
     const settlementResult = createPaymentSettlementBatch({
@@ -1060,7 +1159,13 @@ export function ingestPaymentProviderWebhook({
       reason = 'no_settleable_balance';
     }
   } else if (
-    ['payout.failed', 'payout.canceled', 'payout.cancelled'].includes(normalizedEventType)
+    [
+      'payout.failed',
+      'payout.canceled',
+      'payout.cancelled',
+      'payout_decline',
+      'payout_expire',
+    ].includes(normalizedEventType)
   ) {
     const payoutReference = derivePayoutReference(payload);
     if (!payoutReference) {

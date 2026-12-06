@@ -15,13 +15,26 @@ export { IdMapStore } from './id-map-store.js';
  */
 const adapterFactories = new Map();
 
+const PLATFORM_ALIASES = Object.freeze({
+  'checkout.com': 'checkout-com',
+  checkout_com: 'checkout-com',
+  checkoutcom: 'checkout-com',
+});
+
+function normalizePlatformName(platformName) {
+  const key = String(platformName || '')
+    .trim()
+    .toLowerCase();
+  return PLATFORM_ALIASES[key] || key;
+}
+
 /**
  * Register a platform adapter factory.
  * @param {string} platformName
  * @param {() => Promise<BasePlatformAdapter>} factory
  */
 export function registerAdapter(platformName, factory) {
-  adapterFactories.set(platformName.toLowerCase(), factory);
+  adapterFactories.set(normalizePlatformName(platformName), factory);
 }
 
 /**
@@ -31,7 +44,8 @@ export function registerAdapter(platformName, factory) {
  * @returns {Promise<BasePlatformAdapter>}
  */
 export async function getAdapter(platformName, config = {}) {
-  const factory = adapterFactories.get(platformName.toLowerCase());
+  const normalized = normalizePlatformName(platformName);
+  const factory = adapterFactories.get(normalized);
   if (!factory) {
     throw new Error(
       `No adapter registered for platform "${platformName}". Available: ${listAdapters().join(', ')}`,
@@ -62,6 +76,16 @@ registerAdapter('shopify-shadow', async (config) => {
 registerAdapter('stripe', async (config) => {
   const { StripeAdapter } = await import('./stripe/index.js');
   return new StripeAdapter(config);
+});
+
+registerAdapter('checkout-com', async (config) => {
+  const { CheckoutComAdapter } = await import('./checkout-com/index.js');
+  return new CheckoutComAdapter(config);
+});
+
+registerAdapter('adyen', async (config) => {
+  const { AdyenAdapter } = await import('./adyen/index.js');
+  return new AdyenAdapter(config);
 });
 
 registerAdapter('woocommerce', async (config) => {

@@ -15,12 +15,22 @@ const { values } = parseArgs({
     'wait-seconds': { type: 'string', default: '30' },
   },
 });
-const providers = values.provider === 'both' ? ['stripe', 'square'] : [values.provider];
+const SUPPORTED_PROVIDERS = ['stripe', 'square', 'checkout_com', 'adyen'];
+const providers =
+  values.provider === 'all'
+    ? SUPPORTED_PROVIDERS
+    : values.provider === 'both'
+      ? ['stripe', 'square']
+      : [
+          values.provider === 'checkout.com' || values.provider === 'checkout-com'
+            ? 'checkout_com'
+            : values.provider,
+        ];
 let commerce;
 try {
   await loadStoreEnvironment();
-  if (!providers.every((p) => ['stripe', 'square'].includes(p)))
-    throw new Error('Choose stripe, square or both');
+  if (!providers.every((p) => SUPPORTED_PROVIDERS.includes(p)))
+    throw new Error('Choose stripe, square, checkout_com, adyen, both, or all');
   const wait = Number(values['wait-seconds']);
   if (!Number.isSafeInteger(wait) || wait < 0 || wait > 300)
     throw new Error('Choose a wait time from 0 to 300 seconds');
@@ -50,6 +60,22 @@ try {
         !/^[A-Za-z0-9_-]+$/.test(env.SQUARE_SANDBOX_LOCATION || ''))
     )
       throw new Error('Configure SQUARE_SANDBOX_ACCESS_TOKEN and SQUARE_SANDBOX_LOCATION');
+    if (
+      providers.includes('checkout_com') &&
+      (!env.CHECKOUT_COM_SANDBOX_SECRET_KEY || !env.CHECKOUT_COM_SANDBOX_TOKEN)
+    )
+      throw new Error(
+        'Configure CHECKOUT_COM_SANDBOX_SECRET_KEY and CHECKOUT_COM_SANDBOX_TOKEN (plus optional CHECKOUT_COM_PROCESSING_CHANNEL_ID)',
+      );
+    if (
+      providers.includes('adyen') &&
+      (!env.ADYEN_TEST_API_KEY ||
+        !env.ADYEN_TEST_MERCHANT_ACCOUNT ||
+        !env.ADYEN_TEST_PAYMENT_METHOD)
+    )
+      throw new Error(
+        'Configure ADYEN_TEST_API_KEY, ADYEN_TEST_MERCHANT_ACCOUNT, and ADYEN_TEST_PAYMENT_METHOD',
+      );
     commerce = new Commerce(values.db);
     for (const provider of providers) {
       const common = {
@@ -62,13 +88,29 @@ try {
       const account =
         provider === 'stripe'
           ? { ...common, secret: stripeKey, token: 'pm_card_visa' }
-          : {
-              ...common,
-              secret: env.SQUARE_SANDBOX_ACCESS_TOKEN,
-              sandbox: true,
-              location: env.SQUARE_SANDBOX_LOCATION,
-              token: 'cnon:card-nonce-ok',
-            };
+          : provider === 'square'
+            ? {
+                ...common,
+                secret: env.SQUARE_SANDBOX_ACCESS_TOKEN,
+                sandbox: true,
+                location: env.SQUARE_SANDBOX_LOCATION,
+                token: 'cnon:card-nonce-ok',
+              }
+            : provider === 'checkout_com'
+              ? {
+                  ...common,
+                  secret: env.CHECKOUT_COM_SANDBOX_SECRET_KEY,
+                  sandbox: true,
+                  processingChannelId: env.CHECKOUT_COM_PROCESSING_CHANNEL_ID || undefined,
+                  token: env.CHECKOUT_COM_SANDBOX_TOKEN,
+                }
+              : {
+                  ...common,
+                  secret: env.ADYEN_TEST_API_KEY,
+                  sandbox: true,
+                  merchantAccount: env.ADYEN_TEST_MERCHANT_ACCOUNT,
+                  token: env.ADYEN_TEST_PAYMENT_METHOD,
+                };
       const { identity, mode, currency } = await verifyCardAccount(account);
       if (mode !== 'sandbox' || (provider === 'square' && currency !== 'USD'))
         throw new Error('Use a test account with a USD location for this drill');
@@ -144,10 +186,16 @@ try {
   }
 } catch (error) {
   let message = error instanceof Error ? error.message : 'Provider drill failed';
-  for (const key of ['STRIPE_TEST_KEY', 'STRIPE_SECRET_KEY', 'SQUARE_SANDBOX_ACCESS_TOKEN']) {
+  for (const key of [
+    'STRIPE_TEST_KEY',
+    'STRIPE_SECRET_KEY',
+    'SQUARE_SANDBOX_ACCESS_TOKEN',
+    'CHECKOUT_COM_SANDBOX_SECRET_KEY',
+    'ADYEN_TEST_API_KEY',
+  ]) {
     if (process.env[key]) message = message.replaceAll(process.env[key], '[redacted]');
   }
-  console.error(message.replace(/(?:sk|rk)_(?:test|live)_[A-Za-z0-9*]+/g, '[redacted]'));
+  console.error(message.replace(/(?:sk|rk)_(?:sbox_|test_|live_)?[A-Za-z0-9*_-]+/g, '[redacted]'));
   process.exitCode = 1;
 } finally {
   if (commerce) await commerce.close();

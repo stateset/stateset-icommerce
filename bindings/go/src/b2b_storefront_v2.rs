@@ -32,8 +32,8 @@ use stateset_core::{
     VendorCreditTargetType, VendorReturnFilter, VendorReturnId, VendorReturnReason,
 };
 use stateset_embedded::{
-    PaymentProvider, ProcessorRoute, ProviderDecision, RoutedAuthorization, SquareProvider,
-    StripeProvider,
+    AdyenProvider, CheckoutComProvider, PaymentProvider, ProcessorRoute, ProviderDecision,
+    RoutedAuthorization, SquareProvider, StripeProvider,
 };
 use std::str::FromStr;
 use uuid::Uuid;
@@ -559,6 +559,14 @@ struct CardProcessorAccountDto {
     secret: String,
     #[serde(default)]
     location: Option<String>,
+    #[serde(default)]
+    merchant_account: Option<String>,
+    #[serde(default)]
+    live_prefix: Option<String>,
+    #[serde(default)]
+    processing_channel_id: Option<String>,
+    #[serde(default)]
+    return_url: Option<String>,
     #[serde(default)]
     sandbox: Option<bool>,
     #[serde(default)]
@@ -1420,6 +1428,42 @@ pub extern "C" fn stateset_pay_route_card(
                         )
                         .map_err(|e| format!("Invalid Square configuration: {e}"))?,
                     )),
+                    "adyen" => {
+                        let merchant = route
+                            .merchant_account
+                            .as_deref()
+                            .or(route.location.as_deref())
+                            .unwrap_or("");
+                        let mut client = AdyenProvider::new(
+                            &route.secret,
+                            merchant,
+                            route.sandbox.unwrap_or(true),
+                        )
+                        .map_err(|e| format!("Invalid Adyen configuration: {e}"))?;
+                        if let Some(prefix) = &route.live_prefix {
+                            client = client
+                                .with_live_prefix(prefix)
+                                .map_err(|e| format!("Invalid Adyen live prefix: {e}"))?;
+                        }
+                        if let Some(return_url) = &route.return_url {
+                            client = client.with_return_url(return_url);
+                        }
+                        if let Some(shopper) = &route.customer {
+                            client = client.with_shopper_reference(shopper);
+                        }
+                        Ok(Box::new(client))
+                    }
+                    "checkout_com" | "checkout-com" | "checkout.com" => {
+                        let mut client =
+                            CheckoutComProvider::new(&route.secret, route.sandbox.unwrap_or(true))
+                                .map_err(|e| format!("Invalid Checkout.com configuration: {e}"))?;
+                        if let Some(channel_id) = &route.processing_channel_id {
+                            client = client
+                                .with_processing_channel_id(channel_id)
+                                .map_err(|e| format!("Invalid Checkout.com channel ID: {e}"))?;
+                        }
+                        Ok(Box::new(client))
+                    }
                     other => Err(format!("Unsupported card processor '{other}'")),
                 }
             })

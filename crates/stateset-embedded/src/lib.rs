@@ -157,11 +157,15 @@ use sqlx as _;
 mod accounts_payable;
 mod accounts_receivable;
 mod activity_logs;
+#[cfg(feature = "events")]
+mod adyen_provider;
 mod analytics;
 mod backorder;
 mod bom;
 mod carts;
 mod channels;
+#[cfg(feature = "events")]
+mod checkout_com_provider;
 mod commerce;
 mod companies;
 mod cost_accounting;
@@ -258,11 +262,15 @@ pub use events::SqliteEventStore;
 pub use accounts_payable::AccountsPayable;
 pub use accounts_receivable::AccountsReceivable;
 pub use activity_logs::ActivityLogs;
+#[cfg(feature = "events")]
+pub use adyen_provider::AdyenProvider;
 pub use analytics::Analytics;
 pub use backorder::Backorders;
 pub use bom::Bom;
 pub use carts::Carts;
 pub use channels::Channels;
+#[cfg(feature = "events")]
+pub use checkout_com_provider::CheckoutComProvider;
 #[cfg(feature = "sqlite")]
 pub use commerce::kernel::{EconomicAgentRuntime, KernelAudit};
 pub use commerce::{Commerce, CommerceBackend, CommerceBuilder, CommerceHealth};

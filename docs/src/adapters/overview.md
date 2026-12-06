@@ -6,7 +6,9 @@ iCommerce connects to existing commerce platforms via adapters that sync data in
 
 | Platform | Import | Webhooks | Write-Back |
 |----------|--------|----------|-----------|
-| [Stripe](stripe.md) | Via webhooks | 13 events | Refunds, cancellations |
+| [Stripe](stripe.md) | Via webhooks | 13 events | PaymentIntents, captures, refunds, cancellations |
+| [Checkout.com](checkout-com.md) | Via webhooks | 16 events | Payments, captures, voids, refunds, customers |
+| [Adyen](adyen.md) | Via webhooks | 15 events | Checkout v71 payments, 3DS details, captures, cancels, refunds |
 | [WooCommerce](woocommerce.md) | REST API bulk import | 8 events | Order status updates |
 | [Shopify](shopify.md) | CSV + API import | Webhook sync | Order status updates |
 
@@ -64,9 +66,11 @@ In `.stateset/config.json`:
 | Scenario | Recommended |
 |----------|-------------|
 | Existing Shopify store, want to add AI agents | **Shopify** — CSV import for initial data, webhooks for real-time |
-| Stripe for payments only (no store platform) | **Stripe** — webhook sync for payment events |
+| Stripe for payments (no store platform) | **Stripe** — webhook sync, `StripeProvider`, and `routeCard` |
+| Checkout.com for payments / multi-acquirer routing | **Checkout.com** — `Cko-Signature` webhooks, `CheckoutComProvider`, and `routeCard` |
+| Adyen for global acquiring / Checkout v71 | **Adyen** — HMAC-SHA256 webhooks, `AdyenProvider`, and `routeCard` |
 | WooCommerce / WordPress store | **WooCommerce** — REST API import + webhook sync |
-| Multiple platforms simultaneously | All three — each adapter is independent |
+| Multiple platforms / multi-PSP failover | Combine any adapters — each adapter is independent |
 | No existing platform (greenfield) | None needed — use iCommerce directly |
 
 ## Webhook Server
@@ -76,6 +80,8 @@ Start the standalone webhook server:
 ```bash
 stateset-webhooks \
     --stripe-secret whsec_... \
+    --checkout-com-secret cko_whsec_... \
+    --adyen-hmac-key 44782DEF... \
     --wc-secret wc_... \
     --shopify-secret shpss_... \
     --port 3000
@@ -88,6 +94,8 @@ The server listens for webhook events from all configured platforms and syncs th
 | Endpoint | Platform |
 |----------|----------|
 | `POST /webhooks/stripe` | Stripe events |
+| `POST /webhooks/checkout-com` | Checkout.com events |
+| `POST /webhooks/adyen` | Adyen notifications |
 | `POST /webhooks/shopify` | Shopify events |
 | `POST /webhooks/woocommerce` | WooCommerce events |
 | `GET /health` | Server health check |
@@ -229,6 +237,8 @@ class CustomAdapter extends BaseAdapter {
 ## Further Reading
 
 - [Stripe Adapter](stripe.md) — Stripe-specific events and write-back
+- [Checkout.com Adapter](checkout-com.md) — Checkout.com Payments API, `Cko-Signature` webhooks, and routed failover
+- [Adyen Adapter](adyen.md) — Adyen Checkout v71, HMAC-SHA256 notification verification, and write-back
 - [WooCommerce Adapter](woocommerce.md) — REST API import and webhook topics
 - [Shopify Adapter](shopify.md) — CSV import and API sync
 - [Data Migration & Import](../guides/data-migration.md) — Bulk import guide

@@ -1,18 +1,22 @@
 //! Operator-owned processor accounts for server-side card routing.
 use super::*;
 use stateset_embedded::{
-    PaymentProvider, ProcessorRoute, ProviderDecision, RoutedAuthorization, SquareProvider,
-    StripeProvider,
+    AdyenProvider, CheckoutComProvider, PaymentProvider, ProcessorRoute, ProviderDecision,
+    RoutedAuthorization, SquareProvider, StripeProvider,
 };
 
 #[napi(object)]
 #[derive(Serialize, Deserialize, Clone)]
 pub struct CardProcessorAccount {
     pub account: String,
-    #[napi(ts_type = "'stripe' | 'square'")]
+    #[napi(ts_type = "'stripe' | 'square' | 'adyen' | 'checkout_com'")]
     pub provider: String,
     pub secret: String,
     pub location: Option<String>,
+    pub merchant_account: Option<String>,
+    pub live_prefix: Option<String>,
+    pub processing_channel_id: Option<String>,
+    pub return_url: Option<String>,
     pub sandbox: Option<bool>,
     pub currencies: Vec<String>,
     #[napi(ts_type = "Array<PaymentMethodType>")]
@@ -109,6 +113,36 @@ pub(super) fn run(engine: &RustCommerce, input: RouteCardInput) -> Result<RouteC
                     )
                     .map_err(make_error)?,
                 )),
+                "adyen" => {
+                    let merchant = route
+                        .merchant_account
+                        .as_deref()
+                        .or(route.location.as_deref())
+                        .unwrap_or("");
+                    let mut client =
+                        AdyenProvider::new(&route.secret, merchant, route.sandbox.unwrap_or(true))
+                            .map_err(make_error)?;
+                    if let Some(prefix) = &route.live_prefix {
+                        client = client.with_live_prefix(prefix).map_err(make_error)?;
+                    }
+                    if let Some(return_url) = &route.return_url {
+                        client = client.with_return_url(return_url);
+                    }
+                    if let Some(shopper) = &route.customer {
+                        client = client.with_shopper_reference(shopper);
+                    }
+                    Ok(Box::new(client))
+                }
+                "checkout_com" | "checkout-com" | "checkout.com" => {
+                    let mut client =
+                        CheckoutComProvider::new(&route.secret, route.sandbox.unwrap_or(true))
+                            .map_err(make_error)?;
+                    if let Some(channel_id) = &route.processing_channel_id {
+                        client =
+                            client.with_processing_channel_id(channel_id).map_err(make_error)?;
+                    }
+                    Ok(Box::new(client))
+                }
                 _ => Err(coded(ErrCode::Validation, "Choose a supported card processor")),
             }
         })

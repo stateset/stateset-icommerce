@@ -198,6 +198,14 @@ export async function advanceRoutedCheckout(commerce, env, session, options = {}
         clientSecret,
       };
     }
+    if (result.state === 'requires_action' && selected && result.actionUrl) {
+      return {
+        ...display,
+        state: result.state,
+        account: publicCardAccount(selected),
+        actionUrl: result.actionUrl,
+      };
+    }
     if (result.state === 'authorized' || result.state === 'captured') {
       await saveMerchantRecord(commerce, 'routed-authorization-' + order.id, {
         account: selected.account,

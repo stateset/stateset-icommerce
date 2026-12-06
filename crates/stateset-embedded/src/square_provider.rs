@@ -44,6 +44,7 @@ impl SquareProvider {
                 "Square access token and location are required".into(),
             ));
         }
+        crate::payment_providers::ensure_tls_provider();
         let client = Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())

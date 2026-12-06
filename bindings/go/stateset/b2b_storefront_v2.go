@@ -872,16 +872,20 @@ func (api *SubscriptionsAPI) GetTrialsEnding(withinDays int64) ([]Subscription, 
 
 // CardProcessorAccount configures one operator-owned payment processor route.
 type CardProcessorAccount struct {
-	Account    string   `json:"account"`
-	Provider   string   `json:"provider"`
-	Secret     string   `json:"secret"`
-	Location   *string  `json:"location,omitempty"`
-	Sandbox    *bool    `json:"sandbox,omitempty"`
-	Currencies []string `json:"currencies,omitempty"`
-	Methods    []string `json:"methods,omitempty"`
-	Available  bool     `json:"available"`
-	Token      *string  `json:"token,omitempty"`
-	Customer   *string  `json:"customer,omitempty"`
+	Account             string   `json:"account"`
+	Provider            string   `json:"provider"`
+	Secret              string   `json:"secret"`
+	Location            *string  `json:"location,omitempty"`
+	MerchantAccount     *string  `json:"merchant_account,omitempty"`
+	LivePrefix          *string  `json:"live_prefix,omitempty"`
+	ProcessingChannelID *string  `json:"processing_channel_id,omitempty"`
+	ReturnURL           *string  `json:"return_url,omitempty"`
+	Sandbox             *bool    `json:"sandbox,omitempty"`
+	Currencies          []string `json:"currencies,omitempty"`
+	Methods             []string `json:"methods,omitempty"`
+	Available           bool     `json:"available"`
+	Token               *string  `json:"token,omitempty"`
+	Customer            *string  `json:"customer,omitempty"`
 }
 
 // RouteCardInput requests a routed card operation ("authorize", "capture", "refund", "selected", "reconcile", "expire").

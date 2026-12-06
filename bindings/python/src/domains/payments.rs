@@ -669,6 +669,10 @@ impl Payments {
             pub(crate) provider: String,
             pub(crate) secret: String,
             pub(crate) location: Option<String>,
+            pub(crate) merchant_account: Option<String>,
+            pub(crate) live_prefix: Option<String>,
+            pub(crate) processing_channel_id: Option<String>,
+            pub(crate) return_url: Option<String>,
             pub(crate) sandbox: Option<bool>,
             pub(crate) currencies: Vec<String>,
             pub(crate) methods: Vec<String>,
@@ -774,6 +778,41 @@ impl Payments {
                         )
                         .map_err(make_err)?,
                     )),
+                    "adyen" => {
+                        let merchant = route
+                            .merchant_account
+                            .as_deref()
+                            .or(route.location.as_deref())
+                            .unwrap_or("");
+                        let mut client = ::stateset_embedded::AdyenProvider::new(
+                            &route.secret,
+                            merchant,
+                            route.sandbox.unwrap_or(true),
+                        )
+                        .map_err(make_err)?;
+                        if let Some(prefix) = &route.live_prefix {
+                            client = client.with_live_prefix(prefix).map_err(make_err)?;
+                        }
+                        if let Some(return_url) = &route.return_url {
+                            client = client.with_return_url(return_url);
+                        }
+                        if let Some(shopper) = &route.customer {
+                            client = client.with_shopper_reference(shopper);
+                        }
+                        Ok(Box::new(client))
+                    }
+                    "checkout_com" | "checkout-com" | "checkout.com" => {
+                        let mut client = ::stateset_embedded::CheckoutComProvider::new(
+                            &route.secret,
+                            route.sandbox.unwrap_or(true),
+                        )
+                        .map_err(make_err)?;
+                        if let Some(channel_id) = &route.processing_channel_id {
+                            client =
+                                client.with_processing_channel_id(channel_id).map_err(make_err)?;
+                        }
+                        Ok(Box::new(client))
+                    }
                     _ => Err(PyValueError::new_err("Unsupported card processor")),
                 }
             })

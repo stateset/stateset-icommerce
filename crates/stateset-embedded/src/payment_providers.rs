@@ -10,7 +10,10 @@
 //! [`Payments`]: crate::payments::Payments
 //!
 //! [`StripeProvider`] speaks
-//! `PaymentIntents` (manual capture) in test or live mode depending on the key. [`crate::SquareProvider`] supports Square delayed capture.
+//! `PaymentIntents` (manual capture) in test or live mode depending on the key.
+//! [`crate::CheckoutComProvider`] supports Checkout.com Payments API delayed capture,
+//! [`crate::AdyenProvider`] supports Adyen Checkout API v71 delayed capture, and
+//! [`crate::SquareProvider`] supports Square delayed capture.
 //! [`MockPaymentProvider`] is a deterministic in-memory stand-in for unit
 //! tests, demos, and CI without network.
 //!
@@ -21,6 +24,11 @@
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use stateset_core::{CommerceError, Result};
+
+/// Install the process-default rustls crypto provider once (no-op if already installed).
+pub(crate) fn ensure_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
 
 /// Amount, currency, and routing for one provider call.
 #[derive(Debug, Clone)]
@@ -260,6 +268,7 @@ pub struct StripeProvider {
 impl StripeProvider {
     /// Production endpoint with the given secret key.
     pub fn new(api_key: impl Into<String>) -> Result<Self> {
+        ensure_tls_provider();
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()

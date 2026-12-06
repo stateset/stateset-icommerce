@@ -253,12 +253,21 @@ impl Payments {
                         "card_declined"
                             | "generic_decline"
                             | "insufficient_funds"
+                            | "do_not_honor"
+                            | "expired_card"
+                            | "refused"
                             | "CARD_DECLINED"
                             | "GENERIC_DECLINE"
                             | "INSUFFICIENT_FUNDS"
+                            | "CARD_EXPIRED"
                             | "FAILED"
                             | "CANCELED"
                             | "canceled"
+                            | "Declined"
+                            | "Refused"
+                            | "20005"
+                            | "20051"
+                            | "20054"
                     ) {
                         self.persist_provider_decision(id, &decision)?;
                         return Ok(RoutedAuthorization::Decision {

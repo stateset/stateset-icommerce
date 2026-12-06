@@ -11,6 +11,10 @@ export function cardAccounts(env) {
       secretEnv,
       publicKey,
       location,
+      merchantAccount,
+      livePrefix,
+      processingChannelId,
+      returnUrl,
       sandbox = true,
       currencies,
       methods = ['credit_card'],
@@ -39,13 +43,29 @@ export function cardAccounts(env) {
         publicKey.split('_')[1] !== env[secretEnv].split('_')[1]
       )
         throw new Error('Configure matching Stripe account keys');
-    } else if (
-      provider !== 'square' ||
-      !/^(sandbox-)?sq0idp-[a-zA-Z0-9_-]+$/.test(publicKey || '') ||
-      !/^[a-zA-Z0-9_-]+$/.test(location || '') ||
-      publicKey.startsWith('sandbox-') !== sandbox
-    ) {
-      throw new Error('Configure the Square application ID, location and environment');
+    } else if (provider === 'square') {
+      if (
+        !/^(sandbox-)?sq0idp-[a-zA-Z0-9_-]+$/.test(publicKey || '') ||
+        !/^[a-zA-Z0-9_-]+$/.test(location || '') ||
+        publicKey.startsWith('sandbox-') !== sandbox
+      )
+        throw new Error('Configure the Square application ID, location and environment');
+    } else if (provider === 'checkout_com') {
+      if (
+        !/^pk_(sbox_|test_)?[a-zA-Z0-9_-]+$/.test(publicKey || '') ||
+        (processingChannelId !== undefined && !/^[a-zA-Z0-9_-]+$/.test(processingChannelId || ''))
+      )
+        throw new Error('Configure valid Checkout.com keys and processing channel');
+    } else if (provider === 'adyen') {
+      if (
+        !/^(test|live)_[a-zA-Z0-9]+$/.test(publicKey || '') ||
+        publicKey.startsWith('test_') !== sandbox ||
+        !/^[a-zA-Z0-9_-]+$/.test(merchantAccount || '') ||
+        (!sandbox && !/^[a-zA-Z0-9-]+$/.test(livePrefix || ''))
+      )
+        throw new Error('Configure matching Adyen client key, merchant account and environment');
+    } else {
+      throw new Error('Configure a supported card processor (stripe, square, checkout_com, adyen)');
     }
     seen.add(account);
     return {
@@ -54,6 +74,10 @@ export function cardAccounts(env) {
       publicKey,
       secret: env[secretEnv],
       location,
+      merchantAccount,
+      livePrefix,
+      processingChannelId,
+      returnUrl,
       sandbox,
       currencies,
       methods,
@@ -62,13 +86,92 @@ export function cardAccounts(env) {
   });
 }
 
-export function publicCardAccount({ account, provider, publicKey, location, sandbox }) {
-  return { account, provider, publicKey, ...(provider === 'square' && { location, sandbox }) };
+export function publicCardAccount({
+  account,
+  provider,
+  publicKey,
+  location,
+  merchantAccount,
+  processingChannelId,
+  sandbox,
+}) {
+  return {
+    account,
+    provider,
+    publicKey,
+    ...(provider === 'square' && { location, sandbox }),
+    ...(provider === 'checkout_com' && {
+      sandbox,
+      ...(processingChannelId && { processingChannelId }),
+    }),
+    ...(provider === 'adyen' && { merchantAccount, sandbox }),
+  };
 }
 
 // Provider account lookups authenticate configuration before a separate test sale.
 export async function verifyCardAccount(account, fetcher = fetch) {
-  if (!['stripe', 'square'].includes(account.provider)) throw new Error('Unknown card processor');
+  if (!['stripe', 'square', 'checkout_com', 'adyen'].includes(account.provider)) {
+    throw new Error('Unknown card processor');
+  }
+  if (account.provider === 'checkout_com') {
+    const origin = account.sandbox
+      ? 'https://api.sandbox.checkout.com'
+      : 'https://api.checkout.com';
+    const response = await fetcher(origin + '/payments?limit=1', {
+      headers: { Authorization: 'Bearer ' + account.secret, Accept: 'application/json' },
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok)
+      throw new Error('checkout_com account lookup returned HTTP ' + response.status);
+    const body = await response.json();
+    if (!body || typeof body !== 'object')
+      throw new Error('Checkout.com returned an incomplete response');
+    return {
+      account: account.account,
+      provider: 'checkout_com',
+      mode: account.sandbox ? 'sandbox' : 'live',
+      evidence: 'provider',
+      settlementVerified: false,
+      identity: account.processingChannelId || account.account,
+      chargesEnabled: true,
+    };
+  }
+  if (account.provider === 'adyen') {
+    if (!account.merchantAccount) throw new Error('Adyen merchantAccount is required');
+    if (!account.sandbox && !/^[a-zA-Z0-9-]+$/.test(account.livePrefix || '')) {
+      throw new Error('Adyen live mode requires livePrefix');
+    }
+    const origin = account.sandbox
+      ? 'https://checkout-test.adyen.com/v71'
+      : `https://${account.livePrefix}-checkout-live.adyenpayments.com/checkout/v71`;
+    const response = await fetcher(origin + '/paymentMethods', {
+      method: 'POST',
+      headers: {
+        'X-API-Key': account.secret,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ merchantAccount: account.merchantAccount }),
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) throw new Error('adyen account lookup returned HTTP ' + response.status);
+    const body = await response.json();
+    if (!Array.isArray(body?.paymentMethods))
+      throw new Error('Adyen returned an incomplete paymentMethods list');
+    return {
+      account: account.account,
+      provider: 'adyen',
+      mode: account.sandbox ? 'sandbox' : 'live',
+      evidence: 'provider',
+      settlementVerified: false,
+      identity: account.merchantAccount,
+      chargesEnabled: body.paymentMethods.length > 0,
+    };
+  }
   const square = account.provider === 'square';
   const origin = account.sandbox
     ? 'https://connect.squareupsandbox.com'

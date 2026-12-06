@@ -461,9 +461,64 @@ describe('list_payment_providers', () => {
   it('returns available provider list', async () => {
     const result = await tool.handler({ params: {} });
     assert.equal(result.success, true);
-    assert.ok(result.count >= 2);
+    assert.ok(result.count >= 4);
     assert.ok(result.providers.some((provider) => provider.id === 'deterministic-mock'));
     assert.ok(result.providers.some((provider) => provider.id === 'stripe'));
+    assert.ok(result.providers.some((provider) => provider.id === 'checkout-com'));
+    assert.ok(result.providers.some((provider) => provider.id === 'adyen'));
+  });
+
+  it('supports creating intents and ingesting webhooks for checkout-com (including alias) and adyen', async () => {
+    const createIntentTool = findTool(paymentTools, 'create_payment_intent');
+    const ingestWebhookTool = findTool(paymentTools, 'ingest_payment_provider_webhook');
+
+    const ckoCreated = await createIntentTool.handler({
+      params: {
+        providerId: 'checkout.com',
+        amount: '45.00',
+        currency: 'USD',
+        captureMethod: 'manual',
+      },
+      allowApply: true,
+    });
+    assert.equal(ckoCreated.success, true);
+    assert.equal(ckoCreated.provider.id, 'checkout-com');
+
+    const ckoCaptured = await ingestWebhookTool.handler({
+      params: {
+        providerId: 'checkout-com',
+        eventType: 'payment_captured',
+        payload: { data: { id: ckoCreated.intent.providerIntentId } },
+      },
+      allowApply: true,
+    });
+    assert.equal(ckoCaptured.success, true);
+    assert.equal(ckoCaptured.webhook.action, 'captured');
+    assert.equal(ckoCaptured.webhook.intent.status, 'succeeded');
+
+    const adyenCreated = await createIntentTool.handler({
+      params: {
+        providerId: 'adyen',
+        amount: '30.00',
+        currency: 'EUR',
+        captureMethod: 'manual',
+      },
+      allowApply: true,
+    });
+    assert.equal(adyenCreated.success, true);
+    assert.equal(adyenCreated.provider.id, 'adyen');
+
+    const adyenCaptured = await ingestWebhookTool.handler({
+      params: {
+        providerId: 'adyen',
+        eventType: 'CAPTURE',
+        payload: { originalReference: adyenCreated.intent.providerIntentId },
+      },
+      allowApply: true,
+    });
+    assert.equal(adyenCaptured.success, true);
+    assert.equal(adyenCaptured.webhook.action, 'captured');
+    assert.equal(adyenCaptured.webhook.intent.status, 'succeeded');
   });
 });
 

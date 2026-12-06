@@ -8,9 +8,11 @@ import { PurchasedLicenses, type PurchasedLicense } from '@/components/commerce/
 
 type Account = {
   account: string;
-  provider: 'stripe' | 'square';
+  provider: 'stripe' | 'square' | 'checkout_com' | 'adyen';
   publicKey: string;
   location?: string;
+  merchantAccount?: string;
+  processingChannelId?: string;
   sandbox?: boolean;
 };
 type Checkout = {
@@ -22,6 +24,7 @@ type Checkout = {
   account?: Account;
   offer?: { name: string; unitPrice: string };
   url?: string;
+  actionUrl?: string;
   clientSecret?: string;
   licenses?: PurchasedLicense[];
   contact?: { email: string; givenName: string; familyName: string; countryCode: string };
@@ -42,9 +45,31 @@ type SquareCard = {
     details: object,
   ): Promise<{ status: string; token?: string; errors?: { message: string }[] }>;
 };
+type CheckoutComFrames = {
+  init(publicKey: string): void;
+  submitCard(): Promise<{ token?: string }>;
+};
+type AdyenCardComponent = {
+  mount(target: HTMLDivElement): void;
+  unmount(): void;
+  isValid: boolean;
+  data: { paymentMethod?: Record<string, unknown> };
+};
+type AdyenCheckoutInstance = {
+  create(type: 'card'): AdyenCardComponent;
+};
 type ProcessorWindow = Window & {
   Stripe?: (key: string) => StripeClient;
   Square?: { payments(application: string, location: string): { card(): Promise<SquareCard> } };
+  Frames?: CheckoutComFrames;
+  AdyenCheckout?: (config: {
+    environment: 'test' | 'live';
+    clientKey: string;
+    onChange?: (state: {
+      isValid: boolean;
+      data: { paymentMethod?: Record<string, unknown> };
+    }) => void;
+  }) => Promise<AdyenCheckoutInstance>;
 };
 
 async function advance(capability: string, body: object = {}): Promise<Checkout> {
@@ -79,9 +104,15 @@ function CardFields({
   const script =
     account.provider === 'stripe'
       ? 'https://js.stripe.com/v3/'
-      : account.sandbox
-        ? 'https://sandbox.web.squarecdn.com/v1/square.js'
-        : 'https://web.squarecdn.com/v1/square.js';
+      : account.provider === 'checkout_com'
+        ? 'https://cdn.checkout.com/js/framesv2.min.js'
+        : account.provider === 'adyen'
+          ? account.sandbox
+            ? 'https://checkoutshopper-test.adyen.com/checkoutshopper/sdk/5.65.0/adyen.js'
+            : 'https://checkoutshopper-live.adyen.com/checkoutshopper/sdk/5.65.0/adyen.js'
+          : account.sandbox
+            ? 'https://sandbox.web.squarecdn.com/v1/square.js'
+            : 'https://web.squarecdn.com/v1/square.js';
   useEffect(() => {
     if (!loaded || !container.current) return;
     const host = window as ProcessorWindow;
@@ -99,6 +130,37 @@ function CardFields({
           if (!result.paymentMethod)
             throw new Error(result.error?.message || 'Check your card details');
           return result.paymentMethod.id;
+        };
+      } else if (account.provider === 'checkout_com') {
+        node.innerHTML = '<div class="card-frame"></div>';
+        host.Frames!.init(account.publicKey);
+        dispose = () => {
+          node.innerHTML = '';
+        };
+        tokenize.current = async () => {
+          const result = await host.Frames!.submitCard();
+          if (!result?.token) throw new Error('Check your card details');
+          return result.token;
+        };
+      } else if (account.provider === 'adyen') {
+        let latestState: { isValid: boolean; paymentMethod?: Record<string, unknown> } = {
+          isValid: false,
+        };
+        const adyenCheckout = await host.AdyenCheckout!({
+          environment: account.sandbox ? 'test' : 'live',
+          clientKey: account.publicKey,
+          onChange: (state) => {
+            latestState = { isValid: state.isValid, paymentMethod: state.data?.paymentMethod };
+          },
+        });
+        if (!active) return;
+        const card = adyenCheckout.create('card');
+        card.mount(node);
+        dispose = () => card.unmount();
+        tokenize.current = async () => {
+          if (!latestState.isValid || !latestState.paymentMethod)
+            throw new Error('Check your card details');
+          return JSON.stringify(latestState.paymentMethod);
         };
       } else {
         const card = await host.Square!.payments(account.publicKey, account.location!).card();
@@ -275,6 +337,13 @@ export default function RoutedCardPayment() {
               Verify payment with your bank
             </button>
           </>
+        )}
+      {checkout?.state === 'requires_action' &&
+        checkout.account?.provider !== 'stripe' &&
+        checkout.actionUrl && (
+          <a href={checkout.actionUrl} className="inline-block underline" rel="noopener noreferrer">
+            Complete 3-D Secure verification with your bank
+          </a>
         )}
       {checkout?.state === 'paid' && (
         <>

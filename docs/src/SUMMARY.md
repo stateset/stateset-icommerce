@@ -107,6 +107,8 @@
 
 - [Adapter Overview](adapters/overview.md)
 - [Stripe](adapters/stripe.md)
+- [Checkout.com](adapters/checkout-com.md)
+- [Adyen](adapters/adyen.md)
 - [WooCommerce](adapters/woocommerce.md)
 - [Shopify](adapters/shopify.md)
 

@@ -642,6 +642,47 @@ test('routed account checks distinguish connected sandbox locations, disabled ca
   );
   assert.equal(stripe.chargesEnabled, false);
   assert.equal(stripe.identity, 'acct_merchant');
+
+  const cko = await verifyCardAccount(
+    {
+      account: 'eu-cko',
+      provider: 'checkout_com',
+      secret: 'sk_sbox_fixture',
+      processingChannelId: 'pc_eu_1',
+      sandbox: true,
+    },
+    (url, init) => {
+      assert.equal(url, 'https://api.sandbox.checkout.com/payments?limit=1');
+      assert.equal(init.headers.Authorization, 'Bearer sk_sbox_fixture');
+      return Response.json({ data: [] });
+    },
+  );
+  assert.equal(cko.provider, 'checkout_com');
+  assert.equal(cko.identity, 'pc_eu_1');
+  assert.equal(cko.mode, 'sandbox');
+  assert.equal(cko.chargesEnabled, true);
+  assert.ok(!JSON.stringify(cko).includes('sk_sbox_fixture'));
+
+  const adyen = await verifyCardAccount(
+    {
+      account: 'eu-adyen',
+      provider: 'adyen',
+      secret: 'AQE_fixture',
+      merchantAccount: 'StateSetEU',
+      sandbox: true,
+    },
+    (url, init) => {
+      assert.equal(url, 'https://checkout-test.adyen.com/v71/paymentMethods');
+      assert.equal(init.headers['X-API-Key'], 'AQE_fixture');
+      assert.deepEqual(JSON.parse(init.body), { merchantAccount: 'StateSetEU' });
+      return Response.json({ paymentMethods: [{ type: 'scheme' }] });
+    },
+  );
+  assert.equal(adyen.provider, 'adyen');
+  assert.equal(adyen.identity, 'StateSetEU');
+  assert.equal(adyen.mode, 'sandbox');
+  assert.equal(adyen.chargesEnabled, true);
+  assert.ok(!JSON.stringify(adyen).includes('AQE_fixture'));
 });
 
 test('campaign drop-offs conserve visits and compare net revenue within the same revision and source', async () => {

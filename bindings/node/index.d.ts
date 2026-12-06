@@ -4005,9 +4005,13 @@ export interface PaymentObligationDashboardOutput {
 }
 export interface CardProcessorAccount {
   account: string
-  provider: 'stripe' | 'square'
+  provider: 'stripe' | 'square' | 'adyen' | 'checkout_com'
   secret: string
   location?: string
+  merchantAccount?: string
+  livePrefix?: string
+  processingChannelId?: string
+  returnUrl?: string
   sandbox?: boolean
   currencies: Array<string>
   methods: Array<PaymentMethodType>

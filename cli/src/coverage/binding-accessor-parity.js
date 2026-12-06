@@ -28,6 +28,8 @@ export const NON_ACCESSOR_MODULES = Object.freeze([
   'events', // event system; the binding exposes `events` separately anyway
   'vector', // feature-gated sqlite-only vector search
   'async_commerce', // postgres async API; bindings wrap the sync surface
+  'adyen_provider', // external payment provider struct (processor credentials), not a Commerce accessor
+  'checkout_com_provider', // external payment provider struct (processor credentials), not a Commerce accessor
   'square_provider', // external payment provider struct (processor credentials), not a Commerce accessor
 ]);
 

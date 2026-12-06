@@ -187,6 +187,47 @@ export async function execute(action, args, { commerce, jsonOutput }) {
         : { result, formatted: `Configured Stripe webhooks on ${source.path}` };
     }
 
+    case 'checkout-com-webhooks': {
+      const [webhookSecret, portRaw] = args;
+      if (!webhookSecret)
+        throw new Error('Usage: import checkout-com-webhooks <webhookSecret> [port]');
+      const { getCheckoutComSourceTemplate, WebhookSource } = await import('../webhooks/server.js');
+      const template = await getCheckoutComSourceTemplate();
+      const source = new WebhookSource({ ...template, secret: webhookSecret });
+      const result = {
+        source: {
+          name: source.name,
+          path: source.path,
+          signatureHeader: source.signatureHeader,
+          eventTypeField: source.eventTypeField,
+        },
+        port: portRaw ? Number.parseInt(portRaw, 10) : 3000,
+      };
+      return jsonOutput
+        ? result
+        : { result, formatted: `Configured Checkout.com webhooks on ${source.path}` };
+    }
+
+    case 'adyen-webhooks': {
+      const [hmacKey, portRaw] = args;
+      if (!hmacKey) throw new Error('Usage: import adyen-webhooks <hmacKeyHex> [port]');
+      const { getAdyenSourceTemplate, WebhookSource } = await import('../webhooks/server.js');
+      const template = await getAdyenSourceTemplate();
+      const source = new WebhookSource({ ...template, secret: hmacKey });
+      const result = {
+        source: {
+          name: source.name,
+          path: source.path,
+          signatureHeader: source.signatureHeader,
+          eventTypeField: source.eventTypeField,
+        },
+        port: portRaw ? Number.parseInt(portRaw, 10) : 3000,
+      };
+      return jsonOutput
+        ? result
+        : { result, formatted: `Configured Adyen webhooks on ${source.path}` };
+    }
+
     case 'woocommerce-webhooks': {
       const [webhookSecret, portRaw] = args;
       if (!webhookSecret)
@@ -221,6 +262,8 @@ export async function execute(action, args, { commerce, jsonOutput }) {
           '  export <entityType>                  Export data\n' +
           '  woocommerce <payloadJson>            Import WooCommerce data\n' +
           '  stripe-webhooks <webhookSecret> [port]       Configure Stripe webhooks\n' +
+          '  checkout-com-webhooks <webhookSecret> [port] Configure Checkout.com webhooks\n' +
+          '  adyen-webhooks <hmacKeyHex> [port]           Configure Adyen webhooks\n' +
           '  woocommerce-webhooks <webhookSecret> [port]  Configure WooCommerce webhooks',
       );
   }
@@ -248,6 +291,14 @@ export const metadata = {
     'stripe-webhooks': {
       description: 'Configure Stripe webhooks',
       args: ['<webhookSecret>', '[port]'],
+    },
+    'checkout-com-webhooks': {
+      description: 'Configure Checkout.com webhooks',
+      args: ['<webhookSecret>', '[port]'],
+    },
+    'adyen-webhooks': {
+      description: 'Configure Adyen webhooks',
+      args: ['<hmacKeyHex>', '[port]'],
     },
     'woocommerce-webhooks': {
       description: 'Configure WooCommerce webhooks',

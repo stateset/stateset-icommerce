@@ -477,3 +477,355 @@ fn interactive_card_fields_fail_over_then_settle_a_pending_refund_by_reference()
     assert_eq!(done.status, stateset_core::RefundStatus::Completed);
     server.join().unwrap();
 }
+
+#[test]
+fn routed_failover_from_adyen_refusal_to_checkout_com_settles_and_refunds() {
+    use serde_json::json;
+    use stateset_embedded::{
+        AdyenProvider, CheckoutComProvider, ProcessorRoute, RoutedAuthorization,
+    };
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", socket.local_addr().unwrap());
+
+    let server = std::thread::spawn(move || {
+        for (verb, path, status, body) in [
+            // 1. Adyen refuses with insufficient balance
+            (
+                "POST",
+                "/payments",
+                200,
+                json!({
+                    "pspReference": "8835998556660001",
+                    "resultCode": "Refused",
+                    "refusalReason": "Not enough balance",
+                    "refusalReasonCode": "12"
+                }),
+            ),
+            // 2. Checkout.com authorizes
+            (
+                "POST",
+                "/payments",
+                201,
+                json!({
+                    "id": "pay_cko_route_1",
+                    "status": "Authorized",
+                    "approved": true,
+                    "amount": 2500,
+                    "currency": "USD"
+                }),
+            ),
+            // 3. capture_routed -> lookup_authorization
+            (
+                "GET",
+                "/payments/pay_cko_route_1",
+                200,
+                json!({
+                    "id": "pay_cko_route_1",
+                    "status": "Authorized",
+                    "approved": true,
+                    "amount": 2500,
+                    "currency": "USD"
+                }),
+            ),
+            // 4. capture_full -> fetch_payment
+            (
+                "GET",
+                "/payments/pay_cko_route_1",
+                200,
+                json!({
+                    "id": "pay_cko_route_1",
+                    "status": "Authorized",
+                    "approved": true,
+                    "amount": 2500,
+                    "currency": "USD"
+                }),
+            ),
+            // 5. capture_full -> POST /captures (async 202)
+            (
+                "POST",
+                "/payments/pay_cko_route_1/captures",
+                202,
+                json!({ "action_id": "act_cap_9", "reference": "cap-9" }),
+            ),
+            // 6. capture_routed retry -> lookup_authorization sees Captured
+            (
+                "GET",
+                "/payments/pay_cko_route_1",
+                200,
+                json!({
+                    "id": "pay_cko_route_1",
+                    "status": "Captured",
+                    "approved": true,
+                    "amount": 2500,
+                    "currency": "USD",
+                    "balances": { "total_captured": 2500, "available_to_refund": 2500 }
+                }),
+            ),
+            // 7. refund_routed -> fetch_payment
+            (
+                "GET",
+                "/payments/pay_cko_route_1",
+                200,
+                json!({
+                    "id": "pay_cko_route_1",
+                    "status": "Captured",
+                    "approved": true,
+                    "amount": 2500,
+                    "currency": "USD",
+                    "balances": { "total_captured": 2500, "available_to_refund": 2500 }
+                }),
+            ),
+            // 8. refund_routed -> POST /refunds (async 202)
+            (
+                "POST",
+                "/payments/pay_cko_route_1/refunds",
+                202,
+                json!({ "action_id": "act_ref_9", "reference": "ref-9" }),
+            ),
+            // 9. refund_routed retry -> lookup_refund -> GET payment + GET actions
+            (
+                "GET",
+                "/payments/pay_cko_route_1",
+                200,
+                json!({
+                    "id": "pay_cko_route_1",
+                    "status": "Captured",
+                    "approved": true,
+                    "amount": 2500,
+                    "currency": "USD"
+                }),
+            ),
+            (
+                "GET",
+                "/payments/pay_cko_route_1/actions",
+                200,
+                json!([{
+                    "id": "act_ref_9",
+                    "type": "Refund",
+                    "amount": 500,
+                    "approved": true,
+                    "response_code": "10000"
+                }]),
+            ),
+        ] {
+            let mut line = String::new();
+            let mut reader = loop {
+                let (stream, _) = socket.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line.trim() == "GET / HTTP/1.1" {
+                    reader
+                        .get_mut()
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                    continue;
+                }
+                break reader;
+            };
+            assert_eq!(line.trim(), format!("{verb} {path} HTTP/1.1"));
+            let mut length = 0usize;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut data = vec![0; length];
+            reader.read_exact(&mut data).unwrap();
+            let body = body.to_string();
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let commerce = Commerce::in_memory().unwrap();
+    let payment = draft_payment(&commerce, dec!(25.00));
+    let adyen =
+        AdyenProvider::new("AQE_test", "StateSetECOM", true).unwrap().with_base_url(&origin);
+    let cko = CheckoutComProvider::new("sk_sbox_test", true).unwrap().with_base_url(&origin);
+
+    let mut routes = [
+        ProcessorRoute {
+            account: "adyen-primary",
+            provider: &adyen,
+            currencies: &["USD"],
+            methods: &[PaymentMethodType::CreditCard],
+            available: true,
+            token: "stored_adyen_1",
+        },
+        ProcessorRoute {
+            account: "cko-backup",
+            provider: &cko,
+            currencies: &["USD"],
+            methods: &[PaymentMethodType::CreditCard],
+            available: true,
+            token: "",
+        },
+    ];
+
+    let payments = commerce.payments();
+    // Adyen refuses -> prompts for Checkout.com token
+    assert_eq!(
+        payments.authorize_interactive(payment.id, &routes).unwrap(),
+        RoutedAuthorization::CollectToken { account: "cko-backup".into() }
+    );
+    routes[0].token = "";
+    routes[1].token = "tok_cko_visa";
+    assert_eq!(
+        payments.authorize_interactive(payment.id, &routes).unwrap(),
+        RoutedAuthorization::Decision {
+            account: Some("cko-backup".into()),
+            decision: ProviderDecision::Authorized { reference: "pay_cko_route_1".into() },
+        }
+    );
+    assert_eq!(
+        payments.selected_processor(payment.id).unwrap(),
+        Some(("cko-backup".into(), "checkout_com".into(), "pay_cko_route_1".into()))
+    );
+    // Async capture returns Pending first, then confirms Captured on poll
+    assert_eq!(
+        payments.capture_routed(payment.id, &routes).unwrap(),
+        ProviderDecision::Pending { reference: "pay_cko_route_1".into() }
+    );
+    assert_eq!(
+        payments.capture_routed(payment.id, &routes).unwrap(),
+        ProviderDecision::Captured { reference: "pay_cko_route_1".into() }
+    );
+    let refund =
+        payments.refund_routed(payment.id, &routes, dec!(5.00), "cko-ref-key", "return").unwrap();
+    assert_eq!(refund.status, stateset_core::RefundStatus::Pending);
+    let settled =
+        payments.refund_routed(payment.id, &routes, dec!(5.00), "cko-ref-key", "return").unwrap();
+    assert_eq!(settled.id, refund.id);
+    assert_eq!(settled.status, stateset_core::RefundStatus::Completed);
+
+    server.join().unwrap();
+}
+
+#[test]
+fn adyen_direct_provider_authorize_capture_and_refund_persist_truthfully() {
+    use serde_json::json;
+    use stateset_embedded::AdyenProvider;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", socket.local_addr().unwrap());
+
+    let server = std::thread::spawn(move || {
+        for (verb, path, status, body) in [
+            (
+                "POST",
+                "/payments",
+                200,
+                json!({
+                    "pspReference": "8835998556668888",
+                    "resultCode": "Authorised",
+                    "amount": { "currency": "USD", "value": 4200 }
+                }),
+            ),
+            (
+                "POST",
+                "/payments/8835998556668888/captures",
+                201,
+                json!({
+                    "merchantAccount": "StateSetECOM",
+                    "paymentPspReference": "8835998556668888",
+                    "pspReference": "8835998556668889",
+                    "status": "received",
+                    "amount": { "currency": "USD", "value": 4200 }
+                }),
+            ),
+            (
+                "POST",
+                "/payments/8835998556668888/refunds",
+                201,
+                json!({
+                    "merchantAccount": "StateSetECOM",
+                    "paymentPspReference": "8835998556668888",
+                    "pspReference": "8835998556668890",
+                    "status": "received",
+                    "amount": { "currency": "USD", "value": 1000 }
+                }),
+            ),
+        ] {
+            let mut line = String::new();
+            let mut reader = loop {
+                let (stream, _) = socket.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line.trim() == "GET / HTTP/1.1" {
+                    reader
+                        .get_mut()
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                    continue;
+                }
+                break reader;
+            };
+            assert_eq!(line.trim(), format!("{verb} {path} HTTP/1.1"));
+            let mut length = 0usize;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut data = vec![0; length];
+            reader.read_exact(&mut data).unwrap();
+            let body = body.to_string();
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let commerce = Commerce::in_memory().unwrap();
+    let payment = draft_payment(&commerce, dec!(42.00));
+    let adyen =
+        AdyenProvider::new("AQE_test", "StateSetECOM", true).unwrap().with_base_url(&origin);
+
+    let auth = commerce
+        .payments()
+        .authorize_with_provider(payment.id, &adyen, Some("stored_pm_42".into()))
+        .unwrap();
+    assert_eq!(auth, ProviderDecision::Authorized { reference: "8835998556668888".into() });
+
+    // Async capture stays Pending until Adyen webhook confirms settlement.
+    let cap = commerce.payments().capture_with_provider(payment.id, &adyen, None, None).unwrap();
+    assert_eq!(cap, ProviderDecision::Pending { reference: "8835998556668888".into() });
+
+    // Simulate Adyen CAPTURE webhook settling the payment before issuing a partial refund.
+    commerce.payments().mark_completed(payment.id).unwrap();
+    let ref_decision = commerce
+        .payments()
+        .refund_with_provider(payment.id, &adyen, Some(dec!(10.00)), Some("partial".into()))
+        .unwrap();
+    assert_eq!(ref_decision, ProviderDecision::Pending { reference: "8835998556668890".into() });
+
+    server.join().unwrap();
+}
