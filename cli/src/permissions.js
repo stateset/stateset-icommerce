@@ -521,6 +521,8 @@ export const TOOL_PERMISSIONS = {
   import_json: 'write',
   export_data: 'read',
   configure_stripe_webhooks: 'write',
+  configure_checkout_com_webhooks: 'write',
+  configure_adyen_webhooks: 'write',
   configure_woocommerce_webhooks: 'write',
 
   // Audit

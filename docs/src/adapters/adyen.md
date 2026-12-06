@@ -78,3 +78,31 @@ return `{ "notificationResponse": "[accepted]" }`.
 `REFUND`, `REFUND_FAILED`, `REFUNDED_REVERSED`, `CHARGEBACK`, `CHARGEBACK_REVERSED`,
 `NOTIFICATION_OF_CHARGEBACK`, `NOTIFICATION_OF_FRAUD`, `PAYOUT_THIRDPARTY`,
 `PAYOUT_DECLINE`, `PAYOUT_EXPIRE`.
+
+
+## Deterministic Migration (`stateset-migrate`)
+
+Import Adyen JSON exports (`customers.json` / `shoppers.json`, `payments.json`,
+`notifications.json` / `webhooks.json`, `refunds.json`) with exact
+currency-aware minor-unit conversion and idempotent re-runs via `IdMapStore`:
+
+```bash
+# Preview against an in-memory store (no writes)
+stateset-migrate adyen --from ./adyen-export --db ./store.db
+
+# Apply to store
+stateset-migrate adyen --from ./adyen-export --db ./store.db --apply
+```
+
+## Live-Rail Webhook Server & MCP Configuration
+
+Start the webhook server with canonical HMAC verification, `[accepted]`
+responses, durable SQLite inbox, and double-entry GL posting:
+
+```bash
+ADYEN_HMAC_KEY=00112233... \
+  stateset-webhooks --db ./store.db --live-rail --apply --port 3000
+```
+
+Agents with `--apply` enabled can also configure the webhook source via the
+`configure_adyen_webhooks` MCP tool (`import` domain).

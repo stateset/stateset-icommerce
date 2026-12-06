@@ -90,4 +90,66 @@ describe('CLI end-to-end: stateset-migrate (csv/stripe) & stateset-db (export/im
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('migrates Checkout.com and Adyen JSON exports via stateset-migrate preview and --apply', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-pay-migrate-e2e-'));
+    try {
+      const ckoDir = path.join(tmpDir, 'cko');
+      const adyenDir = path.join(tmpDir, 'adyen');
+      fs.mkdirSync(ckoDir);
+      fs.mkdirSync(adyenDir);
+
+      fs.writeFileSync(
+        path.join(ckoDir, 'payments.json'),
+        JSON.stringify([{ id: 'pay_e2e_cko', amount: 1999, currency: 'USD', status: 'Captured' }]),
+      );
+      fs.writeFileSync(
+        path.join(adyenDir, 'payments.json'),
+        JSON.stringify([
+          {
+            pspReference: 'PSP-E2E-ADYEN',
+            resultCode: 'Authorised',
+            captured: true,
+            amount: { value: 2500, currency: 'EUR' },
+          },
+        ]),
+      );
+
+      const ckoDb = path.join(tmpDir, 'cko.db');
+      const ckoPreview = JSON.parse(
+        runBin(MIGRATE_BIN, ['checkout-com', '--from', ckoDir, '--db', ckoDb, '--json']),
+      );
+      assert.equal(ckoPreview.ok, true);
+      assert.equal(ckoPreview.applied, false);
+      assert.equal(ckoPreview.payments.created, 1);
+      assert.equal(fs.existsSync(ckoDb), false);
+
+      const ckoApplied = JSON.parse(
+        runBin(MIGRATE_BIN, ['checkout.com', '--from', ckoDir, '--db', ckoDb, '--apply', '--json']),
+      );
+      assert.equal(ckoApplied.ok, true);
+      assert.equal(ckoApplied.applied, true);
+      assert.equal(ckoApplied.payments.created, 1);
+      assert.equal(fs.existsSync(ckoDb), true);
+
+      const adyenDb = path.join(tmpDir, 'adyen.db');
+      const adyenPreview = JSON.parse(
+        runBin(MIGRATE_BIN, ['adyen', '--from', adyenDir, '--db', adyenDb, '--json']),
+      );
+      assert.equal(adyenPreview.ok, true);
+      assert.equal(adyenPreview.applied, false);
+      assert.equal(adyenPreview.payments.created, 1);
+      assert.equal(fs.existsSync(adyenDb), false);
+
+      const adyenApplied = JSON.parse(
+        runBin(MIGRATE_BIN, ['adyen', '--from', adyenDir, '--db', adyenDb, '--apply', '--json']),
+      );
+      assert.equal(adyenApplied.ok, true);
+      assert.equal(adyenApplied.applied, true);
+      assert.equal(adyenApplied.payments.created, 1);
+      assert.equal(fs.existsSync(adyenDb), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

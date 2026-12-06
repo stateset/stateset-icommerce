@@ -795,3 +795,120 @@ test('Connect payouts can use the platform account independently of the buyer ch
     /origin/,
   );
 });
+
+test('routed checkout serves Checkout.com and Adyen hosted fields, 3DS actionUrl, and readiness', async () => {
+  const { advanceRoutedCheckout } = await import('../templates/storefront/lib/routed-checkout.js');
+  const { assessStoreConfiguration } =
+    await import('../templates/storefront/lib/store-readiness.js');
+
+  const env = {
+    STATESET_CHECKOUT_PROVIDER: 'routed',
+    STATESET_TAX_RATES_JSON: '{"CA":"0.1"}',
+    STATESET_SHIPPING_METHODS_JSON:
+      '[{"id":"ground","label":"Ground","amount":"1","countries":["US"]}]',
+    NEXT_PUBLIC_BASE_URL: 'https://shop.example.test',
+    STATESET_CARD_ACCOUNTS_JSON: JSON.stringify([
+      {
+        account: 'cko-main',
+        provider: 'checkout_com',
+        secretEnv: 'CKO_SECRET',
+        publicKey: 'pk_sbox_test_123',
+        processingChannelId: 'pc_test_456',
+        currencies: ['USD'],
+      },
+      {
+        account: 'adyen-backup',
+        provider: 'adyen',
+        secretEnv: 'ADYEN_KEY',
+        publicKey: 'test_ADYENCLIENTKEY123',
+        merchantAccount: 'AcmeEcom',
+        returnUrl: 'https://shop.example.test/checkout/card-payment',
+        currencies: ['USD'],
+      },
+    ]),
+    CKO_SECRET: 'sk_sbox_ultra_secret_cko',
+    ADYEN_KEY: 'AQE_ultra_secret_adyen',
+  };
+
+  const readiness = assessStoreConfiguration(env, { launch: true });
+  assert.equal(readiness.configurationReady, true);
+
+  const makeCommerce = (routeResponse) => {
+    const records = new Map();
+    return {
+      payments: {
+        get: async () => ({
+          id: 'pay-1',
+          orderId: 'ord-1',
+          amountExact: '25.00',
+          currency: 'USD',
+          status: 'pending',
+          idempotencyKey: 'routed:ord-1',
+        }),
+        routeCard: async () => routeResponse,
+      },
+      orders: {
+        get: async () => ({
+          id: 'ord-1',
+          orderNumber: 'ORD-1001',
+          customerId: 'cust-1',
+          totalAmountExact: '25.00',
+          status: 'pending',
+          shippingAddress: { country: 'US' },
+        }),
+      },
+      customers: {
+        get: async () => ({ id: 'cust-1', firstName: 'Ada', lastName: 'Lovelace' }),
+      },
+      customObjects: {
+        getByHandle: async (_type, handle) => records.get(handle) || null,
+        set: async (input) => {
+          records.set(input.handle, input);
+          return input;
+        },
+      },
+    };
+  };
+
+  const session = {
+    orderId: 'ord-1',
+    cartId: 'cart-1',
+    email: 'ada@example.test',
+    accountIds: ['cko-main', 'adyen-backup'],
+    paymentId: 'pay-1',
+    created: new Date().toISOString(),
+  };
+
+  // Checkout.com collect_token returns public fields only (secret redacted)
+  const ckoCollect = await advanceRoutedCheckout(
+    makeCommerce({ state: 'collect_token', account: 'cko-main' }),
+    env,
+    session,
+  );
+  assert.equal(ckoCollect.state, 'collect_token');
+  assert.equal(ckoCollect.account.provider, 'checkout_com');
+  assert.equal(ckoCollect.account.publicKey, 'pk_sbox_test_123');
+  assert.equal(ckoCollect.account.processingChannelId, 'pc_test_456');
+  assert.ok(!JSON.stringify(ckoCollect).includes(env.CKO_SECRET));
+
+  // Adyen requires_action forwards 3DS redirect URL and redacts API key
+  const adyen3ds = await advanceRoutedCheckout(
+    makeCommerce({
+      state: 'requires_action',
+      account: 'adyen-backup',
+      reference: 'PSP-3DS-1',
+      actionUrl: 'https://checkoutshopper-test.adyen.com/checkoutshopper/threeDS2',
+    }),
+    env,
+    session,
+    { account: 'adyen-backup', token: '{"type":"scheme","encryptedCardNumber":"..."}' },
+  );
+  assert.equal(adyen3ds.state, 'requires_action');
+  assert.equal(adyen3ds.account.provider, 'adyen');
+  assert.equal(adyen3ds.account.merchantAccount, 'AcmeEcom');
+  assert.equal(
+    adyen3ds.actionUrl,
+    'https://checkoutshopper-test.adyen.com/checkoutshopper/threeDS2',
+  );
+  assert.ok(!JSON.stringify(adyen3ds).includes(env.ADYEN_KEY));
+});

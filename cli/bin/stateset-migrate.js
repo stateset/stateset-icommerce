@@ -16,13 +16,15 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 const HELP = `
-stateset-migrate - move a store onto StateSet iCommerce (shopify, woocommerce, stripe, csv)
+stateset-migrate - move a store onto StateSet iCommerce (shopify, woocommerce, stripe, checkout-com, adyen, csv)
 
 Usage:
   stateset-migrate shopify --from <dir> [options]
   stateset-migrate shopify --shop <store.myshopify.com> [options]
   stateset-migrate woocommerce --from <dir> [options]
   stateset-migrate stripe --from <dir> [options]
+  stateset-migrate checkout-com --from <dir> [options]
+  stateset-migrate adyen --from <dir> [options]
   stateset-migrate csv --from <dir> [options]
 
 Source (pick one):
@@ -90,9 +92,15 @@ if (values.help || positionals.length === 0) {
   console.log(HELP);
   process.exit(values.help ? 0 : 2);
 }
-const platform = positionals[0];
-if (!['shopify', 'woocommerce', 'stripe', 'csv'].includes(platform))
-  usage(`unknown platform "${platform}"; expected "shopify", "woocommerce", "stripe", or "csv"`);
+const rawPlatform = positionals[0];
+const platform =
+  rawPlatform === 'checkout.com' || rawPlatform === 'checkout_com' || rawPlatform === 'checkoutcom'
+    ? 'checkout-com'
+    : rawPlatform;
+if (!['shopify', 'woocommerce', 'stripe', 'checkout-com', 'adyen', 'csv'].includes(platform))
+  usage(
+    `unknown platform "${rawPlatform}"; expected "shopify", "woocommerce", "stripe", "checkout-com", "adyen", or "csv"`,
+  );
 if (platform === 'shopify' && Boolean(values.from) === Boolean(values.shop))
   usage('give exactly one of --from <dir> or --shop <domain>');
 if (platform !== 'shopify' && !values.from) usage(`platform "${platform}" requires --from <dir>`);
@@ -177,7 +185,13 @@ const archivePath = values.archive
   ? path.resolve(values.archive)
   : `${dbPath}.${platform}-orders.jsonl`;
 
-if (platform === 'woocommerce' || platform === 'stripe' || platform === 'csv') {
+if (
+  platform === 'woocommerce' ||
+  platform === 'stripe' ||
+  platform === 'checkout-com' ||
+  platform === 'adyen' ||
+  platform === 'csv'
+) {
   const directory = path.resolve(values.from);
   if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory())
     usage(`${directory} is not a directory`);
@@ -220,6 +234,36 @@ if (platform === 'woocommerce' || platform === 'stripe' || platform === 'csv') {
         source,
       });
       formatted = formatStripeReport(report);
+    } else if (platform === 'checkout-com') {
+      const { checkoutComFileSource, migrateCheckoutCom, formatCheckoutComReport } =
+        await import('../src/migrate/checkout-com.js');
+      const source = checkoutComFileSource(directory);
+      if (Object.keys(source.files).length === 0) {
+        usage(
+          `no Checkout.com JSON files in ${directory}; expected customers.json, payments.json, actions.json or refunds.json`,
+        );
+      }
+      report = await migrateCheckoutCom({
+        commerce,
+        idMap: new IdMapStore(idMapDb),
+        source,
+      });
+      formatted = formatCheckoutComReport(report);
+    } else if (platform === 'adyen') {
+      const { adyenFileSource, migrateAdyen, formatAdyenReport } =
+        await import('../src/migrate/adyen.js');
+      const source = adyenFileSource(directory);
+      if (Object.keys(source.files).length === 0) {
+        usage(
+          `no Adyen JSON files in ${directory}; expected customers.json, shoppers.json, payments.json, notifications.json, webhooks.json or refunds.json`,
+        );
+      }
+      report = await migrateAdyen({
+        commerce,
+        idMap: new IdMapStore(idMapDb),
+        source,
+      });
+      formatted = formatAdyenReport(report);
     } else {
       const { csvFileSource, migrateCsv, formatCsvReport } = await import('../src/migrate/csv.js');
       const source = csvFileSource(directory);

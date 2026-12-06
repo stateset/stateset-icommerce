@@ -70,3 +70,30 @@ Every request is verified using timing-safe HMAC-SHA256 over the raw body agains
 `payment_pending`, `payment_declined`, `payment_voided`, `payment_void_declined`,
 `payment_canceled`, `payment_expired`, `payment_refunded`, `payment_refund_declined`,
 `dispute_received`, `dispute_won`, `dispute_lost`, `dispute_canceled`.
+
+
+## Deterministic Migration (`stateset-migrate`)
+
+Import Checkout.com JSON exports (`customers.json`, `payments.json`,
+`actions.json`, `refunds.json`) with exact currency-aware minor-unit
+conversion and idempotent re-runs via `IdMapStore`:
+
+```bash
+# Preview against an in-memory store (no writes)
+stateset-migrate checkout-com --from ./cko-export --db ./store.db
+
+# Apply to store
+stateset-migrate checkout-com --from ./cko-export --db ./store.db --apply
+```
+
+## Live-Rail Webhook Server & MCP Configuration
+
+Start the webhook server with durable SQLite inbox and double-entry GL posting:
+
+```bash
+CHECKOUT_COM_WEBHOOK_SECRET=whsec_... \
+  stateset-webhooks --db ./store.db --live-rail --apply --port 3000
+```
+
+Agents with `--apply` enabled can also configure the webhook source via the
+`configure_checkout_com_webhooks` MCP tool (`import` domain).

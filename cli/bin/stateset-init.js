@@ -150,6 +150,8 @@ async function main() {
       console.log('');
       console.log('Connect payment webhooks:');
       console.log('  stateset-webhooks --stripe-secret whsec_YOUR_SECRET --port 3000');
+      console.log('  stateset-webhooks --checkout-com-secret YOUR_CKO_SECRET --port 3000');
+      console.log('  stateset-webhooks --adyen-hmac-key YOUR_HEX_HMAC_KEY --port 3000');
       console.log('');
     }
   }
