@@ -1,0 +1,2201 @@
+/**
+ * Persistent SQLite State Store for StateSet iCommerce Server.
+ *
+ * Stores server identity, paired principals/devices, one-time pairing codes,
+ * shared chat threads & messages, autonomous loops, approval escalations,
+ * schedules & runs, org MCP configuration, push tokens, and server events.
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openSqliteDatabase } from './sqlite.js';
+import {
+  generatePairingCode,
+  generatePrincipalToken,
+  hashSecret,
+  normalizePairingCode,
+  normalizeRole,
+  tokenPrefix,
+} from './auth.js';
+
+export const DEFAULT_SERVER_STATE_DIR = path.join(
+  os.homedir(),
+  '.local',
+  'share',
+  'stateset',
+  'server',
+);
+
+export const DEFAULT_OPERATOR_POLICY = Object.freeze({
+  maintenanceMode: false,
+  maxSingleRefundAmount: null,
+  maxStoreCreditAmount: null,
+  maxGiftCardAmount: null,
+  updatedAt: null,
+  updatedBy: null,
+});
+
+const DECIMAL_PATTERN = /^([+-]?)(\d+)(?:\.(\d+))?$/;
+const POSITIVE_CAP_PATTERN = /^\d+(?:\.\d{1,4})?$/;
+
+/**
+ * Exact non-float comparison of two base-10 decimal strings using BigInt scaling.
+ * Returns -1 if a < b, 0 if a === b, 1 if a > b.
+ */
+export function compareDecimalStrings(a, b) {
+  const ma = DECIMAL_PATTERN.exec(String(a ?? '').trim());
+  const mb = DECIMAL_PATTERN.exec(String(b ?? '').trim());
+  if (!ma || !mb) {
+    throw new TypeError(`Invalid decimal value(s): "${a}", "${b}"`);
+  }
+  const scale = Math.max((ma[3] || '').length, (mb[3] || '').length);
+  const toScaledBigInt = (match) => {
+    const sign = match[1] === '-' ? -1n : 1n;
+    const digits = `${match[2]}${(match[3] || '').padEnd(scale, '0')}`;
+    const value = BigInt(digits);
+    return value === 0n ? 0n : sign * value;
+  };
+  const va = toScaledBigInt(ma);
+  const vb = toScaledBigInt(mb);
+  if (va < vb) return -1;
+  if (va > vb) return 1;
+  return 0;
+}
+
+export function normalizePolicyCapAmount(raw, fieldName = 'cap') {
+  if (raw === null || raw === '' || String(raw).trim().toLowerCase() === 'none') {
+    return null;
+  }
+  const str = String(raw).trim();
+  if (!POSITIVE_CAP_PATTERN.test(str) || !/[1-9]/.test(str)) {
+    throw new Error(`${fieldName} must be a positive decimal amount (e.g. "100.00") or null.`);
+  }
+  return str;
+}
+
+function safeJsonParse(raw, fallback = null) {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function slugifyName(name) {
+  return (
+    String(name || 'icommerce')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'icommerce'
+  );
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS server_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS principals (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'operator',
+  scopes_json TEXT NOT NULL DEFAULT '[]',
+  token_hash TEXT UNIQUE NOT NULL,
+  token_prefix TEXT NOT NULL,
+  client_type TEXT NOT NULL DEFAULT 'mobile',
+  device_label TEXT,
+  tailscale_login TEXT,
+  created_at TEXT NOT NULL,
+  last_seen_at TEXT,
+  revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_principals_token_hash ON principals(token_hash);
+
+CREATE TABLE IF NOT EXISTS pairing_codes (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT UNIQUE NOT NULL,
+  label TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'operator',
+  scopes_json TEXT NOT NULL DEFAULT '[]',
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  consumed_by_principal_id TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pairing_codes_hash ON pairing_codes(code_hash);
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  chat_id TEXT PRIMARY KEY,
+  principal_id TEXT,
+  name TEXT,
+  status TEXT NOT NULL DEFAULT 'idle',
+  agent_session_id TEXT,
+  agent_name TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated ON chat_sessions(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  body TEXT NOT NULL,
+  from_agent INTEGER NOT NULL DEFAULT 0,
+  tool_calls_json TEXT,
+  metadata_json TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (chat_id) REFERENCES chat_sessions(chat_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_chat ON chat_messages(chat_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS autonomous_loops (
+  loop_id TEXT PRIMARY KEY,
+  chat_id TEXT,
+  idempotency_key TEXT UNIQUE,
+  task TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  current_iteration INTEGER NOT NULL DEFAULT 0,
+  max_iterations INTEGER NOT NULL DEFAULT 20,
+  budget_cents INTEGER,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  total_cost_cents INTEGER NOT NULL DEFAULT 0,
+  total_errors INTEGER NOT NULL DEFAULT 0,
+  last_checkpoint_id TEXT,
+  started_at TEXT,
+  paused_at TEXT,
+  completed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_activity_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_loops_updated ON autonomous_loops(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS loop_iterations (
+  id TEXT PRIMARY KEY,
+  loop_id TEXT NOT NULL,
+  iteration_number INTEGER NOT NULL,
+  context_summary TEXT,
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  errors_json TEXT NOT NULL DEFAULT '[]',
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  completion_detected INTEGER NOT NULL DEFAULT 0,
+  completion_phrase TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (loop_id) REFERENCES autonomous_loops(loop_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_loop_iterations_loop ON loop_iterations(loop_id, iteration_number ASC);
+
+CREATE TABLE IF NOT EXISTS loop_checkpoints (
+  id TEXT PRIMARY KEY,
+  loop_id TEXT NOT NULL,
+  iteration INTEGER NOT NULL,
+  type TEXT NOT NULL DEFAULT 'iteration',
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (loop_id) REFERENCES autonomous_loops(loop_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_loop_checkpoints_loop ON loop_checkpoints(loop_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS escalations (
+  id TEXT PRIMARY KEY,
+  loop_id TEXT NOT NULL,
+  chat_id TEXT,
+  approval_request_id TEXT,
+  iteration INTEGER,
+  type TEXT NOT NULL DEFAULT 'tool_approval',
+  severity TEXT NOT NULL DEFAULT 'medium',
+  title TEXT NOT NULL,
+  description TEXT,
+  error_details TEXT,
+  suggested_actions_json TEXT NOT NULL DEFAULT '["approve","deny"]',
+  status TEXT NOT NULL DEFAULT 'pending',
+  resolution TEXT,
+  modified_approach TEXT,
+  resolved_by TEXT,
+  resolved_at TEXT,
+  tool_call_id TEXT,
+  tool_name TEXT,
+  tool_input_json TEXT,
+  timeout_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_escalations_status_created ON escalations(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_escalations_loop ON escalations(loop_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS schedules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  task TEXT NOT NULL,
+  interval_minutes INTEGER NOT NULL DEFAULT 60,
+  timezone TEXT NOT NULL DEFAULT 'UTC',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  budget_cents INTEGER,
+  next_run_at TEXT,
+  last_run_at TEXT,
+  last_run_status TEXT,
+  total_runs INTEGER NOT NULL DEFAULT 0,
+  success_runs INTEGER NOT NULL DEFAULT 0,
+  failure_runs INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schedule_runs (
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL,
+  trigger TEXT NOT NULL DEFAULT 'scheduled',
+  status TEXT NOT NULL DEFAULT 'completed',
+  session_id TEXT,
+  cost_estimate_cents INTEGER DEFAULT 0,
+  result_summary TEXT,
+  error TEXT,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs(schedule_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS mcp_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled_servers_json TEXT,
+  enabled_tools_json TEXT,
+  enabled_base_tools_json TEXT,
+  persona TEXT,
+  updated_by TEXT,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS message_feedback (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT,
+  message_id TEXT NOT NULL,
+  principal_id TEXT,
+  rating TEXT NOT NULL,
+  comment TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_registrations (
+  token TEXT PRIMARY KEY,
+  principal_id TEXT NOT NULL,
+  platform TEXT,
+  device_label TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS server_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  session_id TEXT,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_server_events_session ON server_events(session_id, seq);
+
+CREATE TABLE IF NOT EXISTS webhook_sources (
+  source TEXT PRIMARY KEY,
+  secret TEXT NOT NULL,
+  description TEXT,
+  auto_task TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  verified INTEGER NOT NULL DEFAULT 1,
+  payload_json TEXT NOT NULL,
+  received_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_events_received ON webhook_events(received_at DESC);
+
+CREATE TABLE IF NOT EXISTS outbound_webhooks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  secret TEXT NOT NULL,
+  events_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS outbound_webhook_deliveries (
+  id TEXT PRIMARY KEY,
+  webhook_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  status_code INTEGER,
+  ok INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  payload_json TEXT,
+  delivered_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbound_deliveries_time ON outbound_webhook_deliveries(delivered_at DESC);
+`;
+
+export class ServerStateStore {
+  /**
+   * @param {{ dbPath?: string, serverName?: string }} [options]
+   */
+  constructor({ dbPath = ':memory:', serverName = null } = {}) {
+    this.dbPath = dbPath;
+    this.db = openSqliteDatabase(dbPath);
+    this.db.exec(SCHEMA_SQL);
+    this._runMigrations();
+    this._ensureServerMeta(serverName);
+  }
+
+  _runMigrations() {
+    const cols = this.db.prepare('PRAGMA table_info(webhook_sources)').all();
+    if (!cols.some((c) => c.name === 'auto_task')) {
+      this.db.exec('ALTER TABLE webhook_sources ADD COLUMN auto_task TEXT');
+    }
+    const dlvCols = this.db.prepare('PRAGMA table_info(outbound_webhook_deliveries)').all();
+    if (dlvCols.length > 0 && !dlvCols.some((c) => c.name === 'payload_json')) {
+      this.db.exec('ALTER TABLE outbound_webhook_deliveries ADD COLUMN payload_json TEXT');
+    }
+  }
+
+  _ensureServerMeta(requestedName) {
+    const now = new Date().toISOString();
+    const existingId = this.getMeta('server_id');
+    if (!existingId) {
+      this.setMeta('server_id', `icommerce-${crypto.randomBytes(6).toString('hex')}`);
+      this.setMeta('created_at', now);
+    }
+    const existingName = this.getMeta('server_name');
+    if (requestedName && String(requestedName).trim()) {
+      this.setMeta('server_name', String(requestedName).trim());
+    } else if (!existingName) {
+      this.setMeta('server_name', `${os.hostname()} iCommerce`);
+    }
+  }
+
+  getMeta(key) {
+    const row = this.db.prepare('SELECT value FROM server_meta WHERE key = ?').get(key);
+    return row ? row.value : null;
+  }
+
+  setMeta(key, value) {
+    this.db
+      .prepare(
+        `INSERT INTO server_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, String(value));
+  }
+
+  getServerMeta() {
+    const serverId = this.getMeta('server_id') || 'icommerce-local';
+    const serverName = this.getMeta('server_name') || 'StateSet iCommerce';
+    return {
+      serverId,
+      serverName,
+      serverSlug: slugifyName(serverName),
+      createdAt: this.getMeta('created_at'),
+    };
+  }
+
+  // ============================================================================
+  // Principals & Pairing
+  // ============================================================================
+
+  createPrincipal({
+    name,
+    role = 'operator',
+    scopes = [],
+    clientType = 'mobile',
+    deviceLabel = null,
+    tailscaleLogin = null,
+    token = null,
+  }) {
+    const id = `prn_${crypto.randomBytes(8).toString('hex')}`;
+    const rawToken = token || generatePrincipalToken();
+    const now = new Date().toISOString();
+    const normalizedRole = normalizeRole(role, 'operator');
+
+    this.db
+      .prepare(
+        `INSERT INTO principals (
+          id, name, role, scopes_json, token_hash, token_prefix,
+          client_type, device_label, tailscale_login, created_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        String(name || deviceLabel || 'Paired Device').trim(),
+        normalizedRole,
+        JSON.stringify(Array.isArray(scopes) ? scopes : []),
+        hashSecret(rawToken),
+        tokenPrefix(rawToken),
+        String(clientType || 'mobile'),
+        deviceLabel ? String(deviceLabel).trim() : null,
+        tailscaleLogin ? String(tailscaleLogin).trim().toLowerCase() : null,
+        now,
+        now,
+      );
+
+    return {
+      token: rawToken,
+      principal: this.getPrincipalById(id),
+    };
+  }
+
+  getPrincipalById(id) {
+    const row = this.db.prepare('SELECT * FROM principals WHERE id = ?').get(id);
+    return row ? this._mapPrincipal(row) : null;
+  }
+
+  findPrincipalByToken(rawToken) {
+    if (typeof rawToken !== 'string' || !rawToken.trim()) return null;
+    const digest = hashSecret(rawToken.trim());
+    const row = this.db
+      .prepare('SELECT * FROM principals WHERE token_hash = ? AND revoked_at IS NULL')
+      .get(digest);
+    if (!row) return null;
+    this.db
+      .prepare('UPDATE principals SET last_seen_at = ? WHERE id = ?')
+      .run(new Date().toISOString(), row.id);
+    return this._mapPrincipal(row);
+  }
+
+  ensureTailscalePrincipal({ login, displayName, defaultRole = 'admin' }) {
+    const normalizedLogin = String(login).trim().toLowerCase();
+    const existing = this.db
+      .prepare('SELECT * FROM principals WHERE tailscale_login = ? AND revoked_at IS NULL')
+      .get(normalizedLogin);
+    if (existing) {
+      this.db
+        .prepare('UPDATE principals SET last_seen_at = ? WHERE id = ?')
+        .run(new Date().toISOString(), existing.id);
+      return this._mapPrincipal(existing);
+    }
+    const { principal } = this.createPrincipal({
+      name: displayName || normalizedLogin,
+      role: defaultRole,
+      clientType: 'tailscale',
+      deviceLabel: `Tailscale (${normalizedLogin})`,
+      tailscaleLogin: normalizedLogin,
+    });
+    return principal;
+  }
+
+  listPrincipals({ includeRevoked = false } = {}) {
+    const rows = includeRevoked
+      ? this.db.prepare('SELECT * FROM principals ORDER BY created_at DESC').all()
+      : this.db
+          .prepare('SELECT * FROM principals WHERE revoked_at IS NULL ORDER BY created_at DESC')
+          .all();
+    return rows.map((row) => this._mapPrincipal(row));
+  }
+
+  revokePrincipal(id) {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare('UPDATE principals SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL')
+      .run(now, id);
+    return res.changes > 0;
+  }
+
+  rotatePrincipalToken(id) {
+    const newToken = generatePrincipalToken();
+    const res = this.db
+      .prepare(
+        `UPDATE principals
+         SET token_hash = ?, token_prefix = ?
+         WHERE id = ? AND revoked_at IS NULL`,
+      )
+      .run(hashSecret(newToken), tokenPrefix(newToken), id);
+    if (res.changes === 0) return null;
+    return {
+      token: newToken,
+      principal: this.getPrincipalById(id),
+    };
+  }
+
+  countActivePrincipals() {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS count FROM principals WHERE revoked_at IS NULL')
+      .get();
+    return Number(row?.count ?? 0);
+  }
+
+  _mapPrincipal(row) {
+    return {
+      id: row.id,
+      name: row.name,
+      role: row.role,
+      scopes: safeJsonParse(row.scopes_json, []),
+      tokenPrefix: row.token_prefix,
+      clientType: row.client_type,
+      deviceLabel: row.device_label,
+      tailscaleLogin: row.tailscale_login,
+      createdAt: row.created_at,
+      lastSeenAt: row.last_seen_at,
+      revokedAt: row.revoked_at,
+    };
+  }
+
+  createPairingCode({
+    label = 'iPhone Console',
+    role = 'admin',
+    scopes = [],
+    ttlSeconds = 600,
+  } = {}) {
+    const id = `pair_${crypto.randomBytes(6).toString('hex')}`;
+    const code = generatePairingCode();
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    const clampedTtl = Math.max(30, Math.min(Number(ttlSeconds) || 600, 3600));
+    const expiresAt = new Date(now + clampedTtl * 1000).toISOString();
+    const normalizedRole = normalizeRole(role, 'admin');
+
+    this.db
+      .prepare(
+        `INSERT INTO pairing_codes (
+          id, code_hash, label, role, scopes_json, expires_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        hashSecret(normalizePairingCode(code)),
+        String(label || 'Mobile Device').trim(),
+        normalizedRole,
+        JSON.stringify(Array.isArray(scopes) ? scopes : []),
+        expiresAt,
+        createdAt,
+      );
+
+    return {
+      id,
+      code,
+      label: String(label || 'Mobile Device').trim(),
+      role: normalizedRole,
+      expiresAt,
+      createdAt,
+    };
+  }
+
+  /**
+   * Atomically verify & consume a one-time pairing code and mint a new principal token.
+   */
+  redeemPairingCode(rawCode, { deviceName = null, clientType = 'ios' } = {}) {
+    const normalized = normalizePairingCode(rawCode);
+    if (!normalized || normalized.length < 8) {
+      return { ok: false, error: 'Invalid pairing code format.' };
+    }
+    const digest = hashSecret(normalized);
+
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM pairing_codes WHERE code_hash = ?').get(digest);
+      if (!row) {
+        return { ok: false, error: 'Pairing code not found.' };
+      }
+      if (row.consumed_at) {
+        return { ok: false, error: 'Pairing code has already been used.' };
+      }
+      const nowIso = new Date().toISOString();
+      if (Date.parse(row.expires_at) <= Date.now()) {
+        return { ok: false, error: 'Pairing code has expired.' };
+      }
+
+      const label = (deviceName && String(deviceName).trim()) || row.label;
+      const { token, principal } = this.createPrincipal({
+        name: label,
+        role: row.role,
+        scopes: safeJsonParse(row.scopes_json, []),
+        clientType: clientType || 'ios',
+        deviceLabel: label,
+      });
+
+      this.db
+        .prepare(
+          'UPDATE pairing_codes SET consumed_at = ?, consumed_by_principal_id = ? WHERE id = ?',
+        )
+        .run(nowIso, principal.id, row.id);
+
+      return { ok: true, token, principal };
+    });
+  }
+
+  // ============================================================================
+  // Chat Sessions & Messages
+  // ============================================================================
+
+  ensureChatSession(chatId, { principalId = null, name = null, status = 'idle' } = {}) {
+    const id = String(chatId || crypto.randomUUID()).trim();
+    const existing = this.getChatSession(id);
+    if (existing) return existing;
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO chat_sessions (chat_id, principal_id, name, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, principalId, name || 'New conversation', status, now, now);
+    return this.getChatSession(id);
+  }
+
+  getChatSession(chatId) {
+    const row = this.db.prepare('SELECT * FROM chat_sessions WHERE chat_id = ?').get(chatId);
+    if (!row) return null;
+    return {
+      chat_id: row.chat_id,
+      id: row.chat_id,
+      name: row.name,
+      status: row.status,
+      session_id: row.agent_session_id,
+      agent_name: row.agent_name,
+      principal_id: row.principal_id,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  updateChatSession(chatId, updates = {}) {
+    const current = this.getChatSession(chatId);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE chat_sessions
+         SET name = ?, status = ?, agent_session_id = ?, agent_name = ?, updated_at = ?
+         WHERE chat_id = ?`,
+      )
+      .run(
+        updates.name !== undefined ? updates.name : current.name,
+        updates.status !== undefined ? updates.status : current.status,
+        updates.session_id !== undefined ? updates.session_id : current.session_id,
+        updates.agent_name !== undefined ? updates.agent_name : current.agent_name,
+        now,
+        chatId,
+      );
+    return this.getChatSession(chatId);
+  }
+
+  listChatSessions({ limit = 30, offset = 0, query = null } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 30, 100));
+    const clampedOffset = Math.max(0, Number(offset) || 0);
+    let rows;
+    if (query && String(query).trim()) {
+      const pattern = `%${String(query).trim().toLowerCase()}%`;
+      rows = this.db
+        .prepare(
+          `SELECT * FROM chat_sessions
+           WHERE LOWER(COALESCE(name, '')) LIKE ? OR LOWER(chat_id) LIKE ?
+           ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
+        )
+        .all(pattern, pattern, clampedLimit, clampedOffset);
+    } else {
+      rows = this.db
+        .prepare('SELECT * FROM chat_sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?')
+        .all(clampedLimit, clampedOffset);
+    }
+    return rows.map((row) => ({
+      chat_id: row.chat_id,
+      id: row.chat_id,
+      name: row.name,
+      status: row.status,
+      session_id: row.agent_session_id,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    }));
+  }
+
+  deleteChatSession(chatId) {
+    const res = this.db.prepare('DELETE FROM chat_sessions WHERE chat_id = ?').run(chatId);
+    return res.changes > 0;
+  }
+
+  appendChatMessage(
+    chatId,
+    { id = null, role, body, fromAgent = false, toolCalls = null, metadata = null },
+  ) {
+    this.ensureChatSession(chatId, {
+      name:
+        role === 'user'
+          ? String(body || '')
+              .trim()
+              .slice(0, 72) || 'Chat session'
+          : 'Chat session',
+    });
+    const msgId = id || `msg_${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO chat_messages (
+          id, chat_id, role, body, from_agent, tool_calls_json, metadata_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        msgId,
+        chatId,
+        role,
+        String(body ?? ''),
+        fromAgent ? 1 : 0,
+        toolCalls ? JSON.stringify(toolCalls) : null,
+        metadata ? JSON.stringify(metadata) : null,
+        now,
+      );
+
+    // Promote first user prompt into chat title if still default.
+    const session = this.getChatSession(chatId);
+    const shouldRename =
+      role === 'user' &&
+      session &&
+      (!session.name || session.name === 'New conversation' || session.name === 'Chat session');
+    this.updateChatSession(chatId, {
+      ...(shouldRename
+        ? {
+            name:
+              String(body || '')
+                .trim()
+                .slice(0, 72) || 'Chat session',
+          }
+        : {}),
+    });
+
+    return {
+      id: msgId,
+      chat_id: chatId,
+      role,
+      body: String(body ?? ''),
+      from: fromAgent ? 'agent' : 'user',
+      fromAgent: Boolean(fromAgent),
+      tool_calls: toolCalls,
+      metadata,
+      created_at: now,
+    };
+  }
+
+  listChatMessages(chatId, { limit = 200 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 200, 500));
+    const rows = this.db
+      .prepare(`SELECT * FROM chat_messages WHERE chat_id = ? ORDER BY created_at ASC LIMIT ?`)
+      .all(chatId, clampedLimit);
+    return rows.map((row) => ({
+      id: row.id,
+      body: row.body,
+      from: row.from_agent ? 'agent' : 'user',
+      fromAgent: Boolean(row.from_agent),
+      role: row.role,
+      tool_calls: safeJsonParse(row.tool_calls_json, null),
+      metadata: safeJsonParse(row.metadata_json, null),
+      created_at: row.created_at,
+    }));
+  }
+
+  // ============================================================================
+  // Autonomous Loops
+  // ============================================================================
+
+  createLoop({
+    chatId = null,
+    task,
+    idempotencyKey = null,
+    budgetCents = null,
+    maxIterations = 20,
+  }) {
+    if (idempotencyKey) {
+      const existing = this.db
+        .prepare('SELECT * FROM autonomous_loops WHERE idempotency_key = ?')
+        .get(idempotencyKey);
+      if (existing) {
+        const mapped = this._mapLoop(existing);
+        if (mapped.task !== task || (chatId && mapped.chat_id && mapped.chat_id !== chatId)) {
+          return { conflict: 'key_reused', loop: mapped };
+        }
+        if (
+          mapped.status === 'failed' ||
+          mapped.status === 'cancelled' ||
+          mapped.status === 'completed'
+        ) {
+          return { conflict: 'ended', loop: mapped };
+        }
+        return { existing: true, loop: mapped };
+      }
+    }
+
+    const loopId = `loop_${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO autonomous_loops (
+          loop_id, chat_id, idempotency_key, task, status, current_iteration, max_iterations,
+          budget_cents, started_at, created_at, updated_at, last_activity_at
+        ) VALUES (?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        loopId,
+        chatId,
+        idempotencyKey || null,
+        String(task || 'Autonomous task'),
+        Number(maxIterations) || 20,
+        Number.isFinite(Number(budgetCents)) ? Number(budgetCents) : null,
+        now,
+        now,
+        now,
+        now,
+      );
+    return { created: true, loop: this.getLoop(loopId) };
+  }
+
+  getLoop(loopId) {
+    const row = this.db.prepare('SELECT * FROM autonomous_loops WHERE loop_id = ?').get(loopId);
+    return row ? this._mapLoop(row) : null;
+  }
+
+  updateLoop(loopId, updates = {}) {
+    const current = this.getLoop(loopId);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    const nextStatus = updates.status ?? current.status;
+    const completedAt =
+      updates.completed_at !== undefined
+        ? updates.completed_at
+        : nextStatus === 'completed' || nextStatus === 'failed' || nextStatus === 'cancelled'
+          ? current.completed_at || now
+          : current.completed_at;
+    this.db
+      .prepare(
+        `UPDATE autonomous_loops
+         SET status = ?, current_iteration = ?, total_tokens = ?, total_cost_cents = ?,
+             total_errors = ?, last_checkpoint_id = ?, paused_at = ?, completed_at = ?,
+             updated_at = ?, last_activity_at = ?
+         WHERE loop_id = ?`,
+      )
+      .run(
+        nextStatus,
+        updates.current_iteration ?? current.current_iteration,
+        updates.total_tokens ?? current.total_tokens,
+        updates.total_cost_cents ?? current.total_cost_cents,
+        updates.total_errors ?? current.total_errors,
+        updates.last_checkpoint_id !== undefined
+          ? updates.last_checkpoint_id
+          : current.last_checkpoint_id,
+        updates.paused_at !== undefined ? updates.paused_at : current.paused_at,
+        completedAt,
+        now,
+        now,
+        loopId,
+      );
+    return this.getLoop(loopId);
+  }
+
+  recordLoopIteration(
+    loopId,
+    {
+      iterationNumber,
+      contextSummary = null,
+      promptTokens = 0,
+      completionTokens = 0,
+      durationMs = 0,
+      errors = [],
+      retryCount = 0,
+      completionDetected = false,
+      completionPhrase = null,
+    },
+  ) {
+    const id = `iter_${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO loop_iterations (
+          id, loop_id, iteration_number, context_summary, prompt_tokens, completion_tokens,
+          duration_ms, errors_json, retry_count, completion_detected, completion_phrase, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        loopId,
+        Number(iterationNumber) || 1,
+        contextSummary ? String(contextSummary) : null,
+        Number(promptTokens) || 0,
+        Number(completionTokens) || 0,
+        Number(durationMs) || 0,
+        JSON.stringify(Array.isArray(errors) ? errors.map(String) : []),
+        Number(retryCount) || 0,
+        completionDetected ? 1 : 0,
+        completionPhrase ? String(completionPhrase) : null,
+        now,
+      );
+    return {
+      id,
+      loop_id: loopId,
+      iteration_number: Number(iterationNumber) || 1,
+      context_summary: contextSummary,
+      prompt_tokens: Number(promptTokens) || 0,
+      completion_tokens: Number(completionTokens) || 0,
+      duration_ms: Number(durationMs) || 0,
+      errors: Array.isArray(errors) ? errors.map(String) : [],
+      retry_count: Number(retryCount) || 0,
+      completion_detected: Boolean(completionDetected),
+      completion_phrase: completionPhrase,
+      created_at: now,
+    };
+  }
+
+  listLoopIterations(loopId, { limit = 50 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM loop_iterations WHERE loop_id = ? ORDER BY iteration_number ASC LIMIT ?',
+      )
+      .all(loopId, clampedLimit);
+    return rows.map((row) => ({
+      id: row.id,
+      loop_id: row.loop_id,
+      iteration_number: row.iteration_number,
+      context_summary: row.context_summary,
+      prompt_tokens: row.prompt_tokens,
+      completion_tokens: row.completion_tokens,
+      duration_ms: row.duration_ms,
+      errors: safeJsonParse(row.errors_json, []),
+      retry_count: row.retry_count,
+      completion_detected: Boolean(row.completion_detected),
+      completion_phrase: row.completion_phrase,
+      created_at: row.created_at,
+    }));
+  }
+
+  createLoopCheckpoint(loopId, { iteration = 1, type = 'iteration', reason = null } = {}) {
+    const id = `ckpt_${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO loop_checkpoints (id, loop_id, iteration, type, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, loopId, Number(iteration) || 0, String(type || 'iteration'), reason, now);
+    this.updateLoop(loopId, { last_checkpoint_id: id });
+    return {
+      id,
+      loop_id: loopId,
+      iteration: Number(iteration) || 0,
+      type,
+      reason,
+      created_at: now,
+    };
+  }
+
+  listLoopCheckpoints(loopId, { limit = 50 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 50, 100));
+    return this.db
+      .prepare('SELECT * FROM loop_checkpoints WHERE loop_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(loopId, clampedLimit);
+  }
+
+  getLoopDetail(loopId, { iterationsLimit = 50 } = {}) {
+    const loop = this.getLoop(loopId);
+    if (!loop) return null;
+    const iterations = this.listLoopIterations(loopId, { limit: iterationsLimit });
+    const checkpoints = this.listLoopCheckpoints(loopId, { limit: 50 });
+    const totalDuration = iterations.reduce((sum, item) => sum + item.duration_ms, 0);
+    const totalRetries = iterations.reduce((sum, item) => sum + item.retry_count, 0);
+    const failedIters = iterations.filter((item) => item.errors.length > 0).length;
+    const avgIterationMs =
+      iterations.length > 0 ? Math.round(totalDuration / iterations.length) : 0;
+    const toolSuccessRate =
+      iterations.length > 0
+        ? Number(((iterations.length - failedIters) / iterations.length).toFixed(2))
+        : 1;
+
+    return {
+      loop,
+      analytics: {
+        total_iterations: iterations.length || loop.current_iteration,
+        total_tokens: loop.total_tokens,
+        total_cost_cents: loop.total_cost_cents,
+        avg_iteration_ms: avgIterationMs,
+        tool_success_rate: toolSuccessRate,
+        total_errors: loop.total_errors,
+        total_retries: totalRetries,
+        last_activity: loop.last_activity_at,
+      },
+      tasks: [
+        {
+          id: `task_${loop.loop_id}`,
+          loop_id: loop.loop_id,
+          parent_task_id: null,
+          sequence_number: 1,
+          title: loop.task,
+          description: loop.task,
+          acceptance_criteria: null,
+          tools_likely_needed: ['stateset-commerce'],
+          depends_on: [],
+          status: loop.status,
+          assigned_iteration: loop.current_iteration || 1,
+          result_summary:
+            iterations.length > 0 ? iterations[iterations.length - 1].context_summary : null,
+          estimated_iterations: 1,
+          actual_iterations: iterations.length,
+          started_at: loop.started_at,
+          completed_at: loop.completed_at,
+          created_at: loop.created_at,
+        },
+      ],
+      iterations,
+      checkpoints,
+    };
+  }
+
+  listLoops({ limit = 50, offset = 0, query = null } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const clampedOffset = Math.max(0, Number(offset) || 0);
+    let rows;
+    if (query && String(query).trim()) {
+      const pattern = `%${String(query).trim().toLowerCase()}%`;
+      rows = this.db
+        .prepare(
+          `SELECT * FROM autonomous_loops
+           WHERE LOWER(task) LIKE ? OR LOWER(loop_id) LIKE ?
+           ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
+        )
+        .all(pattern, pattern, clampedLimit, clampedOffset);
+    } else {
+      rows = this.db
+        .prepare('SELECT * FROM autonomous_loops ORDER BY updated_at DESC LIMIT ? OFFSET ?')
+        .all(clampedLimit, clampedOffset);
+    }
+    return rows.map((row) => this._mapLoop(row));
+  }
+
+  _mapLoop(row) {
+    return {
+      id: row.loop_id,
+      loop_id: row.loop_id,
+      chat_id: row.chat_id,
+      task: row.task,
+      title: row.task,
+      status: row.status,
+      current_iteration: row.current_iteration,
+      max_iterations: row.max_iterations,
+      can_resume: row.status === 'paused' || row.status === 'needs_review',
+      last_checkpoint_id: row.last_checkpoint_id,
+      started_at: row.started_at || row.created_at,
+      paused_at: row.paused_at,
+      completed_at: row.completed_at || null,
+      total_tokens: row.total_tokens,
+      total_cost_cents: row.total_cost_cents,
+      total_errors: row.total_errors,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      last_activity_at: row.last_activity_at,
+      progress:
+        row.status === 'completed'
+          ? 1
+          : row.max_iterations > 0
+            ? Math.min(0.95, row.current_iteration / row.max_iterations)
+            : 0,
+    };
+  }
+
+  // ============================================================================
+  // Escalations / Approvals
+  // ============================================================================
+
+  createEscalation({
+    id = null,
+    loopId,
+    chatId = null,
+    approvalRequestId = null,
+    iteration = 1,
+    type = 'tool_approval',
+    severity = 'medium',
+    title,
+    description = null,
+    errorDetails = null,
+    suggestedActions = ['approve', 'deny'],
+    toolCallId = null,
+    toolName = null,
+    toolInput = null,
+    timeoutAt = null,
+  }) {
+    const escId = id || `esc_${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    const resolvedLoopId = loopId || chatId || `loop_${escId}`;
+    this.db
+      .prepare(
+        `INSERT INTO escalations (
+          id, loop_id, chat_id, approval_request_id, iteration, type, severity, title,
+          description, error_details, suggested_actions_json, status,
+          tool_call_id, tool_name, tool_input_json, timeout_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        escId,
+        resolvedLoopId,
+        chatId,
+        approvalRequestId,
+        iteration,
+        type,
+        severity,
+        String(title || 'Approval required'),
+        description,
+        errorDetails,
+        JSON.stringify(suggestedActions),
+        toolCallId,
+        toolName,
+        toolInput !== null && toolInput !== undefined ? JSON.stringify(toolInput) : null,
+        timeoutAt,
+        now,
+      );
+    return this.getEscalation(escId);
+  }
+
+  getEscalation(id) {
+    const row = this.db.prepare('SELECT * FROM escalations WHERE id = ?').get(id);
+    return row ? this._mapEscalation(row) : null;
+  }
+
+  listEscalations({ status = null, loopId = null, limit = 50, offset = 0 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 50, 250));
+    const clampedOffset = Math.max(0, Number(offset) || 0);
+    const clauses = [];
+    const params = [];
+    if (status) {
+      clauses.push('status = ?');
+      params.push(status);
+    }
+    if (loopId) {
+      clauses.push('loop_id = ?');
+      params.push(loopId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const totalRow = this.db
+      .prepare(`SELECT COUNT(*) AS count FROM escalations ${where}`)
+      .get(...params);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM escalations ${where} ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?`,
+      )
+      .all(...params, clampedLimit, clampedOffset);
+
+    return {
+      items: rows.map((row) => this._mapEscalation(row)),
+      total: Number(totalRow?.count ?? 0),
+    };
+  }
+
+  resolveEscalation(id, { action, resolution = null, modifiedApproach = null, resolvedBy = null }) {
+    const current = this.getEscalation(id);
+    if (!current) return null;
+    const statusByAction = {
+      approve: 'approved',
+      modify: 'modified',
+      deny: 'denied',
+      abort: 'aborted',
+      dismiss: 'dismissed',
+    };
+    const nextStatus = statusByAction[action] || 'resolved';
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE escalations
+         SET status = ?, resolution = ?, modified_approach = ?, resolved_by = ?, resolved_at = ?
+         WHERE id = ?`,
+      )
+      .run(nextStatus, resolution, modifiedApproach, resolvedBy, now, id);
+    return this.getEscalation(id);
+  }
+
+  _mapEscalation(row) {
+    return {
+      id: row.id,
+      loop_id: row.loop_id,
+      chat_id: row.chat_id,
+      approval_request_id: row.approval_request_id,
+      iteration: row.iteration,
+      type: row.type,
+      severity: row.severity,
+      title: row.title,
+      task: row.description || row.title,
+      description: row.description,
+      error_details: row.error_details,
+      suggested_actions: safeJsonParse(row.suggested_actions_json, ['approve', 'deny']),
+      status: row.status,
+      resolution: row.resolution,
+      modified_approach: row.modified_approach,
+      resolved_by: row.resolved_by,
+      resolved_at: row.resolved_at,
+      tool_call_id: row.tool_call_id,
+      tool_name: row.tool_name,
+      tool_input: safeJsonParse(row.tool_input_json, null),
+      timeout_at: row.timeout_at,
+      created_at: row.created_at,
+    };
+  }
+
+  // ============================================================================
+  // Schedules & Runs
+  // ============================================================================
+
+  createSchedule({
+    id = null,
+    name,
+    task,
+    intervalMinutes = 60,
+    timezone = 'UTC',
+    isActive = true,
+    budgetCents = null,
+  }) {
+    const schedId = id || `sched_${crypto.randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    const interval = Math.max(1, Number(intervalMinutes) || 60);
+    const nextRunAt = isActive ? new Date(now + interval * 60_000).toISOString() : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO schedules (
+          id, name, task, interval_minutes, timezone, is_active, budget_cents,
+          next_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        schedId,
+        String(name || 'Scheduled workflow').trim(),
+        String(task || '').trim(),
+        interval,
+        String(timezone || 'UTC'),
+        isActive ? 1 : 0,
+        Number.isFinite(Number(budgetCents)) ? Number(budgetCents) : null,
+        nextRunAt,
+        createdAt,
+        createdAt,
+      );
+    return this.getSchedule(schedId);
+  }
+
+  getSchedule(id) {
+    const row = this.db.prepare('SELECT * FROM schedules WHERE id = ?').get(id);
+    return row ? this._mapSchedule(row) : null;
+  }
+
+  updateSchedule(id, updates = {}) {
+    const current = this.getSchedule(id);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    const isActive =
+      updates.is_active !== undefined
+        ? Boolean(updates.is_active)
+        : updates.isActive !== undefined
+          ? Boolean(updates.isActive)
+          : current.is_active;
+    const intervalMinutes = Number(
+      updates.interval_minutes ?? updates.intervalMinutes ?? current.interval_minutes,
+    );
+    const nextRunAt = isActive
+      ? (updates.next_run_at ??
+        current.next_run_at ??
+        new Date(Date.now() + intervalMinutes * 60_000).toISOString())
+      : null;
+
+    this.db
+      .prepare(
+        `UPDATE schedules
+         SET name = ?, task = ?, interval_minutes = ?, timezone = ?, is_active = ?,
+             next_run_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        updates.name ?? current.name,
+        updates.task ?? current.task,
+        intervalMinutes,
+        updates.timezone ?? current.timezone,
+        isActive ? 1 : 0,
+        nextRunAt,
+        now,
+        id,
+      );
+    return this.getSchedule(id);
+  }
+
+  deleteSchedule(id) {
+    const res = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
+    return res.changes > 0;
+  }
+
+  listSchedules({ limit = 100, offset = 0 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 100, 500));
+    const clampedOffset = Math.max(0, Number(offset) || 0);
+    const rows = this.db
+      .prepare('SELECT * FROM schedules ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(clampedLimit, clampedOffset);
+    return rows.map((row) => this._mapSchedule(row));
+  }
+
+  listDueSchedules(nowIso = new Date().toISOString()) {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM schedules
+         WHERE is_active = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
+         ORDER BY next_run_at ASC LIMIT 50`,
+      )
+      .all(nowIso);
+    return rows.map((row) => this._mapSchedule(row));
+  }
+
+  recordScheduleRun(
+    scheduleId,
+    {
+      trigger = 'manual',
+      status = 'completed',
+      sessionId = null,
+      resultSummary = null,
+      error = null,
+    },
+  ) {
+    const runId = `run_${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO schedule_runs (
+          id, schedule_id, trigger, status, session_id, result_summary, error, started_at, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(runId, scheduleId, trigger, status, sessionId, resultSummary, error, now, now);
+
+    const schedule = this.getSchedule(scheduleId);
+    if (schedule) {
+      const nextRunAt = schedule.is_active
+        ? new Date(Date.now() + schedule.interval_minutes * 60_000).toISOString()
+        : null;
+      this.db
+        .prepare(
+          `UPDATE schedules
+           SET last_run_at = ?, last_run_status = ?, next_run_at = ?,
+               total_runs = total_runs + 1,
+               success_runs = success_runs + ?,
+               failure_runs = failure_runs + ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          now,
+          status,
+          nextRunAt,
+          status === 'completed' ? 1 : 0,
+          status === 'failed' ? 1 : 0,
+          now,
+          scheduleId,
+        );
+    }
+
+    return {
+      id: runId,
+      schedule_id: scheduleId,
+      trigger,
+      status,
+      session_id: sessionId,
+      result_summary: resultSummary,
+      error,
+      started_at: now,
+      completed_at: now,
+    };
+  }
+
+  listScheduleRuns(scheduleId, { limit = 20, offset = 0 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 20, 50));
+    const clampedOffset = Math.max(0, Number(offset) || 0);
+    const rows = scheduleId
+      ? this.db
+          .prepare(
+            `SELECT * FROM schedule_runs WHERE schedule_id = ?
+             ORDER BY started_at DESC LIMIT ? OFFSET ?`,
+          )
+          .all(scheduleId, clampedLimit + 1, clampedOffset)
+      : this.db
+          .prepare('SELECT * FROM schedule_runs ORDER BY started_at DESC LIMIT ? OFFSET ?')
+          .all(clampedLimit + 1, clampedOffset);
+
+    const hasMore = rows.length > clampedLimit;
+    const sliced = hasMore ? rows.slice(0, clampedLimit) : rows;
+    return {
+      runs: sliced,
+      has_more: hasMore,
+      next_cursor: hasMore ? String(clampedOffset + clampedLimit) : null,
+    };
+  }
+
+  _mapSchedule(row) {
+    return {
+      id: row.id,
+      name: row.name,
+      task: row.task,
+      interval_minutes: row.interval_minutes,
+      timezone: row.timezone,
+      is_active: Boolean(row.is_active),
+      budget_cents: row.budget_cents,
+      next_run_at: row.next_run_at,
+      last_run_at: row.last_run_at,
+      last_run_status: row.last_run_status,
+      total_runs: row.total_runs,
+      success_runs: row.success_runs,
+      failure_runs: row.failure_runs,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  // ============================================================================
+  // MCP Config, Feedback, Push, Analytics, Events
+  // ============================================================================
+
+  getMcpConfig() {
+    const row = this.db.prepare('SELECT * FROM mcp_config WHERE id = 1').get();
+    if (!row) {
+      return {
+        enabledServers: null,
+        enabledTools: null,
+        enabledBaseTools: null,
+        persona: 'ops',
+        updatedBy: null,
+        updatedAt: null,
+      };
+    }
+    return {
+      enabledServers: safeJsonParse(row.enabled_servers_json, null),
+      enabledTools: safeJsonParse(row.enabled_tools_json, null),
+      enabledBaseTools: safeJsonParse(row.enabled_base_tools_json, null),
+      persona: row.persona || 'ops',
+      updatedBy: row.updated_by || null,
+      updatedAt: row.updated_at || null,
+    };
+  }
+
+  saveMcpConfig(update, updatedBy = null) {
+    const current = this.getMcpConfig();
+    const next = {
+      enabledServers:
+        update.enabledServers !== undefined ? update.enabledServers : current.enabledServers,
+      enabledTools: update.enabledTools !== undefined ? update.enabledTools : current.enabledTools,
+      enabledBaseTools:
+        update.enabledBaseTools !== undefined ? update.enabledBaseTools : current.enabledBaseTools,
+      persona: update.persona !== undefined ? update.persona : current.persona,
+      updatedBy: updatedBy || current.updatedBy,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.db
+      .prepare(
+        `INSERT INTO mcp_config (
+          id, enabled_servers_json, enabled_tools_json, enabled_base_tools_json,
+          persona, updated_by, updated_at
+        ) VALUES (1, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          enabled_servers_json = excluded.enabled_servers_json,
+          enabled_tools_json = excluded.enabled_tools_json,
+          enabled_base_tools_json = excluded.enabled_base_tools_json,
+          persona = excluded.persona,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        next.enabledServers === null ? null : JSON.stringify(next.enabledServers),
+        next.enabledTools === null ? null : JSON.stringify(next.enabledTools),
+        next.enabledBaseTools === null ? null : JSON.stringify(next.enabledBaseTools),
+        next.persona,
+        next.updatedBy,
+        next.updatedAt,
+      );
+
+    return next;
+  }
+
+  saveMessageFeedback({ chatId = null, messageId, principalId = null, rating, comment = null }) {
+    const id = `fb_${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO message_feedback (id, chat_id, message_id, principal_id, rating, comment, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, chatId, String(messageId), principalId, String(rating), comment, now);
+    return { id, chatId, messageId, rating, createdAt: now };
+  }
+
+  registerPushToken({ token, principalId, platform = null, deviceLabel = null }) {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO push_registrations (token, principal_id, platform, device_label, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(token) DO UPDATE SET
+           principal_id = excluded.principal_id,
+           platform = excluded.platform,
+           device_label = excluded.device_label,
+           updated_at = excluded.updated_at`,
+      )
+      .run(String(token), String(principalId), platform, deviceLabel, now);
+    return { token, principalId, platform, updatedAt: now };
+  }
+
+  unregisterPushToken(token) {
+    const res = this.db
+      .prepare('DELETE FROM push_registrations WHERE token = ?')
+      .run(String(token));
+    return res.changes > 0;
+  }
+
+  listPushTokens() {
+    return this.db.prepare('SELECT * FROM push_registrations ORDER BY updated_at DESC').all();
+  }
+
+  getAnalyticsSummary({ range = '7d' } = {}) {
+    const days = range === '30d' ? 30 : 7;
+    const end = new Date();
+    const start = new Date(end.getTime() - days * 24 * 60 * 60 * 1000);
+    const startIso = start.toISOString();
+    const period = { start: startIso, end: end.toISOString(), range: days === 30 ? '30d' : '7d' };
+
+    const convRow = this.db
+      .prepare('SELECT COUNT(*) AS count FROM chat_sessions WHERE updated_at >= ?')
+      .get(startIso);
+    const msgRow = this.db
+      .prepare(
+        `SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN from_agent = 1 THEN 1 ELSE 0 END) AS agent_count,
+          SUM(CASE WHEN from_agent = 0 THEN 1 ELSE 0 END) AS user_count
+         FROM chat_messages WHERE created_at >= ?`,
+      )
+      .get(startIso);
+    const activeRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM autonomous_loops WHERE status IN ('running','pending','paused','needs_review')`,
+      )
+      .get();
+    const loopStats = this.db
+      .prepare(
+        `SELECT
+          COUNT(*) AS total_loops,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_loops,
+          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_loops,
+          COALESCE(SUM(total_tokens), 0) AS total_tokens,
+          COALESCE(SUM(total_cost_cents), 0) AS total_cost_cents,
+          COALESCE(SUM(current_iteration), 0) AS total_iterations
+         FROM autonomous_loops WHERE created_at >= ?`,
+      )
+      .get(startIso);
+
+    const toolUsage = this.getToolUsage({ range });
+    const totalMessages = Number(msgRow?.total ?? 0);
+    const agentMessages = Number(msgRow?.agent_count ?? 0);
+    const userMessages = Number(msgRow?.user_count ?? 0);
+    const totalLoops = Number(loopStats?.total_loops ?? 0);
+    const completedLoops = Number(loopStats?.completed_loops ?? 0);
+
+    return {
+      chat: {
+        totalConversations: Number(convRow?.count ?? 0),
+        totalMessages,
+        agentMessages,
+        userMessages,
+        agentUserRatio: userMessages > 0 ? Number((agentMessages / userMessages).toFixed(2)) : 0,
+        totalToolCalls: toolUsage.total,
+        activeSessions: Number(activeRow?.count ?? 0),
+        period,
+      },
+      org: {
+        total_loops: totalLoops,
+        completed_loops: completedLoops,
+        failed_loops: Number(loopStats?.failed_loops ?? 0),
+        loop_completion_rate: totalLoops > 0 ? Number((completedLoops / totalLoops).toFixed(2)) : 0,
+        total_tokens: Number(loopStats?.total_tokens ?? 0),
+        total_cost_cents: Number(loopStats?.total_cost_cents ?? 0),
+        avg_tokens_per_loop:
+          totalLoops > 0 ? Math.round(Number(loopStats?.total_tokens ?? 0) / totalLoops) : 0,
+        avg_cost_per_loop:
+          totalLoops > 0 ? Math.round(Number(loopStats?.total_cost_cents ?? 0) / totalLoops) : 0,
+        total_iterations: Number(loopStats?.total_iterations ?? 0),
+        avg_iterations_per_loop:
+          totalLoops > 0
+            ? Number((Number(loopStats?.total_iterations ?? 0) / totalLoops).toFixed(2))
+            : 0,
+        top_tools: toolUsage.data.slice(0, 10).map((t) => ({
+          name: t.tool,
+          count: t.count,
+          success_rate: t.count > 0 ? Number((t.successCount / t.count).toFixed(2)) : 1,
+        })),
+      },
+    };
+  }
+
+  getMessagesOverTime({ range = '7d' } = {}) {
+    const days = range === '30d' ? 30 : 7;
+    const end = new Date();
+    const start = new Date(end.getTime() - days * 24 * 60 * 60 * 1000);
+    const startIso = start.toISOString();
+
+    const rows = this.db
+      .prepare(
+        `SELECT
+          SUBSTR(created_at, 1, 10) AS day,
+          COUNT(*) AS total,
+          SUM(CASE WHEN from_agent = 1 THEN 1 ELSE 0 END) AS agent,
+          SUM(CASE WHEN from_agent = 0 THEN 1 ELSE 0 END) AS user
+         FROM chat_messages
+         WHERE created_at >= ?
+         GROUP BY day
+         ORDER BY day ASC`,
+      )
+      .all(startIso);
+
+    return {
+      data: rows.map((row) => ({
+        date: row.day,
+        total: Number(row.total ?? 0),
+        agent: Number(row.agent ?? 0),
+        user: Number(row.user ?? 0),
+      })),
+      period: { start: startIso, end: end.toISOString(), range: days === 30 ? '30d' : '7d' },
+    };
+  }
+
+  getToolUsage({ range = '7d' } = {}) {
+    const days = range === '30d' ? 30 : 7;
+    const end = new Date();
+    const start = new Date(end.getTime() - days * 24 * 60 * 60 * 1000);
+    const startIso = start.toISOString();
+
+    const rows = this.db
+      .prepare(
+        `SELECT tool_calls_json FROM chat_messages
+         WHERE created_at >= ? AND tool_calls_json IS NOT NULL`,
+      )
+      .all(startIso);
+
+    const byTool = new Map();
+    let total = 0;
+
+    for (const row of rows) {
+      const list = safeJsonParse(row.tool_calls_json, []);
+      if (!Array.isArray(list)) continue;
+      for (const tc of list) {
+        if (!tc || typeof tc !== 'object') continue;
+        const toolName = String(tc.name || tc.tool_name || 'unknown');
+        const server = String(tc.server || 'stateset-commerce');
+        const key = `${server}:${toolName}`;
+        const existing = byTool.get(key) || {
+          tool: toolName,
+          server,
+          count: 0,
+          successCount: 0,
+          errorCount: 0,
+        };
+        existing.count += 1;
+        if (tc.status === 'error' || tc.isError === true) {
+          existing.errorCount += 1;
+        } else {
+          existing.successCount += 1;
+        }
+        byTool.set(key, existing);
+        total += 1;
+      }
+    }
+
+    const data = [...byTool.values()].sort((a, b) => b.count - a.count);
+    return {
+      data,
+      total,
+      period: { start: startIso, end: end.toISOString(), range: days === 30 ? '30d' : '7d' },
+    };
+  }
+
+  getLastEventSeq() {
+    const row = this.db.prepare('SELECT MAX(seq) AS max_seq FROM server_events').get();
+    return Number(row?.max_seq ?? 0);
+  }
+
+  appendEvent({ type, sessionId = null, payload = {}, createdAt = new Date().toISOString() }) {
+    const res = this.db
+      .prepare(
+        'INSERT INTO server_events (type, session_id, payload_json, created_at) VALUES (?, ?, ?, ?)',
+      )
+      .run(String(type), sessionId ? String(sessionId) : null, JSON.stringify(payload), createdAt);
+    return res.lastInsertRowid;
+  }
+
+  listEventsSince(afterSeq = 0, { sessionId = null, limit = 200 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 200, 500));
+    const rows = sessionId
+      ? this.db
+          .prepare(
+            `SELECT * FROM server_events WHERE seq > ? AND session_id = ? ORDER BY seq ASC LIMIT ?`,
+          )
+          .all(afterSeq, sessionId, clampedLimit)
+      : this.db
+          .prepare('SELECT * FROM server_events WHERE seq > ? ORDER BY seq ASC LIMIT ?')
+          .all(afterSeq, clampedLimit);
+    return rows.map((row) => ({
+      seq: row.seq,
+      id: String(row.seq),
+      type: row.type,
+      session_id: row.session_id,
+      timestamp: row.created_at,
+      payload: safeJsonParse(row.payload_json, {}),
+    }));
+  }
+
+  listRecentEvents({ limit = 50, sessionId = null, types = null } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const fetchLimit =
+      Array.isArray(types) && types.length > 0 ? Math.min(clampedLimit * 4, 500) : clampedLimit;
+    const rows = sessionId
+      ? this.db
+          .prepare('SELECT * FROM server_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?')
+          .all(sessionId, fetchLimit)
+      : this.db.prepare('SELECT * FROM server_events ORDER BY seq DESC LIMIT ?').all(fetchLimit);
+    const parsed = rows.map((row) => ({
+      seq: row.seq,
+      id: String(row.seq),
+      type: row.type,
+      session_id: row.session_id,
+      timestamp: row.created_at,
+      payload: safeJsonParse(row.payload_json, {}),
+    }));
+    if (Array.isArray(types) && types.length > 0) {
+      return parsed
+        .filter((ev) => types.some((t) => ev.type === t || ev.type.startsWith(`${t}.`)))
+        .slice(0, clampedLimit);
+    }
+    return parsed.slice(0, clampedLimit);
+  }
+
+  // ============================================================================
+  // Webhook Sources & Events
+  // ============================================================================
+
+  upsertWebhookSource({
+    source,
+    secret = null,
+    description = null,
+    autoTask = null,
+    enabled = true,
+  }) {
+    const cleanSource = String(source || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '');
+    if (!cleanSource) throw new Error('Invalid webhook source name.');
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT * FROM webhook_sources WHERE source = ?')
+      .get(cleanSource);
+    const resolvedSecret =
+      secret && String(secret).trim()
+        ? String(secret).trim()
+        : existing?.secret || `whsec_${crypto.randomBytes(24).toString('base64url')}`;
+    const resolvedAutoTask =
+      autoTask !== null ? String(autoTask).trim() || null : (existing?.auto_task ?? null);
+
+    this.db
+      .prepare(
+        `INSERT INTO webhook_sources (source, secret, description, auto_task, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(source) DO UPDATE SET
+           secret = excluded.secret,
+           description = excluded.description,
+           auto_task = excluded.auto_task,
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        cleanSource,
+        resolvedSecret,
+        description !== null ? String(description) : (existing?.description ?? null),
+        resolvedAutoTask,
+        enabled ? 1 : 0,
+        existing?.created_at || now,
+        now,
+      );
+
+    return {
+      source: cleanSource,
+      secret: resolvedSecret,
+      description: description !== null ? String(description) : (existing?.description ?? null),
+      autoTask: resolvedAutoTask,
+      enabled: Boolean(enabled),
+      createdAt: existing?.created_at || now,
+      updatedAt: now,
+    };
+  }
+
+  getWebhookSource(source) {
+    const clean = String(source || '')
+      .trim()
+      .toLowerCase();
+    const row = this.db.prepare('SELECT * FROM webhook_sources WHERE source = ?').get(clean);
+    if (!row) return null;
+    return {
+      source: row.source,
+      secret: row.secret,
+      description: row.description,
+      autoTask: row.auto_task || null,
+      enabled: Boolean(row.enabled),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listWebhookSources() {
+    const rows = this.db.prepare('SELECT * FROM webhook_sources ORDER BY source ASC').all();
+    return rows.map((row) => ({
+      source: row.source,
+      description: row.description,
+      autoTask: row.auto_task || null,
+      enabled: Boolean(row.enabled),
+      hasSecret: Boolean(row.secret),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  deleteWebhookSource(source) {
+    const clean = String(source || '')
+      .trim()
+      .toLowerCase();
+    const res = this.db.prepare('DELETE FROM webhook_sources WHERE source = ?').run(clean);
+    return res.changes > 0;
+  }
+
+  recordWebhookEvent({ source, eventType, verified = true, payload = {} }) {
+    const id = `whev_${crypto.randomUUID().slice(0, 12)}`;
+    const receivedAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO webhook_events (id, source, event_type, verified, payload_json, received_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        String(source),
+        String(eventType || 'event'),
+        verified ? 1 : 0,
+        JSON.stringify(payload),
+        receivedAt,
+      );
+    return {
+      id,
+      source,
+      event_type: eventType,
+      verified: Boolean(verified),
+      payload,
+      received_at: receivedAt,
+    };
+  }
+
+  listWebhookEvents({ source = null, limit = 50 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const rows = source
+      ? this.db
+          .prepare(
+            'SELECT * FROM webhook_events WHERE source = ? ORDER BY received_at DESC LIMIT ?',
+          )
+          .all(String(source).toLowerCase(), clampedLimit)
+      : this.db
+          .prepare('SELECT * FROM webhook_events ORDER BY received_at DESC LIMIT ?')
+          .all(clampedLimit);
+    return rows.map((row) => ({
+      id: row.id,
+      source: row.source,
+      event_type: row.event_type,
+      verified: Boolean(row.verified),
+      payload: safeJsonParse(row.payload_json, {}),
+      received_at: row.received_at,
+    }));
+  }
+
+  // ============================================================================
+  // Outbound Webhooks & Delivery Log
+  // ============================================================================
+
+  createOutboundWebhook({ name, url, secret = null, events = ['*'], enabled = true }) {
+    const id = `owh_${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    const cleanName = String(name || '').trim() || 'Outbound Webhook';
+    const cleanUrl = String(url || '').trim();
+    const resolvedSecret =
+      secret && String(secret).trim()
+        ? String(secret).trim()
+        : `whsec_${crypto.randomBytes(24).toString('base64url')}`;
+    const eventList =
+      Array.isArray(events) && events.length > 0
+        ? events.map((e) => String(e).trim()).filter(Boolean)
+        : ['*'];
+
+    this.db
+      .prepare(
+        `INSERT INTO outbound_webhooks (id, name, url, secret, events_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        cleanName,
+        cleanUrl,
+        resolvedSecret,
+        JSON.stringify(eventList),
+        enabled ? 1 : 0,
+        now,
+        now,
+      );
+
+    return {
+      id,
+      name: cleanName,
+      url: cleanUrl,
+      secret: resolvedSecret,
+      events: eventList,
+      enabled: Boolean(enabled),
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  getOutboundWebhook(id) {
+    const row = this.db.prepare('SELECT * FROM outbound_webhooks WHERE id = ?').get(String(id));
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      url: row.url,
+      secret: row.secret,
+      events: safeJsonParse(row.events_json, ['*']),
+      enabled: Boolean(row.enabled),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listOutboundWebhooks({ includeSecrets = false } = {}) {
+    const rows = this.db.prepare('SELECT * FROM outbound_webhooks ORDER BY created_at DESC').all();
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      url: row.url,
+      ...(includeSecrets ? { secret: row.secret } : { hasSecret: Boolean(row.secret) }),
+      events: safeJsonParse(row.events_json, ['*']),
+      enabled: Boolean(row.enabled),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  deleteOutboundWebhook(id) {
+    const res = this.db.prepare('DELETE FROM outbound_webhooks WHERE id = ?').run(String(id));
+    return res.changes > 0;
+  }
+
+  recordOutboundDelivery({
+    id = null,
+    webhookId,
+    eventType,
+    statusCode = null,
+    ok = false,
+    durationMs = 0,
+    error = null,
+    payload = null,
+  }) {
+    const deliveryId = id || `dlv_${crypto.randomUUID().slice(0, 12)}`;
+    const deliveredAt = new Date().toISOString();
+    const payloadJson = payload !== null && payload !== undefined ? JSON.stringify(payload) : null;
+    this.db
+      .prepare(
+        `INSERT INTO outbound_webhook_deliveries (id, webhook_id, event_type, status_code, ok, duration_ms, error, payload_json, delivered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        deliveryId,
+        String(webhookId),
+        String(eventType),
+        statusCode !== null && statusCode !== undefined ? Number(statusCode) : null,
+        ok ? 1 : 0,
+        Math.max(0, Math.round(Number(durationMs) || 0)),
+        error ? String(error).slice(0, 500) : null,
+        payloadJson,
+        deliveredAt,
+      );
+    return {
+      id: deliveryId,
+      webhookId: String(webhookId),
+      eventType: String(eventType),
+      statusCode: statusCode !== null && statusCode !== undefined ? Number(statusCode) : null,
+      ok: Boolean(ok),
+      durationMs: Math.max(0, Math.round(Number(durationMs) || 0)),
+      error: error ? String(error).slice(0, 500) : null,
+      deliveredAt,
+    };
+  }
+
+  getOutboundDelivery(id) {
+    const row = this.db
+      .prepare('SELECT * FROM outbound_webhook_deliveries WHERE id = ?')
+      .get(String(id));
+    if (!row) return null;
+    return {
+      id: row.id,
+      webhookId: row.webhook_id,
+      eventType: row.event_type,
+      statusCode: row.status_code,
+      ok: Boolean(row.ok),
+      durationMs: row.duration_ms,
+      error: row.error || null,
+      payload: safeJsonParse(row.payload_json, {}),
+      deliveredAt: row.delivered_at,
+    };
+  }
+
+  countFailedOutboundDeliveries() {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS count FROM outbound_webhook_deliveries WHERE ok = 0')
+      .get();
+    return Number(row?.count ?? 0);
+  }
+
+  listOutboundDeliveries({ webhookId = null, limit = 50 } = {}) {
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const rows = webhookId
+      ? this.db
+          .prepare(
+            'SELECT * FROM outbound_webhook_deliveries WHERE webhook_id = ? ORDER BY delivered_at DESC LIMIT ?',
+          )
+          .all(String(webhookId), clampedLimit)
+      : this.db
+          .prepare('SELECT * FROM outbound_webhook_deliveries ORDER BY delivered_at DESC LIMIT ?')
+          .all(clampedLimit);
+    return rows.map((row) => ({
+      id: row.id,
+      webhookId: row.webhook_id,
+      eventType: row.event_type,
+      statusCode: row.status_code,
+      ok: Boolean(row.ok),
+      durationMs: row.duration_ms,
+      error: row.error || null,
+      deliveredAt: row.delivered_at,
+    }));
+  }
+
+  checkIntegrity() {
+    try {
+      const row = this.db.prepare('PRAGMA quick_check').get();
+      const value = row ? Object.values(row)[0] : null;
+      const ok = String(value || '').toLowerCase() === 'ok';
+      return { ok, detail: ok ? 'SQLite quick_check ok' : String(value || 'unknown') };
+    } catch (err) {
+      return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  getOperatorPolicy() {
+    const row = this.db
+      .prepare('SELECT value FROM server_meta WHERE key = ?')
+      .get('operator_policy');
+    const parsed = safeJsonParse(row?.value, {});
+    return {
+      maintenanceMode: Boolean(parsed?.maintenanceMode),
+      maxSingleRefundAmount:
+        typeof parsed?.maxSingleRefundAmount === 'string' && parsed.maxSingleRefundAmount
+          ? parsed.maxSingleRefundAmount
+          : null,
+      maxStoreCreditAmount:
+        typeof parsed?.maxStoreCreditAmount === 'string' && parsed.maxStoreCreditAmount
+          ? parsed.maxStoreCreditAmount
+          : null,
+      maxGiftCardAmount:
+        typeof parsed?.maxGiftCardAmount === 'string' && parsed.maxGiftCardAmount
+          ? parsed.maxGiftCardAmount
+          : null,
+      updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : null,
+      updatedBy: typeof parsed?.updatedBy === 'string' ? parsed.updatedBy : null,
+    };
+  }
+
+  updateOperatorPolicy(patch = {}, actor = null) {
+    const current = this.getOperatorPolicy();
+    const next = { ...current };
+
+    if (patch.maintenanceMode !== undefined) {
+      if (typeof patch.maintenanceMode !== 'boolean') {
+        throw new Error('maintenanceMode must be a boolean.');
+      }
+      next.maintenanceMode = patch.maintenanceMode;
+    }
+    if (patch.maxSingleRefundAmount !== undefined) {
+      next.maxSingleRefundAmount = normalizePolicyCapAmount(
+        patch.maxSingleRefundAmount,
+        'maxSingleRefundAmount',
+      );
+    }
+    if (patch.maxStoreCreditAmount !== undefined) {
+      next.maxStoreCreditAmount = normalizePolicyCapAmount(
+        patch.maxStoreCreditAmount,
+        'maxStoreCreditAmount',
+      );
+    }
+    if (patch.maxGiftCardAmount !== undefined) {
+      next.maxGiftCardAmount = normalizePolicyCapAmount(
+        patch.maxGiftCardAmount,
+        'maxGiftCardAmount',
+      );
+    }
+
+    next.updatedAt = new Date().toISOString();
+    next.updatedBy = actor ? String(actor) : current.updatedBy;
+
+    this.db
+      .prepare(
+        `INSERT INTO server_meta (key, value) VALUES ('operator_policy', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify(next));
+
+    return next;
+  }
+
+  backupToFile(destPath) {
+    const resolved = path.resolve(destPath);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+    const escaped = resolved.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
+    try {
+      fs.chmodSync(resolved, 0o600);
+    } catch {
+      // Ignore platforms that do not support POSIX chmod.
+    }
+    const stats = fs.statSync(resolved);
+    return { path: resolved, bytes: stats.size };
+  }
+
+  close() {
+    this.db.close();
+  }
+}

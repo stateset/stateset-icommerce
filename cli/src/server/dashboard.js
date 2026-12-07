@@ -1,0 +1,573 @@
+/**
+ * Zero-Dependency Self-Hosted Operator Web Dashboard (`GET /`)
+ *
+ * Served directly by `stateset-server` so opening your Tailscale HTTPS URL
+ * (`https://<machine>.<tailnet>.ts.net/`) in any browser gives a live,
+ * real-time control plane alongside the iPhone app and CLI.
+ *
+ * Security notes:
+ * - Zero external scripts, fonts, or CDN dependencies.
+ * - Uses DOM textContent (never innerHTML with server data) to prevent XSS.
+ * - Strict Content-Security-Policy with per-response cryptographic nonce.
+ */
+
+import crypto from 'node:crypto';
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function renderOperatorDashboard({
+  serverName,
+  serverId,
+  version,
+  allowApply,
+  kernelEnabled,
+}) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const title = escapeHtml(serverName || 'StateSet iCommerce Server');
+  const safeId = escapeHtml(serverId || '');
+  const safeVersion = escapeHtml(version || '1.0.0');
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${title} — iCommerce Control Plane</title>
+  <style nonce="${nonce}">
+    :root {
+      color-scheme: dark;
+      --bg: #0b1020;
+      --surface: #121a2f;
+      --surface-2: #18233d;
+      --border: #253456;
+      --text: #e6edf8;
+      --muted: #93a4c4;
+      --accent: #3b82f6;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 16px 64px; }
+    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 1.45rem; }
+    .sub { color: var(--muted); font-size: 0.85rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .badge.ok { color: #86efac; border-color: rgba(34,197,94,.4); }
+    .badge.warn { color: #fcd34d; border-color: rgba(245,158,11,.4); }
+    .badge.danger { color: #fca5a5; border-color: rgba(239,68,68,.4); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px; margin-bottom: 16px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .kpi .val { font-size: 1.5rem; font-weight: 700; }
+    .kpi .lbl { font-size: 0.8rem; color: var(--muted); }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input, button {
+      font: inherit; border-radius: 8px; border: 1px solid var(--border);
+      padding: 8px 12px; background: var(--surface-2); color: var(--text);
+    }
+    input { flex: 1; min-width: 220px; }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+    .item {
+      padding: 10px; border-radius: 8px; background: var(--surface-2);
+      border: 1px solid var(--border); font-size: 0.86rem;
+    }
+    .item-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+    pre {
+      margin: 8px 0 0; padding: 10px; border-radius: 8px; background: #070b16;
+      border: 1px solid var(--border); overflow-x: auto; font-size: 0.78rem;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>${title}</h1>
+        <div class="sub mono">server_id=${safeId} · v${safeVersion} · /mcp ready</div>
+      </div>
+      <div class="badges">
+        <span id="sse-badge" class="badge">Connecting…</span>
+        <span id="maintenance-badge" class="badge danger hidden">Maintenance Mode</span>
+        <span class="badge ${allowApply ? 'warn' : ''}">${allowApply ? 'Read-Write (--apply)' : 'Preview / Read-Only'}</span>
+        ${kernelEnabled ? '<span class="badge ok">Kernel Strict Policy</span>' : ''}
+      </div>
+    </header>
+
+    <section id="auth-card" class="card">
+      <div class="row">
+        <input id="token-input" type="password" placeholder="Paste paired token (ss_srv_...) or use Tailscale auth" autocomplete="off" />
+        <button id="login-btn" class="primary" type="button">Connect</button>
+      </div>
+      <div id="auth-msg" class="sub" style="margin-top:8px"></div>
+    </section>
+
+    <main id="app" class="hidden">
+      <section class="grid" id="kpis"></section>
+
+      <section class="card">
+        <div class="row" style="justify-content:space-between">
+          <strong>Operator Actions</strong>
+          <div class="row">
+            <button id="refresh-btn" type="button">Refresh</button>
+            <button id="pair-btn" type="button">Pair iPhone</button>
+            <button id="mcp-btn" type="button">Mint MCP Agent</button>
+            <button id="backup-btn" type="button">Hot Backup</button>
+            <button id="maintenance-btn" type="button">Maintenance: Off</button>
+            <button id="logout-btn" type="button">Sign Out</button>
+          </div>
+        </div>
+        <pre id="action-output" class="hidden"></pre>
+      </section>
+
+      <div class="cols">
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Pending Approvals</span><span id="approvals-count" class="sub">0</span></div>
+          <div id="approvals-list" class="list"></div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Recent Orders</span><span id="orders-count" class="sub">0</span></div>
+          <div id="orders-list" class="list"></div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Returns &amp; Promotions</span><span id="retpromo-count" class="sub">0</span></div>
+          <div id="retpromo-list" class="list"></div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Server Doctor</span><span id="doctor-status" class="sub"></span></div>
+          <div id="doctor-list" class="list"></div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Live Event Stream (/api/events)</span><span class="sub">SSE</span></div>
+          <div id="events-list" class="list"></div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Operator Audit Trail (/api/server/audit)</span><span id="audit-count" class="sub">0</span></div>
+          <div id="audit-list" class="list"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script nonce="${nonce}">
+    (function () {
+      var authCard = document.getElementById('auth-card');
+      var authMsg = document.getElementById('auth-msg');
+      var tokenInput = document.getElementById('token-input');
+      var appEl = document.getElementById('app');
+      var sseBadge = document.getElementById('sse-badge');
+      var maintBadge = document.getElementById('maintenance-badge');
+      var maintBtn = document.getElementById('maintenance-btn');
+      var actionOut = document.getElementById('action-output');
+      var allowApply = ${allowApply ? 'true' : 'false'};
+      var currentMaintenanceMode = false;
+      var es = null;
+
+      function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+      function makeItem(title, meta, extra) {
+        var div = document.createElement('div');
+        div.className = 'item';
+        var top = document.createElement('div');
+        top.className = 'item-top';
+        var t = document.createElement('span');
+        t.textContent = title;
+        var m = document.createElement('span');
+        m.className = 'sub';
+        m.textContent = meta;
+        top.appendChild(t);
+        top.appendChild(m);
+        div.appendChild(top);
+        if (extra) {
+          var p = document.createElement('div');
+          p.className = 'sub mono';
+          p.style.marginTop = '4px';
+          p.textContent = extra;
+          div.appendChild(p);
+        }
+        return div;
+      }
+
+      function showOutput(obj) {
+        actionOut.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+        actionOut.classList.remove('hidden');
+      }
+
+      async function api(path, opts) {
+        var res = await fetch(path, Object.assign({ credentials: 'same-origin' }, opts || {}));
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        return data;
+      }
+
+      async function refreshAll() {
+        var results = await Promise.allSettled([
+          api('/api/commerce/summary'),
+          api('/api/ai/escalation-queue?limit=20'),
+          api('/api/commerce/orders?limit=15'),
+          api('/api/server/doctor'),
+          api('/api/server/events?limit=20'),
+          api('/api/server/audit?limit=20'),
+          api('/api/commerce/returns?limit=10'),
+          api('/api/commerce/promotions?limit=10'),
+          api('/api/server/policy'),
+          api('/api/commerce/analytics?period=all_time')
+        ]);
+
+        if (results[8] && results[8].status === 'fulfilled') {
+          var pol = (results[8].value && results[8].value.policy) || {};
+          currentMaintenanceMode = Boolean(pol.maintenanceMode);
+          if (maintBadge) {
+            if (currentMaintenanceMode) {
+              maintBadge.classList.remove('hidden');
+            } else {
+              maintBadge.classList.add('hidden');
+            }
+          }
+          if (maintBtn) {
+            maintBtn.textContent = currentMaintenanceMode ? 'Exit Maintenance' : 'Maintenance: Off';
+          }
+        }
+
+        if (results[0].status === 'fulfilled') {
+          var c = results[0].value.counts || {};
+          var an = results[9] && results[9].status === 'fulfilled' ? results[9].value : null;
+          var sales = (an && an.salesSummary) || {};
+          var kpis = document.getElementById('kpis');
+          clearEl(kpis);
+          [
+            ['Revenue', sales.totalRevenue != null ? '$' + String(sales.totalRevenue) : '$0'],
+            ['Avg Order', sales.averageOrderValue != null ? '$' + String(sales.averageOrderValue) : '$0'],
+            ['Orders', c.orders],
+            ['Abandoned Carts', c.abandonedCarts],
+            ['Pending Returns', c.pendingReturns],
+            ['Payments', c.payments],
+            ['Active Promos', c.activePromotions],
+            ['Customers', c.customers],
+            ['Products', c.products],
+            ['SKUs', c.inventoryItems],
+            ['Reorder Needed', c.reorderNeeded]
+          ].forEach(function (pair) {
+            var box = document.createElement('div');
+            box.className = 'kpi';
+            var v = document.createElement('div');
+            v.className = 'val';
+            v.textContent = String(pair[1] == null ? 0 : pair[1]);
+            var l = document.createElement('div');
+            l.className = 'lbl';
+            l.textContent = pair[0];
+            box.appendChild(v);
+            box.appendChild(l);
+            kpis.appendChild(box);
+          });
+        }
+
+        if (results[1].status === 'fulfilled') {
+          var q = results[1].value;
+          document.getElementById('approvals-count').textContent = String(q.total || 0);
+          var list = document.getElementById('approvals-list');
+          clearEl(list);
+          if (!q.items || q.items.length === 0) {
+            list.appendChild(makeItem('All clear', 'No pending approvals'));
+          } else {
+            q.items.forEach(function (esc) {
+              var row = makeItem(esc.title || esc.id, esc.status || 'pending', esc.description || '');
+              var btns = document.createElement('div');
+              btns.className = 'row';
+              btns.style.marginTop = '8px';
+              ['approve', 'deny'].forEach(function (act) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = act === 'approve' ? 'Approve' : 'Deny';
+                if (act === 'approve') b.className = 'primary';
+                b.addEventListener('click', function () {
+                  api('/api/ai/loop-escalation', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ escalation_id: esc.id, action: act })
+                  }).then(refreshAll).catch(function (e) { showOutput(e.message); });
+                });
+                btns.appendChild(b);
+              });
+              row.appendChild(btns);
+              list.appendChild(row);
+            });
+          }
+        }
+
+        if (results[2].status === 'fulfilled') {
+          var ordData = results[2].value;
+          document.getElementById('orders-count').textContent = String(ordData.total || 0);
+          var oList = document.getElementById('orders-list');
+          clearEl(oList);
+          if (!ordData.orders || ordData.orders.length === 0) {
+            oList.appendChild(makeItem('No orders yet', ''));
+          } else {
+            ordData.orders.forEach(function (o) {
+              var row = makeItem(
+                o.orderNumber || o.id,
+                o.status || 'pending',
+                (o.currency || 'USD') + ' ' + String(o.totalAmountExact || o.totalAmount || '0')
+              );
+              var st = String(o.status || '').toLowerCase();
+              if (allowApply && (st === 'pending' || st === 'confirmed' || st === 'processing')) {
+                var btns = document.createElement('div');
+                btns.className = 'row';
+                btns.style.marginTop = '8px';
+                var shipBtn = document.createElement('button');
+                shipBtn.type = 'button';
+                shipBtn.className = 'primary';
+                shipBtn.textContent = 'Ship';
+                shipBtn.addEventListener('click', function () {
+                  api('/api/commerce/orders/' + encodeURIComponent(o.id) + '/ship', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}'
+                  }).then(refreshAll).catch(function (e) { showOutput(e.message); });
+                });
+                var cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button';
+                cancelBtn.textContent = 'Cancel';
+                cancelBtn.addEventListener('click', function () {
+                  api('/api/commerce/orders/' + encodeURIComponent(o.id) + '/cancel', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}'
+                  }).then(refreshAll).catch(function (e) { showOutput(e.message); });
+                });
+                btns.appendChild(shipBtn);
+                btns.appendChild(cancelBtn);
+                row.appendChild(btns);
+              }
+              oList.appendChild(row);
+            });
+          }
+        }
+
+        var rpList = document.getElementById('retpromo-list');
+        if (rpList) {
+          clearEl(rpList);
+          var rets = results[6].status === 'fulfilled' ? (results[6].value.returns || []) : [];
+          var promos = results[7].status === 'fulfilled' ? (results[7].value.promotions || []) : [];
+          document.getElementById('retpromo-count').textContent = String(rets.length + promos.length);
+          if (rets.length === 0 && promos.length === 0) {
+            rpList.appendChild(makeItem('No returns or promotions yet', ''));
+          }
+          rets.forEach(function (ret) {
+            var rRow = makeItem('Return: ' + (ret.reason || ret.id), ret.status || 'requested', 'Order ' + (ret.orderId || ''));
+            var rst = String(ret.status || '').toLowerCase();
+            if (allowApply && (rst === 'requested' || rst === 'pending' || rst === 'approved')) {
+              var rBtns = document.createElement('div');
+              rBtns.className = 'row';
+              rBtns.style.marginTop = '8px';
+              var rBtn = document.createElement('button');
+              rBtn.type = 'button';
+              rBtn.className = 'primary';
+              var isApprove = rst === 'requested' || rst === 'pending';
+              rBtn.textContent = isApprove ? 'Approve' : 'Complete & Restock';
+              rBtn.addEventListener('click', function () {
+                var ep = '/api/commerce/returns/' + encodeURIComponent(ret.id) + (isApprove ? '/approve' : '/complete');
+                api(ep, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(isApprove ? {} : { disposition: 'restock' })
+                }).then(refreshAll).catch(function (e) { showOutput(e.message); });
+              });
+              rBtns.appendChild(rBtn);
+              rRow.appendChild(rBtns);
+            }
+            rpList.appendChild(rRow);
+          });
+          promos.forEach(function (pr) {
+            var pRow = makeItem('Promo: ' + (pr.name || pr.id), pr.status || 'draft', pr.code || pr.promotionType || '');
+            if (allowApply) {
+              var pBtns = document.createElement('div');
+              pBtns.className = 'row';
+              pBtns.style.marginTop = '8px';
+              var pBtn = document.createElement('button');
+              pBtn.type = 'button';
+              var isAct = String(pr.status || '').toLowerCase() === 'active';
+              pBtn.textContent = isAct ? 'Pause' : 'Activate';
+              pBtn.addEventListener('click', function () {
+                var ep = '/api/commerce/promotions/' + encodeURIComponent(pr.id) + (isAct ? '/deactivate' : '/activate');
+                api(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                  .then(refreshAll)
+                  .catch(function (e) { showOutput(e.message); });
+              });
+              pBtns.appendChild(pBtn);
+              pRow.appendChild(pBtns);
+            }
+            rpList.appendChild(pRow);
+          });
+        }
+
+        if (results[3].status === 'fulfilled') {
+          var doc = results[3].value;
+          document.getElementById('doctor-status').textContent = doc.ok ? 'Healthy' : 'Attention needed';
+          var dList = document.getElementById('doctor-list');
+          clearEl(dList);
+          (doc.checks || []).forEach(function (ch) {
+            dList.appendChild(makeItem(ch.label, ch.status.toUpperCase(), ch.detail));
+          });
+        }
+
+        if (results[4].status === 'fulfilled') {
+          var evList = document.getElementById('events-list');
+          clearEl(evList);
+          (results[4].value.events || []).forEach(function (ev) {
+            evList.appendChild(makeItem(ev.type, '#' + ev.seq, JSON.stringify(ev.payload || {})));
+          });
+        }
+
+        if (results[5].status === 'fulfilled') {
+          var entries = results[5].value.entries || [];
+          document.getElementById('audit-count').textContent = String(entries.length);
+          var aList = document.getElementById('audit-list');
+          clearEl(aList);
+          if (entries.length === 0) {
+            aList.appendChild(makeItem('No audit entries yet', ''));
+          } else {
+            entries.forEach(function (entry) {
+              aList.appendChild(makeItem(entry.type, '#' + entry.seq, JSON.stringify(entry.payload || {})));
+            });
+          }
+        }
+      }
+
+      function startEvents() {
+        if (es) es.close();
+        es = new EventSource('/api/events', { withCredentials: true });
+        es.onopen = function () {
+          sseBadge.textContent = 'Live SSE connected';
+          sseBadge.className = 'badge ok';
+        };
+        es.onerror = function () {
+          sseBadge.textContent = 'Reconnecting…';
+          sseBadge.className = 'badge warn';
+        };
+        es.onmessage = function () {
+          void refreshAll();
+        };
+      }
+
+      async function checkSession() {
+        try {
+          var me = await api('/api/auth/me');
+          if (me.authenticated) {
+            authCard.classList.add('hidden');
+            appEl.classList.remove('hidden');
+            await refreshAll();
+            startEvents();
+            return;
+          }
+        } catch (_e) {}
+        sseBadge.textContent = 'Sign in required';
+        sseBadge.className = 'badge';
+        authCard.classList.remove('hidden');
+        appEl.classList.add('hidden');
+      }
+
+      document.getElementById('login-btn').addEventListener('click', async function () {
+        authMsg.textContent = 'Signing in…';
+        try {
+          await api('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: tokenInput.value.trim() })
+          });
+          tokenInput.value = '';
+          authMsg.textContent = '';
+          await checkSession();
+        } catch (err) {
+          authMsg.textContent = err.message;
+        }
+      });
+
+      document.getElementById('refresh-btn').addEventListener('click', function () { void refreshAll(); });
+      document.getElementById('pair-btn').addEventListener('click', function () {
+        api('/api/server/pairings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label: 'iPhone Console', role: 'admin' })
+        }).then(showOutput).catch(function (e) { showOutput(e.message); });
+      });
+      document.getElementById('mcp-btn').addEventListener('click', function () {
+        api('/api/server/agent-tokens', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'MCP Agent', role: 'agent' })
+        }).then(function (r) { showOutput(r.mcpConfig); }).catch(function (e) { showOutput(e.message); });
+      });
+      document.getElementById('backup-btn').addEventListener('click', function () {
+        api('/api/server/backup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          .then(function (r) { showOutput(r); void refreshAll(); })
+          .catch(function (e) { showOutput(e.message); });
+      });
+      if (maintBtn) {
+        maintBtn.addEventListener('click', function () {
+          api('/api/server/policy', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maintenanceMode: !currentMaintenanceMode })
+          })
+            .then(function (r) { showOutput(r); void refreshAll(); })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      document.getElementById('logout-btn').addEventListener('click', function () {
+        if (es) es.close();
+        api('/api/auth/logout', { method: 'POST' }).finally(checkSession);
+      });
+
+      void checkSession();
+    })();
+  </script>
+</body>
+</html>`;
+
+  const csp = [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}'`,
+    `style-src 'nonce-${nonce}'`,
+    "connect-src 'self'",
+    "img-src 'self' data:",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+
+  return { html, csp };
+}

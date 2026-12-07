@@ -1,0 +1,485 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  ServerStateStore,
+  compareDecimalStrings,
+  normalizePolicyCapAmount,
+} from '../../src/server/store.js';
+import { ServerEventBus } from '../../src/server/event-bus.js';
+import { ServerHostsRegistry } from '../../src/server/hosts.js';
+import { buildMcpServerCatalog } from '../../src/server/mcp-catalog.js';
+import { buildPairingDeepLink } from '../../src/server/qr.js';
+import {
+  generateLaunchdPlist,
+  generateSystemdServiceUnit,
+  restoreHotBackup,
+} from '../../src/server/runtime.js';
+import {
+  extractPresentedToken,
+  extractTailscaleIdentity,
+  hasRole,
+  normalizePairingCode,
+} from '../../src/server/auth.js';
+import {
+  matchesWebhookEventPattern,
+  validateOutboundWebhookUrl,
+} from '../../src/server/outbound-webhooks.js';
+import { PushNotificationDispatcher } from '../../src/server/push-relay.js';
+
+test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
+  const dbPath = path.join(dir, 'server.db');
+
+  try {
+    const store1 = new ServerStateStore({ dbPath, serverName: 'Warehouse Alpha' });
+    const meta1 = store1.getServerMeta();
+    assert.match(meta1.serverId, /^icommerce-[0-9a-f]{12}$/);
+    assert.equal(meta1.serverName, 'Warehouse Alpha');
+    assert.equal(meta1.serverSlug, 'warehouse-alpha');
+
+    const pairing = store1.createPairingCode({
+      label: "Dom's iPhone",
+      role: 'admin',
+      ttlSeconds: 300,
+    });
+    assert.match(pairing.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+
+    // Case-insensitive and hyphen-tolerant redemption succeeds once.
+    const messyCode = pairing.code.toLowerCase().replace(/-/g, ' ');
+    assert.equal(normalizePairingCode(messyCode), pairing.code.replace(/-/g, ''));
+
+    const first = store1.redeemPairingCode(messyCode, {
+      deviceName: 'iPhone 16 Pro',
+      clientType: 'ios',
+    });
+    assert.equal(first.ok, true);
+    assert.ok(first.token.startsWith('ss_srv_'));
+    assert.equal(first.principal.role, 'admin');
+    assert.equal(first.principal.name, 'iPhone 16 Pro');
+
+    // Second redemption of the same code must fail.
+    const replay = store1.redeemPairingCode(pairing.code);
+    assert.equal(replay.ok, false);
+    assert.match(replay.error, /already been used/i);
+
+    // Token lookup works and survives reopening SQLite file.
+    store1.close();
+    const store2 = new ServerStateStore({ dbPath });
+    assert.equal(store2.getServerMeta().serverId, meta1.serverId);
+    const found = store2.findPrincipalByToken(first.token);
+    assert.ok(found);
+    assert.equal(found.id, first.principal.id);
+
+    // Revoking immediately invalidates token lookup.
+    assert.equal(store2.revokePrincipal(found.id), true);
+    assert.equal(store2.findPrincipalByToken(first.token), null);
+    store2.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ServerStateStore enforces loop idempotency and conflict semantics', () => {
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    const created = store.createLoop({
+      chatId: 'chat-1',
+      task: 'Audit delayed orders',
+      idempotencyKey: 'idem-1',
+    });
+    assert.equal(created.created, true);
+
+    // Same key + same task while running returns existing loop.
+    const dup = store.createLoop({
+      chatId: 'chat-1',
+      task: 'Audit delayed orders',
+      idempotencyKey: 'idem-1',
+    });
+    assert.equal(dup.existing, true);
+    assert.equal(dup.loop.loop_id, created.loop.loop_id);
+
+    // Same key + different task returns key_reused conflict.
+    const reused = store.createLoop({
+      chatId: 'chat-1',
+      task: 'Different workflow',
+      idempotencyKey: 'idem-1',
+    });
+    assert.equal(reused.conflict, 'key_reused');
+
+    // Once ended, same key returns ended conflict.
+    store.updateLoop(created.loop.loop_id, { status: 'cancelled' });
+    const ended = store.createLoop({
+      chatId: 'chat-1',
+      task: 'Audit delayed orders',
+      idempotencyKey: 'idem-1',
+    });
+    assert.equal(ended.conflict, 'ended');
+  } finally {
+    store.close();
+  }
+});
+
+test('auth helpers enforce role hierarchy, token extraction, and loopback-only Tailscale headers', () => {
+  assert.equal(hasRole('admin', 'operator'), true);
+  assert.equal(hasRole('operator', 'admin'), false);
+  assert.equal(hasRole('viewer', 'viewer'), true);
+  assert.equal(hasRole('agent', 'operator'), false);
+
+  assert.deepEqual(extractPresentedToken({ headers: { authorization: 'Bearer tok_abc' } }), {
+    token: 'tok_abc',
+    source: 'bearer',
+  });
+  assert.deepEqual(extractPresentedToken({ headers: { authorization: 'ApiKey tok_key' } }), {
+    token: 'tok_key',
+    source: 'apikey',
+  });
+  assert.deepEqual(
+    extractPresentedToken({ headers: { cookie: 'other=1; stateset_session=tok_cookie' } }),
+    { token: 'tok_cookie', source: 'cookie:session' },
+  );
+
+  // Tailscale headers trusted on loopback when enabled.
+  const tsOk = extractTailscaleIdentity(
+    {
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: {
+        'tailscale-user-login': 'dom@stateset.com',
+        'tailscale-user-name': 'Dom',
+      },
+    },
+    { trustTailscaleHeaders: true, allowedTailscaleUsers: ['dom@stateset.com'] },
+  );
+  assert.deepEqual(tsOk, { login: 'dom@stateset.com', displayName: 'Dom', profilePic: null });
+
+  // Spoofed Tailscale header from non-loopback peer must be rejected.
+  const tsSpoof = extractTailscaleIdentity(
+    {
+      socket: { remoteAddress: '192.168.1.55' },
+      headers: { 'tailscale-user-login': 'dom@stateset.com' },
+    },
+    { trustTailscaleHeaders: true },
+  );
+  assert.equal(tsSpoof, null);
+
+  // Disallowed tailnet user rejected.
+  const tsWrongUser = extractTailscaleIdentity(
+    {
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { 'tailscale-user-login': 'intruder@example.com' },
+    },
+    { trustTailscaleHeaders: true, allowedTailscaleUsers: ['dom@stateset.com'] },
+  );
+  assert.equal(tsWrongUser, null);
+});
+
+test('ServerEventBus persists monotonic events and replays from Last-Event-ID', () => {
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  const bus = new ServerEventBus({ store });
+  try {
+    const e1 = bus.publish('chat.created', { chat_id: 'c1' }, { sessionId: 'c1' });
+    const e2 = bus.publish('escalation.created', { loop_id: 'l1' }, { sessionId: 'l1' });
+    const e3 = bus.publish('turn.completed', { chat_id: 'c1' }, { sessionId: 'c1' });
+
+    assert.equal(e1.seq, 1);
+    assert.equal(e2.seq, 2);
+    assert.equal(e3.seq, 3);
+
+    const replayAll = bus.getEventsSince(1);
+    assert.deepEqual(
+      replayAll.map((e) => e.seq),
+      [2, 3],
+    );
+
+    const replaySession = bus.getEventsSince(0, { sessionId: 'c1' });
+    assert.deepEqual(
+      replaySession.map((e) => e.type),
+      ['chat.created', 'turn.completed'],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test('ServerHostsRegistry manages named remote hosts and URL resolution', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-hosts-'));
+  const filePath = path.join(dir, 'hosts.json');
+  try {
+    const reg = new ServerHostsRegistry({ filePath });
+    reg.add({
+      label: 'studio',
+      url: 'https://studio.tailnet.ts.net/',
+      token: 'ss_srv_123',
+      setDefault: true,
+    });
+    assert.equal(reg.list().defaultHost, 'studio');
+
+    const byLabel = reg.resolveTarget('studio');
+    assert.equal(byLabel.url, 'https://studio.tailnet.ts.net');
+    assert.equal(byLabel.token, 'ss_srv_123');
+
+    const byUrl = reg.resolveTarget('https://box.tailnet.ts.net:8443/extra');
+    assert.equal(byUrl.url, 'https://box.tailnet.ts.net:8443');
+    assert.equal(byUrl.isExplicitUrl, true);
+
+    assert.equal(reg.remove('studio'), true);
+    assert.equal(reg.list().hosts.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildPairingDeepLink and buildMcpServerCatalog produce valid contracts', () => {
+  const link = buildPairingDeepLink({
+    serverUrl: 'https://studio.tailnet.ts.net/',
+    code: 'ABCD-EFGH-JKLM',
+    serverName: 'Studio Store',
+    serverId: 'icommerce-abc123',
+  });
+  assert.ok(link.startsWith('stateset-console://connect?'));
+  const parsed = new URL(link);
+  assert.equal(parsed.searchParams.get('server'), 'https://studio.tailnet.ts.net');
+  assert.equal(parsed.searchParams.get('code'), 'ABCD-EFGH-JKLM');
+  assert.equal(parsed.searchParams.get('name'), 'Studio Store');
+
+  const catalog = buildMcpServerCatalog({ allowApply: false });
+  assert.ok(catalog.length >= 4);
+  const core = catalog.find((s) => s.id === 'stateset-commerce');
+  assert.ok(core);
+  assert.ok(core.toolCount > 50);
+  assert.equal(core.toolsRestricted, true);
+});
+
+test('ServerStateStore.backupToFile creates consistent hot SQLite snapshots and service generators emit Linux/macOS units', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-bkp-'));
+  const dbPath = path.join(dir, 'server.db');
+  const backupPath = path.join(dir, 'snap', 'server-backup.db');
+  try {
+    const store = new ServerStateStore({ dbPath, serverName: 'Backup Box' });
+    assert.equal(store.checkIntegrity().ok, true);
+    const meta = store.getServerMeta();
+    store.createPrincipal({ name: 'iPhone 16', role: 'admin', token: 'ss_srv_backup_token_1' });
+    const res = store.backupToFile(backupPath);
+    assert.ok(res.bytes > 0);
+    assert.equal(fs.existsSync(backupPath), true);
+    store.close();
+
+    // Round-trip restoreHotBackup into a separate state dir after mutating live DB
+    const stateDir = path.join(dir, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const liveDb = path.join(stateDir, 'server.db');
+    const liveStore = new ServerStateStore({ dbPath: liveDb, serverName: 'Before Mutation' });
+    liveStore.createPrincipal({ name: 'Original Phone', role: 'admin', token: 'ss_srv_orig_tok' });
+    const bkpDir = path.join(stateDir, 'backups', 'bkp_roundtrip_1');
+    fs.mkdirSync(bkpDir, { recursive: true });
+    liveStore.backupToFile(path.join(bkpDir, 'server.db'));
+    liveStore.createPrincipal({
+      name: 'Post-Backup Phone',
+      role: 'viewer',
+      token: 'ss_srv_post_tok',
+    });
+    liveStore.close();
+
+    assert.throws(() => restoreHotBackup({ stateDir, backupId: '../escape' }), /Invalid backup ID/);
+    const restoredInfo = restoreHotBackup({ stateDir, backupId: 'bkp_roundtrip_1' });
+    assert.equal(restoredInfo.restored, true);
+    const afterRestore = new ServerStateStore({ dbPath: liveDb });
+    assert.equal(afterRestore.findPrincipalByToken('ss_srv_orig_tok')?.name, 'Original Phone');
+    assert.equal(afterRestore.findPrincipalByToken('ss_srv_post_tok'), null);
+    afterRestore.close();
+
+    // Reopen snapshot and verify state integrity
+    const restored = new ServerStateStore({ dbPath: backupPath });
+    assert.equal(restored.getServerMeta().serverId, meta.serverId);
+    assert.equal(restored.findPrincipalByToken('ss_srv_backup_token_1')?.name, 'iPhone 16');
+    restored.close();
+
+    const systemd = generateSystemdServiceUnit({
+      execNodePath: '/usr/bin/node',
+      serverBinPath: '/opt/stateset/stateset-server.js',
+      stateDir: '/var/lib/stateset',
+      dbPath: '/var/lib/stateset/store.db',
+      serverName: 'Studio Store',
+      allowApply: true,
+      tailscale: true,
+      kernelPolicy: '/etc/stateset/policy.json',
+      kernelPrincipal: '/etc/stateset/principal.json',
+      kernelStoreId: 'store:prod',
+      backupIntervalHours: 6,
+      backupRetain: 10,
+    });
+    assert.match(systemd, /--kernel-policy \/etc\/stateset\/policy\.json/);
+    assert.match(systemd, /--kernel-store-id store:prod/);
+    assert.match(systemd, /--backup-interval-hours 6/);
+    assert.match(systemd, /--backup-retain 10/);
+    assert.match(systemd, /--tailscale/);
+
+    const plist = generateLaunchdPlist({
+      execNodePath: '/opt/homebrew/bin/node',
+      serverBinPath: '/opt/stateset/stateset-server.js',
+      stateDir: '/Users/dom/.local/share/stateset/server',
+      dbPath: '/Users/dom/.local/share/stateset/server/store.db',
+      serverName: 'Dom & Co <Studio>',
+      allowApply: true,
+      tailscale: true,
+      backupIntervalHours: 12,
+      backupRetain: 7,
+    });
+    assert.match(plist, /<key>Label<\/key>/);
+    assert.match(plist, /com\.stateset\.icommerce-server/);
+    assert.match(plist, /Dom &amp; Co &lt;Studio&gt;/);
+    assert.match(plist, /<string>--backup-interval-hours<\/string>/);
+    assert.match(plist, /<string>12<\/string>/);
+    assert.match(plist, /<string>--backup-retain<\/string>/);
+    assert.match(plist, /<string>7<\/string>/);
+    assert.match(plist, /<key>KeepAlive<\/key>/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Outbound webhook SSRF validator and wildcard pattern matcher enforce security rules', () => {
+  assert.equal(validateOutboundWebhookUrl('https://hooks.slack.com/services/T/B/X').ok, true);
+  assert.equal(validateOutboundWebhookUrl('http://127.0.0.1:9999/hook').ok, true);
+  assert.equal(validateOutboundWebhookUrl('http://example.com/hook').ok, false);
+  assert.equal(validateOutboundWebhookUrl('http://169.254.169.254/latest/meta-data').ok, false);
+  assert.equal(
+    validateOutboundWebhookUrl('https://metadata.google.internal/computeMetadata').ok,
+    false,
+  );
+  assert.equal(validateOutboundWebhookUrl('ftp://example.com/hook').ok, false);
+
+  assert.equal(matchesWebhookEventPattern('commerce.order.shipped', ['*']), true);
+  assert.equal(matchesWebhookEventPattern('commerce.order.shipped', ['commerce.order.*']), true);
+  assert.equal(matchesWebhookEventPattern('commerce.order.shipped', ['commerce.*']), true);
+  assert.equal(matchesWebhookEventPattern('commerce.order.shipped', ['escalation.*']), false);
+  assert.equal(matchesWebhookEventPattern('escalation.created', ['escalation.created']), true);
+});
+
+test('compareDecimalStrings and ServerStateStore operator policy guardrails use exact decimal math and persist cleanly', () => {
+  assert.equal(compareDecimalStrings('99.995', '100.00'), -1);
+  assert.equal(compareDecimalStrings('100.0', '100'), 0);
+  assert.equal(compareDecimalStrings('25.00', '20.00'), 1);
+  assert.equal(compareDecimalStrings('999999999999999999.01', '999999999999999999.00'), 1);
+  assert.equal(compareDecimalStrings('-0.00', '0'), 0);
+  assert.throws(() => compareDecimalStrings('12.34', 'not-a-number'), TypeError);
+
+  assert.equal(normalizePolicyCapAmount('50.00'), '50.00');
+  assert.equal(normalizePolicyCapAmount('none'), null);
+  assert.equal(normalizePolicyCapAmount(null), null);
+  assert.throws(() => normalizePolicyCapAmount('0.00'), /positive decimal/);
+  assert.throws(() => normalizePolicyCapAmount('-5.00'), /positive decimal/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-pol-'));
+  const dbPath = path.join(dir, 'server.db');
+  try {
+    const store1 = new ServerStateStore({ dbPath, serverName: 'Policy Store' });
+    const initial = store1.getOperatorPolicy();
+    assert.equal(initial.maintenanceMode, false);
+    assert.equal(initial.maxSingleRefundAmount, null);
+
+    const updated = store1.updateOperatorPolicy(
+      {
+        maintenanceMode: true,
+        maxSingleRefundAmount: '25.50',
+        maxStoreCreditAmount: '100.00',
+        maxGiftCardAmount: '250.00',
+      },
+      'Dom',
+    );
+    assert.equal(updated.maintenanceMode, true);
+    assert.equal(updated.maxSingleRefundAmount, '25.50');
+    assert.equal(updated.updatedBy, 'Dom');
+    store1.close();
+
+    const store2 = new ServerStateStore({ dbPath });
+    const reloaded = store2.getOperatorPolicy();
+    assert.equal(reloaded.maintenanceMode, true);
+    assert.equal(reloaded.maxSingleRefundAmount, '25.50');
+    assert.equal(reloaded.maxStoreCreditAmount, '100.00');
+    assert.equal(reloaded.maxGiftCardAmount, '250.00');
+
+    const cleared = store2.updateOperatorPolicy({
+      maintenanceMode: false,
+      maxSingleRefundAmount: null,
+    });
+    assert.equal(cleared.maintenanceMode, false);
+    assert.equal(cleared.maxSingleRefundAmount, null);
+    assert.equal(cleared.maxStoreCreditAmount, '100.00');
+    store2.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ServerStateStore.rotatePrincipalToken atomically invalidates old token and activates replacement', () => {
+  const store = new ServerStateStore({ dbPath: ':memory:', serverName: 'Rotate Store' });
+  try {
+    const created = store.createPrincipal({ name: 'Warehouse iPad', role: 'operator' });
+    assert.equal(store.findPrincipalByToken(created.token)?.id, created.principal.id);
+
+    const rotated = store.rotatePrincipalToken(created.principal.id);
+    assert.ok(rotated);
+    assert.notEqual(rotated.token, created.token);
+    assert.equal(store.findPrincipalByToken(created.token), null);
+    assert.equal(store.findPrincipalByToken(rotated.token)?.id, created.principal.id);
+
+    store.revokePrincipal(created.principal.id);
+    assert.equal(store.rotatePrincipalToken(created.principal.id), null);
+  } finally {
+    store.close();
+  }
+});
+
+test('PushNotificationDispatcher enforces SSRF URL validation and retries transient 5xx failures', async () => {
+  const store = new ServerStateStore({ dbPath: ':memory:', serverName: 'Push Box' });
+  const eventBus = new ServerEventBus({ store });
+  let attempts = 0;
+  const mockRelay = http.createServer((_req, res) => {
+    attempts += 1;
+    if (attempts === 1) {
+      res.writeHead(502);
+      res.end('temporary gateway error');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((r) => mockRelay.listen(0, '127.0.0.1', r));
+  const relayUrl = `http://127.0.0.1:${mockRelay.address().port}/push`;
+
+  try {
+    // Reject cloud metadata relay URLs
+    const bad = new PushNotificationDispatcher({
+      store,
+      eventBus,
+      relayUrl: 'http://169.254.169.254/latest/meta-data',
+    });
+    assert.equal(bad.getStatus().configured, false);
+    assert.ok(bad.getStatus().configError);
+    bad.close();
+
+    // Valid loopback relay retries once on 502 and succeeds on 2nd attempt
+    store.registerPushToken({ token: 'ExponentPushToken[test123]', platform: 'ios' });
+    const dispatcher = new PushNotificationDispatcher({
+      store,
+      eventBus,
+      relayUrl,
+      retryDelayMs: 10,
+    });
+    const res = await dispatcher.sendTestPush({ actor: 'Dom' });
+    assert.equal(res.ok, true);
+    assert.equal(res.delivered, 1);
+    assert.equal(attempts, 2);
+    assert.equal(dispatcher.getStatus().stats.sent, 1);
+    assert.equal(dispatcher.getStatus().stats.failed, 0);
+    dispatcher.close();
+  } finally {
+    await new Promise((r) => mockRelay.close(r));
+    store.close();
+  }
+});

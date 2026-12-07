@@ -49,6 +49,8 @@
     "stateset-agent": "bin/stateset-agent.js",
     "stateset-skills": "bin/stateset-skills.js",
     "stateset-daemon": "bin/stateset-daemon.js",
+    "stateset-server": "bin/stateset-server.js",
+    "icommerce-server": "bin/stateset-server.js",
     "stateset-install-mcp": "bin/stateset-install-mcp.js",
     "stateset-install-service": "bin/stateset-install-service.js",
     "stateset-x402-mcp": "bin/stateset-x402-mcp.js",
@@ -82,6 +84,7 @@
     "./marketplace": "./src/marketplace/index.js",
     "./package.json": "./package.json",
     "./standalone": "./src/standalone.js",
+    "./server": "./src/server/index.js",
     "./simulation": "./src/simulation/index.js"
   },
   "repository": {
