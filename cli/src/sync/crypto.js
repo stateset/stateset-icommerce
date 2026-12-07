@@ -1384,6 +1384,7 @@ export function verifyStrictSigningPop(pop, publicKeyBundle) {
 // Crypto-Agile PQC (ML-DSA-65/87, ML-KEM-768/1024, SLH-DSA-SHA2-128s)
 // =============================================================================
 
+/** @type {Record<string, number>} */
 const KEM_ALGORITHM_TO_WRAP_SCHEME = {
   mlkem768: 2,
   'x25519+mlkem768': 3,
@@ -1728,9 +1729,21 @@ export function decryptPayloadAgile(
 }
 
 /**
+ * @typedef {Object} BatchCommitmentRootParams
+ * @property {string} tenantId
+ * @property {string} storeId
+ * @property {string} batchId
+ * @property {Buffer | string} merkleRoot
+ * @property {Buffer | string | null} [previousRoot]
+ * @property {number} startSequence
+ * @property {number} endSequence
+ * @property {number} eventCount
+ */
+
+/**
  * Sign a sequencer batch commitment Merkle root (supports hash-based `SLH-DSA-SHA2-128s`
  * for lattice-independent PQ hard finality).
- * @param {Object} params
+ * @param {BatchCommitmentRootParams} params
  * @param {string} algorithm
  * @param {Object} privateKeyBundle
  */
@@ -1767,7 +1780,7 @@ export function signBatchCommitmentRoot(params, algorithm, privateKeyBundle) {
 /**
  * Verify a sequencer batch commitment Merkle root signature.
  * Pass `{ requireHashBased: true }` to require FIPS 205 `SLH-DSA`.
- * @param {Object} params
+ * @param {BatchCommitmentRootParams} params
  * @param {string} algorithm
  * @param {Object} signatureBundle
  * @param {Object} publicKeyBundle

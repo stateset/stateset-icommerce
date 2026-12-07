@@ -572,7 +572,7 @@
     }
   ],
   "cli": {
-    "binaryCount": 67,
+    "binaryCount": 69,
     "dependencyCount": 14,
     "optionalDependencyCount": 12,
     "topLevelSourceCounts": [
@@ -611,6 +611,10 @@
       {
         "name": "utils",
         "count": 17
+      },
+      {
+        "name": "server",
+        "count": 16
       },
       {
         "name": "harness",
