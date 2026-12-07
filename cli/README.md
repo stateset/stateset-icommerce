@@ -1,6 +1,6 @@
 # @stateset/cli
 
-**The SQLite of commerce — CLI, MCP servers, local Studio UI, Shopify migrator, and offline receipt verifier.**
+**The SQLite of commerce — CLI, self-hosted iCommerce server, MCP servers, local Studio UI, Shopify migrator, and offline receipt verifier.**
 
 **Version:** 1.41.0
 
@@ -21,6 +21,7 @@ npx -y -p @stateset/cli stateset-demo
 | Goal | Command |
 | --- | --- |
 | **10-second live proof + benchmark** | `npx -y -p @stateset/cli stateset-demo` |
+| **Start self-hosted iCommerce server (Tailscale HTTPS + Dashboard + iPhone pairing)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed` |
 | **Auto-install MCP into Cursor, Claude Desktop, VS Code, Windsurf, Codex** | `npx -y -p @stateset/cli stateset-install-mcp --all` *(preview-only; add `--apply` to write)* |
 | **Boot local MCP Streamable HTTP (2026-07-28) + Studio UI** | `npx -y -p @stateset/cli stateset-dev` |
 | **Wire directly into Claude Code** | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db` |
@@ -33,6 +34,28 @@ npx -y -p @stateset/cli stateset-demo
 - **Interactive Browser Lab:** [stateset.github.io/stateset-icommerce](https://stateset.github.io/stateset-icommerce/)
 - **3D WebGL2 Architecture Atlas:** [stateset.github.io/stateset-icommerce/atlas](https://stateset.github.io/stateset-icommerce/atlas/)
 - **Source & Benchmarks (`19 µs` stock lookup · `463 µs` order create):** [github.com/stateset/stateset-icommerce](https://github.com/stateset/stateset-icommerce)
+
+---
+
+## Self-hosted iCommerce server (`stateset-server`)
+
+Run one persistent, always-on commerce server (`stateset-server` / `icommerce-server`) against local SQLite, expose it privately over Tailscale HTTPS, attach AI agents via Streamable HTTP `/mcp`, inspect operations in the built-in browser dashboard (`GET /`), and pair your iPhone with **StateSet Console Mobile**:
+
+```bash
+# Start with private Tailscale HTTPS, governed writes, and demo store data
+npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed
+
+# Print a one-time QR code + deep link to pair StateSet Console Mobile
+npx -y -p @stateset/cli stateset-server pair
+
+# Configure operator guardrails, inspect health, take hot backups, or install as a service
+npx -y -p @stateset/cli stateset-server policy set --max-refund 250.00
+npx -y -p @stateset/cli stateset-server doctor
+npx -y -p @stateset/cli stateset-server backup
+npx -y -p @stateset/cli stateset-server service install --tailscale --apply
+```
+
+Supports dual SQLite drivers (`node:sqlite` on Node 22+ and `better-sqlite3` on Node 20+), strict kernel policy enforcement on `/mcp`, live SSE `/api/events`, atomic principal token rotation, inbound/outbound HMAC webhooks, Expo push relay, Prometheus `/metrics`, and full `stateset-server store ...` CLI operations. See the [Self-Hosted iCommerce Server Guide](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/icommerce-server.md) for the full API and CLI reference.
 
 ---
 
