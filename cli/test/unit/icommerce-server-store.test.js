@@ -30,6 +30,7 @@ import {
   validateOutboundWebhookUrl,
 } from '../../src/server/outbound-webhooks.js';
 import { PushNotificationDispatcher } from '../../src/server/push-relay.js';
+import { formatTailscaleServeError } from '../../src/server/tailscale.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -482,4 +483,21 @@ test('PushNotificationDispatcher enforces SSRF URL validation and retries transi
     await new Promise((r) => mockRelay.close(r));
     store.close();
   }
+});
+
+test('formatTailscaleServeError provides actionable operator grant instructions on access denied', () => {
+  const denied = formatTailscaleServeError(
+    {
+      message: 'Command failed: tailscale serve --bg http://127.0.0.1:3847',
+      stderr: 'sending serve config: Access denied: serve config denied\n',
+    },
+    3847,
+  );
+  assert.match(denied, /operator privileges/i);
+  assert.match(denied, /sudo tailscale set --operator=\$USER/);
+  assert.match(denied, /http:\/\/127\.0\.0\.1:3847/);
+
+  const generic = formatTailscaleServeError(new Error('network timeout'), 4000);
+  assert.match(generic, /Failed to enable Tailscale Serve for http:\/\/127\.0\.0\.1:4000/);
+  assert.match(generic, /network timeout/);
 });

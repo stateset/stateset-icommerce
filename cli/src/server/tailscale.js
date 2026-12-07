@@ -55,6 +55,29 @@ export function getTailscaleStatus() {
 }
 
 /**
+ * Format a `tailscale serve` CLI failure into an actionable operator message.
+ */
+export function formatTailscaleServeError(err, port) {
+  const stderr = typeof err?.stderr === 'string' ? err.stderr : String(err?.stderr || '');
+  const stdout = typeof err?.stdout === 'string' ? err.stdout : String(err?.stdout || '');
+  const message = err instanceof Error ? err.message : String(err || '');
+  const combined = `${message}\n${stderr}\n${stdout}`;
+  const target = `http://127.0.0.1:${port}`;
+
+  if (/serve config denied|access denied/i.test(combined)) {
+    return (
+      `Tailscale Serve requires operator privileges for ${target}.\n` +
+      `Grant your user Tailscale operator access once:\n` +
+      `  sudo tailscale set --operator=$USER\n` +
+      `Then re-run \`stateset-server start --tailscale\` (or start locally with \`stateset-server start --apply\` and run \`sudo tailscale serve --bg ${target}\`).`
+    );
+  }
+
+  const detail = (stderr || message || 'tailscale serve failed').trim();
+  return `Failed to enable Tailscale Serve for ${target}: ${detail}`;
+}
+
+/**
  * Enable `tailscale serve` HTTPS reverse proxy targeting the local iCommerce server port.
  */
 export function enableTailscaleServe(port, { httpsPort = 443 } = {}) {
@@ -76,7 +99,11 @@ export function enableTailscaleServe(port, { httpsPort = 443 } = {}) {
       ? ['serve', '--bg', target]
       : ['serve', '--bg', `--https=${httpsPort}`, target];
 
-  execTailscale(args, { timeoutMs: 15_000 });
+  try {
+    execTailscale(args, { timeoutMs: 15_000 });
+  } catch (err) {
+    throw new Error(formatTailscaleServeError(err, port));
+  }
 
   const url = status.dnsName
     ? httpsPort === 443
