@@ -49,6 +49,7 @@ Or pick your 60-second path:
 | Goal | One command (zero API keys) |
 | --- | --- |
 | **10-second live proof + laptop benchmark** | `npx -y -p @stateset/cli stateset-demo` |
+| **Run a self-hosted store server (Tailscale HTTPS + Dashboard + iPhone)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed` |
 | **Auto-install MCP (Cursor, Claude Desktop, VS Code, Windsurf, Codex)** | `npx -y -p @stateset/cli stateset-install-mcp --all` *(preview-only; add `--apply` to write)* |
 | **Boot MCP Streamable HTTP + Studio UI** | `npx -y -p @stateset/cli stateset-dev` |
 | **Wire into Claude Code** | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db` |
@@ -151,7 +152,36 @@ transport boundary, or `--strict-protocol` to refuse pre-2026-07-28 clients.
 Or boot both MCP HTTP and the local Studio inspector together in one command:
 `npx -y -p @stateset/cli stateset-dev`.
 
-### 2. Scaffold a working Next.js storefront
+### 2. Run a self-hosted iCommerce server (Tailscale HTTPS + iPhone + MCP)
+
+Run one persistent commerce server on your laptop, home server, or VPS — with
+private Tailscale HTTPS (`https://<machine>.<tailnet>.ts.net`), a built-in
+Operator Web Dashboard (`GET /`), Streamable HTTP MCP (`/mcp`), live SSE sync
+(`/api/events`), and one-scan QR pairing for **StateSet Console Mobile**:
+
+```bash
+npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed
+npx -y -p @stateset/cli stateset-server pair        # QR code + deep link for iPhone
+npx -y -p @stateset/cli stateset-server doctor      # verify SQLite, MCP, policy, backups & TLS
+```
+
+What ships built in (zero external infrastructure):
+- **Governed commerce operations:** orders, shipments, abandoned carts, customers,
+  catalog, inventory, returns, payments & exact-decimal refunds, promotions, gift
+  cards, store credits, subscriptions, B2B invoices, analytics, reviews, loyalty,
+  and CSV/JSON exports — all preview-only until `--apply` is enabled.
+- **Operator safety guardrails:** persistent maintenance mode, exact-decimal
+  single-refund / store-credit / gift-card spend caps (`stateset-server policy`),
+  optional strict kernel policy (`--kernel-policy`, `--kernel-principal`), and
+  atomic principal token rotation (`stateset-server clients rotate`).
+- **Production ops:** inbound & signed outbound HMAC webhooks with SSRF checks,
+  hardened Expo push relay, verifiable hot SQLite backups & restore with
+  retention pruning, Prometheus `/metrics`, and `systemd`/`launchd` service
+  installers (`stateset-server service install`).
+
+Details: **[Self-Hosted iCommerce Server Guide →](docs/src/icommerce-server.md)**
+
+### 3. Scaffold a working Next.js storefront
 
 ```bash
 npm create stateset-app@latest my-store
@@ -164,7 +194,7 @@ npm run dev           # http://localhost:3000
 The generator and seed step are covered end to end by the
 [Storefront Golden Path](.github/workflows/storefront-golden-path.yml) CI job.
 
-### 3. Run the airplane-mode embedded proof (from source)
+### 4. Run the airplane-mode embedded proof (from source)
 
 An agent carries the whole engine in-process and completes a purchase against
 one database file — no network, no hosted service, no API keys:
@@ -411,6 +441,12 @@ Security: [SECURITY.md](SECURITY.md)
 
 ## Documentation
 
+- **[Self-Hosted iCommerce Server (`stateset-server`)](docs/src/icommerce-server.md)** —
+  always-on local or VPS commerce server with private Tailscale HTTPS, QR
+  pairing for StateSet Console Mobile, Streamable HTTP `/mcp`, zero-dependency
+  Operator Web Dashboard, exact-decimal spend-cap guardrails, webhooks, push
+  relay, hot SQLite backups, Prometheus `/metrics`, and `systemd`/`launchd`
+  service management.
 - **[Interactive Playground](playground/README.md)** — 6-tab browser lab:
   Red-Team Trust Kernel challenge, Web Crypto SHA-256 receipt verifier, Shopify
   calculator, 1-click MCP/SDK config generator, 5-agent A2A auction arena, and
