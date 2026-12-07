@@ -114,6 +114,7 @@
 
 - [Omarchy](integrations/omarchy.md)
 - [CLI](guides/cli.md)
+- [iCommerce Server (Self-Hosted)](icommerce-server.md)
 - [MCP Tools](guides/mcp-tools.md)
 - [Sync (VES)](guides/sync.md)
 - [Operations](guides/operations.md)
