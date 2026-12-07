@@ -19,7 +19,12 @@ export { AgentTurnManager } from './turn-manager.js';
 export { ServerAutonomousRunner } from './loop-runner.js';
 export { buildMcpServerCatalog } from './mcp-catalog.js';
 export { ServerHostsRegistry, DEFAULT_HOSTS_PATH } from './hosts.js';
-export { getTailscaleStatus, enableTailscaleServe, disableTailscaleServe } from './tailscale.js';
+export {
+  getTailscaleStatus,
+  enableTailscaleServe,
+  disableTailscaleServe,
+  formatTailscaleServeError,
+} from './tailscale.js';
 export { buildPairingDeepLink, renderTerminalQr } from './qr.js';
 export { renderOperatorDashboard } from './dashboard.js';
 export {

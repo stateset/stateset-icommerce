@@ -427,15 +427,22 @@ async function cmdStart(values) {
   if (values['no-mcp']) runArgs.push('--no-mcp');
   if (values['allow-anonymous']) runArgs.push('--allow-anonymous');
 
+  const logStartOffset = fs.existsSync(paths.logFile) ? fs.statSync(paths.logFile).size : 0;
   const logFd = fs.openSync(paths.logFile, 'a');
   const child = spawn(process.execPath, runArgs, {
     detached: true,
     stdio: ['ignore', logFd, logFd],
   });
+  let childExited = false;
+  let childExitCode = null;
+  child.once('exit', (code) => {
+    childExited = true;
+    childExitCode = code;
+  });
   child.unref();
   fs.closeSync(logFd);
 
-  // Wait for runtime.json & /health to become ready.
+  // Wait for runtime.json & /health to become ready, fast-failing if the daemon exits early.
   const deadline = Date.now() + 8000;
   let readyRuntime = null;
   while (Date.now() < deadline) {
@@ -452,10 +459,28 @@ async function cmdStart(values) {
         // Still booting.
       }
     }
+    if (childExited || !isProcessAlive(child.pid)) {
+      break;
+    }
   }
 
   if (!readyRuntime) {
-    throw new Error(`Server failed to start within 8s. Check logs: ${paths.logFile}`);
+    let recentLog = '';
+    try {
+      const content = fs.readFileSync(paths.logFile);
+      const slice =
+        content.length > logStartOffset
+          ? content.subarray(logStartOffset)
+          : content.subarray(-2048);
+      recentLog = slice.toString('utf8').trim().slice(-2000);
+    } catch {
+      // Ignore log read errors.
+    }
+    const prefix = childExited
+      ? `Server exited during startup (code ${childExitCode ?? 'unknown'}).`
+      : 'Server failed to start within 8s.';
+    const detail = recentLog ? `\n${recentLog}\n` : ' ';
+    throw new Error(`${prefix}${detail}Check logs: ${paths.logFile}`);
   }
 
   if (values.json) {
