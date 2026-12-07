@@ -1,0 +1,2863 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+const execFileAsync = promisify(execFile);
+
+import { createIcommerceServer } from '../../src/server/console-server.js';
+import { loadKernelConfig } from '../../src/kernel-config.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SERVER_BIN = path.resolve(__dirname, '../../bin/stateset-server.js');
+
+async function readSseFrames(response) {
+  const text = await response.text();
+  const blocks = text.split('\n\n').filter((b) => b.trim() && !b.trim().startsWith(':'));
+  return blocks.map((block) => {
+    let id = null;
+    let event = null;
+    let data = '';
+    for (const line of block.split('\n')) {
+      if (line.startsWith('id:')) id = line.slice(3).trim();
+      else if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) data += line.slice(5).trimStart();
+    }
+    return { id, event, data: data ? JSON.parse(data) : null };
+  });
+}
+
+test('iCommerce Server satisfies mobile backend anonymous contract, pairing, and revocation', async () => {
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Test Store Server',
+    enableMcp: false,
+    bootstrapPrincipals: [
+      { name: 'Admin CLI', role: 'admin', token: 'ss_srv_bootstrap_admin_token' },
+    ],
+  });
+
+  try {
+    const info = await server.start();
+    const base = info.url;
+
+    // 1. Anonymous backend probe contract (matches stateset-console-mobile/scripts/check-mobile-backend.js)
+    const meAnon = await fetch(`${base}/api/auth/me`);
+    assert.equal(meAnon.status, 200);
+    assert.deepEqual(await meAnon.json(), { authenticated: false });
+
+    for (const protectedRoute of [
+      '/api/mobile/attention',
+      '/api/mobile/records',
+      '/api/mobile/search',
+      '/api/mobile/orchestration',
+    ]) {
+      const r = await fetch(`${base}${protectedRoute}`);
+      assert.equal(r.status, 401, `expected 401 on ${protectedRoute}`);
+    }
+
+    // 2. Admin mints a one-time pairing code + QR deep link
+    const pairCreateRes = await fetch(`${base}/api/server/pairings`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ss_srv_bootstrap_admin_token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ label: 'Test iPhone', role: 'operator' }),
+    });
+    assert.equal(pairCreateRes.status, 201);
+    const pairCreated = await pairCreateRes.json();
+    assert.ok(pairCreated.code);
+    assert.ok(pairCreated.deepLink.startsWith('stateset-console://connect?'));
+
+    // 3. iPhone exchanges one-time code for a revocable bearer token + session cookie
+    const pairExchangeRes = await fetch(`${base}/api/auth/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: pairCreated.code, deviceName: 'iPhone 16', clientType: 'ios' }),
+    });
+    assert.equal(pairExchangeRes.status, 200);
+    const setCookie = pairExchangeRes.headers.get('set-cookie') || '';
+    assert.match(setCookie, /stateset_session=/);
+    const paired = await pairExchangeRes.json();
+    assert.equal(paired.success, true);
+    assert.equal(paired.authenticated, true);
+    assert.equal(paired.orgId, info.serverId);
+    assert.equal(paired.organization.name, 'Test Store Server');
+    assert.ok(paired.token.startsWith('ss_srv_'));
+
+    // Replay of pairing code fails
+    const replayRes = await fetch(`${base}/api/auth/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: pairCreated.code }),
+    });
+    assert.equal(replayRes.status, 401);
+
+    // Paired token works on /api/auth/me and /api/mobile/orchestration
+    const meAuthed = await fetch(`${base}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${paired.token}` },
+    });
+    assert.equal(meAuthed.status, 200);
+    const profile = await meAuthed.json();
+    assert.equal(profile.authenticated, true);
+    assert.equal(profile.userId, paired.principal.id);
+
+    // 4. Admin revokes the iPhone principal → token immediately returns 401
+    const revokeRes = await fetch(`${base}/api/server/clients/${paired.principal.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer ss_srv_bootstrap_admin_token' },
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const afterRevoke = await fetch(`${base}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${paired.token}` },
+    });
+    assert.deepEqual(await afterRevoke.json(), { authenticated: false });
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server streams chat SSE, resumes via Last-Event-ID, and handles interactive approvals', async () => {
+  const adminToken = 'ss_srv_chat_test_token_12345';
+  let confirmDecisionObserved = null;
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Streaming Store',
+    enableMcp: false,
+    bootstrapPrincipals: [{ name: 'Operator', role: 'admin', token: adminToken }],
+    turnExecutor: async ({
+      message,
+      emitDelta,
+      emitToolStart,
+      emitToolResult,
+      requestConfirmation,
+    }) => {
+      if (message.includes('refund')) {
+        const tcId = emitToolStart({
+          name: 'create_refund',
+          input: { orderId: 'ORD-42', amount: '95.00' },
+        });
+        const approved = await requestConfirmation({
+          toolCallId: tcId,
+          toolName: 'create_refund',
+          input: { orderId: 'ORD-42', amount: '95.00' },
+          hint: 'Approve $95.00 refund for ORD-42',
+        });
+        confirmDecisionObserved = approved;
+        emitToolResult({
+          id: tcId,
+          name: 'create_refund',
+          output: approved ? { refunded: true } : { cancelled: true },
+          isError: !approved,
+        });
+        emitDelta(approved ? 'Refund issued for ORD-42.' : 'Refund cancelled.');
+        return;
+      }
+      emitDelta('Chunk 1 ');
+      emitDelta('Chunk 2');
+    },
+  });
+
+  try {
+    const info = await server.start();
+    const headers = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Standard SSE streaming chat + persistence + Last-Event-ID replay
+    const chatRes = await fetch(`${info.url}/api/ai/agent-chat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chat_id: 'chat-sse-1', message: 'Check store status' }),
+    });
+    assert.equal(chatRes.status, 200);
+    const frames = await readSseFrames(chatRes);
+    const textDeltas = frames
+      .filter((f) => f.data?.type === 'text_delta')
+      .map((f) => f.data.content);
+    assert.deepEqual(textDeltas, ['Chunk 1 ', 'Chunk 2']);
+    assert.ok(frames.some((f) => f.data?.type === 'done'));
+
+    // Resume after frame 2 (`<turnId>:2`) should replay only frames after seq 2.
+    const secondFrameId = frames[1].id;
+    assert.match(secondFrameId, /^turn_[0-9a-f]+:2$/);
+    const resumeRes = await fetch(`${info.url}/api/ai/agent-chat`, {
+      method: 'POST',
+      headers: { ...headers, 'Last-Event-ID': secondFrameId },
+      body: JSON.stringify({ chat_id: 'chat-sse-1', message: 'Check store status' }),
+    });
+    const resumedFrames = await readSseFrames(resumeRes);
+    assert.equal(resumedFrames.length, frames.length - 2);
+    assert.deepEqual(
+      resumedFrames.filter((f) => f.data?.type === 'text_delta').map((f) => f.data.content),
+      ['Chunk 2'],
+    );
+
+    // Messages persisted to /api/chats and /api/chats/:id/messages
+    const chats = await (await fetch(`${info.url}/api/chats`, { headers })).json();
+    assert.equal(chats.sessions.length, 1);
+    assert.equal(chats.sessions[0].chat_id, 'chat-sse-1');
+    const msgs = await (
+      await fetch(`${info.url}/api/chats/chat-sse-1/messages`, { headers })
+    ).json();
+    assert.equal(msgs.messages.length, 2);
+    assert.equal(msgs.messages[1].body, 'Chunk 1 Chunk 2');
+
+    // 2. Interactive approval escalation: start turn, approve via /api/ai/loop-escalation, watch stream finish
+    const approvalTurnPromise = fetch(`${info.url}/api/ai/agent-chat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chat_id: 'chat-approval-1', message: 'Please refund ORD-42' }),
+    }).then(readSseFrames);
+
+    // Wait briefly for escalation to appear in /api/ai/escalation-queue
+    let pendingEsc = null;
+    for (let i = 0; i < 30; i += 1) {
+      const q = await (await fetch(`${info.url}/api/ai/escalation-queue`, { headers })).json();
+      if (q.items.length > 0) {
+        pendingEsc = q.items[0];
+        assert.equal(q.coverage_complete, true);
+        assert.equal(q.total, 1);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(pendingEsc, 'expected pending escalation in queue');
+
+    // Approve from iPhone Approvals tab API
+    const resolveRes = await fetch(`${info.url}/api/ai/loop-escalation`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ escalation_id: pendingEsc.id, action: 'approve' }),
+    });
+    assert.equal(resolveRes.status, 200);
+    const resolvedBody = await resolveRes.json();
+    assert.equal(resolvedBody.success, true);
+    assert.equal(resolvedBody.should_resume, true);
+
+    const approvalFrames = await approvalTurnPromise;
+    assert.equal(confirmDecisionObserved, true);
+    assert.ok(approvalFrames.some((f) => f.data?.type === 'confirm_required'));
+    assert.ok(
+      approvalFrames.some(
+        (f) => f.data?.type === 'text_delta' && f.data.content === 'Refund issued for ORD-42.',
+      ),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server serves live MCP /mcp, commerce direct queries, loops, schedules, and /api/events', async () => {
+  const adminToken = 'ss_srv_full_stack_token_999';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Agentic Commerce Node',
+    seedDemo: true,
+    enableMcp: true,
+    useLlm: false,
+    trustTailscaleHeaders: true,
+    bootstrapPrincipals: [{ name: 'Owner', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const headers = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Live direct commerce store query without Anthropic key returns real orders_json card
+    const chatRes = await fetch(`${info.url}/api/ai/agent-chat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chat_id: 'chat-orders', message: 'Show recent orders' }),
+    });
+    const frames = await readSseFrames(chatRes);
+    const fullText = frames
+      .filter((f) => f.data?.type === 'text_delta')
+      .map((f) => f.data.content)
+      .join('');
+    assert.match(fullText, /```orders_json/);
+
+    // 2. Tailscale Serve identity header works over loopback without a bearer token
+    const tsMe = await fetch(`${info.url}/api/auth/me`, {
+      headers: {
+        'Tailscale-User-Login': 'dom@stateset.com',
+        'Tailscale-User-Name': 'Dom',
+      },
+    });
+    const tsProfile = await tsMe.json();
+    assert.equal(tsProfile.authenticated, true);
+    assert.equal(tsProfile.user.tailscaleLogin, 'dom@stateset.com');
+
+    // 3. Autonomous loops + Schedules + Workspace APIs
+    const startLoop = await (
+      await fetch(`${info.url}/api/ai/loop-start`, {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'loop-key-1' },
+        body: JSON.stringify({ chat_id: 'chat-orders', task: 'Monitor late shipments' }),
+      })
+    ).json();
+    assert.equal(startLoop.success, true);
+
+    const records = await (
+      await fetch(`${info.url}/api/mobile/records?source=loops`, { headers })
+    ).json();
+    assert.equal(records.items.length, 1);
+    assert.equal(records.complete, true);
+
+    const sched = await (
+      await fetch(`${info.url}/api/autonomous/schedules`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'Daily Stock Check',
+          task: 'Check reorder points',
+          interval_minutes: 1440,
+        }),
+      })
+    ).json();
+    assert.equal(sched.success, true);
+
+    const runRes = await (
+      await fetch(`${info.url}/api/autonomous/schedules/${sched.schedule.id}/run`, {
+        method: 'POST',
+        headers,
+      })
+    ).json();
+    assert.equal(runRes.success, true);
+
+    // 4. MCP config GET + PUT
+    const mcpCfg = await (await fetch(`${info.url}/api/ai/mcp-config`, { headers })).json();
+    assert.ok(mcpCfg.servers.some((s) => s.id === 'stateset-commerce'));
+
+    // 5. Streamable HTTP MCP `/mcp` responds to JSON-RPC initialize on the SAME server!
+    const mcpInit = await fetch(`${info.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'icommerce-test', version: '1.0.0' },
+        },
+      }),
+    });
+    assert.equal(mcpInit.status, 200);
+    const mcpText = await mcpInit.text();
+    assert.match(mcpText, /stateset-commerce/i);
+
+    // 6. Rex-style `/api/events` SSE stream replays historical events from Last-Event-ID
+    const abortCtrl = new AbortController();
+    const evRes = await fetch(`${info.url}/api/events`, {
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Last-Event-ID': '1',
+      },
+      signal: abortCtrl.signal,
+    });
+    assert.equal(evRes.status, 200);
+    const reader = evRes.body.getReader();
+    const { value } = await reader.read();
+    abortCtrl.abort();
+    const chunk = new TextDecoder().decode(value);
+    assert.match(chunk, /:connected|event:/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('stateset-server CLI start, status, pair, clients, and stop lifecycle works end-to-end', () => {
+  const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-cli-srv-'));
+  try {
+    const startOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          SERVER_BIN,
+          'start',
+          '--state-dir',
+          tmpState,
+          '--port',
+          '0',
+          '--name',
+          'CLI Lifecycle Box',
+          '--no-mcp',
+          '--json',
+        ],
+        { encoding: 'utf8', timeout: 15_000 },
+      ),
+    );
+    assert.equal(startOut.started, true);
+    assert.ok(startOut.pid > 0);
+    assert.equal(startOut.serverName, 'CLI Lifecycle Box');
+
+    const statusOut = JSON.parse(
+      execFileSync(process.execPath, [SERVER_BIN, 'status', '--state-dir', tmpState, '--json'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      }),
+    );
+    assert.equal(statusOut.reachable, true);
+    assert.equal(statusOut.info.serverName, 'CLI Lifecycle Box');
+
+    const pairOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'pair', '--state-dir', tmpState, '--label', 'Dom iPhone', '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.ok(pairOut.code);
+    assert.ok(pairOut.deepLink.startsWith('stateset-console://connect?'));
+
+    const clientsOut = JSON.parse(
+      execFileSync(process.execPath, [SERVER_BIN, 'clients', '--state-dir', tmpState, '--json'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      }),
+    );
+    assert.ok(clientsOut.principals.length >= 1);
+
+    // 4. CLI store, chat, and approvals commands against the live background server
+    const storeOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'store', 'summary', '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.equal(typeof storeOut.counts.orders, 'number');
+
+    const approvalsOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'approvals', 'ls', '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.equal(approvalsOut.total, 0);
+
+    const whAdd = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          SERVER_BIN,
+          'webhooks',
+          'add',
+          'shopify',
+          '--auto-task',
+          'Check {{source}} {{event_type}}',
+          '--state-dir',
+          tmpState,
+          '--json',
+        ],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.equal(whAdd.success, true);
+    assert.equal(whAdd.webhook.source, 'shopify');
+    assert.equal(whAdd.webhook.autoTask, 'Check {{source}} {{event_type}}');
+    assert.ok(whAdd.webhook.secret);
+
+    const recentEvents = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'events', '--recent', '-n', '10', '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.ok(Array.isArray(recentEvents.events));
+    assert.ok(recentEvents.lastSeq >= 1);
+
+    const backupOut = JSON.parse(
+      execFileSync(process.execPath, [SERVER_BIN, 'backup', '--state-dir', tmpState, '--json'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      }),
+    );
+    assert.equal(backupOut.success, true);
+    assert.ok(backupOut.backup.id.startsWith('bkp_'));
+    assert.ok(backupOut.backup.totalBytes > 0);
+
+    const backupsList = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'backup', 'ls', '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.ok(backupsList.backups.some((b) => b.id === backupOut.backup.id));
+
+    const whList = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'webhooks', 'ls', '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.ok(whList.sources.some((s) => s.source === 'shopify'));
+
+    const whRm = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'webhooks', 'remove', 'shopify', '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.equal(whRm.success, true);
+
+    const doctorOut = JSON.parse(
+      execFileSync(process.execPath, [SERVER_BIN, 'doctor', '--state-dir', tmpState, '--json'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      }),
+    );
+    assert.equal(doctorOut.ok, true);
+    assert.ok(doctorOut.checks.some((c) => c.id === 'state_db' && c.status === 'pass'));
+    assert.ok(doctorOut.checks.some((c) => c.id === 'backups' && c.status === 'pass'));
+
+    const mcpCfgOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'mcp-config', '--label', 'Claude Desktop', '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.equal(mcpCfgOut.success, true);
+    assert.equal(mcpCfgOut.principal.role, 'agent');
+    assert.ok(mcpCfgOut.mcpUrl.endsWith('/mcp'));
+    assert.ok(mcpCfgOut.mcpConfig.mcpServers);
+
+    const csvOut = execFileSync(
+      process.execPath,
+      [SERVER_BIN, 'store', 'export', 'orders', '--state-dir', tmpState],
+      { encoding: 'utf8', timeout: 10_000 },
+    );
+    assert.match(csvOut, /^id,orderNumber,status,currency,totalAmount/);
+
+    const stopOut = JSON.parse(
+      execFileSync(process.execPath, [SERVER_BIN, 'stop', '--state-dir', tmpState, '--json'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      }),
+    );
+    assert.equal(stopOut.stopped, true);
+
+    const restoreOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [SERVER_BIN, 'restore', backupOut.backup.id, '--state-dir', tmpState, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      ),
+    );
+    assert.equal(restoreOut.restored, true);
+    assert.equal(restoreOut.backupId, backupOut.backup.id);
+  } finally {
+    // Ensure process stopped even if an assertion failed mid-test.
+    try {
+      execFileSync(process.execPath, [SERVER_BIN, 'stop', '--state-dir', tmpState], {
+        stdio: 'ignore',
+        timeout: 5_000,
+      });
+    } catch {
+      // Ignore cleanup error.
+    }
+    fs.rmSync(tmpState, { recursive: true, force: true });
+  }
+});
+
+test('ServerAutonomousRunner executes loops, pauses on escalation, resumes with guidance, ticks schedules, and powers live analytics', async () => {
+  const adminToken = 'ss_srv_runner_analytics_token_777';
+  const observedGuidance = [];
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Autonomous Analytics Box',
+    seedDemo: true,
+    enableMcp: false,
+    useLlm: false,
+    enableSchedulerTicker: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+    loopExecutor: async ({ iteration, guidance, requestEscalation }) => {
+      observedGuidance.push(guidance);
+      if (iteration === 1) {
+        requestEscalation({
+          title: 'Approve high-value vendor PO',
+          description: 'PO total exceeds $2,500 threshold',
+          toolName: 'create_purchase_order',
+          toolInput: { amount: '3100.00' },
+        });
+        return {
+          escalated: true,
+          summary: 'Paused awaiting PO approval',
+          promptTokens: 40,
+          completionTokens: 20,
+        };
+      }
+      return {
+        summary: `Completed PO after operator guidance: ${guidance}`,
+        promptTokens: 60,
+        completionTokens: 45,
+      };
+    },
+  });
+
+  try {
+    const info = await server.start();
+    const headers = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Start autonomous loop → iteration 1 triggers escalation and pauses at needs_review
+    const started = await (
+      await fetch(`${info.url}/api/ai/loop-start`, {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'po-loop-1' },
+        body: JSON.stringify({ chat_id: 'chat-po', task: 'Replenish low-stock SKUs' }),
+      })
+    ).json();
+    assert.equal(started.success, true);
+
+    let esc = null;
+    for (let i = 0; i < 40; i += 1) {
+      const q = await (await fetch(`${info.url}/api/ai/escalation-queue`, { headers })).json();
+      if (q.items.length > 0) {
+        esc = q.items[0];
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(esc, 'expected loop escalation to be created');
+    assert.equal(esc.loop_id, started.loop_id);
+
+    // 2. Operator modifies & approves → loop automatically resumes iteration 2 with modified_approach!
+    const resolveRes = await (
+      await fetch(`${info.url}/api/ai/loop-escalation`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          escalation_id: esc.id,
+          action: 'modify',
+          modified_approach: 'Cap PO at $2,000',
+        }),
+      })
+    ).json();
+    assert.equal(resolveRes.success, true);
+    assert.equal(resolveRes.should_resume, true);
+    assert.equal(resolveRes.resume_dispatched, true);
+
+    // Wait for loop completion
+    let detail = null;
+    for (let i = 0; i < 40; i += 1) {
+      detail = await (
+        await fetch(
+          `${info.url}/api/ai/loop-history?loop_id=${encodeURIComponent(started.loop_id)}`,
+          {
+            headers,
+          },
+        )
+      ).json();
+      if (detail.loop?.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(detail.loop.status, 'completed');
+    assert.equal(detail.iterations.length, 2);
+    assert.ok(detail.checkpoints.length >= 2);
+    assert.equal(detail.analytics.total_iterations, 2);
+    assert.equal(detail.analytics.total_tokens, 165);
+    assert.deepEqual(observedGuidance, [null, 'Cap PO at $2,000']);
+
+    // 3. Schedule ticker runs due schedules automatically
+    const sched = server.store.createSchedule({
+      name: 'Due Inventory Sweep',
+      task: 'Check inventory status',
+      intervalMinutes: 60,
+      isActive: true,
+    });
+    server.store.updateSchedule(sched.id, {
+      next_run_at: new Date(Date.now() - 10_000).toISOString(),
+    });
+    const runs = await server.loopRunner.tickSchedules();
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].trigger, 'scheduled');
+    assert.equal(runs[0].status, 'completed');
+
+    // 4. Real analytics + direct /api/commerce/* inspection
+    const chatRes = await fetch(`${info.url}/api/ai/agent-chat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chat_id: 'chat-analytics', message: 'Check inventory stock' }),
+    });
+    await chatRes.text();
+
+    const [summary, overTime, toolUsage, orgAnalytics, storeSummary] = await Promise.all([
+      fetch(`${info.url}/api/analytics/summary?range=7d`, { headers }).then((r) => r.json()),
+      fetch(`${info.url}/api/analytics/messages-over-time?range=7d`, { headers }).then((r) =>
+        r.json(),
+      ),
+      fetch(`${info.url}/api/analytics/tool-usage?range=7d`, { headers }).then((r) => r.json()),
+      fetch(`${info.url}/api/ai/org-analytics?range=7d`, { headers }).then((r) => r.json()),
+      fetch(`${info.url}/api/commerce/summary`, { headers }).then((r) => r.json()),
+    ]);
+
+    assert.ok(summary.totalMessages >= 2);
+    assert.ok(summary.totalToolCalls >= 1);
+    assert.equal(summary.period.range, '7d');
+    assert.ok(overTime.data.length >= 1);
+    assert.ok(toolUsage.total >= 1);
+    assert.equal(toolUsage.data[0].tool, 'list_inventory');
+    assert.ok(orgAnalytics.completed_loops >= 1);
+    assert.ok(storeSummary.counts.products >= 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server verifies inbound HMAC webhooks, persists history, and broadcasts live events', async () => {
+  const adminToken = 'ss_srv_webhook_admin_token_101';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Webhook Receiver Box',
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const authHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Register Shopify and Stripe webhook sources
+    const shopifyRes = await fetch(`${info.url}/api/server/webhooks`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        source: 'shopify',
+        secret: 'shpss_test_secret_123',
+        description: 'Main storefront',
+      }),
+    });
+    assert.equal(shopifyRes.status, 201);
+    const shopifyCreated = await shopifyRes.json();
+    assert.equal(shopifyCreated.webhook.source, 'shopify');
+
+    const stripeRes = await fetch(`${info.url}/api/server/webhooks`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ source: 'stripe', secret: 'whsec_test_secret_456' }),
+    });
+    assert.equal(stripeRes.status, 201);
+
+    // 2. Reject unknown source and bad signature
+    const unknownRes = await fetch(`${info.url}/api/webhooks/unknown`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ok: true }),
+    });
+    assert.equal(unknownRes.status, 404);
+
+    const badSigRes = await fetch(`${info.url}/api/webhooks/shopify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Hmac-Sha256': 'not-a-valid-hmac',
+      },
+      body: JSON.stringify({ id: 999 }),
+    });
+    assert.equal(badSigRes.status, 401);
+
+    // 3. Verified Shopify HMAC-SHA256 (base64) delivery
+    const shopifyBody = JSON.stringify({ id: 1001, total_price: '129.99' });
+    const shopifyHmac = crypto
+      .createHmac('sha256', 'shpss_test_secret_123')
+      .update(shopifyBody)
+      .digest('base64');
+    const okShopify = await fetch(`${info.url}/api/webhooks/shopify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Topic': 'orders/paid',
+        'X-Shopify-Hmac-Sha256': shopifyHmac,
+      },
+      body: shopifyBody,
+    });
+    assert.equal(okShopify.status, 200);
+    const okShopifyData = await okShopify.json();
+    assert.equal(okShopifyData.success, true);
+    assert.equal(okShopifyData.event_type, 'orders/paid');
+
+    // 4. Verified Stripe timestamped signature delivery (`t=...,v1=...`)
+    const stripeBody = JSON.stringify({ id: 'evt_1', type: 'payment_intent.succeeded' });
+    const ts = '1735689600';
+    const stripeSig = crypto
+      .createHmac('sha256', 'whsec_test_secret_456')
+      .update(`${ts}.${stripeBody}`)
+      .digest('hex');
+    const okStripe = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Stripe-Signature': `t=${ts},v1=${stripeSig}`,
+      },
+      body: stripeBody,
+    });
+    assert.equal(okStripe.status, 200);
+    const okStripeData = await okStripe.json();
+    assert.equal(okStripeData.event_type, 'payment_intent.succeeded');
+
+    // 5. Persisted events visible via admin API AND on server event bus
+    const listed = await (
+      await fetch(`${info.url}/api/server/webhooks`, { headers: authHeaders })
+    ).json();
+    assert.equal(listed.sources.length, 2);
+    assert.equal(listed.recentEvents.length, 2);
+
+    const events = server.store.listEventsSince(0, { limit: 100 });
+    assert.ok(events.some((e) => e.type === 'commerce.webhook.shopify'));
+    assert.ok(events.some((e) => e.type === 'commerce.webhook.stripe'));
+
+    // 6. Delete webhook source → subsequent POST returns 404
+    const delRes = await fetch(`${info.url}/api/server/webhooks/stripe`, {
+      method: 'DELETE',
+      headers: authHeaders,
+    });
+    assert.equal(delRes.status, 200);
+
+    const afterDel = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Stripe-Signature': `t=${ts},v1=${stripeSig}`,
+      },
+      body: stripeBody,
+    });
+    assert.equal(afterDel.status, 404);
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server enforces --apply gate on commerce mutations and strict kernel policy on /mcp', async () => {
+  const adminToken = 'ss_srv_governed_ops_token_202';
+
+  // 1. Preview mode (allowApply: false) refuses direct commerce mutations with 403 previewOnly
+  const previewServer = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Preview Store',
+    seedDemo: true,
+    allowApply: false,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await previewServer.start();
+    const headers = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+    const cust = await previewServer.commerce.customers.create({
+      email: 'preview-buyer@example.com',
+      firstName: 'Preview',
+      lastName: 'Buyer',
+    });
+    const prod = await previewServer.commerce.products.create({
+      name: 'Preview Widget',
+      variants: [{ sku: 'PRV-001', name: 'Preview Widget', price: 29.99 }],
+    });
+    await previewServer.commerce.products.activate(prod.id);
+    await previewServer.commerce.inventory.createItem({
+      sku: 'PRV-001',
+      name: 'Preview Widget',
+      initialQuantity: 20,
+    });
+    const createdOrder = await previewServer.commerce.orders.create({
+      customerId: cust.id,
+      items: [{ sku: 'PRV-001', name: 'Preview Widget', quantity: 1, unitPrice: 29.99 }],
+      currency: 'USD',
+    });
+
+    const sku = 'PRV-001';
+    const orderId = createdOrder.id;
+
+    const adjBlocked = await fetch(
+      `${info.url}/api/commerce/inventory/${encodeURIComponent(sku)}/adjust`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ delta: 5, reason: 'Restock' }),
+      },
+    );
+    assert.equal(adjBlocked.status, 403);
+    assert.equal((await adjBlocked.json()).previewOnly, true);
+
+    const shipBlocked = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(orderId)}/ship`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ trackingNumber: '1Z999' }),
+      },
+    );
+    assert.equal(shipBlocked.status, 403);
+    assert.equal((await shipBlocked.json()).previewOnly, true);
+
+    const cancelBlocked = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(orderId)}/cancel`,
+      {
+        method: 'POST',
+        headers,
+      },
+    );
+    assert.equal(cancelBlocked.status, 403);
+    assert.equal((await cancelBlocked.json()).previewOnly, true);
+  } finally {
+    await previewServer.close();
+  }
+
+  // 2. Apply mode + strict kernel policy enforces governed writes and publishes live commerce events
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const kernel = loadKernelConfig({
+    policyPath: path.join(repoRoot, 'kernel/examples/strict-policy.json'),
+    principalPath: path.join(repoRoot, 'kernel/examples/strict-principal.json'),
+    storeId: 'store:replace-me',
+  });
+
+  const liveServer = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Governed Production Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: true,
+    useLlm: false,
+    kernel,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await liveServer.start();
+    const headers = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+
+    const health = await (await fetch(`${info.url}/health`)).json();
+    assert.equal(health.kernel.enabled, true);
+    assert.equal(health.kernel.strict, true);
+    assert.equal(health.kernel.storeId, 'store:replace-me');
+    assert.equal(health.kernel.principalId, 'agent:replace-me');
+
+    const cust = await liveServer.commerce.customers.create({
+      email: 'live-buyer@example.com',
+      firstName: 'Live',
+      lastName: 'Buyer',
+    });
+    const prod = await liveServer.commerce.products.create({
+      name: 'Live Widget',
+      variants: [{ sku: 'LIVE-001', name: 'Live Widget', price: 49.99 }],
+    });
+    await liveServer.commerce.products.activate(prod.id);
+    await liveServer.commerce.inventory.createItem({
+      sku: 'LIVE-001',
+      name: 'Live Widget',
+      initialQuantity: 40,
+    });
+    const orderToShip = await liveServer.commerce.orders.create({
+      customerId: cust.id,
+      items: [{ sku: 'LIVE-001', name: 'Live Widget', quantity: 1, unitPrice: 49.99 }],
+      currency: 'USD',
+    });
+    const orderToCancel = await liveServer.commerce.orders.create({
+      customerId: cust.id,
+      items: [{ sku: 'LIVE-001', name: 'Live Widget', quantity: 1, unitPrice: 49.99 }],
+      currency: 'USD',
+    });
+
+    const adjOk = await fetch(`${info.url}/api/commerce/inventory/LIVE-001/adjust`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ delta: 10, reason: 'Warehouse cycle count' }),
+    });
+    assert.equal(adjOk.status, 200);
+    assert.equal((await adjOk.json()).success, true);
+
+    const shipOk = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(orderToShip.id)}/ship`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ trackingNumber: '1ZTRACK123' }),
+      },
+    );
+    assert.equal(shipOk.status, 200);
+    const shipBody = await shipOk.json();
+    assert.equal(shipBody.success, true);
+    assert.equal(shipBody.order.status, 'shipped');
+
+    const cancelOk = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(orderToCancel.id)}/cancel`,
+      {
+        method: 'POST',
+        headers,
+      },
+    );
+    assert.equal(cancelOk.status, 200);
+    const cancelBody = await cancelOk.json();
+    assert.equal(cancelBody.success, true);
+    assert.equal(cancelBody.order.status, 'cancelled');
+
+    // Verify /mcp works under strict kernel mode and emits commerce.mcp.request
+    const mcpInit = await fetch(`${info.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'strict-kernel-test', version: '1.0.0' },
+        },
+      }),
+    });
+    assert.equal(mcpInit.status, 200);
+
+    const events = liveServer.store.listEventsSince(0, { limit: 100 });
+    assert.ok(events.some((e) => e.type === 'commerce.inventory.adjusted'));
+    assert.ok(events.some((e) => e.type === 'commerce.order.shipped'));
+    assert.ok(events.some((e) => e.type === 'commerce.order.cancelled'));
+    assert.ok(events.some((e) => e.type === 'commerce.mcp.request'));
+  } finally {
+    await liveServer.close();
+  }
+});
+
+test('Webhook autoTask triggers autonomous loops, GET /api/server/events filters history, and demo seed populates orders + enriched stock', async () => {
+  const adminToken = 'ss_srv_wave4_auto_token_404';
+  const executedTasks = [];
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Event-Driven Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+    loopExecutor: async ({ loop }) => {
+      executedTasks.push(loop.task);
+      return { summary: `Handled task: ${loop.task}`, promptTokens: 20, completionTokens: 15 };
+    },
+  });
+
+  try {
+    const info = await server.start();
+    const headers = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+
+    // 1. Seeded demo store now includes starter orders AND enriched inventory stock figures
+    const [ordersData, invData] = await Promise.all([
+      fetch(`${info.url}/api/commerce/orders`, { headers }).then((r) => r.json()),
+      fetch(`${info.url}/api/commerce/inventory`, { headers }).then((r) => r.json()),
+    ]);
+    assert.equal(ordersData.allowApply, true);
+    assert.ok(ordersData.orders.length >= 3, 'expected starter demo orders');
+    assert.equal(invData.allowApply, true);
+    assert.ok(invData.items.length >= 1);
+    assert.ok(
+      invData.items.some((item) => item.totalOnHand !== null),
+      'expected enriched stock',
+    );
+
+    // 2. Register webhook source with autoTask template
+    const whRes = await fetch(`${info.url}/api/server/webhooks`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        source: 'shopify',
+        secret: 'whsec_auto_loop_secret',
+        autoTask: 'Review {{source}} {{event_type}} ({{event_id}}) for fulfillment holds',
+      }),
+    });
+    assert.equal(whRes.status, 201);
+    const whData = await whRes.json();
+    assert.match(whData.webhook.autoTask, /\{\{source\}\}/);
+
+    // 3. Deliver verified Shopify webhook → triggers autonomous loop automatically
+    const payload = JSON.stringify({ order_id: 'ORD-9001', risk: 'high' });
+    const sig = crypto
+      .createHmac('sha256', 'whsec_auto_loop_secret')
+      .update(payload)
+      .digest('base64');
+    const deliverRes = await fetch(`${info.url}/api/webhooks/shopify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Topic': 'orders/high_risk',
+        'X-Shopify-Hmac-Sha256': sig,
+      },
+      body: payload,
+    });
+    assert.equal(deliverRes.status, 200);
+    const delivered = await deliverRes.json();
+    assert.ok(delivered.triggered_loop_id, 'expected webhook to trigger an autonomous loop');
+
+    // Wait for triggered autonomous loop to complete
+    let detail = null;
+    for (let i = 0; i < 40; i += 1) {
+      detail = await fetch(
+        `${info.url}/api/ai/loop-history?loop_id=${encodeURIComponent(delivered.triggered_loop_id)}`,
+        { headers },
+      ).then((r) => r.json());
+      if (detail.loop?.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(detail.loop.status, 'completed');
+    assert.equal(executedTasks.length, 1);
+    assert.match(executedTasks[0], /^Review shopify orders\/high_risk \(whev_/);
+
+    // 4. GET /api/server/events returns descending recent history with type prefix filtering
+    const evFiltered = await fetch(`${info.url}/api/server/events?limit=20&types=commerce,loop`, {
+      headers,
+    }).then((r) => r.json());
+    assert.ok(evFiltered.lastSeq >= 2);
+    assert.ok(evFiltered.events.length >= 2);
+    assert.ok(evFiltered.events[0].seq >= evFiltered.events[evFiltered.events.length - 1].seq);
+    assert.ok(evFiltered.events.some((e) => e.type === 'commerce.webhook.shopify'));
+    assert.ok(evFiltered.events.some((e) => e.type === 'loop.started'));
+    assert.ok(
+      evFiltered.events.every((e) => e.type.startsWith('commerce.') || e.type.startsWith('loop.')),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server governs Returns approve/reject, serves order details, and creates verifiable hot SQLite backups', async () => {
+  const adminToken = 'ss_srv_wave5_returns_backup_token';
+  const backupRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-wave5-bkp-'));
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Returns & Backup Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    backupDir: backupRoot,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const headers = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+
+    // 1. Summary includes pendingReturns >= 1 from demo seed
+    const summary = await fetch(`${info.url}/api/commerce/summary`, { headers }).then((r) =>
+      r.json(),
+    );
+    assert.ok(summary.counts.pendingReturns >= 1, 'expected seeded pending return');
+
+    // 2. List returns & inspect parent order detail
+    const returnsList = await fetch(`${info.url}/api/commerce/returns`, { headers }).then((r) =>
+      r.json(),
+    );
+    assert.equal(returnsList.allowApply, true);
+    assert.ok(returnsList.pending.length >= 1);
+    const firstReturn = returnsList.pending[0];
+
+    const orderDetail = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(firstReturn.orderId)}`,
+      { headers },
+    ).then((r) => r.json());
+    assert.equal(orderDetail.order.id, firstReturn.orderId);
+    assert.ok(orderDetail.customer?.email);
+    assert.ok(orderDetail.returns.length >= 1);
+
+    // 3. Approve first return + create & reject a second return
+    const approveRes = await fetch(
+      `${info.url}/api/commerce/returns/${encodeURIComponent(firstReturn.id)}/approve`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    assert.equal(approveRes.status, 200);
+    const approvedBody = await approveRes.json();
+    assert.equal(approvedBody.return.status, 'approved');
+
+    // Create another shipped order + return to test reject
+    const cust = await server.commerce.customers.create({
+      email: 'reject-return@example.com',
+      firstName: 'Reject',
+      lastName: 'Tester',
+    });
+    const ord2 = await server.commerce.orders.create({
+      customerId: cust.id,
+      items: [
+        { sku: 'WBH-001', name: 'Wireless Bluetooth Headphones', quantity: 1, unitPrice: 79.99 },
+      ],
+      currency: 'USD',
+    });
+    await server.commerce.orders.ship(ord2.id, '1ZREJ123');
+    const ret2 = await server.commerce.returns.create({
+      orderId: ord2.id,
+      reason: 'no_longer_needed',
+      items: [{ orderItemId: ord2.items[0].id, quantity: 1 }],
+    });
+
+    const rejectRes = await fetch(
+      `${info.url}/api/commerce/returns/${encodeURIComponent(ret2.id)}/reject`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ reason: 'Outside 30-day window' }),
+      },
+    );
+    assert.equal(rejectRes.status, 200);
+    assert.equal((await rejectRes.json()).return.status, 'rejected');
+
+    // 4. Trigger hot SQLite backup & verify both server.db + store.db + manifest.json exist
+    const bkpRes = await fetch(`${info.url}/api/server/backup`, {
+      method: 'POST',
+      headers,
+      body: '{}',
+    });
+    assert.equal(bkpRes.status, 201);
+    const bkpData = await bkpRes.json();
+    assert.equal(bkpData.success, true);
+    assert.ok(bkpData.backup.files.some((f) => f.name === 'server.db'));
+    assert.ok(bkpData.backup.files.some((f) => f.name === 'store.db'));
+
+    const snapDir = path.join(backupRoot, bkpData.backup.id);
+    assert.equal(fs.existsSync(path.join(snapDir, 'server.db')), true);
+    assert.equal(fs.existsSync(path.join(snapDir, 'store.db')), true);
+    assert.equal(fs.existsSync(path.join(snapDir, 'manifest.json')), true);
+
+    const bkpList = await fetch(`${info.url}/api/server/backups`, { headers }).then((r) =>
+      r.json(),
+    );
+    assert.ok(bkpList.backups.some((b) => b.id === bkpData.backup.id));
+
+    const events = server.store.listEventsSince(0, { limit: 100 });
+    assert.ok(events.some((e) => e.type === 'commerce.return.approved'));
+    assert.ok(events.some((e) => e.type === 'commerce.return.rejected'));
+    assert.ok(events.some((e) => e.type === 'server.backup.created'));
+
+    // 5. GET /api/server/doctor reports healthy checks + product archive/activate lifecycle
+    const doctor = await fetch(`${info.url}/api/server/doctor`, { headers }).then((r) => r.json());
+    assert.equal(doctor.ok, true);
+    assert.ok(doctor.checks.some((c) => c.id === 'state_db' && c.status === 'pass'));
+    assert.ok(doctor.checks.some((c) => c.id === 'commerce_store' && c.status === 'pass'));
+    assert.ok(doctor.checks.some((c) => c.id === 'backups' && c.status === 'pass'));
+
+    const prodList = await fetch(`${info.url}/api/commerce/products`, { headers }).then((r) =>
+      r.json(),
+    );
+    assert.equal(prodList.allowApply, true);
+    assert.ok(prodList.products.length >= 1);
+
+    // Create a fresh draft product to test draft -> active -> archived governance transitions
+    const draftProd = await server.commerce.products.create({
+      name: 'Lifecycle Test Mug',
+      variants: [{ sku: 'LTM-001', name: 'Lifecycle Test Mug', price: 18.5 }],
+    });
+    assert.equal(draftProd.status, 'draft');
+
+    const actRes = await fetch(
+      `${info.url}/api/commerce/products/${encodeURIComponent(draftProd.id)}/activate`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    assert.equal(actRes.status, 200);
+    assert.equal((await actRes.json()).product.status, 'active');
+
+    const archRes = await fetch(
+      `${info.url}/api/commerce/products/${encodeURIComponent(draftProd.id)}/archive`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    assert.equal(archRes.status, 200);
+    assert.equal((await archRes.json()).product.status, 'archived');
+
+    const finalEvents = server.store.listEventsSince(0, { limit: 100 });
+    assert.ok(finalEvents.some((e) => e.type === 'commerce.product.activated'));
+    assert.ok(finalEvents.some((e) => e.type === 'commerce.product.archived'));
+  } finally {
+    await server.close();
+    fs.rmSync(backupRoot, { recursive: true, force: true });
+  }
+});
+
+test('iCommerce Server mints scoped MCP agent tokens, creates products/customers/orders, completes returns, and exports formula-safe CSV', async () => {
+  const adminToken = 'ss_srv_wave7_full_ops_token';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave 7 Full Ops Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: true,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Mint a scoped MCP agent token — authenticates to /mcp, refused on admin endpoints
+    const mintedRes = await fetch(`${info.url}/api/server/agent-tokens`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: 'Cursor IDE', role: 'agent' }),
+    });
+    assert.equal(mintedRes.status, 201);
+    const minted = await mintedRes.json();
+    assert.equal(minted.principal.role, 'agent');
+    assert.ok(minted.token.startsWith('ss_srv_'));
+    assert.ok(minted.mcpUrl.endsWith('/mcp'));
+
+    const mcpRes = await fetch(`${info.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${minted.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'cursor', version: '1.0.0' },
+        },
+      }),
+    });
+    assert.equal(mcpRes.status, 200);
+
+    const forbiddenBackup = await fetch(`${info.url}/api/server/backup`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${minted.token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(forbiddenBackup.status, 403);
+
+    // 2. Create customer (with formula-like firstName to test CSV neutralization), product+stock, & order
+    const custRes = await fetch(`${info.url}/api/commerce/customers`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        email: 'wave7@example.com',
+        firstName: '=CMD|calc',
+        lastName: 'Tester',
+      }),
+    });
+    assert.equal(custRes.status, 201);
+    const cust = (await custRes.json()).customer;
+
+    const prodRes = await fetch(`${info.url}/api/commerce/products`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'Titanium Bottle',
+        sku: 'TB-001',
+        price: '39.50',
+        initialQuantity: 15,
+        activate: true,
+      }),
+    });
+    assert.equal(prodRes.status, 201);
+    const prodData = await prodRes.json();
+    assert.equal(prodData.product.status, 'active');
+
+    const orderRes = await fetch(`${info.url}/api/commerce/orders`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        customerId: cust.id,
+        currency: 'USD',
+        items: [{ sku: 'TB-001', name: 'Titanium Bottle', quantity: 1, unitPrice: 39.5 }],
+      }),
+    });
+    assert.equal(orderRes.status, 201);
+    const order = (await orderRes.json()).order;
+
+    // 3. Ship order -> open return -> approve -> complete & restock
+    const shipRes = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(order.id)}/ship`,
+      { method: 'POST', headers: adminHeaders, body: JSON.stringify({ trackingNumber: '1ZW7' }) },
+    );
+    assert.equal(shipRes.status, 200);
+
+    const ret = await server.commerce.returns.create({
+      orderId: order.id,
+      reason: 'damaged',
+      items: [{ orderItemId: order.items[0].id, quantity: 1 }],
+    });
+    const appRes = await fetch(
+      `${info.url}/api/commerce/returns/${encodeURIComponent(ret.id)}/approve`,
+      { method: 'POST', headers: adminHeaders, body: '{}' },
+    );
+    assert.equal(appRes.status, 200);
+
+    const compRes = await fetch(
+      `${info.url}/api/commerce/returns/${encodeURIComponent(ret.id)}/complete`,
+      {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ trackingNumber: '1ZRET7', disposition: 'restock' }),
+      },
+    );
+    assert.equal(compRes.status, 200);
+    assert.equal((await compRes.json()).return.status, 'completed');
+
+    // 4. Formula-safe CSV exports across all 4 types
+    const custCsvRes = await fetch(`${info.url}/api/commerce/export?type=customers`, {
+      headers: adminHeaders,
+    });
+    assert.equal(custCsvRes.status, 200);
+    assert.match(custCsvRes.headers.get('content-type') || '', /text\/csv/);
+    const custCsv = await custCsvRes.text();
+    assert.match(custCsv, /'=CMD\|calc/);
+
+    const invCsv = await (
+      await fetch(`${info.url}/api/commerce/export?type=inventory`, { headers: adminHeaders })
+    ).text();
+    assert.match(invCsv, /TB-001/);
+
+    const retCsv = await (
+      await fetch(`${info.url}/api/commerce/export?type=returns`, { headers: adminHeaders })
+    ).text();
+    assert.match(retCsv, /completed/);
+
+    const events = server.store.listEventsSince(0, { limit: 100 });
+    assert.ok(events.some((e) => e.type === 'commerce.product.created'));
+    assert.ok(events.some((e) => e.type === 'commerce.customer.created'));
+    assert.ok(events.some((e) => e.type === 'commerce.order.created'));
+    assert.ok(events.some((e) => e.type === 'commerce.return.completed'));
+  } finally {
+    await server.close();
+  }
+});
+
+test('Operator Web Dashboard (GET /), auth rate limiting (429), exact-decimal orders, and audit API + CLI', async () => {
+  const adminToken = 'ss_srv_wave8_admin_token_808';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave 8 <Control> Plane',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    authRateLimitMax: 3,
+    authRateLimitWindowMs: 60_000,
+    bootstrapPrincipals: [{ name: 'Wave 8 Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Operator Web Dashboard with unique per-response CSP nonce and HTML-escaped title
+    const dash1 = await fetch(`${info.url}/`);
+    assert.equal(dash1.status, 200);
+    assert.match(dash1.headers.get('content-type') || '', /text\/html/);
+    const csp1 = dash1.headers.get('content-security-policy') || '';
+    assert.match(csp1, /script-src 'nonce-[A-Za-z0-9+/=]+'/);
+    assert.match(csp1, /frame-ancestors 'none'/);
+    const html1 = await dash1.text();
+    assert.match(html1, /Wave 8 &lt;Control&gt; Plane/);
+
+    const dash2 = await fetch(`${info.url}/dashboard`);
+    assert.equal(dash2.status, 200);
+    const csp2 = dash2.headers.get('content-security-policy') || '';
+    assert.notEqual(csp1, csp2, 'CSP nonce must be freshly generated per response');
+
+    // 2. Sliding-window auth rate limiting on POST /api/auth/pair
+    for (let i = 0; i < 3; i += 1) {
+      const attempt = await fetch(`${info.url}/api/auth/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'INVALID-CODE-0000' }),
+      });
+      assert.equal(attempt.status, 401);
+    }
+    const blocked = await fetch(`${info.url}/api/auth/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'INVALID-CODE-0000' }),
+    });
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get('retry-after')) >= 1);
+
+    // 3. CLI `store create-customer` + exact-decimal order creation + bad price rejection
+    const cliCust = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'store',
+      'create-customer',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--email',
+      'ada-wave8@example.com',
+      '--first',
+      'Ada',
+      '--last',
+      'Lovelace',
+      '--json',
+    ]);
+    const createdCust = JSON.parse(cliCust.stdout);
+    assert.equal(createdCust.success, true);
+    assert.equal(createdCust.customer.email, 'ada-wave8@example.com');
+
+    const badPriceRes = await fetch(`${info.url}/api/commerce/orders`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        customerId: createdCust.customer.id,
+        items: [{ sku: 'SKU-W8', name: 'Widget', quantity: 1, unitPrice: 'not-a-number' }],
+      }),
+    });
+    assert.equal(badPriceRes.status, 400);
+
+    const exactOrderRes = await fetch(`${info.url}/api/commerce/orders`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        customerId: createdCust.customer.id,
+        currency: 'USD',
+        items: [{ sku: 'SKU-W8', name: 'Widget', quantity: 2, unitPrice: '19.95' }],
+      }),
+    });
+    assert.equal(exactOrderRes.status, 201);
+    const exactOrder = (await exactOrderRes.json()).order;
+    assert.equal(String(exactOrder.totalAmountExact ?? exactOrder.totalAmount), '39.90');
+
+    // 4. Operator audit trail API & CLI (`stateset-server audit --json`)
+    const auditRes = await fetch(`${info.url}/api/server/audit?limit=30`, {
+      headers: adminHeaders,
+    });
+    assert.equal(auditRes.status, 200);
+    const auditData = await auditRes.json();
+    assert.ok(auditData.entries.some((e) => e.type === 'commerce.customer.created'));
+    assert.ok(auditData.entries.some((e) => e.type === 'commerce.order.created'));
+
+    const cliAudit = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'audit',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '-n',
+      '20',
+      '--json',
+    ]);
+    const parsedCliAudit = JSON.parse(cliAudit.stdout);
+    assert.ok(parsedCliAudit.entries.some((e) => e.type === 'commerce.order.created'));
+  } finally {
+    await server.close();
+  }
+});
+
+test('Payments, exact-decimal refunds, operator-configured promotions/coupons, and CLI store workflows', async () => {
+  const adminToken = 'ss_srv_wave9_admin_token_909';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave 9 Billing Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Wave 9 Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Create customer & order via CLI `store create-order`
+    const cust = await server.commerce.customers.create({
+      email: 'billing@example.com',
+      firstName: 'Grace',
+      lastName: 'Hopper',
+    });
+    const cliOrder = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'store',
+      'create-order',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--customer',
+      cust.id,
+      '--sku',
+      'PRO-1',
+      '--qty',
+      '2',
+      '--price',
+      '25.00',
+      '--json',
+    ]);
+    const order = JSON.parse(cliOrder.stdout).order;
+    assert.ok(order?.id);
+
+    // 2. Record & capture payment via CLI, list payments, refund partial exact amount via CLI, & export CSV
+    const cliPay = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'store',
+      'record-payment',
+      order.id,
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--amount',
+      '50.00',
+      '--json',
+    ]);
+    const payment = JSON.parse(cliPay.stdout).payment;
+    assert.ok(payment?.id);
+
+    const listedPayments = await fetch(`${info.url}/api/commerce/payments`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(listedPayments.payments.length, 1);
+
+    const cliRefund = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'store',
+      'refund-payment',
+      payment.id,
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--amount',
+      '12.50',
+      '--reason',
+      'Goodwill adjustment',
+      '--json',
+    ]);
+    const refundRes = JSON.parse(cliRefund.stdout);
+    assert.equal(refundRes.success, true);
+
+    const payCsvRes = await fetch(`${info.url}/api/commerce/export?type=payments`, {
+      headers: adminHeaders,
+    });
+    assert.equal(payCsvRes.status, 200);
+    const payCsv = await payCsvRes.text();
+    assert.match(payCsv, /^id,orderId,status,currency,amount,paymentMethod,createdAt/);
+    assert.match(payCsv, new RegExp(payment.id));
+
+    // 3. Provision operator promotion + coupon code via CLI, then deactivate and re-activate via API
+    const cliPromo = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'store',
+      'create-promo',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--name',
+      'Launch 20% Off',
+      '--type',
+      'percentage_off',
+      '--value',
+      '20',
+      '--code',
+      'LAUNCH20',
+      '--json',
+    ]);
+    const createdPromo = JSON.parse(cliPromo.stdout);
+    assert.equal(createdPromo.success, true);
+    assert.equal(createdPromo.promotion.status, 'active');
+    assert.equal(createdPromo.coupon.code, 'LAUNCH20');
+
+    const pauseRes = await fetch(
+      `${info.url}/api/commerce/promotions/${encodeURIComponent(createdPromo.promotion.id)}/deactivate`,
+      { method: 'POST', headers: adminHeaders, body: '{}' },
+    );
+    assert.equal(pauseRes.status, 200);
+    assert.notEqual((await pauseRes.json()).promotion.status, 'active');
+
+    const resumeRes = await fetch(
+      `${info.url}/api/commerce/promotions/${encodeURIComponent(createdPromo.promotion.id)}/activate`,
+      { method: 'POST', headers: adminHeaders, body: '{}' },
+    );
+    assert.equal(resumeRes.status, 200);
+    assert.equal((await resumeRes.json()).promotion.status, 'active');
+
+    const summary = await fetch(`${info.url}/api/commerce/summary`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(summary.counts.payments, 1);
+    assert.equal(summary.counts.activePromotions, 1);
+
+    const dashHtml = await fetch(`${info.url}/`).then((r) => r.text());
+    assert.match(dashHtml, /Operator Audit Trail/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('Hot backup retention pruning, Prometheus /metrics + JSON /api/server/metrics, CLI metrics, and interactive Dashboard', async () => {
+  const adminToken = 'ss_srv_wave10_admin_token_1010';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave 10 Ops Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    backupRetainCount: 2,
+    bootstrapPrincipals: [{ name: 'Wave 10 Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Trigger 3 hot backups with backupRetainCount = 2 -> only latest 2 snapshots remain
+    for (let i = 0; i < 3; i += 1) {
+      const bRes = await fetch(`${info.url}/api/server/backup`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: '{}',
+      });
+      assert.equal(bRes.status, 201);
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const listedBackups = await fetch(`${info.url}/api/server/backups`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(
+      listedBackups.backups.length,
+      2,
+      'backup retention must prune snapshots beyond limit',
+    );
+
+    // 2. JSON & Prometheus metrics endpoints + CLI `stateset-server metrics --prometheus`
+    const jsonMetrics = await fetch(`${info.url}/api/server/metrics`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(jsonMetrics.backups, 2);
+    assert.equal(jsonMetrics.backupRetainCount, 2);
+    assert.ok(jsonMetrics.commerce.orders >= 3);
+    assert.ok(jsonMetrics.commerce.payments >= 1);
+
+    const promRes = await fetch(`${info.url}/metrics`, { headers: adminHeaders });
+    assert.equal(promRes.status, 200);
+    assert.match(promRes.headers.get('content-type') || '', /text\/plain/);
+    const promText = await promRes.text();
+    assert.match(promText, /stateset_server_backups_total 2/);
+    assert.match(promText, /stateset_commerce_orders_total \d+/);
+    assert.match(promText, /stateset_commerce_payments_total \d+/);
+
+    const cliProm = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'metrics',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--prometheus',
+    ]);
+    assert.match(cliProm.stdout, /stateset_server_uptime_seconds \d+/);
+
+    // 3. Interactive Web Dashboard HTML includes Returns & Promotions card & allowApply actions
+    const dashHtml = await fetch(`${info.url}/`).then((r) => r.text());
+    assert.match(dashHtml, /Returns &amp; Promotions/);
+    assert.match(dashHtml, /allowApply = true/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('Signed outbound webhooks (SSRF guard, test ping, live fan-out) and gift card issuance/disable via API + CLI', async () => {
+  const adminToken = 'ss_srv_wave11_admin_token_1111';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave 11 Automation Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Wave 11 Admin', role: 'admin', token: adminToken }],
+  });
+
+  const received = [];
+  const receiver = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    received.push({
+      event: req.headers['x-stateset-event'],
+      sig: req.headers['x-stateset-signature-256'],
+      raw,
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
+  const receiverUrl = `http://127.0.0.1:${receiver.address().port}/events`;
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. SSRF rejection of cloud metadata IP
+    const blockedRes = await fetch(`${info.url}/api/server/outbound-webhooks`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: 'Bad', url: 'http://169.254.169.254/latest/meta-data' }),
+    });
+    assert.equal(blockedRes.status, 400);
+
+    // 2. Register outbound webhook via CLI and send signed test ping via CLI
+    const cliAdd = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'outbound',
+      'add',
+      'Local Receiver',
+      receiverUrl,
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--events',
+      'commerce.gift_card.*',
+      '--json',
+    ]);
+    const webhook = JSON.parse(cliAdd.stdout).webhook;
+    assert.ok(webhook.id.startsWith('owh_'));
+    assert.ok(webhook.secret.startsWith('whsec_'));
+
+    const cliPing = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'outbound',
+      'test',
+      webhook.id,
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--json',
+    ]);
+    const pingRes = JSON.parse(cliPing.stdout);
+    assert.equal(pingRes.success, true);
+    assert.equal(pingRes.delivery.statusCode, 200);
+
+    // 3. Issue gift card via CLI -> triggers live signed outbound delivery + verify HMAC-SHA256
+    const cliGc = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'store',
+      'issue-gift-card',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--amount',
+      '50.00',
+      '--email',
+      'ada@example.com',
+      '--code',
+      'WAVE11GC',
+      '--json',
+    ]);
+    const gcData = JSON.parse(cliGc.stdout);
+    assert.equal(gcData.success, true);
+    assert.equal(gcData.giftCard.code, 'WAVE11GC');
+
+    await server.outboundWebhooks.flush();
+    const gcEvent = received.find((r) => r.event === 'commerce.gift_card.created');
+    assert.ok(gcEvent, 'expected live outbound webhook delivery on gift card issuance');
+    const expectedSig = `sha256=${crypto.createHmac('sha256', webhook.secret).update(gcEvent.raw).digest('hex')}`;
+    assert.equal(gcEvent.sig, expectedSig);
+
+    // 4. List & disable gift card, verify outbound delivery history
+    const listedGc = await fetch(`${info.url}/api/commerce/gift-cards`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(listedGc.giftCards.length, 1);
+
+    const disableRes = await fetch(
+      `${info.url}/api/commerce/gift-cards/${encodeURIComponent(gcData.giftCard.id)}/disable`,
+      { method: 'POST', headers: adminHeaders, body: '{}' },
+    );
+    assert.equal(disableRes.status, 200);
+    assert.equal((await disableRes.json()).giftCard.status, 'disabled');
+
+    const outboundList = await fetch(`${info.url}/api/server/outbound-webhooks`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(outboundList.webhooks.length, 1);
+    assert.equal(
+      outboundList.webhooks[0].secret,
+      undefined,
+      'listing must not leak signing secrets',
+    );
+    assert.ok(outboundList.recentDeliveries.length >= 2);
+  } finally {
+    await server.close();
+    await new Promise((r) => receiver.close(r));
+  }
+});
+
+test('Store credit issuance, subscription pause/resume/cancel, and failed outbound delivery replay via API + CLI', async () => {
+  const adminToken = 'ss_srv_wave12_admin_token_1212';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave 12 Subscriptions Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Wave 12 Admin', role: 'admin', token: adminToken }],
+  });
+
+  let shouldFail = true;
+  const payloads = [];
+  const receiver = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    payloads.push(body);
+    if (shouldFail) {
+      res.writeHead(500);
+      res.end('downstream outage');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
+  const receiverUrl = `http://127.0.0.1:${receiver.address().port}/hook`;
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Register outbound webhook for store credit events while receiver returns 500
+    const whCreated = await fetch(`${info.url}/api/server/outbound-webhooks`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'ERP Sync',
+        url: receiverUrl,
+        events: ['commerce.store_credit.*'],
+      }),
+    }).then((r) => r.json());
+    assert.equal(whCreated.success, true);
+
+    // 2. Create customer & issue store credit via CLI -> triggers failed delivery
+    const cust = await server.commerce.customers.create({
+      email: 'sub-member@example.com',
+      firstName: 'Alan',
+      lastName: 'Turing',
+    });
+    const cliCredit = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'store',
+      'issue-credit',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--customer',
+      cust.id,
+      '--amount',
+      '25.00',
+      '--reason',
+      'compensation',
+      '--json',
+    ]);
+    const creditRes = JSON.parse(cliCredit.stdout);
+    assert.equal(creditRes.success, true);
+
+    const creditsList = await fetch(`${info.url}/api/commerce/store-credits`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(creditsList.credits.length, 1);
+
+    await server.outboundWebhooks.flush();
+    const outBefore = await fetch(`${info.url}/api/server/outbound-webhooks`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    const failedDlv = outBefore.recentDeliveries.find((d) => !d.ok);
+    assert.ok(failedDlv, 'expected failed outbound delivery recorded');
+
+    const promText = await fetch(`${info.url}/metrics`, { headers: adminHeaders }).then((r) =>
+      r.text(),
+    );
+    assert.match(promText, /stateset_server_outbound_deliveries_failed_total [1-9]/);
+
+    // 3. Downstream recovers -> replay failed delivery via CLI
+    shouldFail = false;
+    const cliReplay = await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'outbound',
+      'replay',
+      failedDlv.id,
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--json',
+    ]);
+    const replayed = JSON.parse(cliReplay.stdout);
+    assert.equal(replayed.success, true);
+    assert.equal(replayed.delivery.statusCode, 200);
+    assert.ok(payloads.some((p) => p.payload?.replayed_from === failedDlv.id));
+
+    // 4. Subscriptions lifecycle via API & CLI (pause -> resume -> cancel)
+    const plan = await server.commerce.subscriptions.createPlan({
+      name: 'Coffee Club Monthly',
+      billingInterval: 'monthly',
+      price: 29.0,
+      currency: 'USD',
+    });
+    await server.commerce.subscriptions.activatePlan(plan.id);
+    const sub = await server.commerce.subscriptions.subscribe({
+      customerId: cust.id,
+      planId: plan.id,
+    });
+
+    const subsList = await fetch(`${info.url}/api/commerce/subscriptions`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(subsList.subscriptions.length, 1);
+
+    const paused = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'pause-subscription',
+          sub.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--reason',
+          'Vacation hold',
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(paused.subscription.status, 'paused');
+
+    const resumed = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'resume-subscription',
+          sub.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(resumed.subscription.status, 'active');
+
+    const cancelled = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'cancel-subscription',
+          sub.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.ok(
+      ['cancelled', 'expired'].includes(cancelled.subscription.status),
+      `expected cancelled or expired, got ${cancelled.subscription.status}`,
+    );
+  } finally {
+    await server.close();
+    await new Promise((r) => receiver.close(r));
+  }
+});
+
+test('iCommerce Server enforces operator policy maintenance mode + exact decimal spend caps and governs Shipments lifecycle', async () => {
+  const adminToken = 'ss_srv_wave13_policy_ship_token';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave13 Guardrail Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Create order + capture payment so we can test refund caps & shipments
+    const cust = await server.commerce.customers.create({
+      email: 'policy-tester@example.com',
+      firstName: 'Grace',
+      lastName: 'Hopper',
+    });
+    const order = await server.commerce.orders.createExact({
+      customerId: cust.id,
+      items: [{ sku: 'W13-1', name: 'Guardrail Widget', quantity: 1, unitPrice: '80.00' }],
+      currency: 'USD',
+    });
+    const payRes = await fetch(`${info.url}/api/commerce/payments`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ orderId: order.id, amount: '80.00', capture: true }),
+    });
+    assert.equal(payRes.status, 201);
+    const { payment } = await payRes.json();
+
+    // 2. Shipments lifecycle via CLI: create -> list -> deliver -> CSV export
+    const createdShp = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'create-shipment',
+          order.id,
+          '--carrier',
+          'ups',
+          '--tracking',
+          '1Z13WAVE',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(createdShp.success, true);
+    assert.equal(createdShp.shipment.trackingNumber, '1Z13WAVE');
+
+    const shpList = await fetch(`${info.url}/api/commerce/shipments`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.ok(shpList.shipments.some((s) => s.id === createdShp.shipment.id));
+
+    const deliveredShp = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'deliver-shipment',
+          createdShp.shipment.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(deliveredShp.success, true);
+    assert.equal(deliveredShp.shipment.status, 'delivered');
+
+    const shpCsv = await fetch(`${info.url}/api/commerce/export?type=shipments`, {
+      headers: adminHeaders,
+    }).then((r) => r.text());
+    assert.match(shpCsv, /^id,shipmentNumber,orderId,status,carrier,trackingNumber,createdAt/);
+    assert.match(shpCsv, /1Z13WAVE/);
+
+    // 3. Configure exact decimal spend caps via `stateset-server policy set`
+    const policyUpdated = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'policy',
+          'set',
+          '--max-refund',
+          '20.00',
+          '--max-credit',
+          '30.00',
+          '--max-gift-card',
+          '50.00',
+          '--maintenance',
+          'off',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(policyUpdated.success, true);
+    assert.equal(policyUpdated.policy.maxSingleRefundAmount, '20.00');
+    assert.equal(policyUpdated.policy.maxStoreCreditAmount, '30.00');
+    assert.equal(policyUpdated.policy.maxGiftCardAmount, '50.00');
+
+    // Above cap -> 403 policyBlocked; at/below cap -> succeeds
+    const blockedRefund = await fetch(
+      `${info.url}/api/commerce/payments/${encodeURIComponent(payment.id)}/refund`,
+      {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ amount: '25.00', reason: 'Too high' }),
+      },
+    );
+    assert.equal(blockedRefund.status, 403);
+    assert.equal((await blockedRefund.json()).policyBlocked, true);
+
+    const allowedRefund = await fetch(
+      `${info.url}/api/commerce/payments/${encodeURIComponent(payment.id)}/refund`,
+      {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ amount: '15.00', reason: 'Within cap' }),
+      },
+    );
+    assert.equal(allowedRefund.status, 201);
+
+    const blockedCredit = await fetch(`${info.url}/api/commerce/store-credits`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ customerId: cust.id, amount: '30.01' }),
+    });
+    assert.equal(blockedCredit.status, 403);
+    assert.equal((await blockedCredit.json()).policyBlocked, true);
+
+    const blockedGc = await fetch(`${info.url}/api/commerce/gift-cards`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ initialBalance: '50.0001' }),
+    });
+    assert.equal(blockedGc.status, 403);
+    assert.equal((await blockedGc.json()).policyBlocked, true);
+
+    // 4. Enable maintenance mode -> commerce writes return 503 maintenanceMode, reads & policy still work
+    await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'policy',
+      'set',
+      '--maintenance',
+      'on',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--json',
+    ]);
+
+    const blockedOrderWrite = await fetch(`${info.url}/api/commerce/customers`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ email: 'paused@example.com', firstName: 'P', lastName: 'M' }),
+    });
+    assert.equal(blockedOrderWrite.status, 503);
+    assert.equal((await blockedOrderWrite.json()).maintenanceMode, true);
+
+    const readWhilePaused = await fetch(`${info.url}/api/commerce/orders`, {
+      headers: adminHeaders,
+    });
+    assert.equal(readWhilePaused.status, 200);
+
+    const [doctorReport, promText, auditData] = await Promise.all([
+      fetch(`${info.url}/api/server/doctor`, { headers: adminHeaders }).then((r) => r.json()),
+      fetch(`${info.url}/metrics`, { headers: adminHeaders }).then((r) => r.text()),
+      fetch(`${info.url}/api/server/audit`, { headers: adminHeaders }).then((r) => r.json()),
+    ]);
+    const policyCheck = doctorReport.checks.find((c) => c.id === 'operator_policy');
+    assert.equal(policyCheck?.status, 'warn');
+    assert.match(promText, /stateset_server_maintenance_mode 1/);
+    assert.match(promText, /stateset_commerce_shipments_total [1-9]/);
+    assert.ok(auditData.entries.some((e) => e.type === 'server.policy.updated'));
+
+    // 5. Disable maintenance mode -> writes resume
+    await execFileAsync(process.execPath, [
+      SERVER_BIN,
+      'policy',
+      'set',
+      '--maintenance',
+      'off',
+      '--server',
+      info.url,
+      '--token',
+      adminToken,
+      '--json',
+    ]);
+    const resumedWrite = await fetch(`${info.url}/api/commerce/customers`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ email: 'resumed@example.com', firstName: 'R', lastName: 'W' }),
+    });
+    assert.equal(resumedWrite.status, 201);
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server serves live commerce analytics and governs shopping carts lifecycle via API + CLI', async () => {
+  const adminToken = 'ss_srv_wave14_analytics_carts_token';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave14 Analytics Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Live analytics via HTTP and CLI
+    const analytics = await fetch(`${info.url}/api/commerce/analytics?period=all_time`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(analytics.period, 'all_time');
+    assert.ok(analytics.salesSummary.orderCount >= 1);
+    assert.ok(analytics.inventoryHealth.totalSkus >= 1);
+
+    const cliAnalytics = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'analytics',
+          '--period',
+          'all_time',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(cliAnalytics.period, 'all_time');
+    assert.equal(cliAnalytics.salesSummary.orderCount, analytics.salesSummary.orderCount);
+
+    // 2. Create two carts, abandon one, verify abandoned count + Prometheus gauge + CLI expire/cancel + CSV export
+    const cust = await server.commerce.customers.create({
+      email: 'cart-shopper@example.com',
+      firstName: 'Ada',
+      lastName: 'Cart',
+    });
+    const cart1 = await server.commerce.carts.create({
+      customerId: cust.id,
+      customerEmail: cust.email,
+      currency: 'USD',
+    });
+    await server.commerce.carts.addItem(cart1.id, {
+      sku: 'WBH-001',
+      name: 'Headphones',
+      quantity: 1,
+      unitPriceExact: '79.99',
+    });
+    await server.commerce.carts.abandon(cart1.id);
+
+    const cart2 = await server.commerce.carts.create({
+      customerId: cust.id,
+      customerEmail: cust.email,
+      currency: 'USD',
+    });
+    await server.commerce.carts.addItem(cart2.id, {
+      sku: 'WBH-001',
+      name: 'Headphones',
+      quantity: 2,
+      unitPriceExact: '79.99',
+    });
+
+    const cart3 = await server.commerce.carts.create({
+      customerId: cust.id,
+      customerEmail: cust.email,
+      currency: 'USD',
+    });
+
+    const [cartsList, summary, promText] = await Promise.all([
+      fetch(`${info.url}/api/commerce/carts`, { headers: adminHeaders }).then((r) => r.json()),
+      fetch(`${info.url}/api/commerce/summary`, { headers: adminHeaders }).then((r) => r.json()),
+      fetch(`${info.url}/metrics`, { headers: adminHeaders }).then((r) => r.text()),
+    ]);
+    assert.ok(cartsList.total >= 3);
+    assert.ok(cartsList.abandonedCount >= 1);
+    assert.ok(summary.counts.abandonedCarts >= 1);
+    assert.match(promText, /stateset_commerce_abandoned_carts [1-9]/);
+
+    const expired = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'expire-cart',
+          cart2.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(expired.success, true);
+    assert.equal(expired.cart.status, 'expired');
+
+    const cancelled = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'cancel-cart',
+          cart3.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(cancelled.success, true);
+    assert.equal(cancelled.cart.status, 'cancelled');
+
+    const cartsCsv = await fetch(`${info.url}/api/commerce/export?type=carts`, {
+      headers: adminHeaders,
+    }).then((r) => r.text());
+    assert.match(
+      cartsCsv,
+      /^id,cartNumber,status,customerEmail,currency,grandTotal,itemCount,createdAt/,
+    );
+    assert.match(cartsCsv, /cart-shopper@example\.com/);
+
+    const events = server.store.listEventsSince(0, { limit: 100 });
+    assert.ok(events.some((e) => e.type === 'commerce.cart.expired'));
+    assert.ok(events.some((e) => e.type === 'commerce.cart.cancelled'));
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server rotates principal tokens atomically and governs B2B Invoices lifecycle via API + CLI', async () => {
+  const adminToken = 'ss_srv_wave15_rotate_invoice_token';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave15 B2B Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Create a device principal, rotate its token via CLI, verify old token -> 401 and new token -> 200
+    const device = server.store.createPrincipal({
+      name: 'Ops iPhone',
+      role: 'operator',
+      clientType: 'ios',
+    });
+    const beforeMe = await fetch(`${info.url}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${device.token}` },
+    });
+    assert.equal(beforeMe.status, 200);
+
+    const rotatedOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'clients',
+          'rotate',
+          device.principal.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(rotatedOut.success, true);
+    assert.ok(rotatedOut.token.startsWith('ss_srv_'));
+    assert.notEqual(rotatedOut.token, device.token);
+
+    const oldMe = await fetch(`${info.url}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${device.token}` },
+    }).then((r) => r.json());
+    assert.equal(oldMe.authenticated, false);
+
+    const oldProtected = await fetch(`${info.url}/api/commerce/orders`, {
+      headers: { Authorization: `Bearer ${device.token}` },
+    });
+    assert.equal(oldProtected.status, 401);
+
+    const newAfter = await fetch(`${info.url}/api/commerce/orders`, {
+      headers: { Authorization: `Bearer ${rotatedOut.token}` },
+    });
+    assert.equal(newAfter.status, 200);
+
+    // 2. B2B Invoices lifecycle via CLI: create -> send -> pay -> void second invoice -> CSV export
+    const cust = await server.commerce.customers.create({
+      email: 'accounts@acme.example',
+      firstName: 'Acme',
+      lastName: 'Wholesale',
+    });
+    const createdInv = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'create-invoice',
+          '--customer',
+          cust.id,
+          '--name',
+          'Wholesale Crate',
+          '--price',
+          '120.00',
+          '--qty',
+          '5',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(createdInv.success, true);
+    assert.equal(createdInv.invoice.status, 'draft');
+    assert.equal(createdInv.invoice.totalExact, '600.00');
+
+    const sentInv = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'send-invoice',
+          createdInv.invoice.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(sentInv.invoice.status, 'sent');
+
+    const paidInv = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'pay-invoice',
+          createdInv.invoice.id,
+          '--amount',
+          '600.00',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(paidInv.invoice.status, 'paid');
+
+    const inv2 = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'create-invoice',
+          '--customer',
+          cust.id,
+          '--name',
+          'Draft Sample',
+          '--price',
+          '50.00',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    const voidedInv = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'void-invoice',
+          inv2.invoice.id,
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(voidedInv.invoice.status, 'voided');
+
+    const [invList, invCsv, auditData, promText] = await Promise.all([
+      fetch(`${info.url}/api/commerce/invoices`, { headers: adminHeaders }).then((r) => r.json()),
+      fetch(`${info.url}/api/commerce/export?type=invoices`, { headers: adminHeaders }).then((r) =>
+        r.text(),
+      ),
+      fetch(`${info.url}/api/server/audit`, { headers: adminHeaders }).then((r) => r.json()),
+      fetch(`${info.url}/metrics`, { headers: adminHeaders }).then((r) => r.text()),
+    ]);
+    assert.equal(invList.total, 2);
+    assert.match(
+      invCsv,
+      /^id,invoiceNumber,customerId,status,currency,total,amountPaid,balanceDue/,
+    );
+    assert.ok(auditData.entries.some((e) => e.type === 'client.rotated'));
+    assert.ok(auditData.entries.some((e) => e.type === 'commerce.invoice.paid'));
+    assert.match(promText, /stateset_commerce_overdue_invoices 0/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('iCommerce Server dispatches push test notifications with retry and governs Reviews moderation & Loyalty points via API + CLI', async () => {
+  const adminToken = 'ss_srv_wave16_push_engage_token';
+  const receivedPushes = [];
+  let relayAttempts = 0;
+  const pushRelay = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    relayAttempts += 1;
+    if (relayAttempts === 1) {
+      res.writeHead(503, { 'Content-Type': 'text/plain' });
+      res.end('retry once');
+      return;
+    }
+    if (raw) {
+      receivedPushes.push(JSON.parse(raw));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"status":"ok"}');
+  });
+  await new Promise((r) => pushRelay.listen(0, '127.0.0.1', r));
+  const relayUrl = `http://127.0.0.1:${pushRelay.address().port}/push`;
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Wave16 Engagement Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    pushRelayUrl: relayUrl,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Register mobile push token & trigger `stateset-server push test`
+    const regRes = await fetch(`${info.url}/api/notifications/register`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ token: 'ExponentPushToken[wave16]', platform: 'ios' }),
+    });
+    assert.equal(regRes.status, 200);
+
+    const pushTest = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'push',
+          'test',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(pushTest.success, true);
+    assert.equal(pushTest.delivered, 1);
+    assert.equal(receivedPushes.length, 1);
+    assert.equal(receivedPushes[0].to, 'ExponentPushToken[wave16]');
+
+    const [pushStatus, doctor, prom] = await Promise.all([
+      fetch(`${info.url}/api/server/push`, { headers: adminHeaders }).then((r) => r.json()),
+      fetch(`${info.url}/api/server/doctor`, { headers: adminHeaders }).then((r) => r.json()),
+      fetch(`${info.url}/metrics`, { headers: adminHeaders }).then((r) => r.text()),
+    ]);
+    assert.equal(pushStatus.configured, true);
+    assert.equal(pushStatus.stats.sent, 1);
+    assert.equal(doctor.checks.find((c) => c.id === 'push_relay')?.status, 'pass');
+    assert.match(prom, /stateset_server_push_tokens_registered 1/);
+
+    // 2. Reviews moderation via CLI
+    const cust = await server.commerce.customers.create({
+      email: 'reviewer@example.com',
+      firstName: 'Ada',
+      lastName: 'Reviewer',
+    });
+    const prod = await server.commerce.products.create({
+      name: 'Espresso Cup',
+      variants: [{ sku: 'CUP-1', name: 'Espresso Cup', price: 18.0 }],
+    });
+    const rev = await server.commerce.reviews.create({
+      productId: prod.id,
+      customerId: cust.id,
+      rating: 5,
+      title: 'Perfect',
+      body: 'Keeps coffee hot',
+    });
+
+    const moderated = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'moderate-review',
+          rev.id,
+          '--status',
+          'approved',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(moderated.success, true);
+    assert.equal(moderated.review.status, 'approved');
+
+    // 3. Loyalty program -> enroll -> adjust points via CLI
+    const progRes = await fetch(`${info.url}/api/commerce/loyalty/programs`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: 'Roasters VIP', pointsPerDollar: 10 }),
+    }).then((r) => r.json());
+    assert.equal(progRes.success, true);
+
+    const enrollRes = await fetch(`${info.url}/api/commerce/loyalty/enroll`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ customerId: cust.id, programId: progRes.program.id }),
+    }).then((r) => r.json());
+    assert.equal(enrollRes.success, true);
+
+    const adjOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'store',
+          'adjust-points',
+          enrollRes.account.id,
+          '250',
+          '--reason',
+          'VIP welcome',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(adjOut.success, true);
+
+    const loyList = await fetch(`${info.url}/api/commerce/loyalty`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    assert.equal(loyList.accounts[0].pointsBalance, 250);
+  } finally {
+    await server.close();
+    await new Promise((r) => pushRelay.close(r));
+  }
+});

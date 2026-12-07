@@ -1,0 +1,2486 @@
+#!/usr/bin/env node
+
+/**
+ * StateSet iCommerce Server CLI (Rex-style persistent agentic commerce server)
+ *
+ * Run one always-on commerce server on your machine or VPS, expose it privately
+ * over Tailscale HTTPS, attach AI agents via MCP (`/mcp`), and connect your
+ * iPhone with StateSet Console Mobile via one-scan QR pairing.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import chalk from 'chalk';
+
+import { CLI_VERSION } from '../src/config.js';
+import { loadKernelConfig } from '../src/kernel-config.js';
+import { runMain } from '../src/graceful-shutdown.js';
+import {
+  createIcommerceServer,
+  DEFAULT_SERVER_HOST,
+  DEFAULT_SERVER_PORT,
+} from '../src/server/console-server.js';
+import { ServerHostsRegistry } from '../src/server/hosts.js';
+import {
+  disableTailscaleServe,
+  enableTailscaleServe,
+  getTailscaleStatus,
+} from '../src/server/tailscale.js';
+import {
+  LAUNCHD_LABEL,
+  generateLaunchdPlist,
+  generateSystemdServiceUnit,
+  getRuntimePaths,
+  isProcessAlive,
+  readRuntimeMetadata,
+  removeRuntimeMetadata,
+  resolveDefaultStateDir,
+  restoreHotBackup,
+  writeRuntimeMetadata,
+} from '../src/server/runtime.js';
+import { generatePrincipalToken, normalizeRole } from '../src/server/auth.js';
+import { renderTerminalQr } from '../src/server/qr.js';
+
+const __filename = fileURLToPath(import.meta.url);
+
+const HELP = `
+${chalk.bold(`StateSet iCommerce Server v${CLI_VERSION}`)}
+Persistent self-hosted server for agentic commerce (iPhone Console + MCP + Live Events).
+
+${chalk.dim('USAGE:')}
+  stateset-server <command> [options]
+
+${chalk.dim('SERVER LIFECYCLE:')}
+  ${chalk.yellow('run')}                        Run the server in the foreground
+  ${chalk.yellow('start')}                      Start a persistent background server
+  ${chalk.yellow('stop')}                       Stop the running local server
+  ${chalk.yellow('status')}                     Show server, store, Tailscale, and client status
+  ${chalk.yellow('logs')} [-n 50] [-f]          Show or follow server logs
+  ${chalk.yellow('install')}                    Install Linux systemd or macOS launchd user service
+  ${chalk.yellow('uninstall')}                  Remove systemd or launchd user service
+  ${chalk.yellow('doctor')}                     Run health, SQLite, kernel, MCP, and backup checks
+  ${chalk.yellow('policy')} [show|set]          Inspect or configure maintenance mode & spend caps
+  ${chalk.yellow('push')} [status|test]         Inspect mobile push relay status or send a test push
+  ${chalk.yellow('metrics')} [--prometheus]     Show server & commerce metrics (JSON or Prometheus)
+  ${chalk.yellow('backup')} [ls]                Create a hot SQLite snapshot or list backups
+  ${chalk.yellow('restore')} <backup-id>        Restore a verified SQLite backup (while stopped)
+
+${chalk.dim('PAIRING & CLIENTS:')}
+  ${chalk.yellow('pair')}                       Create a one-time pairing code + QR link for iPhone
+  ${chalk.yellow('mcp-config')}                 Mint an AI agent token & print drop-in MCP client JSON
+  ${chalk.yellow('clients')} [ls|rotate <id>|revoke <id>] List, rotate token, or revoke paired devices
+  ${chalk.yellow('events')} [--recent]          Stream live server events or list recent history
+  ${chalk.yellow('audit')} [-n 50]              Show operator audit trail (commerce, clients, approvals, backups)
+
+${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
+  ${chalk.yellow('chat')} <prompt>              Stream an agent chat turn on the running server
+  ${chalk.yellow('approvals')} [ls|approve|deny] Inspect or resolve pending agent approvals
+  ${chalk.yellow('store')} [summary|analytics|orders|shipments|carts|invoices|reviews|loyalty|returns|payments|promotions|gift-cards|store-credits|subscriptions|inventory|customers|products|export|ship|create-shipment|deliver-shipment|cancel|cancel-cart|expire-cart|create-invoice|send-invoice|pay-invoice|void-invoice|moderate-review|adjust-points|adjust|create-product|create-customer|create-order|record-payment|refund-payment|create-promo|issue-gift-card|issue-credit|pause-subscription|resume-subscription|cancel-subscription|approve-return|reject-return|complete-return|activate-product|archive-product]
+                             Inspect or operate on live commerce store data
+  ${chalk.yellow('webhooks')} [ls|add|remove]   Manage verified inbound commerce webhook sources
+  ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
+
+${chalk.dim('REMOTE ACCESS & HOSTS:')}
+  ${chalk.yellow('tailscale')} [on|off|status]  Manage Tailscale Serve private HTTPS
+  ${chalk.yellow('hosts')} [ls|add|remove|use|check]
+                             Manage named remote iCommerce servers
+
+${chalk.dim('COMMON OPTIONS:')}
+  -S, --server <label|url>   Target a named host or server URL
+  --token <token>            Bearer token for remote server commands
+  --state-dir <dir>          Server state directory (default: ~/.local/share/stateset/server)
+  --db <path>                Commerce SQLite store path (default: <state-dir>/store.db)
+  --host <addr>              Bind address (default: ${DEFAULT_SERVER_HOST})
+  --port <n>                 Bind port (default: ${DEFAULT_SERVER_PORT})
+  --name <label>             Server display name shown in iPhone app
+  --apply                    Enable write mutations on commerce tools
+  --seed                     Seed demo store data when creating a fresh store
+  --profile <name>           MCP tool profile: core, operations, finance, agents, all
+  --kernel-policy <path>     Trusted kernel policy JSON for governed MCP writes
+  --kernel-principal <path>  Trusted kernel principal JSON
+  --kernel-store-id <id>     Logical store ID scope for kernel policy
+  --no-mcp                   Disable the /mcp Streamable HTTP endpoint
+  --tailscale                Enable Tailscale Serve HTTPS on boot
+  --tailscale-auth           Trust Tailscale-User-Login headers over loopback
+  --public-url <url>         Explicit HTTPS URL advertised in pairing QR links
+  --push-relay-url <url>     Optional stateless push relay URL for approval alerts
+  --backup-interval-hours <n> Automatic hot SQLite backup cadence in hours (0 = off)
+  --backup-retain <n>        Max hot SQLite snapshots to keep on disk (default: 14)
+  --prometheus               Output Prometheus exposition text for \`metrics\`
+  --allow-anonymous          Allow unauthenticated requests on loopback (dev only)
+  --label <name>             Device label for \`pair\` (default: "iPhone Console")
+  --role <role>              Principal role for \`pair\`: admin, operator, viewer, agent
+  --ttl <seconds>            Pairing code TTL in seconds (default: 600)
+  --session <id>             Filter \`events\` by chat or loop session ID
+  --chat <id>                Reuse a specific chat thread ID for \`chat\`
+  --reason <text>            Optional note for \`approvals\` or \`store adjust\`
+  --tracking <num>           Optional tracking number for \`store ship\` or \`complete-return\`
+  --sku <sku>                SKU for \`store create-product\`
+  --price <amount>           Decimal price (e.g. "29.99") for \`store create-product\`
+  --qty <n>                  Initial stock quantity for \`store create-product\`
+  --email <addr>             Customer email for \`store create-customer\`
+  --first <name>             Customer first name for \`store create-customer\`
+  --last <name>              Customer last name for \`store create-customer\`
+  --phone <num>              Optional customer phone for \`store create-customer\`
+  --customer <id>            Customer UUID for \`store create-order\`
+  --amount <decimal>         Exact decimal amount for \`record-payment\` or \`refund-payment\`
+  --code <coupon>            Optional coupon code for \`store create-promo\`
+  --type <kind>              Promo type: percentage_off, fixed_amount_off, free_shipping
+  --value <decimal>          Promo value (e.g. "20" for 20% or "15.00" for $15 off)
+  --events <patterns>        Comma-separated event patterns for \`outbound add\` (e.g. commerce.*)
+  --disposition <type>       Return disposition: restock, damaged, discard, refurbish
+  --carrier <name>           Shipment carrier for \`store create-shipment\` (e.g. ups, fedex)
+  --address <text>           Shipping address for \`store create-shipment\`
+  --maintenance <on|off>     Toggle operator maintenance mode via \`policy set\`
+  --max-refund <dec|none>    Max single refund cap via \`policy set\`
+  --max-credit <dec|none>    Max store credit cap via \`policy set\`
+  --max-gift-card <dec|none> Max gift card cap via \`policy set\`
+  --period <window>          Analytics period: today, last7days, last30days, this_month, all_time
+  --status <state>           Review moderation status: approved, rejected, flagged, pending
+  --auto-task <prompt>       Autonomous agent task triggered by \`webhooks add\`
+  --recent                   Print recent \`events\` history and exit
+  --types <a,b>              Filter \`events\` by comma-separated event types
+  --json                     Output machine-readable JSON
+  -V, --version              Print version
+  -h, --help                 Show this help
+
+${chalk.dim('EXAMPLES:')}
+  stateset-server start --tailscale --apply --name "My Store"
+  stateset-server pair --label "Dom's iPhone"
+  stateset-server events --json
+  stateset-server hosts add studio https://studio.tailnet.ts.net --token ss_srv_...
+  stateset-server -S studio status
+`;
+
+function resolveConnection(values) {
+  const registry = new ServerHostsRegistry();
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+
+  if (values.server) {
+    const resolved = registry.resolveTarget(values.server);
+    return {
+      url: resolved.url,
+      token: values.token || process.env.STATESET_SERVER_TOKEN || resolved.token || null,
+      label: resolved.label,
+      stateDir,
+    };
+  }
+
+  const runtime = readRuntimeMetadata(stateDir);
+  if (runtime && runtime.url) {
+    return {
+      url: runtime.url,
+      publicUrl: runtime.publicUrl || null,
+      token: values.token || process.env.STATESET_SERVER_TOKEN || runtime.adminToken || null,
+      label: runtime.serverName || 'local',
+      runtime,
+      stateDir,
+    };
+  }
+
+  const state = registry.list();
+  if (state.defaultHost) {
+    const host = registry.get(state.defaultHost);
+    if (host) {
+      return {
+        url: host.url,
+        token: values.token || process.env.STATESET_SERVER_TOKEN || host.token || null,
+        label: host.label,
+        stateDir,
+      };
+    }
+  }
+
+  return {
+    url: `http://${values.host || DEFAULT_SERVER_HOST}:${values.port || DEFAULT_SERVER_PORT}`,
+    token: values.token || process.env.STATESET_SERVER_TOKEN || null,
+    label: 'local',
+    stateDir,
+  };
+}
+
+async function apiRequest(conn, reqPath, { method = 'GET', body = null } = {}) {
+  const headers = { Accept: 'application/json' };
+  if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+  if (body !== null) headers['Content-Type'] = 'application/json';
+
+  const res = await fetch(`${conn.url}${reqPath}`, {
+    method,
+    headers,
+    ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    const msg = data?.error || `HTTP ${res.status}`;
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function cmdRun(values) {
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const paths = getRuntimePaths(stateDir);
+  fs.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+
+  const host = values.host || DEFAULT_SERVER_HOST;
+  const port = values.port ? Number.parseInt(values.port, 10) : DEFAULT_SERVER_PORT;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`Invalid port: ${values.port}`);
+  }
+
+  const dbPath = values.db || paths.defaultStoreDbPath;
+  const isFreshStore = dbPath !== ':memory:' && !fs.existsSync(dbPath);
+
+  // Persist/reuse a local CLI admin token in runtime.json so local CLI commands authenticate cleanly.
+  const previousRuntime = readRuntimeMetadata(stateDir);
+  const adminToken =
+    values.token ||
+    process.env.STATESET_SERVER_TOKEN ||
+    previousRuntime?.adminToken ||
+    generatePrincipalToken();
+
+  let advertisedUrl = values['public-url'] || null;
+  let tailscaleInfo = null;
+
+  if (values.tailscale) {
+    tailscaleInfo = enableTailscaleServe(port);
+    if (!advertisedUrl && tailscaleInfo.httpsUrl) {
+      advertisedUrl = tailscaleInfo.httpsUrl;
+    }
+  }
+
+  const kernel = loadKernelConfig({
+    policyPath: values['kernel-policy'],
+    principalPath: values['kernel-principal'],
+    storeId: values['kernel-store-id'],
+    allowLegacyWrites: true,
+    requireForApply: false,
+  });
+
+  const server = await createIcommerceServer({
+    host,
+    port,
+    socketPath: values.socket === 'none' ? null : values.socket || paths.socketPath,
+    dbPath,
+    stateDbPath: paths.stateDbPath,
+    serverName: values.name || null,
+    allowApply: Boolean(values.apply),
+    seedDemo: Boolean(values.seed || (isFreshStore && values.seed)),
+    enableMcp: !values['no-mcp'],
+    toolProfile: values.profile || 'core',
+    kernel,
+    toolDomains: values.domains
+      ? String(values.domains)
+          .split(',')
+          .map((d) => d.trim())
+          .filter(Boolean)
+      : [],
+    trustTailscaleHeaders: Boolean(values['tailscale-auth'] || values.tailscale),
+    allowAnonymousLoopback: Boolean(values['allow-anonymous']),
+    publicUrl: advertisedUrl,
+    pushRelayUrl: values['push-relay-url'] || process.env.STATESET_PUSH_RELAY_URL || null,
+    backupIntervalMs:
+      values['backup-interval-hours'] && Number(values['backup-interval-hours']) > 0
+        ? Math.round(Number(values['backup-interval-hours']) * 3600_000)
+        : 0,
+    backupRetainCount:
+      values['backup-retain'] !== undefined ? Number.parseInt(values['backup-retain'], 10) : 14,
+    model: values.model || undefined,
+    bootstrapPrincipals: [
+      {
+        name: 'Local Server Admin',
+        role: 'admin',
+        clientType: 'cli',
+        token: adminToken,
+      },
+    ],
+  });
+
+  const info = await server.start();
+
+  writeRuntimeMetadata(stateDir, {
+    pid: process.pid,
+    url: info.url,
+    publicUrl: info.publicUrl,
+    socketPath: info.socketPath,
+    stateDbPath: paths.stateDbPath,
+    dbPath: info.dbPath,
+    serverId: info.serverId,
+    serverName: info.serverName,
+    port: info.port,
+    host: info.host,
+    allowApply: info.allowApply,
+    mcpEnabled: info.mcpEnabled,
+    tailscaleEnabled: Boolean(tailscaleInfo?.enabled),
+    adminToken,
+    startedAt: new Date().toISOString(),
+  });
+
+  if (values.json) {
+    console.log(JSON.stringify({ ...info, tailscale: tailscaleInfo }, null, 2));
+  } else {
+    console.log('');
+    console.log(chalk.bold(`  StateSet iCommerce Server v${CLI_VERSION}`));
+    console.log(`  ${chalk.dim('Server:')}     ${info.serverName} (${info.serverId})`);
+    console.log(`  ${chalk.dim('Local URL:')}  ${chalk.cyan(info.url)}`);
+    if (info.publicUrl) {
+      console.log(`  ${chalk.dim('Tailscale:')}  ${chalk.green(info.publicUrl)}`);
+    }
+    if (info.mcpEnabled) {
+      console.log(`  ${chalk.dim('MCP HTTP:')}   ${info.publicUrl || info.url}/mcp`);
+    }
+    console.log(`  ${chalk.dim('Events SSE:')} ${info.publicUrl || info.url}/api/events`);
+    console.log(`  ${chalk.dim('Store DB:')}   ${info.dbPath}`);
+    console.log(
+      `  ${chalk.dim('Writes:')}     ${info.allowApply ? chalk.yellow('enabled (--apply)') : 'preview / read-only'}`,
+    );
+    console.log('');
+    console.log(
+      chalk.dim('  Connect your iPhone: run `stateset-server pair` in another terminal.'),
+    );
+    console.log('');
+  }
+
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    await server.close();
+    const current = readRuntimeMetadata(stateDir);
+    if (current?.pid === process.pid) {
+      removeRuntimeMetadata(stateDir);
+    }
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+
+  // Stay running until signalled.
+  await new Promise(() => {});
+}
+
+async function cmdStart(values) {
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const paths = getRuntimePaths(stateDir);
+  fs.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+
+  const existing = readRuntimeMetadata(stateDir);
+  if (existing?.pid && isProcessAlive(existing.pid)) {
+    const out = {
+      alreadyRunning: true,
+      pid: existing.pid,
+      url: existing.url,
+      publicUrl: existing.publicUrl,
+    };
+    if (values.json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      console.log(
+        chalk.yellow(`Server is already running (PID ${existing.pid}) at ${existing.url}`),
+      );
+    }
+    return;
+  }
+
+  const runArgs = [__filename, 'run', '--state-dir', stateDir];
+  if (values.db) runArgs.push('--db', values.db);
+  if (values.host) runArgs.push('--host', values.host);
+  if (values.port) runArgs.push('--port', values.port);
+  if (values.name) runArgs.push('--name', values.name);
+  if (values.profile) runArgs.push('--profile', values.profile);
+  if (values.domains) runArgs.push('--domains', values.domains);
+  if (values['kernel-policy']) runArgs.push('--kernel-policy', values['kernel-policy']);
+  if (values['kernel-principal']) runArgs.push('--kernel-principal', values['kernel-principal']);
+  if (values['kernel-store-id']) runArgs.push('--kernel-store-id', values['kernel-store-id']);
+  if (values['public-url']) runArgs.push('--public-url', values['public-url']);
+  if (values['push-relay-url']) runArgs.push('--push-relay-url', values['push-relay-url']);
+  if (values['backup-interval-hours']) {
+    runArgs.push('--backup-interval-hours', values['backup-interval-hours']);
+  }
+  if (values['backup-retain'] !== undefined) {
+    runArgs.push('--backup-retain', values['backup-retain']);
+  }
+  if (values.apply) runArgs.push('--apply');
+  if (values.seed) runArgs.push('--seed');
+  if (values.tailscale) runArgs.push('--tailscale');
+  if (values['tailscale-auth']) runArgs.push('--tailscale-auth');
+  if (values['no-mcp']) runArgs.push('--no-mcp');
+  if (values['allow-anonymous']) runArgs.push('--allow-anonymous');
+
+  const logFd = fs.openSync(paths.logFile, 'a');
+  const child = spawn(process.execPath, runArgs, {
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+  });
+  child.unref();
+  fs.closeSync(logFd);
+
+  // Wait for runtime.json & /health to become ready.
+  const deadline = Date.now() + 8000;
+  let readyRuntime = null;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 150));
+    const meta = readRuntimeMetadata(stateDir);
+    if (meta && meta.pid === child.pid && meta.url) {
+      try {
+        const res = await fetch(`${meta.url}/health`, { signal: AbortSignal.timeout(1000) });
+        if (res.ok) {
+          readyRuntime = meta;
+          break;
+        }
+      } catch {
+        // Still booting.
+      }
+    }
+  }
+
+  if (!readyRuntime) {
+    throw new Error(`Server failed to start within 8s. Check logs: ${paths.logFile}`);
+  }
+
+  if (values.json) {
+    console.log(
+      JSON.stringify(
+        {
+          started: true,
+          pid: readyRuntime.pid,
+          url: readyRuntime.url,
+          publicUrl: readyRuntime.publicUrl,
+          serverId: readyRuntime.serverId,
+          serverName: readyRuntime.serverName,
+          logFile: paths.logFile,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.log(chalk.green(`StateSet iCommerce Server started (PID ${readyRuntime.pid})`));
+    console.log(`  ${chalk.dim('Local URL:')} ${chalk.cyan(readyRuntime.url)}`);
+    if (readyRuntime.publicUrl) {
+      console.log(`  ${chalk.dim('Tailscale:')} ${chalk.green(readyRuntime.publicUrl)}`);
+    }
+    console.log(`  ${chalk.dim('Logs:')}      ${paths.logFile}`);
+    console.log(`  ${chalk.dim('Pair:')}      stateset-server pair`);
+  }
+}
+
+async function cmdStop(values) {
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const runtime = readRuntimeMetadata(stateDir);
+  if (!runtime?.pid) {
+    if (values.json) console.log(JSON.stringify({ stopped: false, reason: 'not_running' }));
+    else console.log('No running local StateSet iCommerce server found.');
+    return;
+  }
+
+  if (isProcessAlive(runtime.pid)) {
+    process.kill(runtime.pid, 'SIGTERM');
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && isProcessAlive(runtime.pid)) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  removeRuntimeMetadata(stateDir);
+
+  if (values.json) {
+    console.log(JSON.stringify({ stopped: true, pid: runtime.pid }));
+  } else {
+    console.log(chalk.green(`Stopped StateSet iCommerce Server (PID ${runtime.pid}).`));
+  }
+}
+
+async function cmdStatus(values) {
+  const conn = resolveConnection(values);
+  const ts = getTailscaleStatus();
+  let health = null;
+  let info = null;
+  let reachable = false;
+  let error = null;
+
+  try {
+    health = await apiRequest(conn, '/health');
+    info = await apiRequest(conn, '/api/server/info');
+    reachable = true;
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+
+  const payload = {
+    reachable,
+    target: conn.url,
+    publicUrl: info?.publicUrl || conn.publicUrl || (ts.running ? ts.httpsUrl : null),
+    pid: conn.runtime?.pid || null,
+    health,
+    info,
+    tailscale: ts,
+    ...(error ? { error } : {}),
+  };
+
+  if (values.json) {
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+
+  if (!reachable) {
+    console.log(chalk.red(`Server unreachable at ${conn.url} (${error})`));
+    console.log(chalk.dim('Start one with: stateset-server start'));
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log('');
+  console.log(chalk.bold(`  ${info?.serverName || 'StateSet iCommerce Server'}`));
+  console.log(
+    `  ${chalk.dim('Status:')}     ${chalk.green('running')} (v${health?.version || CLI_VERSION})`,
+  );
+  console.log(`  ${chalk.dim('Server ID:')}  ${info?.serverId}`);
+  console.log(`  ${chalk.dim('Local URL:')}  ${conn.url}`);
+  if (payload.publicUrl) {
+    console.log(`  ${chalk.dim('HTTPS URL:')}  ${chalk.green(payload.publicUrl)}`);
+  }
+  console.log(`  ${chalk.dim('Dashboard:')}  ${chalk.cyan(`${payload.publicUrl || conn.url}/`)}`);
+  console.log(
+    `  ${chalk.dim('MCP HTTP:')}   ${health?.capabilities?.mcp ? 'enabled (/mcp)' : 'disabled'}`,
+  );
+  console.log(
+    `  ${chalk.dim('Writes:')}     ${health?.store?.allowApply ? 'enabled' : 'preview / read-only'}`,
+  );
+  if (info?.clients) {
+    console.log(
+      `  ${chalk.dim('Clients:')}    ${info.clients.pairedPrincipals} paired, ${info.clients.liveStreams} live stream(s)`,
+    );
+  }
+  console.log(
+    `  ${chalk.dim('Tailscale:')}  ${ts.running ? `${chalk.green('connected')} (${ts.httpsUrl || ts.ipv4})` : ts.backendState}`,
+  );
+  console.log('');
+}
+
+async function cmdPair(values) {
+  const conn = resolveConnection(values);
+  const ts = getTailscaleStatus();
+  const preferredUrl =
+    values.url ||
+    values['public-url'] ||
+    conn.publicUrl ||
+    (ts.running && ts.httpsUrl ? ts.httpsUrl : null) ||
+    conn.url;
+
+  const pairing = await apiRequest(conn, '/api/server/pairings', {
+    method: 'POST',
+    body: {
+      label: values.label || 'iPhone Console',
+      role: normalizeRole(values.role, 'admin'),
+      ttlSeconds: values.ttl ? Number.parseInt(values.ttl, 10) : 600,
+      serverUrl: preferredUrl,
+    },
+  });
+
+  if (values.json) {
+    console.log(JSON.stringify(pairing, null, 2));
+    return;
+  }
+
+  const qr = await renderTerminalQr(pairing.deepLink);
+  console.log('');
+  console.log(chalk.bold('  Pair StateSet Console Mobile'));
+  console.log(`  ${chalk.dim('Server URL:')}   ${chalk.cyan(pairing.serverUrl)}`);
+  console.log(`  ${chalk.dim('Device Label:')} ${pairing.label}`);
+  console.log(`  ${chalk.dim('Role:')}         ${pairing.role}`);
+  console.log(`  ${chalk.dim('Pairing Code:')} ${chalk.bold.yellow(pairing.code)}`);
+  console.log(`  ${chalk.dim('Expires:')}      ${pairing.expiresAt}`);
+  console.log(`  ${chalk.dim('Deep Link:')}    ${pairing.deepLink}`);
+  if (qr) {
+    console.log('');
+    console.log(qr);
+  }
+  console.log(
+    chalk.dim(
+      '  Scan this QR code on your iPhone, or open StateSet Console → Connect Server and paste the link or pairing code.',
+    ),
+  );
+  console.log('');
+}
+
+async function cmdClients(positionals, values) {
+  const sub = positionals[1] || 'ls';
+  const conn = resolveConnection(values);
+
+  if (sub === 'rotate') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server clients rotate <principal-id>');
+    const res = await apiRequest(conn, `/api/server/clients/${encodeURIComponent(id)}/rotate`, {
+      method: 'POST',
+      body: {},
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(`Rotated token for ${res.principal?.name || id} (old token revoked).`),
+      );
+      console.log(`  ${chalk.dim('New Token:')} ${chalk.yellow(res.token)}`);
+    }
+    return;
+  }
+
+  if (sub === 'revoke') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server clients revoke <principal-id>');
+    const res = await apiRequest(conn, `/api/server/clients/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Revoked client principal ${id}.`));
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/clients');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  console.log('');
+  console.log(chalk.bold('  Paired Principals'));
+  for (const p of data.principals || []) {
+    console.log(
+      `    ${chalk.cyan(p.id)}  ${p.name.padEnd(22)}  role=${p.role.padEnd(8)}  type=${p.clientType}  lastSeen=${p.lastSeenAt || 'never'}`,
+    );
+  }
+  console.log('');
+  console.log(chalk.bold(`  Live Event Streams (${(data.liveStreams || []).length})`));
+  for (const c of data.liveStreams || []) {
+    console.log(
+      `    ${chalk.green(c.clientId)}  principal=${c.principalId}  since=${c.connectedAt}`,
+    );
+  }
+  console.log('');
+}
+
+async function cmdEvents(values) {
+  const conn = resolveConnection(values);
+  const params = new URLSearchParams();
+  if (values.session) params.set('session', values.session);
+  if (values.types) params.set('types', values.types);
+
+  if (values.recent) {
+    if (values.lines) params.set('limit', String(values.lines));
+    const qs = params.toString();
+    const data = await apiRequest(conn, `/api/server/events${qs ? `?${qs}` : ''}`);
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    const items = data.events || [];
+    if (items.length === 0) {
+      console.log('No server events recorded yet.');
+      return;
+    }
+    for (const ev of items) {
+      console.log(
+        `${chalk.dim(ev.timestamp)} ${chalk.cyan(`#${ev.seq}`)} ${chalk.yellow(ev.type)} ${JSON.stringify(ev.payload)}`,
+      );
+    }
+    return;
+  }
+
+  const qs = params.toString();
+  const headers = { Accept: 'text/event-stream' };
+  if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+
+  const response = await fetch(`${conn.url}/api/events${qs ? `?${qs}` : ''}`, { headers });
+  if (!response.ok || !response.body) {
+    throw new Error(`Failed to subscribe to events: HTTP ${response.status}`);
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let idx = buffer.indexOf('\n\n');
+    while (idx !== -1) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      idx = buffer.indexOf('\n\n');
+      const dataLines = block
+        .split('\n')
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart());
+      if (dataLines.length === 0) continue;
+      const raw = dataLines.join('\n');
+      if (values.json) {
+        process.stdout.write(`${raw}\n`);
+      } else {
+        try {
+          const ev = JSON.parse(raw);
+          console.log(
+            `${chalk.dim(ev.timestamp)} ${chalk.cyan(`#${ev.seq}`)} ${chalk.yellow(ev.type)} ${JSON.stringify(ev.payload)}`,
+          );
+        } catch {
+          console.log(raw);
+        }
+      }
+    }
+  }
+}
+
+async function cmdAudit(values) {
+  const conn = resolveConnection(values);
+  const limit = values.lines ? Number.parseInt(values.lines, 10) : 50;
+  const qs = Number.isFinite(limit) && limit > 0 ? `?limit=${Math.min(limit, 200)}` : '';
+  const data = await apiRequest(conn, `/api/server/audit${qs}`);
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  const entries = data.entries || [];
+  if (entries.length === 0) {
+    console.log('No audit entries recorded yet.');
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  Operator Audit Trail (${entries.length})`));
+  for (const entry of entries) {
+    console.log(
+      `    ${chalk.dim(entry.timestamp)} ${chalk.cyan(`#${entry.seq}`)} ${chalk.yellow(entry.type)} ${JSON.stringify(entry.payload)}`,
+    );
+  }
+  console.log('');
+}
+
+async function cmdTailscale(positionals, values) {
+  const sub = positionals[1] || 'status';
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const runtime = readRuntimeMetadata(stateDir);
+  const port = values.port
+    ? Number.parseInt(values.port, 10)
+    : runtime?.port || DEFAULT_SERVER_PORT;
+
+  if (sub === 'on' || sub === 'serve') {
+    const result = enableTailscaleServe(port);
+    if (runtime) {
+      writeRuntimeMetadata(stateDir, {
+        ...runtime,
+        publicUrl: result.httpsUrl || runtime.publicUrl,
+        tailscaleEnabled: true,
+      });
+    }
+    if (values.json) console.log(JSON.stringify(result, null, 2));
+    else {
+      console.log(chalk.green('Tailscale Serve enabled.'));
+      console.log(
+        `  ${chalk.dim('HTTPS URL:')} ${chalk.cyan(result.httpsUrl || '(check tailscale status)')}`,
+      );
+      console.log(`  ${chalk.dim('Target:')}    ${result.target}`);
+    }
+    return;
+  }
+
+  if (sub === 'off') {
+    const result = disableTailscaleServe();
+    if (runtime) {
+      writeRuntimeMetadata(stateDir, { ...runtime, tailscaleEnabled: false });
+    }
+    if (values.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(chalk.green('Tailscale Serve disabled.'));
+    return;
+  }
+
+  const status = getTailscaleStatus();
+  if (values.json) console.log(JSON.stringify(status, null, 2));
+  else {
+    console.log(
+      `Tailscale: ${status.running ? chalk.green('connected') : chalk.yellow(status.backendState)}`,
+    );
+    if (status.httpsUrl) console.log(`  MagicDNS HTTPS: ${chalk.cyan(status.httpsUrl)}`);
+    if (status.ipv4) console.log(`  Tailnet IPv4:   ${status.ipv4}`);
+  }
+}
+
+async function cmdHosts(positionals, values) {
+  const sub = positionals[1] || 'ls';
+  const registry = new ServerHostsRegistry();
+
+  if (sub === 'add') {
+    const label = positionals[2];
+    const url = positionals[3];
+    if (!label || !url) {
+      throw new Error('Usage: stateset-server hosts add <label> <url> [--token <token>]');
+    }
+    const entry = registry.add({ label, url, token: values.token || null });
+    if (values.json) console.log(JSON.stringify(entry, null, 2));
+    else console.log(chalk.green(`Saved host "${entry.label}" → ${entry.url}`));
+    return;
+  }
+
+  if (sub === 'remove' || sub === 'rm') {
+    const label = positionals[2];
+    if (!label) throw new Error('Usage: stateset-server hosts remove <label>');
+    const removed = registry.remove(label);
+    if (!removed) throw new Error(`Host "${label}" not found.`);
+    if (values.json) console.log(JSON.stringify({ removed: true, label }));
+    else console.log(chalk.green(`Removed host "${label}".`));
+    return;
+  }
+
+  if (sub === 'use') {
+    const label = positionals[2];
+    const target = registry.setDefault(label || null);
+    if (values.json) console.log(JSON.stringify({ defaultHost: target?.label || null }));
+    else
+      console.log(
+        target ? chalk.green(`Default host set to "${target.label}".`) : 'Cleared default host.',
+      );
+    return;
+  }
+
+  if (sub === 'check') {
+    const { hosts } = registry.list();
+    const results = await Promise.all(
+      hosts.map(async (host) => {
+        const start = Date.now();
+        try {
+          const res = await fetch(`${host.url}/health`, { signal: AbortSignal.timeout(4000) });
+          return {
+            label: host.label,
+            url: host.url,
+            reachable: res.ok,
+            status: res.status,
+            latencyMs: Date.now() - start,
+          };
+        } catch (err) {
+          return {
+            label: host.label,
+            url: host.url,
+            reachable: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }),
+    );
+    if (values.json) console.log(JSON.stringify({ results }, null, 2));
+    else {
+      for (const r of results) {
+        console.log(
+          `  ${r.reachable ? chalk.green('●') : chalk.red('○')} ${r.label.padEnd(18)} ${r.url} ${r.reachable ? chalk.dim(`${r.latencyMs}ms`) : chalk.red(r.error || `HTTP ${r.status}`)}`,
+        );
+      }
+    }
+    return;
+  }
+
+  const state = registry.list();
+  if (values.json) {
+    console.log(
+      JSON.stringify(
+        {
+          defaultHost: state.defaultHost,
+          hosts: state.hosts.map(({ token, ...rest }) => ({ ...rest, hasToken: Boolean(token) })),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (state.hosts.length === 0) {
+    console.log(
+      'No saved hosts. Add one with: stateset-server hosts add studio https://studio.tailnet.ts.net',
+    );
+    return;
+  }
+  for (const h of state.hosts) {
+    const star = state.defaultHost === h.label ? chalk.green('*') : ' ';
+    console.log(
+      ` ${star} ${chalk.cyan(h.label.padEnd(18))} ${h.url} ${h.token ? chalk.dim('(token saved)') : ''}`,
+    );
+  }
+}
+
+async function cmdLogs(values) {
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const { logFile } = getRuntimePaths(stateDir);
+  if (!fs.existsSync(logFile)) {
+    console.log(`No log file found at ${logFile}`);
+    return;
+  }
+  const linesCount = values.lines ? Number.parseInt(values.lines, 10) : 50;
+  if (values.follow) {
+    const child = spawn('tail', ['-n', String(linesCount), '-f', logFile], { stdio: 'inherit' });
+    await new Promise((resolve) => child.on('exit', resolve));
+    return;
+  }
+  const content = fs.readFileSync(logFile, 'utf8').split('\n');
+  console.log(content.slice(-linesCount).join('\n'));
+}
+
+async function cmdChat(positionals, values) {
+  const prompt = positionals.slice(1).join(' ').trim();
+  if (!prompt) {
+    throw new Error('Usage: stateset-server chat "<prompt>" [--chat <id>] [-S <host>]');
+  }
+  const conn = resolveConnection(values);
+  const headers = {
+    Accept: 'text/event-stream',
+    'Content-Type': 'application/json',
+  };
+  if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+
+  const response = await fetch(`${conn.url}/api/ai/agent-chat`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      message: prompt,
+      ...(values.chat ? { chat_id: values.chat } : {}),
+    }),
+  });
+  if (!response.ok || !response.body) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Chat failed (HTTP ${response.status}): ${errText}`);
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let chatId = values.chat || null;
+  let fullText = '';
+  const tools = [];
+
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let idx = buffer.indexOf('\n\n');
+    while (idx !== -1) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      idx = buffer.indexOf('\n\n');
+      const dataLines = block
+        .split('\n')
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart());
+      if (dataLines.length === 0) continue;
+      let ev;
+      try {
+        ev = JSON.parse(dataLines.join('\n'));
+      } catch {
+        continue;
+      }
+      if (ev.chat_id && !chatId) chatId = ev.chat_id;
+      if (ev.type === 'text_delta' && typeof ev.content === 'string') {
+        fullText += ev.content;
+        if (!values.json) process.stdout.write(ev.content);
+      } else if (ev.type === 'tool_call') {
+        tools.push(ev.tool_name || ev.tool);
+        if (!values.json) process.stderr.write(chalk.dim(`[tool] ${ev.tool_name || ev.tool}\n`));
+      } else if (ev.type === 'confirm_required') {
+        if (!values.json) {
+          process.stderr.write(
+            chalk.yellow(
+              `\n[approval required] ${ev.hint || ev.tool_name} — approve in iPhone app or via \`stateset-server approvals\`.\n`,
+            ),
+          );
+        }
+      } else if (ev.type === 'error') {
+        throw new Error(ev.message || 'Agent turn failed');
+      }
+    }
+  }
+
+  if (values.json) {
+    console.log(JSON.stringify({ chatId, response: fullText, tools }, null, 2));
+  } else {
+    process.stdout.write('\n');
+    if (chatId) console.error(chalk.dim(`chat_id: ${chatId}`));
+  }
+}
+
+async function cmdApprovals(positionals, values) {
+  const sub = positionals[1] || 'ls';
+  const conn = resolveConnection(values);
+
+  if (sub === 'approve' || sub === 'deny' || sub === 'abort' || sub === 'dismiss') {
+    const id = positionals[2];
+    if (!id)
+      throw new Error(`Usage: stateset-server approvals ${sub} <escalation-id> [--reason "..."]`);
+    const result = await apiRequest(conn, '/api/ai/loop-escalation', {
+      method: 'POST',
+      body: {
+        escalation_id: id,
+        action: sub,
+        ...(values.reason ? { resolution: values.reason } : {}),
+      },
+    });
+    if (values.json) console.log(JSON.stringify(result, null, 2));
+    else
+      console.log(
+        chalk.green(`Escalation ${id} resolved (${sub}). Loop status: ${result.loop_status}`),
+      );
+    return;
+  }
+
+  const queue = await apiRequest(conn, '/api/ai/escalation-queue?limit=50');
+  if (values.json) {
+    console.log(JSON.stringify(queue, null, 2));
+    return;
+  }
+  if (!queue.items || queue.items.length === 0) {
+    console.log('No pending approvals.');
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  Pending Approvals (${queue.total})`));
+  for (const item of queue.items) {
+    console.log(
+      `    ${chalk.yellow(item.id)}  ${item.title}  ${chalk.dim(`loop=${item.loop_id}`)}`,
+    );
+  }
+  console.log('');
+}
+
+async function cmdStore(positionals, values) {
+  const sub = positionals[1] || 'summary';
+  const conn = resolveConnection(values);
+
+  if (sub === 'ship') {
+    const orderId = positionals[2];
+    if (!orderId) {
+      throw new Error('Usage: stateset-server store ship <order-id> [--tracking <number>]');
+    }
+    const res = await apiRequest(conn, `/api/commerce/orders/${encodeURIComponent(orderId)}/ship`, {
+      method: 'POST',
+      body: values.tracking ? { trackingNumber: values.tracking } : {},
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Shipped order ${orderId} (status: ${res.order?.status || 'shipped'}).`),
+      );
+    return;
+  }
+
+  if (sub === 'cancel') {
+    const orderId = positionals[2];
+    if (!orderId) {
+      throw new Error('Usage: stateset-server store cancel <order-id>');
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/orders/${encodeURIComponent(orderId)}/cancel`,
+      {
+        method: 'POST',
+        body: {},
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Cancelled order ${orderId} (status: ${res.order?.status || 'cancelled'}).`),
+      );
+    return;
+  }
+
+  if (sub === 'adjust') {
+    const sku = positionals[2];
+    const delta = Number(positionals[3]);
+    if (!sku || !Number.isFinite(delta) || delta === 0) {
+      throw new Error(
+        'Usage: stateset-server store adjust <sku> <non-zero-delta> [--reason "..."]',
+      );
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/inventory/${encodeURIComponent(sku)}/adjust`,
+      {
+        method: 'POST',
+        body: {
+          delta,
+          ...(values.reason ? { reason: values.reason } : {}),
+        },
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Adjusted inventory for ${sku} by ${delta > 0 ? `+${delta}` : delta}.`),
+      );
+    return;
+  }
+
+  if (sub === 'approve-return') {
+    const returnId = positionals[2];
+    if (!returnId) {
+      throw new Error('Usage: stateset-server store approve-return <return-id>');
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/returns/${encodeURIComponent(returnId)}/approve`,
+      {
+        method: 'POST',
+        body: {},
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Approved return ${returnId} (status: ${res.return?.status || 'approved'}).`),
+      );
+    return;
+  }
+
+  if (sub === 'reject-return') {
+    const returnId = positionals[2];
+    if (!returnId) {
+      throw new Error('Usage: stateset-server store reject-return <return-id> [--reason "..."]');
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/returns/${encodeURIComponent(returnId)}/reject`,
+      {
+        method: 'POST',
+        body: values.reason ? { reason: values.reason } : {},
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Rejected return ${returnId} (status: ${res.return?.status || 'rejected'}).`),
+      );
+    return;
+  }
+
+  if (sub === 'complete-return') {
+    const returnId = positionals[2];
+    if (!returnId) {
+      throw new Error(
+        'Usage: stateset-server store complete-return <return-id> [--tracking <num>] [--disposition restock|damaged|discard|refurbish]',
+      );
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/returns/${encodeURIComponent(returnId)}/complete`,
+      {
+        method: 'POST',
+        body: {
+          ...(values.tracking ? { trackingNumber: values.tracking } : {}),
+          ...(values.disposition ? { disposition: values.disposition } : {}),
+        },
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Completed return ${returnId} (status: ${res.return?.status || 'completed'}).`),
+      );
+    return;
+  }
+
+  if (sub === 'create-product') {
+    if (!values.name || !values.sku || !values.price) {
+      throw new Error(
+        'Usage: stateset-server store create-product --name "<name>" --sku "<sku>" --price "29.99" [--qty 50]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/products', {
+      method: 'POST',
+      body: {
+        name: values.name,
+        sku: values.sku,
+        price: values.price,
+        initialQuantity: values.qty ? Number.parseInt(values.qty, 10) : 0,
+        activate: true,
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(
+          `Created product "${res.product?.name}" (id: ${res.product?.id}, status: ${res.product?.status}).`,
+        ),
+      );
+    return;
+  }
+
+  if (sub === 'create-customer') {
+    if (!values.email || !values.first || !values.last) {
+      throw new Error(
+        'Usage: stateset-server store create-customer --email "ada@example.com" --first "Ada" --last "Lovelace" [--phone "..."]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/customers', {
+      method: 'POST',
+      body: {
+        email: values.email,
+        firstName: values.first,
+        lastName: values.last,
+        ...(values.phone ? { phone: values.phone } : {}),
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Created customer ${res.customer?.email || values.email} (id: ${res.customer?.id}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'create-order') {
+    if (!values.customer || !values.sku || !values.price) {
+      throw new Error(
+        'Usage: stateset-server store create-order --customer <id> --sku <sku> --price "29.99" [--qty 1]',
+      );
+    }
+    const qty = values.qty ? Number.parseInt(values.qty, 10) : 1;
+    const res = await apiRequest(conn, '/api/commerce/orders', {
+      method: 'POST',
+      body: {
+        customerId: values.customer,
+        currency: 'USD',
+        items: [
+          {
+            sku: values.sku,
+            name: values.name || values.sku,
+            quantity: Number.isFinite(qty) && qty >= 1 ? qty : 1,
+            unitPrice: values.price,
+          },
+        ],
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Created order ${res.order?.orderNumber || res.order?.id} (total: ${res.order?.currency || 'USD'} ${res.order?.totalAmountExact ?? res.order?.totalAmount}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'record-payment') {
+    const orderId = positionals[2];
+    if (!orderId || !values.amount) {
+      throw new Error('Usage: stateset-server store record-payment <order-id> --amount "29.99"');
+    }
+    const res = await apiRequest(conn, '/api/commerce/payments', {
+      method: 'POST',
+      body: {
+        orderId,
+        amount: values.amount,
+        capture: true,
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Recorded payment ${res.payment?.id} for order ${orderId} (status: ${res.payment?.status}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'refund-payment') {
+    const paymentId = positionals[2];
+    if (!paymentId || !values.amount) {
+      throw new Error(
+        'Usage: stateset-server store refund-payment <payment-id> --amount "10.00" [--reason "..."]',
+      );
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/payments/${encodeURIComponent(paymentId)}/refund`,
+      {
+        method: 'POST',
+        body: {
+          amount: values.amount,
+          ...(values.reason ? { reason: values.reason } : {}),
+        },
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Refunded ${values.amount} on payment ${paymentId} (refund: ${res.refund?.id}, status: ${res.refund?.status}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'create-promo') {
+    if (!values.name) {
+      throw new Error(
+        'Usage: stateset-server store create-promo --name "Summer 20%" --type percentage_off --value "20" [--code "SUMMER20"]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/promotions', {
+      method: 'POST',
+      body: {
+        name: values.name,
+        type: values.type || 'percentage_off',
+        ...(values.value ? { value: values.value } : {}),
+        ...(values.code ? { couponCode: values.code } : {}),
+        activate: true,
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Created promotion "${res.promotion?.name}" (id: ${res.promotion?.id}, status: ${res.promotion?.status}${res.coupon?.code ? `, code: ${res.coupon.code}` : ''}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'issue-gift-card') {
+    if (!values.amount) {
+      throw new Error(
+        'Usage: stateset-server store issue-gift-card --amount "50.00" [--email "ada@example.com"] [--code "GIFT50"]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/gift-cards', {
+      method: 'POST',
+      body: {
+        initialBalance: values.amount,
+        currency: 'USD',
+        ...(values.email ? { recipientEmail: values.email } : {}),
+        ...(values.code ? { code: values.code } : {}),
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Issued gift card ${res.giftCard?.code || res.giftCard?.id} (balance: ${res.giftCard?.currency || 'USD'} ${res.giftCard?.currentBalance ?? values.amount}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'issue-credit') {
+    if (!values.customer || !values.amount) {
+      throw new Error(
+        'Usage: stateset-server store issue-credit --customer <id> --amount "25.00" [--reason manual|compensation|loyalty]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/store-credits', {
+      method: 'POST',
+      body: {
+        customerId: values.customer,
+        amount: values.amount,
+        currency: 'USD',
+        ...(values.reason ? { reason: values.reason } : {}),
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Issued store credit ${res.credit?.id} (${res.credit?.currency || 'USD'} ${res.credit?.currentBalance ?? values.amount}) to ${values.customer}.`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (
+    sub === 'pause-subscription' ||
+    sub === 'resume-subscription' ||
+    sub === 'cancel-subscription'
+  ) {
+    const subId = positionals[2];
+    const action = sub.replace('-subscription', '');
+    if (!subId) {
+      throw new Error(`Usage: stateset-server store ${sub} <subscription-id> [--reason "..."]`);
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/subscriptions/${encodeURIComponent(subId)}/${action}`,
+      {
+        method: 'POST',
+        body: {
+          ...(values.reason ? { reason: values.reason } : {}),
+          ...(action === 'cancel' ? { immediate: true } : {}),
+        },
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Updated subscription ${subId} (${action} -> ${res.subscription?.status || action}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'export') {
+    const exportType = (positionals[2] || 'orders').toLowerCase();
+    const headers = { Accept: 'text/csv' };
+    if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+    const response = await fetch(
+      `${conn.url}/api/commerce/export?type=${encodeURIComponent(exportType)}`,
+      { headers },
+    );
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`Export failed (HTTP ${response.status}): ${text}`);
+    }
+    process.stdout.write(text);
+    return;
+  }
+
+  if (sub === 'activate-product' || sub === 'archive-product') {
+    const productId = positionals[2];
+    const action = sub === 'activate-product' ? 'activate' : 'archive';
+    if (!productId) {
+      throw new Error(`Usage: stateset-server store ${sub} <product-id>`);
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/products/${encodeURIComponent(productId)}/${action}`,
+      { method: 'POST', body: {} },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `${action === 'activate' ? 'Activated' : 'Archived'} product ${productId} (status: ${res.product?.status || action}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'create-shipment') {
+    const orderId = positionals[2];
+    if (!orderId) {
+      throw new Error(
+        'Usage: stateset-server store create-shipment <order-id> [--carrier ups] [--tracking 1Z...] [--name "..."] [--address "..."]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/shipments', {
+      method: 'POST',
+      body: {
+        orderId,
+        ...(values.carrier ? { carrier: values.carrier } : {}),
+        ...(values.tracking ? { trackingNumber: values.tracking } : {}),
+        ...(values.name ? { recipientName: values.name } : {}),
+        ...(values.address ? { shippingAddress: values.address } : {}),
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Created shipment ${res.shipment?.shipmentNumber || res.shipment?.id} for order ${orderId} (status: ${res.shipment?.status}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'deliver-shipment') {
+    const shipmentId = positionals[2];
+    if (!shipmentId) {
+      throw new Error('Usage: stateset-server store deliver-shipment <shipment-id>');
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/shipments/${encodeURIComponent(shipmentId)}/deliver`,
+      { method: 'POST', body: {} },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Delivered shipment ${res.shipment?.shipmentNumber || shipmentId} (status: ${res.shipment?.status || 'delivered'}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'analytics') {
+    const period = values.period || 'last30days';
+    const data = await apiRequest(
+      conn,
+      `/api/commerce/analytics?period=${encodeURIComponent(period)}`,
+    );
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    const s = data.salesSummary || {};
+    const inv = data.inventoryHealth || {};
+    const ret = data.returnMetrics || {};
+    console.log('');
+    console.log(chalk.bold(`  Store Analytics (${data.period})`));
+    console.log(`  ${chalk.dim('Total Revenue:')}   ${s.totalRevenue ?? '0'}`);
+    console.log(`  ${chalk.dim('Orders:')}          ${s.orderCount ?? 0}`);
+    console.log(`  ${chalk.dim('Avg Order Value:')} ${s.averageOrderValue ?? '0'}`);
+    console.log(`  ${chalk.dim('Items Sold:')}      ${s.itemsSold ?? 0}`);
+    console.log(
+      `  ${chalk.dim('Return Rate:')}     ${ret.returnRatePercent ?? 0}% (${ret.totalReturns ?? 0} returns)`,
+    );
+    console.log(
+      `  ${chalk.dim('Inventory SKUs:')}  ${inv.totalSkus ?? 0} (${inv.lowStockSkus ?? 0} low, ${inv.outOfStockSkus ?? 0} out)`,
+    );
+    if (Array.isArray(data.topProducts) && data.topProducts.length > 0) {
+      console.log('');
+      console.log(chalk.bold('  Top Products'));
+      for (const p of data.topProducts) {
+        console.log(`    ${chalk.cyan(p.sku || p.name)}  ${p.unitsSold} sold  rev=${p.revenue}`);
+      }
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'cancel-cart' || sub === 'expire-cart') {
+    const cartId = positionals[2];
+    const action = sub === 'cancel-cart' ? 'cancel' : 'expire';
+    if (!cartId) {
+      throw new Error(`Usage: stateset-server store ${sub} <cart-id>`);
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/carts/${encodeURIComponent(cartId)}/${action}`,
+      { method: 'POST', body: {} },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `${action === 'cancel' ? 'Cancelled' : 'Expired'} cart ${res.cart?.cartNumber || cartId} (status: ${res.cart?.status || action}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'create-invoice') {
+    if (!values.customer || !values.name || !values.price) {
+      throw new Error(
+        'Usage: stateset-server store create-invoice --customer <id> --name "<description>" --price "120.00" [--qty 1]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/invoices', {
+      method: 'POST',
+      body: {
+        customerId: values.customer,
+        currency: 'USD',
+        items: [
+          {
+            description: values.name,
+            quantity: values.qty ? String(values.qty) : '1',
+            unitPrice: values.price,
+          },
+        ],
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Created invoice ${res.invoice?.invoiceNumber || res.invoice?.id} (total: ${res.invoice?.currency || 'USD'} ${res.invoice?.totalExact ?? res.invoice?.total}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'send-invoice' || sub === 'void-invoice') {
+    const invoiceId = positionals[2];
+    const action = sub === 'send-invoice' ? 'send' : 'void';
+    if (!invoiceId) {
+      throw new Error(`Usage: stateset-server store ${sub} <invoice-id>`);
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/invoices/${encodeURIComponent(invoiceId)}/${action}`,
+      { method: 'POST', body: {} },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `${action === 'send' ? 'Sent' : 'Voided'} invoice ${res.invoice?.invoiceNumber || invoiceId} (status: ${res.invoice?.status}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'pay-invoice') {
+    const invoiceId = positionals[2];
+    if (!invoiceId || !values.amount) {
+      throw new Error('Usage: stateset-server store pay-invoice <invoice-id> --amount "120.00"');
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/invoices/${encodeURIComponent(invoiceId)}/record-payment`,
+      {
+        method: 'POST',
+        body: { amount: values.amount, paymentMethod: 'wire' },
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Recorded payment on invoice ${res.invoice?.invoiceNumber || invoiceId} (status: ${res.invoice?.status}, balanceDue: ${res.invoice?.balanceDue}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'moderate-review') {
+    const reviewId = positionals[2];
+    const nextStatus = values.status || positionals[3];
+    if (!reviewId || !nextStatus) {
+      throw new Error(
+        'Usage: stateset-server store moderate-review <review-id> --status approved|rejected|flagged',
+      );
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/reviews/${encodeURIComponent(reviewId)}/moderate`,
+      { method: 'POST', body: { status: nextStatus } },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Moderated review ${reviewId} -> ${res.review?.status || nextStatus}.`),
+      );
+    return;
+  }
+
+  if (sub === 'adjust-points') {
+    const accountId = positionals[2];
+    const delta = Math.trunc(Number(positionals[3]));
+    if (!accountId || !Number.isFinite(delta) || delta === 0) {
+      throw new Error(
+        'Usage: stateset-server store adjust-points <loyalty-account-id> <non-zero-delta> [--reason "..."]',
+      );
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/loyalty/accounts/${encodeURIComponent(accountId)}/adjust`,
+      {
+        method: 'POST',
+        body: {
+          points: delta,
+          ...(values.reason ? { reason: values.reason } : {}),
+        },
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Adjusted loyalty points for ${accountId} by ${delta > 0 ? `+${delta}` : delta}.`,
+        ),
+      );
+    }
+    return;
+  }
+
+  const validSubs = new Set([
+    'summary',
+    'orders',
+    'shipments',
+    'carts',
+    'invoices',
+    'reviews',
+    'loyalty',
+    'returns',
+    'payments',
+    'promotions',
+    'gift-cards',
+    'store-credits',
+    'subscriptions',
+    'inventory',
+    'customers',
+    'products',
+  ]);
+  if (!validSubs.has(sub)) {
+    throw new Error(
+      'Usage: stateset-server store [summary|analytics|orders|shipments|carts|invoices|reviews|loyalty|returns|payments|promotions|gift-cards|store-credits|subscriptions|inventory|customers|products|export|ship|create-shipment|deliver-shipment|cancel|cancel-cart|expire-cart|create-invoice|send-invoice|pay-invoice|void-invoice|moderate-review|adjust-points|adjust|create-product|create-customer|create-order|record-payment|refund-payment|create-promo|issue-gift-card|issue-credit|pause-subscription|resume-subscription|cancel-subscription|approve-return|reject-return|complete-return|activate-product|archive-product]',
+    );
+  }
+  const data = await apiRequest(conn, `/api/commerce/${sub}`);
+  if (values.json || sub !== 'summary') {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  ${data.serverName} — Store Summary`));
+  console.log(`  ${chalk.dim('Orders:')}          ${data.counts.orders}`);
+  console.log(`  ${chalk.dim('Shipments:')}       ${data.counts.shipments ?? 0}`);
+  console.log(`  ${chalk.dim('Abandoned Carts:')} ${data.counts.abandonedCarts ?? 0}`);
+  console.log(`  ${chalk.dim('Pending Returns:')} ${data.counts.pendingReturns ?? 0}`);
+  console.log(`  ${chalk.dim('Payments:')}        ${data.counts.payments ?? 0}`);
+  console.log(`  ${chalk.dim('Active Promos:')}   ${data.counts.activePromotions ?? 0}`);
+  console.log(`  ${chalk.dim('Customers:')}       ${data.counts.customers}`);
+  console.log(`  ${chalk.dim('Products:')}        ${data.counts.products}`);
+  console.log(`  ${chalk.dim('Inventory SKUs:')}  ${data.counts.inventoryItems}`);
+  console.log(`  ${chalk.dim('Reorder Needed:')}  ${data.counts.reorderNeeded}`);
+  if (data.maintenanceMode) {
+    console.log(`  ${chalk.red.bold('Maintenance:')}     ACTIVE (writes paused)`);
+  }
+  console.log(
+    `  ${chalk.dim('Write Mode:')}      ${data.allowApply ? chalk.yellow('enabled') : 'preview / read-only'}`,
+  );
+  if (data.kernelEnabled) {
+    console.log(`  ${chalk.dim('Kernel Policy:')}   ${chalk.green('strict governed mode')}`);
+  }
+  console.log('');
+}
+
+async function cmdBackup(positionals, values) {
+  const sub = positionals[1] || 'create';
+  const conn = resolveConnection(values);
+
+  if (sub === 'ls' || sub === 'list') {
+    const data = await apiRequest(conn, '/api/server/backups');
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    const backups = data.backups || [];
+    if (backups.length === 0) {
+      console.log('No backups created yet. Run `stateset-server backup` to create one.');
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  Hot SQLite Backups (${backups.length})`));
+    for (const b of backups) {
+      const kb = Math.max(1, Math.round((b.totalBytes || 0) / 1024));
+      console.log(`    ${chalk.cyan(b.id)}  ${kb} KB  ${chalk.dim(b.createdAt || '')}`);
+    }
+    console.log('');
+    return;
+  }
+
+  const res = await apiRequest(conn, '/api/server/backup', { method: 'POST', body: {} });
+  if (values.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  const kb = Math.max(1, Math.round((res.backup?.totalBytes || 0) / 1024));
+  console.log(chalk.green(`Created hot SQLite backup ${res.backup?.id} (${kb} KB).`));
+}
+
+async function cmdMcpConfig(values) {
+  const conn = resolveConnection(values);
+  const ts = getTailscaleStatus();
+  const preferredUrl =
+    values.url ||
+    values['public-url'] ||
+    conn.publicUrl ||
+    (ts.running && ts.httpsUrl ? ts.httpsUrl : null) ||
+    conn.url;
+  const role = values.role === 'operator' ? 'operator' : 'agent';
+  const name = values.label || 'MCP Agent';
+
+  const res = await apiRequest(conn, '/api/server/agent-tokens', {
+    method: 'POST',
+    body: { name, role, serverUrl: preferredUrl },
+  });
+
+  if (values.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  console.log('');
+  console.log(
+    chalk.bold(`  Drop-in MCP Config (${res.principal.name}, role=${res.principal.role})`),
+  );
+  console.log(`  ${chalk.dim('Endpoint:')}     ${chalk.cyan(res.mcpUrl)}`);
+  console.log(
+    `  ${chalk.dim('Principal ID:')} ${res.principal.id} ${chalk.dim('(revoke anytime via `stateset-server clients revoke`)')}`,
+  );
+  console.log('');
+  console.log(JSON.stringify(res.mcpConfig, null, 2));
+  console.log('');
+}
+
+async function cmdDoctor(values) {
+  const conn = resolveConnection(values);
+  const report = await apiRequest(conn, '/api/server/doctor');
+  const ts = getTailscaleStatus();
+  const full = {
+    ...report,
+    tailscale: {
+      installed: ts.installed,
+      running: ts.running,
+      httpsUrl: ts.httpsUrl,
+      backendState: ts.backendState,
+    },
+  };
+  if (values.json) {
+    console.log(JSON.stringify(full, null, 2));
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  ${report.serverName || 'StateSet iCommerce Server'} — Doctor`));
+  for (const check of report.checks || []) {
+    const icon =
+      check.status === 'pass'
+        ? chalk.green('✓')
+        : check.status === 'warn'
+          ? chalk.yellow('!')
+          : chalk.red('✗');
+    console.log(`  ${icon} ${check.label.padEnd(28)} ${chalk.dim(check.detail)}`);
+  }
+  const tsIcon = ts.running ? chalk.green('✓') : chalk.yellow('!');
+  console.log(
+    `  ${tsIcon} ${'Tailscale HTTPS'.padEnd(28)} ${chalk.dim(ts.running ? ts.httpsUrl || ts.ipv4 : ts.backendState)}`,
+  );
+  console.log('');
+  if (!report.ok) process.exitCode = 1;
+}
+
+async function cmdRestore(positionals, values) {
+  const backupId = positionals[1];
+  if (!backupId) {
+    throw new Error('Usage: stateset-server restore <backup-id> [--state-dir <dir>] [--db <path>]');
+  }
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const result = restoreHotBackup({
+    stateDir,
+    backupId,
+    dbPath: values.db || null,
+  });
+  if (values.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  console.log(chalk.green(`Restored backup ${result.backupId}:`));
+  for (const f of result.files) {
+    console.log(`  ${chalk.dim(f.name)} → ${f.path}`);
+  }
+}
+
+async function cmdWebhooks(positionals, values) {
+  const sub = positionals[1] || 'ls';
+  const conn = resolveConnection(values);
+
+  if (sub === 'add') {
+    const source = positionals[2];
+    if (!source) {
+      throw new Error(
+        'Usage: stateset-server webhooks add <source> [--secret <secret>] [--auto-task "<prompt>"]',
+      );
+    }
+    const created = await apiRequest(conn, '/api/server/webhooks', {
+      method: 'POST',
+      body: {
+        source,
+        secret: values.secret || null,
+        description: values.label || null,
+        autoTask: values['auto-task'] || null,
+      },
+    });
+    if (values.json) console.log(JSON.stringify(created, null, 2));
+    else {
+      console.log(chalk.green(`Registered webhook source "${created.webhook.source}"`));
+      console.log(
+        `  ${chalk.dim('Endpoint:')}  ${conn.publicUrl || conn.url}/api/webhooks/${created.webhook.source}`,
+      );
+      console.log(`  ${chalk.dim('Secret:')}    ${chalk.yellow(created.webhook.secret)}`);
+      if (created.webhook.autoTask) {
+        console.log(`  ${chalk.dim('Auto-Task:')} ${created.webhook.autoTask}`);
+      }
+    }
+    return;
+  }
+
+  if (sub === 'remove' || sub === 'rm') {
+    const source = positionals[2];
+    if (!source) throw new Error('Usage: stateset-server webhooks remove <source>');
+    const res = await apiRequest(conn, `/api/server/webhooks/${encodeURIComponent(source)}`, {
+      method: 'DELETE',
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Removed webhook source "${source}".`));
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/webhooks');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  Webhook Sources (${(data.sources || []).length})`));
+  for (const s of data.sources || []) {
+    const autoInfo = s.autoTask ? `  ${chalk.dim(`auto-task="${s.autoTask}"`)}` : '';
+    console.log(`    ${chalk.cyan(s.source.padEnd(16))} enabled=${s.enabled}${autoInfo}`);
+  }
+  console.log('');
+  console.log(chalk.bold(`  Recent Events (${(data.recentEvents || []).length})`));
+  for (const ev of (data.recentEvents || []).slice(0, 10)) {
+    console.log(`    ${chalk.dim(ev.received_at)}  ${chalk.yellow(ev.source)}  ${ev.event_type}`);
+  }
+  console.log('');
+}
+
+async function cmdMetrics(values) {
+  const conn = resolveConnection(values);
+  if (values.prometheus) {
+    const headers = { Accept: 'text/plain' };
+    if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+    const response = await fetch(`${conn.url}/metrics`, { headers });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`Metrics request failed (HTTP ${response.status}): ${text}`);
+    }
+    process.stdout.write(text);
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/metrics');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  ${data.serverName} — Server Metrics`));
+  console.log(`  ${chalk.dim('Uptime:')}          ${data.uptimeSec}s`);
+  console.log(
+    `  ${chalk.dim('Principals:')}      ${data.principals} paired, ${data.liveStreams} live stream(s)`,
+  );
+  console.log(`  ${chalk.dim('Approvals:')}       ${data.pendingEscalations} pending`);
+  console.log(`  ${chalk.dim('Orders:')}          ${data.commerce.orders}`);
+  console.log(`  ${chalk.dim('Pending Returns:')} ${data.commerce.pendingReturns}`);
+  console.log(`  ${chalk.dim('Payments:')}        ${data.commerce.payments}`);
+  console.log(`  ${chalk.dim('Active Promos:')}   ${data.commerce.activePromotions}`);
+  console.log(`  ${chalk.dim('Reorder Needed:')}  ${data.commerce.reorderNeeded}`);
+  console.log(
+    `  ${chalk.dim('Hot Backups:')}     ${data.backups} (retain ${data.backupRetainCount})`,
+  );
+  console.log('');
+}
+
+async function cmdOutbound(positionals, values) {
+  const sub = positionals[1] || 'ls';
+  const conn = resolveConnection(values);
+
+  if (sub === 'add') {
+    const name = positionals[2];
+    const url = positionals[3];
+    if (!name || !url) {
+      throw new Error(
+        'Usage: stateset-server outbound add <name> <https-url> [--events commerce.*,escalation.*] [--secret <sec>]',
+      );
+    }
+    const events = values.events
+      ? String(values.events)
+          .split(',')
+          .map((e) => e.trim())
+          .filter(Boolean)
+      : ['commerce.*', 'escalation.*'];
+    const created = await apiRequest(conn, '/api/server/outbound-webhooks', {
+      method: 'POST',
+      body: {
+        name,
+        url,
+        events,
+        ...(values.secret ? { secret: values.secret } : {}),
+      },
+    });
+    if (values.json) console.log(JSON.stringify(created, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Registered outbound webhook "${created.webhook.name}" (${created.webhook.id})`,
+        ),
+      );
+      console.log(`  ${chalk.dim('URL:')}    ${created.webhook.url}`);
+      console.log(`  ${chalk.dim('Events:')} ${created.webhook.events.join(', ')}`);
+      console.log(`  ${chalk.dim('Secret:')} ${chalk.yellow(created.webhook.secret)}`);
+    }
+    return;
+  }
+
+  if (sub === 'test') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server outbound test <webhook-id>');
+    const res = await apiRequest(
+      conn,
+      `/api/server/outbound-webhooks/${encodeURIComponent(id)}/test`,
+      {
+        method: 'POST',
+        body: {},
+      },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      const d = res.delivery;
+      console.log(
+        d?.ok
+          ? chalk.green(`Delivered test ping (${d.statusCode}) in ${d.durationMs}ms.`)
+          : chalk.red(`Test ping failed (${d?.error || `HTTP ${d?.statusCode}`}).`),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'replay') {
+    const deliveryId = positionals[2];
+    if (!deliveryId) throw new Error('Usage: stateset-server outbound replay <delivery-id>');
+    const res = await apiRequest(
+      conn,
+      `/api/server/outbound-webhooks/deliveries/${encodeURIComponent(deliveryId)}/replay`,
+      { method: 'POST', body: {} },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      const d = res.delivery;
+      console.log(
+        d?.ok
+          ? chalk.green(
+              `Replayed delivery ${deliveryId} -> HTTP ${d.statusCode} in ${d.durationMs}ms.`,
+            )
+          : chalk.red(`Replay failed (${d?.error || `HTTP ${d?.statusCode}`}).`),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'remove' || sub === 'rm') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server outbound remove <webhook-id>');
+    const res = await apiRequest(conn, `/api/server/outbound-webhooks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Removed outbound webhook ${id}.`));
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/outbound-webhooks');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  Outbound Webhooks (${(data.webhooks || []).length})`));
+  for (const w of data.webhooks || []) {
+    console.log(
+      `    ${chalk.cyan(w.id)}  ${w.name.padEnd(18)} ${w.url}  ${chalk.dim(w.events.join(','))}`,
+    );
+  }
+  console.log('');
+}
+
+async function cmdInstall(values, uninstall = false) {
+  const platform = os.platform();
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const paths = getRuntimePaths(stateDir);
+  const serviceOptions = {
+    serverBinPath: __filename,
+    stateDir,
+    dbPath: values.db || paths.defaultStoreDbPath,
+    port: values.port ? Number.parseInt(values.port, 10) : DEFAULT_SERVER_PORT,
+    host: values.host || DEFAULT_SERVER_HOST,
+    serverName: values.name || null,
+    allowApply: Boolean(values.apply),
+    tailscale: Boolean(values.tailscale),
+    tailscaleAuth: Boolean(values['tailscale-auth'] || values.tailscale),
+    kernelPolicy: values['kernel-policy'] ? path.resolve(values['kernel-policy']) : null,
+    kernelPrincipal: values['kernel-principal'] ? path.resolve(values['kernel-principal']) : null,
+    kernelStoreId: values['kernel-store-id'] || null,
+    backupIntervalHours: values['backup-interval-hours']
+      ? Number(values['backup-interval-hours'])
+      : null,
+    backupRetain:
+      values['backup-retain'] !== undefined ? Number.parseInt(values['backup-retain'], 10) : null,
+    logFile: paths.logFile,
+  };
+
+  if (platform === 'darwin') {
+    const agentsDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
+    const plistPath = path.join(agentsDir, `${LAUNCHD_LABEL}.plist`);
+    if (uninstall) {
+      try {
+        execFileSync('launchctl', ['unload', '-w', plistPath], { stdio: 'inherit' });
+      } catch {
+        // Ignore if not loaded.
+      }
+      if (fs.existsSync(plistPath)) fs.unlinkSync(plistPath);
+      console.log(chalk.green(`Uninstalled ${plistPath}`));
+      return;
+    }
+    fs.mkdirSync(agentsDir, { recursive: true });
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(plistPath, generateLaunchdPlist(serviceOptions), 'utf8');
+    execFileSync('launchctl', ['load', '-w', plistPath], { stdio: 'inherit' });
+    console.log(chalk.green(`Installed and started ${plistPath}`));
+    return;
+  }
+
+  if (platform !== 'linux') {
+    throw new Error('`stateset-server install` supports Linux (systemd) and macOS (launchd).');
+  }
+  const serviceDir = path.join(os.homedir(), '.config', 'systemd', 'user');
+  const servicePath = path.join(serviceDir, 'stateset-server.service');
+
+  if (uninstall) {
+    try {
+      execFileSync('systemctl', ['--user', 'disable', '--now', 'stateset-server.service'], {
+        stdio: 'inherit',
+      });
+    } catch {
+      // Ignore if not running.
+    }
+    if (fs.existsSync(servicePath)) fs.unlinkSync(servicePath);
+    try {
+      execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' });
+    } catch {
+      // Ignore.
+    }
+    console.log(chalk.green('Uninstalled stateset-server.service'));
+    return;
+  }
+
+  fs.mkdirSync(serviceDir, { recursive: true });
+  fs.writeFileSync(servicePath, generateSystemdServiceUnit(serviceOptions), 'utf8');
+  execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' });
+  execFileSync('systemctl', ['--user', 'enable', '--now', 'stateset-server.service'], {
+    stdio: 'inherit',
+  });
+  console.log(chalk.green(`Installed and started ${servicePath}`));
+}
+
+async function cmdPolicy(positionals, values) {
+  const sub = positionals[1] || 'show';
+  const conn = resolveConnection(values);
+
+  if (sub === 'set') {
+    const body = {};
+    if (values.maintenance !== undefined) {
+      const m = String(values.maintenance).trim().toLowerCase();
+      if (m === 'on' || m === 'true' || m === '1') {
+        body.maintenanceMode = true;
+      } else if (m === 'off' || m === 'false' || m === '0') {
+        body.maintenanceMode = false;
+      } else {
+        throw new Error('--maintenance must be "on" or "off".');
+      }
+    }
+    if (values['max-refund'] !== undefined) {
+      body.maxSingleRefundAmount =
+        values['max-refund'].toLowerCase() === 'none' ? null : values['max-refund'];
+    }
+    if (values['max-credit'] !== undefined) {
+      body.maxStoreCreditAmount =
+        values['max-credit'].toLowerCase() === 'none' ? null : values['max-credit'];
+    }
+    if (values['max-gift-card'] !== undefined) {
+      body.maxGiftCardAmount =
+        values['max-gift-card'].toLowerCase() === 'none' ? null : values['max-gift-card'];
+    }
+    if (Object.keys(body).length === 0) {
+      throw new Error(
+        'Usage: stateset-server policy set [--maintenance on|off] [--max-refund <dec|none>] [--max-credit <dec|none>] [--max-gift-card <dec|none>]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/server/policy', {
+      method: 'PUT',
+      body,
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    const p = res.policy || {};
+    console.log(chalk.green('Operator policy updated.'));
+    console.log(`  Maintenance mode:  ${p.maintenanceMode ? chalk.red('ON') : chalk.green('OFF')}`);
+    console.log(`  Max refund cap:    ${p.maxSingleRefundAmount || 'unlimited'}`);
+    console.log(`  Max credit cap:    ${p.maxStoreCreditAmount || 'unlimited'}`);
+    console.log(`  Max gift card cap: ${p.maxGiftCardAmount || 'unlimited'}`);
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/policy');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  const p = data.policy || {};
+  console.log('');
+  console.log(chalk.bold('  Operator Policy & Guardrails'));
+  console.log(
+    `  ${chalk.dim('Maintenance mode:')}  ${p.maintenanceMode ? chalk.red('ON (writes paused)') : chalk.green('OFF')}`,
+  );
+  console.log(`  ${chalk.dim('Max refund cap:')}    ${p.maxSingleRefundAmount || 'unlimited'}`);
+  console.log(`  ${chalk.dim('Max credit cap:')}    ${p.maxStoreCreditAmount || 'unlimited'}`);
+  console.log(`  ${chalk.dim('Max gift card cap:')} ${p.maxGiftCardAmount || 'unlimited'}`);
+  if (p.updatedAt) {
+    console.log(
+      `  ${chalk.dim('Updated:')}           ${p.updatedAt}${p.updatedBy ? ` by ${p.updatedBy}` : ''}`,
+    );
+  }
+  console.log('');
+}
+
+async function cmdPush(positionals, values) {
+  const sub = positionals[1] || 'status';
+  const conn = resolveConnection(values);
+
+  if (sub === 'test') {
+    const res = await apiRequest(conn, '/api/server/push/test', {
+      method: 'POST',
+      body: {},
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Sent test push notification (${res.delivered} delivered, ${res.failed} failed).`,
+      ),
+    );
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/push');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold('  Mobile Push Relay'));
+  console.log(
+    `  ${chalk.dim('Configured:')}        ${data.configured ? chalk.green('yes') : chalk.dim('no')}`,
+  );
+  if (data.relayUrlMasked) {
+    console.log(`  ${chalk.dim('Relay URL:')}         ${data.relayUrlMasked}`);
+  }
+  console.log(`  ${chalk.dim('Registered tokens:')} ${data.registeredTokens ?? 0}`);
+  console.log(
+    `  ${chalk.dim('Deliveries:')}        ${data.stats?.sent ?? 0} sent, ${data.stats?.failed ?? 0} failed`,
+  );
+  if (data.stats?.lastError) {
+    console.log(`  ${chalk.red('Last error:')}        ${data.stats.lastError}`);
+  }
+  console.log('');
+}
+
+async function main() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    strict: false,
+    options: {
+      server: { type: 'string', short: 'S' },
+      token: { type: 'string' },
+      'state-dir': { type: 'string' },
+      db: { type: 'string' },
+      host: { type: 'string' },
+      port: { type: 'string' },
+      socket: { type: 'string' },
+      name: { type: 'string' },
+      apply: { type: 'boolean', default: false },
+      seed: { type: 'boolean', default: false },
+      profile: { type: 'string' },
+      domains: { type: 'string' },
+      'kernel-policy': { type: 'string' },
+      'kernel-principal': { type: 'string' },
+      'kernel-store-id': { type: 'string' },
+      secret: { type: 'string' },
+      'auto-task': { type: 'string' },
+      tracking: { type: 'string' },
+      sku: { type: 'string' },
+      price: { type: 'string' },
+      qty: { type: 'string' },
+      email: { type: 'string' },
+      first: { type: 'string' },
+      last: { type: 'string' },
+      phone: { type: 'string' },
+      customer: { type: 'string' },
+      amount: { type: 'string' },
+      code: { type: 'string' },
+      type: { type: 'string' },
+      value: { type: 'string' },
+      events: { type: 'string' },
+      disposition: { type: 'string' },
+      carrier: { type: 'string' },
+      address: { type: 'string' },
+      maintenance: { type: 'string' },
+      'max-refund': { type: 'string' },
+      'max-credit': { type: 'string' },
+      'max-gift-card': { type: 'string' },
+      period: { type: 'string' },
+      status: { type: 'string' },
+      recent: { type: 'boolean', default: false },
+      'no-mcp': { type: 'boolean', default: false },
+      tailscale: { type: 'boolean', default: false },
+      'tailscale-auth': { type: 'boolean', default: false },
+      'public-url': { type: 'string' },
+      url: { type: 'string' },
+      'push-relay-url': { type: 'string' },
+      'backup-interval-hours': { type: 'string' },
+      'backup-retain': { type: 'string' },
+      prometheus: { type: 'boolean', default: false },
+      'allow-anonymous': { type: 'boolean', default: false },
+      model: { type: 'string' },
+      label: { type: 'string' },
+      role: { type: 'string' },
+      ttl: { type: 'string' },
+      session: { type: 'string' },
+      chat: { type: 'string' },
+      reason: { type: 'string' },
+      types: { type: 'string' },
+      lines: { type: 'string', short: 'n' },
+      follow: { type: 'boolean', short: 'f', default: false },
+      json: { type: 'boolean', default: false },
+      version: { type: 'boolean', short: 'V', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
+    },
+  });
+
+  if (values.version) {
+    console.log(CLI_VERSION);
+    process.exit(0);
+  }
+
+  const command = positionals[0];
+  if (values.help || !command || command === 'help') {
+    console.log(HELP);
+    process.exit(0);
+  }
+
+  switch (command) {
+    case 'run':
+      await cmdRun(values);
+      return;
+    case 'start':
+      await cmdStart(values);
+      return;
+    case 'stop':
+      await cmdStop(values);
+      return;
+    case 'status':
+      await cmdStatus(values);
+      return;
+    case 'pair':
+      await cmdPair(values);
+      return;
+    case 'mcp-config':
+      await cmdMcpConfig(values);
+      return;
+    case 'clients':
+    case 'client':
+      await cmdClients(positionals, values);
+      return;
+    case 'events':
+      await cmdEvents(values);
+      return;
+    case 'audit':
+      await cmdAudit(values);
+      return;
+    case 'tailscale':
+      await cmdTailscale(positionals, values);
+      return;
+    case 'hosts':
+    case 'host':
+      await cmdHosts(positionals, values);
+      return;
+    case 'logs':
+      await cmdLogs(values);
+      return;
+    case 'chat':
+      await cmdChat(positionals, values);
+      return;
+    case 'approvals':
+    case 'approval':
+      await cmdApprovals(positionals, values);
+      return;
+    case 'store':
+      await cmdStore(positionals, values);
+      return;
+    case 'webhooks':
+    case 'webhook':
+      await cmdWebhooks(positionals, values);
+      return;
+    case 'outbound':
+      await cmdOutbound(positionals, values);
+      return;
+    case 'backup':
+    case 'backups':
+      await cmdBackup(positionals, values);
+      return;
+    case 'doctor':
+      await cmdDoctor(values);
+      return;
+    case 'policy':
+      await cmdPolicy(positionals, values);
+      return;
+    case 'push':
+      await cmdPush(positionals, values);
+      return;
+    case 'metrics':
+      await cmdMetrics(values);
+      return;
+    case 'restore':
+      await cmdRestore(positionals, values);
+      return;
+    case 'install':
+      await cmdInstall(values, false);
+      return;
+    case 'uninstall':
+      await cmdInstall(values, true);
+      return;
+    default:
+      console.error(`Unknown command: ${command}\nRun \`stateset-server --help\` for usage.`);
+      process.exit(1);
+  }
+}
+
+runMain('stateset-server', main);

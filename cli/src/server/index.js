@@ -1,0 +1,50 @@
+/**
+ * StateSet iCommerce Server public module exports.
+ */
+
+export {
+  createIcommerceServer,
+  DEFAULT_SERVER_HOST,
+  DEFAULT_SERVER_PORT,
+} from './console-server.js';
+export {
+  ServerStateStore,
+  DEFAULT_SERVER_STATE_DIR,
+  DEFAULT_OPERATOR_POLICY,
+  compareDecimalStrings,
+  normalizePolicyCapAmount,
+} from './store.js';
+export { ServerEventBus, formatSseEvent } from './event-bus.js';
+export { AgentTurnManager } from './turn-manager.js';
+export { ServerAutonomousRunner } from './loop-runner.js';
+export { buildMcpServerCatalog } from './mcp-catalog.js';
+export { ServerHostsRegistry, DEFAULT_HOSTS_PATH } from './hosts.js';
+export { getTailscaleStatus, enableTailscaleServe, disableTailscaleServe } from './tailscale.js';
+export { buildPairingDeepLink, renderTerminalQr } from './qr.js';
+export { renderOperatorDashboard } from './dashboard.js';
+export {
+  OutboundWebhookDispatcher,
+  validateOutboundWebhookUrl,
+  matchesWebhookEventPattern,
+} from './outbound-webhooks.js';
+export { PushNotificationDispatcher } from './push-relay.js';
+export {
+  LAUNCHD_LABEL,
+  getRuntimePaths,
+  readRuntimeMetadata,
+  writeRuntimeMetadata,
+  removeRuntimeMetadata,
+  resolveDefaultStateDir,
+  generateSystemdServiceUnit,
+  generateLaunchdPlist,
+  restoreHotBackup,
+} from './runtime.js';
+export {
+  ROLES,
+  generatePrincipalToken,
+  generatePairingCode,
+  normalizePairingCode,
+  hashSecret,
+  hasRole,
+  buildAuthProfile,
+} from './auth.js';
