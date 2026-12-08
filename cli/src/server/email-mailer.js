@@ -386,6 +386,25 @@ export function renderTestEmail({ storeName, accentColor, recipientEmail }) {
   };
 }
 
+export function renderCustomerOtpEmail({ storeName, accentColor, code, expiresMinutes = 10 }) {
+  const safeCode = escapeEmailHtml(code);
+  const bodyHtml = `
+    <p style="margin:0 0 14px;color:#334155;">Use this one-time verification code to sign in to your <strong>${escapeEmailHtml(storeName || 'StateSet Store')}</strong> account:</p>
+    <div style="margin:18px 0;padding:16px 20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;text-align:center;font-size:30px;font-weight:800;letter-spacing:0.25em;font-family:monospace;">${safeCode}</div>
+    <p style="margin:0;color:#64748b;font-size:13px;">This code expires in ${Number(expiresMinutes) || 10} minutes. If you did not request it, you can safely ignore this email.</p>
+  `;
+  return {
+    subject: `${code} is your ${storeName || 'StateSet Store'} sign-in code`,
+    html: wrapEmailLayout({
+      storeName,
+      accentColor,
+      title: 'Your Sign-In Code',
+      bodyHtml,
+    }),
+    text: `Your ${storeName || 'StateSet Store'} sign-in code is: ${code}\nIt expires in ${Number(expiresMinutes) || 10} minutes.`,
+  };
+}
+
 export class TransactionalEmailService {
   /**
    * @param {{ store: any, eventBus?: any, envDefaults?: Record<string, any>, fetchImpl?: typeof fetch, timeoutMs?: number }} options

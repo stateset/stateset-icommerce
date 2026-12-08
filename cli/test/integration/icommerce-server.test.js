@@ -4737,3 +4737,143 @@ test('First-party media uploads (/media/:file), multi-variant PDP, regional tax/
     await new Promise((r) => mockStripe.close(r));
   }
 });
+
+test('Passwordless Customer Account Portal (/api/storefront/auth/* & /account) supports OTP login, order/loyalty history, and IDOR-safe subscription pause/resume', async () => {
+  const adminToken = 'ss_srv_cust_portal_token';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Roasters Club',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    server.store.updateEmailConfig(
+      { provider: 'capture', fromEmail: 'club@roasters.example' },
+      'test',
+    );
+
+    // Seed product, active loyalty program, and a subscription for buyer + another customer (for IDOR check)
+    const prod = await server.commerce.products.create({
+      name: 'House Espresso',
+      variants: [{ sku: 'ESP-1', name: 'House Espresso', price: 20.0 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'ESP-1',
+      name: 'House Espresso',
+      initialQuantity: 10,
+    });
+    await server.commerce.loyalty.createProgram({ name: 'Roasters VIP', pointsPerDollar: 5 });
+
+    const ck = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'maya@roasters.example',
+        firstName: 'Maya',
+        lastName: 'Chen',
+        shippingAddress: '42 Bean St',
+        items: [{ sku: 'ESP-1', quantity: 2 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(ck.success, true);
+
+    const maya = await server.commerce.customers.getByEmail('maya@roasters.example');
+    const otherCust = await server.commerce.customers.create({
+      email: 'other@roasters.example',
+      firstName: 'Other',
+      lastName: 'Buyer',
+    });
+    let plan = await server.commerce.subscriptions.createPlan({
+      name: 'Monthly Coffee Box',
+      price: 29.0,
+      billingInterval: 'monthly',
+    });
+    plan = await server.commerce.subscriptions.activatePlan(plan.id);
+    const mayaSub = await server.commerce.subscriptions.subscribe({
+      customerId: maya.id,
+      planId: plan.id,
+    });
+    const otherSub = await server.commerce.subscriptions.subscribe({
+      customerId: otherCust.id,
+      planId: plan.id,
+    });
+
+    // 1. Unauthenticated /api/storefront/account returns 401
+    const unauthAcct = await fetch(`${info.url}/api/storefront/account`);
+    assert.equal(unauthAcct.status, 401);
+
+    // 2. Request 6-digit OTP -> extract captured code from SQLite email deliveries
+    const reqRes = await fetch(`${info.url}/api/storefront/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'maya@roasters.example' }),
+    });
+    assert.equal(reqRes.status, 200);
+    const deliveries = server.store.listEmailDeliveries({ limit: 10 });
+    const otpMail = deliveries.find(
+      (d) => d.template === 'customer_otp' && d.toEmail === 'maya@roasters.example',
+    );
+    assert.ok(otpMail);
+    const codeMatch = /\b(\d{6})\b/.exec(otpMail.textPreview || '');
+    assert.ok(codeMatch);
+    const otpCode = codeMatch[1];
+
+    // 3. Verify code -> sets HttpOnly cookie and returns sessionToken
+    const verRes = await fetch(`${info.url}/api/storefront/auth/verify-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'maya@roasters.example', code: otpCode }),
+    });
+    assert.equal(verRes.status, 200);
+    assert.match(verRes.headers.get('set-cookie') || '', /stateset_sf_session=/);
+    assert.match(verRes.headers.get('set-cookie') || '', /HttpOnly/);
+    const verJson = await verRes.json();
+    assert.equal(verJson.authenticated, true);
+    const custHeaders = { 'X-Customer-Session': verJson.sessionToken };
+
+    // 4. Fetch /api/storefront/account -> orders, loyalty points, and subscriptions populated!
+    const acct = await fetch(`${info.url}/api/storefront/account`, { headers: custHeaders }).then(
+      (r) => r.json(),
+    );
+    assert.equal(acct.authenticated, true);
+    assert.equal(acct.orders.length, 1);
+    assert.equal(acct.loyalty.pointsBalance, 200); // $40 * 5 pts/$
+    assert.equal(acct.subscriptions.length, 1);
+    assert.equal(acct.subscriptions[0].id, mayaSub.id);
+
+    // 5. Self-service pause & resume own subscription works; touching another customer's subscription returns 404 (IDOR protection)
+    const pauseRes = await fetch(
+      `${info.url}/api/storefront/account/subscriptions/${encodeURIComponent(mayaSub.id)}/pause`,
+      { method: 'POST', headers: custHeaders },
+    ).then((r) => r.json());
+    assert.equal(pauseRes.success, true);
+    assert.equal(pauseRes.subscription.status, 'paused');
+
+    const resumeRes = await fetch(
+      `${info.url}/api/storefront/account/subscriptions/${encodeURIComponent(mayaSub.id)}/resume`,
+      { method: 'POST', headers: custHeaders },
+    ).then((r) => r.json());
+    assert.equal(resumeRes.success, true);
+    assert.equal(resumeRes.subscription.status, 'active');
+
+    const idorRes = await fetch(
+      `${info.url}/api/storefront/account/subscriptions/${encodeURIComponent(otherSub.id)}/pause`,
+      { method: 'POST', headers: custHeaders },
+    );
+    assert.equal(idorRes.status, 404);
+
+    // 6. Logout revokes customer session cleanly
+    await fetch(`${info.url}/api/storefront/auth/logout`, { method: 'POST', headers: custHeaders });
+    const afterLogout = await fetch(`${info.url}/api/storefront/account`, { headers: custHeaders });
+    assert.equal(afterLogout.status, 401);
+  } finally {
+    await server.close();
+  }
+});

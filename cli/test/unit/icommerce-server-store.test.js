@@ -1262,3 +1262,43 @@ test('Regional tax tables & zone-based shipping calculate exact BigInt rates by 
   assert.equal(deQuote.taxAmount, '16.91');
   assert.equal(deQuote.total, '105.91');
 });
+
+test('ServerStateStore customer OTP enforces 6-digit one-time verification, 5-attempt lockout, and session revocation', () => {
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    const otp = store.createCustomerOtpCode('Ada@Example.com');
+    assert.match(otp.code, /^\d{6}$/);
+    assert.equal(otp.email, 'ada@example.com');
+
+    // Wrong code increments attempts and rejects
+    const bad = store.verifyCustomerOtpCode('ada@example.com', '000000');
+    assert.equal(bad.ok, false);
+    assert.equal(bad.reason, 'invalid_code');
+
+    // Correct code verifies once and is consumed immediately
+    const ok = store.verifyCustomerOtpCode('ada@example.com', otp.code);
+    assert.equal(ok.ok, true);
+    const replay = store.verifyCustomerOtpCode('ada@example.com', otp.code);
+    assert.equal(replay.ok, false);
+
+    // 5 bad guesses lock out the OTP
+    const otp2 = store.createCustomerOtpCode('lock@example.com');
+    const wrong = otp2.code === '111111' ? '222222' : '111111';
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(store.verifyCustomerOtpCode('lock@example.com', wrong).reason, 'invalid_code');
+    }
+    assert.equal(
+      store.verifyCustomerOtpCode('lock@example.com', otp2.code).reason,
+      'too_many_attempts',
+    );
+
+    // Session lifecycle
+    const sess = store.createCustomerSession('ada@example.com');
+    assert.match(sess.token, /^ss_cust_[0-9a-f]{48}$/);
+    assert.equal(store.findCustomerSession(sess.token)?.email, 'ada@example.com');
+    assert.equal(store.deleteCustomerSession(sess.token), true);
+    assert.equal(store.findCustomerSession(sess.token), null);
+  } finally {
+    store.close();
+  }
+});

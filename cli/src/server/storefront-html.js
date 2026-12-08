@@ -216,6 +216,7 @@ export function renderPublicStorefront({
         <select id="lang-select" class="pill" aria-label="Language">${langOptionsHtml}</select>
         <span id="currency-pill" class="pill">${escapeHtml(currency)}</span>
         <span id="bag-pill" class="pill">${escapeHtml(L.bag)} (0)</span>
+        <button id="account-toggle-btn" class="sm" type="button">My Account</button>
         <button id="track-toggle-btn" class="sm" type="button">${escapeHtml(L.trackOrder)}</button>
       </div>
     </header>
@@ -304,6 +305,26 @@ export function renderPublicStorefront({
         <button class="primary" type="submit">${escapeHtml(L.lookUp)}</button>
       </form>
       <div id="track-result" class="section-gap hidden"></div>
+    </section>
+
+    <section id="account-section" class="card track-box hidden">
+      <div class="line">
+        <span class="card-title">Customer Account &amp; Subscriptions</span>
+        <button id="acct-logout-btn" class="sm hidden" type="button">Sign Out</button>
+      </div>
+      <div id="acct-login-box" class="section-gap">
+        <div class="sub">Sign in with a one-time 6-digit email code to view your orders, loyalty points, and subscriptions.</div>
+        <div class="search-row" style="margin-bottom:0;flex-wrap:wrap">
+          <input id="acct-email-input" type="email" placeholder="you@example.com" style="flex:1;min-width:200px" />
+          <button id="acct-send-code-btn" class="primary sm" type="button">Send Code</button>
+        </div>
+        <div id="acct-code-row" class="search-row hidden" style="margin-bottom:0;flex-wrap:wrap">
+          <input id="acct-code-input" type="text" maxlength="6" placeholder="6-digit code" style="flex:1;min-width:140px" />
+          <button id="acct-verify-btn" class="primary sm" type="button">Verify &amp; Sign In</button>
+        </div>
+        <div id="acct-auth-msg" class="meta"></div>
+      </div>
+      <div id="acct-profile-box" class="section-gap hidden"></div>
     </section>
 
     <footer>
@@ -773,6 +794,109 @@ export function renderPublicStorefront({
       }
       document.getElementById('track-toggle-btn').addEventListener('click', function () {
         trackSection.classList.toggle('hidden');
+      });
+      var acctSection = document.getElementById('account-section');
+      var acctLoginBox = document.getElementById('acct-login-box');
+      var acctProfileBox = document.getElementById('acct-profile-box');
+      var acctLogoutBtn = document.getElementById('acct-logout-btn');
+      var acctAuthMsg = document.getElementById('acct-auth-msg');
+      async function loadCustomerAccount() {
+        try {
+          var acct = await api('/api/storefront/account', { credentials: 'same-origin' });
+          acctLoginBox.classList.add('hidden');
+          acctLogoutBtn.classList.remove('hidden');
+          clearEl(acctProfileBox);
+          var hdr = document.createElement('div');
+          hdr.className = 'line';
+          var who = document.createElement('strong');
+          who.textContent = (acct.customer && acct.customer.firstName ? (acct.customer.firstName + ' ' + acct.customer.lastName).trim() + ' · ' : '') + acct.email;
+          hdr.appendChild(who);
+          if (acct.loyalty) {
+            var lp = document.createElement('span');
+            lp.className = 'pill';
+            lp.textContent = acct.loyalty.programName + ': ' + acct.loyalty.pointsBalance + ' pts (' + acct.loyalty.tier + ')';
+            hdr.appendChild(lp);
+          }
+          acctProfileBox.appendChild(hdr);
+          var ordTitle = document.createElement('div');
+          ordTitle.className = 'meta';
+          ordTitle.textContent = 'Orders (' + (acct.orders || []).length + ')';
+          acctProfileBox.appendChild(ordTitle);
+          (acct.orders || []).forEach(function (o) {
+            var row = document.createElement('div');
+            row.className = 'line';
+            var left = document.createElement('span');
+            left.textContent = o.orderNumber + ' · ' + o.status + ' · ' + fmtMoney(o.totalAmount, o.currency);
+            var link = document.createElement('a');
+            link.href = o.receiptUrl; link.target = '_blank'; link.rel = 'noopener';
+            link.textContent = 'Receipt';
+            row.appendChild(left); row.appendChild(link);
+            acctProfileBox.appendChild(row);
+          });
+          if (Array.isArray(acct.subscriptions) && acct.subscriptions.length > 0) {
+            var subTitle = document.createElement('div');
+            subTitle.className = 'meta';
+            subTitle.textContent = 'Subscriptions (' + acct.subscriptions.length + ')';
+            acctProfileBox.appendChild(subTitle);
+            acct.subscriptions.forEach(function (s) {
+              var sRow = document.createElement('div');
+              sRow.className = 'line';
+              var sLeft = document.createElement('span');
+              sLeft.textContent = s.planName + ' · ' + s.status + ' · ' + fmtMoney(s.price, s.currency);
+              var actBtn = document.createElement('button');
+              actBtn.type = 'button'; actBtn.className = 'sm';
+              var nextAct = String(s.status).toLowerCase() === 'paused' ? 'resume' : 'pause';
+              actBtn.textContent = nextAct === 'resume' ? 'Resume' : 'Pause';
+              actBtn.addEventListener('click', function () {
+                api('/api/storefront/account/subscriptions/' + encodeURIComponent(s.id) + '/' + nextAct, { method: 'POST', credentials: 'same-origin' })
+                  .then(function () { void loadCustomerAccount(); })
+                  .catch(function (e) { acctAuthMsg.textContent = e.message; });
+              });
+              sRow.appendChild(sLeft); sRow.appendChild(actBtn);
+              acctProfileBox.appendChild(sRow);
+            });
+          }
+          acctProfileBox.classList.remove('hidden');
+        } catch (_e) {
+          acctLoginBox.classList.remove('hidden');
+          acctProfileBox.classList.add('hidden');
+          acctLogoutBtn.classList.add('hidden');
+        }
+      }
+      document.getElementById('account-toggle-btn').addEventListener('click', function () {
+        acctSection.classList.toggle('hidden');
+        if (!acctSection.classList.contains('hidden')) void loadCustomerAccount();
+      });
+      document.getElementById('acct-send-code-btn').addEventListener('click', async function () {
+        acctAuthMsg.textContent = 'Sending code…';
+        try {
+          await api('/api/storefront/auth/request-code', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: document.getElementById('acct-email-input').value.trim() })
+          });
+          document.getElementById('acct-code-row').classList.remove('hidden');
+          acctAuthMsg.textContent = 'Check your email for your 6-digit code.';
+        } catch (err) { acctAuthMsg.textContent = err.message; }
+      });
+      document.getElementById('acct-verify-btn').addEventListener('click', async function () {
+        acctAuthMsg.textContent = 'Verifying…';
+        try {
+          await api('/api/storefront/auth/verify-code', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: document.getElementById('acct-email-input').value.trim(),
+              code: document.getElementById('acct-code-input').value.trim()
+            })
+          });
+          acctAuthMsg.textContent = '';
+          await loadCustomerAccount();
+        } catch (err) { acctAuthMsg.textContent = err.message; }
+      });
+      acctLogoutBtn.addEventListener('click', function () {
+        api('/api/storefront/auth/logout', { method: 'POST', credentials: 'same-origin' }).finally(loadCustomerAccount);
       });
 
       checkoutForm.addEventListener('submit', async function (ev) {

@@ -433,6 +433,23 @@ CREATE TABLE IF NOT EXISTS storefront_tax_rules (
   tax_shipping INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS storefront_customer_codes (
+  email TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS storefront_customer_sessions (
+  token_hash TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sf_cust_sessions_expires ON storefront_customer_sessions(expires_at);
 `;
 
 export class ServerStateStore {
@@ -2744,6 +2761,108 @@ export class ServerStateStore {
     const clean = String(id || '').trim();
     if (!clean) return false;
     const res = this.db.prepare('DELETE FROM storefront_tax_rules WHERE id = ?').run(clean);
+    return Number(res?.changes || 0) > 0;
+  }
+
+  createCustomerOtpCode(email, ttlMs = 10 * 60_000) {
+    const cleanEmail = String(email || '')
+      .trim()
+      .toLowerCase();
+    if (!cleanEmail) throw new Error('Email is required.');
+    const code = String(crypto.randomInt(100_000, 1_000_000));
+    const codeHash = hashSecret(`otp:${cleanEmail}:${code}`);
+    const now = Date.now();
+    const expiresAt = now + Math.max(60_000, Number(ttlMs) || 600_000);
+    this.db
+      .prepare(
+        `INSERT INTO storefront_customer_codes (email, code_hash, attempts, expires_at, created_at)
+         VALUES (?, ?, 0, ?, ?)
+         ON CONFLICT(email) DO UPDATE SET
+           code_hash = excluded.code_hash,
+           attempts = 0,
+           expires_at = excluded.expires_at,
+           created_at = excluded.created_at`,
+      )
+      .run(cleanEmail, codeHash, expiresAt, new Date(now).toISOString());
+    return { email: cleanEmail, code, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  verifyCustomerOtpCode(email, code) {
+    const cleanEmail = String(email || '')
+      .trim()
+      .toLowerCase();
+    const cleanCode = String(code || '').trim();
+    if (!cleanEmail || !/^\d{6}$/.test(cleanCode)) {
+      return { ok: false, reason: 'invalid_code' };
+    }
+    const row = this.db
+      .prepare(
+        `SELECT email, code_hash, attempts, expires_at FROM storefront_customer_codes WHERE email = ?`,
+      )
+      .get(cleanEmail);
+    if (!row) return { ok: false, reason: 'invalid_code' };
+    if (Number(row.expires_at) <= Date.now()) {
+      this.db.prepare('DELETE FROM storefront_customer_codes WHERE email = ?').run(cleanEmail);
+      return { ok: false, reason: 'expired' };
+    }
+    if (Number(row.attempts || 0) >= 5) {
+      return { ok: false, reason: 'too_many_attempts' };
+    }
+    const presentedHash = hashSecret(`otp:${cleanEmail}:${cleanCode}`);
+    const bufA = Buffer.from(presentedHash, 'utf8');
+    const bufB = Buffer.from(String(row.code_hash || ''), 'utf8');
+    if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+      this.db
+        .prepare('UPDATE storefront_customer_codes SET attempts = attempts + 1 WHERE email = ?')
+        .run(cleanEmail);
+      return { ok: false, reason: 'invalid_code' };
+    }
+    this.db.prepare('DELETE FROM storefront_customer_codes WHERE email = ?').run(cleanEmail);
+    return { ok: true, email: cleanEmail };
+  }
+
+  createCustomerSession(email, ttlMs = 7 * 24 * 60 * 60 * 1000) {
+    const cleanEmail = String(email || '')
+      .trim()
+      .toLowerCase();
+    if (!cleanEmail) throw new Error('Email is required.');
+    const token = `ss_cust_${crypto.randomBytes(24).toString('hex')}`;
+    const tokenHash = hashSecret(token);
+    const now = Date.now();
+    const expiresAt = now + Math.max(60_000, Number(ttlMs) || 7 * 86_400_000);
+    this.db.prepare('DELETE FROM storefront_customer_sessions WHERE expires_at <= ?').run(now);
+    this.db
+      .prepare(
+        `INSERT INTO storefront_customer_sessions (token_hash, email, created_at, expires_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(tokenHash, cleanEmail, new Date(now).toISOString(), expiresAt);
+    return { token, email: cleanEmail, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  findCustomerSession(token) {
+    const clean = String(token || '').trim();
+    if (!clean) return null;
+    const tokenHash = hashSecret(clean);
+    const row = this.db
+      .prepare(`SELECT email, expires_at FROM storefront_customer_sessions WHERE token_hash = ?`)
+      .get(tokenHash);
+    if (!row) return null;
+    if (Number(row.expires_at) <= Date.now()) {
+      this.db
+        .prepare('DELETE FROM storefront_customer_sessions WHERE token_hash = ?')
+        .run(tokenHash);
+      return null;
+    }
+    return { email: row.email, expiresAt: new Date(Number(row.expires_at)).toISOString() };
+  }
+
+  deleteCustomerSession(token) {
+    const clean = String(token || '').trim();
+    if (!clean) return false;
+    const res = this.db
+      .prepare('DELETE FROM storefront_customer_sessions WHERE token_hash = ?')
+      .run(hashSecret(clean));
     return Number(res?.changes || 0) > 0;
   }
 
