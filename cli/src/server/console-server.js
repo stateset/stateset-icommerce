@@ -33,39 +33,31 @@ import {
   extractTailscaleIdentity,
   hasRole,
   isLoopbackRemoteAddress,
-  normalizeRole,
 } from './auth.js';
 import { buildPairingDeepLink } from './qr.js';
 import { renderOperatorDashboard } from './dashboard.js';
-import { OutboundWebhookDispatcher, validateOutboundWebhookUrl } from './outbound-webhooks.js';
+import { OutboundWebhookDispatcher } from './outbound-webhooks.js';
 import { PushNotificationDispatcher } from './push-relay.js';
 import {
-  extractInboundWebhookEventId,
-  reconcileInboundWebhookEvent,
-  verifyInboundWebhookSignature,
-} from './inbound-webhooks.js';
-import {
-  disablePlaybook,
-  enablePlaybook,
-  getPlaybookById,
-  listPlaybooksWithState,
-} from './playbooks.js';
-import {
-  buildAgentCommerceManifest,
   calculateStorefrontQuote,
   currencyMinorDecimals,
   formatScaledDecimal,
   parseDecimalToScaled,
 } from './storefront.js';
-import { renderPublicStorefront } from './storefront-html.js';
-import { calculateCashChange, renderPosRegister } from './pos-html.js';
-import { buildRobotsTxt, buildSitemapXml, renderProductDetailPage } from './storefront-seo.js';
 import { MAX_CSV_BYTES, importCsvIntoCommerce } from './csv-import.js';
 import {
-  computeOrderReceiptDigest,
-  createStripeCheckoutSession,
-  renderPrintableOrderReceiptHtml,
-} from './payment-checkout.js';
+  TransactionalEmailService,
+  renderReturnUpdateEmail,
+  renderShipmentDispatchedEmail,
+} from './email-mailer.js';
+import { ProductMediaStorage } from './media-storage.js';
+import { resolveRegionalTaxRule, resolveZoneShippingOptions } from './shipping-tax.js';
+import { handleEmailShippingTaxRoutes } from './routes/email-shipping-tax.js';
+import { handleMediaRoutes } from './routes/media.js';
+import { handlePosRoutes } from './routes/pos.js';
+import { handleStorefrontRoutes } from './routes/storefront.js';
+import { handleWebhookRoutes } from './routes/webhooks.js';
+import { handleOpsRoutes } from './routes/ops.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -330,6 +322,9 @@ export async function createIcommerceServer(options = {}) {
     stripeSecretKey = process.env.STATESET_STRIPE_SECRET_KEY || null,
     stripeApiBaseUrl = 'https://api.stripe.com',
     stripeFetch = null,
+    mediaDir = null,
+    emailConfig = {},
+    emailFetch = fetch,
     bootstrapPrincipals = [],
   } = options;
 
@@ -337,6 +332,18 @@ export async function createIcommerceServer(options = {}) {
   const store = new ServerStateStore({ dbPath: stateDbPath, serverName });
   const eventBus = new ServerEventBus({ store });
   const outboundWebhooks = new OutboundWebhookDispatcher({ store, eventBus });
+  const resolvedMediaDir =
+    mediaDir ||
+    (stateDbPath && stateDbPath !== ':memory:'
+      ? path.join(path.dirname(path.resolve(stateDbPath)), 'media')
+      : null);
+  const mediaStorage = new ProductMediaStorage({ mediaDir: resolvedMediaDir });
+  const emailService = new TransactionalEmailService({
+    store,
+    eventBus,
+    envDefaults: emailConfig,
+    fetchImpl: emailFetch,
+  });
 
   // Bootstrap any explicitly supplied tokens (idempotent by token hash).
   for (const entry of bootstrapPrincipals) {
@@ -577,15 +584,16 @@ export async function createIcommerceServer(options = {}) {
           }
         }
         const media = mediaMap.get(String(variant.sku)) || null;
+        const variantLabel =
+          variant.name && variant.name !== prod.name ? String(variant.name) : null;
         const entry = {
           productId: prod.id,
           variantId: variant.id || null,
           sku: String(variant.sku),
           slug: prod.slug || null,
-          name:
-            variant.name && variant.name !== prod.name
-              ? `${prod.name} — ${variant.name}`
-              : prod.name,
+          productName: prod.name,
+          variantName: variantLabel,
+          name: variantLabel ? `${prod.name} — ${variantLabel}` : prod.name,
           description: prod.description || '',
           imageUrl: media?.imageUrl || null,
           imageAlt: media?.altText || prod.name,
@@ -611,6 +619,9 @@ export async function createIcommerceServer(options = {}) {
     items,
     couponCode = null,
     giftCardCode = null,
+    shippingCountry = null,
+    shippingRegion = null,
+    shippingMethod = null,
     inPerson = false,
   } = {}) {
     if (!commerce?.products) {
@@ -752,12 +763,83 @@ export async function createIcommerceServer(options = {}) {
       }
     }
 
+    // Resolve regional jurisdiction tax & shipping zone rules (pure BigInt)
+    const taxRule = resolveRegionalTaxRule({
+      taxRules: store.listTaxRules(),
+      countryCode: shippingCountry,
+      regionCode: shippingRegion,
+      defaultTaxRateBps: sf.taxRateBps,
+    });
+    const prelim = calculateStorefrontQuote({
+      lineItems: resolvedItems,
+      currency: sf.currency,
+      taxRateBps: 0,
+      shippingFlatRate: '0',
+      promotion,
+      couponCode: cleanCode,
+    });
+    const discountedSubtotalScaled =
+      parseDecimalToScaled(prelim.subtotal, 'subtotal') -
+      parseDecimalToScaled(prelim.discountAmount, 'discount');
+    const totalItemQty = resolvedItems.reduce((sum, it) => sum + it.quantity, 0);
+    const shippingZones = store.listShippingZones();
+    const hasConfiguredZones = shippingZones.length > 0;
+    const zoneResult = resolveZoneShippingOptions({
+      shippingZones,
+      countryCode: shippingCountry,
+      shippingMethodId: shippingMethod,
+      storefrontConfig: sf,
+      discountedSubtotalScaled,
+      totalItemQty,
+      currency: sf.currency,
+      inPerson,
+    });
+    const matchedZoneDef =
+      hasConfiguredZones && !inPerson
+        ? shippingZones.find((z) => z.id === zoneResult.zoneId) || null
+        : null;
+    const matchedMethodDef =
+      matchedZoneDef?.methods?.find((m) => m.id === zoneResult.selectedMethod?.id) || null;
+
     const quote = calculateStorefrontQuote({
       lineItems: resolvedItems,
       currency: sf.currency,
-      taxRateBps: sf.taxRateBps,
-      shippingFlatRate: inPerson ? '0.00' : sf.shippingFlatRate,
-      freeShippingThreshold: inPerson ? null : sf.freeShippingThreshold,
+      taxRateBps: taxRule.rateBps,
+      taxLabel: taxRule.matched !== 'store_default' ? taxRule.label : null,
+      taxShipping: Boolean(taxRule.taxShipping),
+      taxJurisdiction:
+        taxRule.matched !== 'store_default'
+          ? { countryCode: taxRule.countryCode, regionCode: taxRule.regionCode }
+          : null,
+      shippingFlatRate: inPerson
+        ? '0.00'
+        : matchedMethodDef
+          ? matchedMethodDef.flatRate
+          : sf.shippingFlatRate,
+      shippingPerItemRate: inPerson
+        ? '0.00'
+        : matchedMethodDef
+          ? matchedMethodDef.perItemRate
+          : '0.00',
+      freeShippingThreshold: inPerson
+        ? null
+        : matchedMethodDef
+          ? matchedMethodDef.freeShippingThreshold
+          : sf.freeShippingThreshold,
+      shippingZone:
+        hasConfiguredZones && !inPerson
+          ? { id: zoneResult.zoneId, name: zoneResult.zoneName }
+          : null,
+      shippingMethod:
+        hasConfiguredZones && !inPerson && zoneResult.selectedMethod
+          ? {
+              id: zoneResult.selectedMethod.id,
+              name: zoneResult.selectedMethod.name,
+              estimatedDays: zoneResult.selectedMethod.estimatedDays || null,
+            }
+          : null,
+      availableShippingMethods:
+        hasConfiguredZones && !inPerson ? zoneResult.availableMethods : null,
       promotion,
       couponCode: cleanCode,
       giftCard,
@@ -1446,1376 +1528,61 @@ export async function createIcommerceServer(options = {}) {
       }
 
       // ------------------------------------------------------------------------
-      // Offline-First Retail Point-of-Sale (`GET /pos`, `POST /api/pos/checkout`)
+      // Modular Domain Routes (Media, POS, Storefront, Email/Shipping/Tax)
       // ------------------------------------------------------------------------
-      if (method === 'GET' && (pathname === '/pos' || pathname === '/pos/')) {
-        const sf = store.getStorefrontConfig();
-        const { html, csp } = renderPosRegister({
-          serverName: sf.storeName || meta.serverName,
-          currency: sf.currency,
-          locale: sf.locale,
-          accentColor: sf.accentColor,
-          allowApply,
-        });
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'Content-Security-Policy': csp,
-          ...SECURITY_HEADERS,
-        });
-        res.end(html);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/pos/checkout') {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        if (!checkCommerceWriteGuards(res)) return;
-        if (!commerce?.orders) {
-          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
-        }
-        const body = await readJsonBody(req);
-        const paymentMethodRaw = String(body.paymentMethod || 'cash')
-          .trim()
-          .toLowerCase();
-        if (!['cash', 'card', 'gift_card', 'other'].includes(paymentMethodRaw)) {
-          return sendJson(res, 400, {
-            error: 'paymentMethod must be one of: cash, card, gift_card, other.',
-          });
-        }
-        const customerEmail =
-          typeof body.customerEmail === 'string' && body.customerEmail.trim()
-            ? body.customerEmail.trim().toLowerCase()
-            : 'pos-walkin@store.local';
-
-        try {
-          const resolved = await resolveStorefrontQuote({
-            items: body.items,
-            couponCode: body.couponCode ?? null,
-            giftCardCode: body.giftCardCode ?? null,
-            inPerson: true,
-          });
-          if (resolved.outOfStock.length > 0) {
-            return sendJson(res, 409, {
-              error: 'Insufficient inventory for one or more scanned items.',
-              outOfStock: resolved.outOfStock,
-            });
-          }
-
-          let cash = null;
-          const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
-          if (paymentMethodRaw === 'cash' && dueScaled > 0n) {
-            const tenderedStr =
-              body.tenderedAmount !== undefined && body.tenderedAmount !== null
-                ? String(body.tenderedAmount)
-                : resolved.quote.amountDue;
-            cash = calculateCashChange(
-              resolved.quote.amountDue,
-              tenderedStr,
-              resolved.quote.currency,
-            );
-            if (!cash.sufficient) {
-              return sendJson(res, 400, {
-                error: `Insufficient cash tendered (short by ${cash.shortfall} ${cash.currency}).`,
-                cash,
-              });
-            }
-          }
-
-          let customer = null;
-          if (typeof commerce.customers?.getByEmail === 'function') {
-            customer = await commerce.customers.getByEmail(customerEmail).catch(() => null);
-          }
-          if (!customer) {
-            const allCust = await safeCommerceList(() => commerce.customers?.list?.());
-            customer =
-              allCust.find(
-                (c) =>
-                  String(c?.email || '')
-                    .trim()
-                    .toLowerCase() === customerEmail,
-              ) || null;
-          }
-          if (!customer) {
-            customer = await commerce.customers.create({
-              email: customerEmail,
-              firstName: customerEmail === 'pos-walkin@store.local' ? 'Walk-In' : 'POS',
-              lastName: 'Customer',
-            });
-          }
-
-          const orderItems = resolved.quote.items.map((it) => ({
-            sku: it.sku,
-            name: it.name,
-            quantity: it.quantity,
-            unitPrice: it.unitPrice,
-          }));
-          const order =
-            typeof commerce.orders.createExact === 'function'
-              ? await commerce.orders.createExact({
-                  customerId: customer.id,
-                  items: orderItems,
-                  currency: resolved.quote.currency,
-                })
-              : await commerce.orders.create({
-                  customerId: customer.id,
-                  items: orderItems.map((it) => ({ ...it, unitPrice: Number(it.unitPrice) })),
-                  currency: resolved.quote.currency,
-                });
-          const orderRef = order.orderNumber || order.id;
-
-          let giftCardRedemption = null;
-          if (
-            resolved.giftCard &&
-            resolved.quote.appliedGiftCard &&
-            parseDecimalToScaled(resolved.quote.appliedGiftCard.appliedAmount, 'giftCard') > 0n &&
-            typeof commerce.giftCards?.charge === 'function'
-          ) {
-            const tx = await commerce.giftCards.charge(
-              resolved.giftCard.id,
-              resolved.quote.appliedGiftCard.appliedAmount,
-              order.id,
-              `POS sale ${orderRef}`,
-            );
-            giftCardRedemption = {
-              code: resolved.giftCard.code,
-              amountApplied: resolved.quote.appliedGiftCard.appliedAmount,
-              balanceAfter: String(
-                tx?.balanceAfter ?? resolved.quote.appliedGiftCard.remainingBalance,
-              ),
-            };
-          }
-
-          // Record settled payment in the commerce ledger (capped to order ledger total so tax never overflows invariant)
-          let paymentRecord = null;
-          if (dueScaled > 0n && commerce.payments) {
-            const orderTotalScaled = parseDecimalToScaled(
-              String(order.totalAmountExact ?? order.totalAmount ?? resolved.quote.amountDue),
-              'orderTotal',
-            );
-            const recordScaled = dueScaled <= orderTotalScaled ? dueScaled : orderTotalScaled;
-            if (recordScaled > 0n) {
-              const decimals = currencyMinorDecimals(resolved.quote.currency);
-              const recordAmt = formatScaledDecimal(recordScaled, decimals);
-              const ledgerMethod = paymentMethodRaw === 'card' ? 'credit_card' : 'other';
-              let pay =
-                typeof commerce.payments.createExact === 'function'
-                  ? await commerce.payments.createExact({
-                      orderId: order.id,
-                      amount: recordAmt,
-                      currency: resolved.quote.currency,
-                      paymentMethod: ledgerMethod,
-                    })
-                  : await commerce.payments.create({
-                      orderId: order.id,
-                      amount: Number(recordAmt),
-                      currency: resolved.quote.currency,
-                      method: ledgerMethod,
-                    });
-              if (pay?.id && typeof commerce.payments.markCompleted === 'function') {
-                pay = await commerce.payments.markCompleted(pay.id).catch(() => pay);
-              }
-              paymentRecord = pay;
-            }
-          }
-
-          const createdAt = order.createdAt || new Date().toISOString();
-          const receiptDigest = computeOrderReceiptDigest({
-            orderId: order.id,
-            orderNumber: orderRef,
-            currency: resolved.quote.currency,
-            totalAmount: resolved.quote.total,
-            amountDue: resolved.quote.amountDue,
-            giftCardApplied: resolved.quote.giftCardApplied,
-            items: resolved.quote.items,
-            createdAt,
-          });
-          const receiptUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}/receipt?email=${encodeURIComponent(customerEmail)}`;
-
-          eventBus.publish('commerce.pos.sale_completed', {
-            order_id: order.id,
-            order_number: orderRef,
-            payment_method: paymentMethodRaw,
-            total: resolved.quote.total,
-            currency: resolved.quote.currency,
-            change_due: cash?.changeDue || '0.00',
-            cashier: auth.principal.name,
-            receipt_digest: receiptDigest,
-          });
-          eventBus.publish('commerce.order.created', {
-            order_id: order.id,
-            order_number: orderRef,
-            source: 'pos',
-            total: resolved.quote.total,
-            currency: resolved.quote.currency,
-            actor: auth.principal.name,
-          });
-
-          return sendJson(res, 201, {
-            success: true,
-            order: {
-              id: order.id,
-              orderNumber: orderRef,
-              status: order.status || 'pending',
-              currency: resolved.quote.currency,
-              totalAmount: resolved.quote.total,
-              amountDue: resolved.quote.amountDue,
-              items: resolved.quote.items,
-              createdAt,
-            },
-            quote: resolved.quote,
-            paymentMethod: paymentMethodRaw,
-            paymentRecord,
-            cash,
-            giftCard: giftCardRedemption,
-            receiptDigest,
-            receiptUrl,
-          });
-        } catch (err) {
-          return sendJson(res, err.statusCode || 400, {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-
-      // ------------------------------------------------------------------------
-      // Public Storefront Web App (`GET /shop`, `/shop/p/:sku`), SEO, & API
-      // ------------------------------------------------------------------------
-      if (method === 'GET' && pathname === '/robots.txt') {
-        const sf = store.getStorefrontConfig();
-        const origin =
+      const getOrigin = (request) =>
+        (
           publicUrl ||
-          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
-        res.writeHead(200, {
-          'Content-Type': 'text/plain; charset=utf-8',
-          'Cache-Control': 'public, max-age=300',
-          ...SECURITY_HEADERS,
-        });
-        res.end(buildRobotsTxt({ origin, storefrontEnabled: Boolean(sf.enabled) }));
-        return;
-      }
+          `${isRequestHttps(request) ? 'https' : 'http'}://${request.headers.host || `${host}:${port}`}`
+        ).replace(/\/+$/, '');
 
-      if (method === 'GET' && pathname === '/sitemap.xml') {
-        const sf = store.getStorefrontConfig();
-        const origin =
-          publicUrl ||
-          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
-        const products = sf.enabled ? await listPublicStorefrontProducts() : [];
-        res.writeHead(200, {
-          'Content-Type': 'application/xml; charset=utf-8',
-          'Cache-Control': 'public, max-age=300',
-          ...SECURITY_HEADERS,
-        });
-        res.end(
-          buildSitemapXml({
-            origin,
-            storefrontEnabled: Boolean(sf.enabled),
-            products,
-          }),
-        );
-        return;
-      }
+      const routeCtx = {
+        store,
+        commerce,
+        eventBus,
+        loopRunner,
+        outboundWebhooks,
+        pushDispatcher,
+        emailService,
+        mediaStorage,
+        meta,
+        host,
+        port,
+        publicUrl,
+        allowApply,
+        kernel,
+        mcpNodeHandler,
+        toolProfile,
+        backupIntervalMs,
+        backupRetainCount,
+        stripeSecretKey,
+        stripeApiBaseUrl,
+        stripeFetch,
+        requireAuth,
+        checkPublicStorefrontRateLimit,
+        checkCommerceWriteGuards,
+        listPublicStorefrontProducts,
+        resolveStorefrontQuote,
+        readRawBody,
+        readJsonBody,
+        sendJson,
+        parseIntParam,
+        safeCommerceList,
+        collectServerMetrics,
+        formatPrometheusMetrics,
+        listHotBackups,
+        createHotBackup,
+        incrementDuplicateWebhooks: () => {
+          duplicateWebhooksCount += 1;
+        },
+        getOrigin,
+        SECURITY_HEADERS,
+      };
 
-      if (method === 'GET' && (pathname === '/shop' || pathname === '/shop/')) {
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        const origin =
-          publicUrl ||
-          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
-        const products = await listPublicStorefrontProducts();
-        const { html, csp } = renderPublicStorefront({
-          storeName: sf.storeName || meta.serverName,
-          tagline: sf.tagline,
-          theme: sf.theme,
-          logoUrl: sf.logoUrl,
-          announcementText: sf.announcementText,
-          accentColor: sf.accentColor,
-          supportEmail: sf.supportEmail,
-          locale: sf.locale,
-          lang: url.searchParams.get('lang'),
-          origin,
-          currency: sf.currency,
-          products,
-        });
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'Content-Security-Policy': csp,
-          ...SECURITY_HEADERS,
-        });
-        res.end(html);
-        return;
-      }
-
-      const productPageMatch = pathname.match(/^\/shop\/p\/([^/]+)$/);
-      if (method === 'GET' && productPageMatch) {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        const sku = decodeURIComponent(productPageMatch[1]).trim();
-        const products = await listPublicStorefrontProducts();
-        const found = products.find((p) => p.sku === sku) || null;
-        if (!found) {
-          return sendJson(res, 404, { error: 'Product not found.' });
-        }
-        let approvedReviews = [];
-        if (typeof commerce?.reviews?.list === 'function' && found.productId) {
-          const allRevs = await safeCommerceList(() => commerce.reviews.list());
-          approvedReviews = allRevs
-            .filter(
-              (r) =>
-                r?.productId === found.productId &&
-                String(r?.status || '').toLowerCase() === 'approved',
-            )
-            .map((r) => ({
-              id: r.id,
-              rating: r.rating,
-              title: r.title || '',
-              body: r.body || '',
-              verifiedPurchase: Boolean(r.verifiedPurchase),
-              helpfulCount: Number(r.helpfulCount || 0),
-              createdAt: r.createdAt || null,
-            }));
-        }
-        const origin =
-          publicUrl ||
-          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
-        const { html, csp } = renderProductDetailPage({
-          storeName: sf.storeName || meta.serverName,
-          accentColor: sf.accentColor,
-          supportEmail: sf.supportEmail,
-          locale: sf.locale,
-          lang: url.searchParams.get('lang'),
-          origin,
-          currency: sf.currency,
-          product: found,
-          reviews: approvedReviews,
-        });
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'Content-Security-Policy': csp,
-          ...SECURITY_HEADERS,
-        });
-        res.end(html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/.well-known/agent-commerce.json') {
-        const sf = store.getStorefrontConfig();
-        const policy = store.getOperatorPolicy();
-        const products = sf.enabled ? await listPublicStorefrontProducts() : [];
-        const base =
-          publicUrl ||
-          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
-        return sendJson(
-          res,
-          200,
-          buildAgentCommerceManifest({
-            serverMeta: meta,
-            storefront: sf,
-            baseUrl: base,
-            allowApply,
-            maintenanceMode: Boolean(policy.maintenanceMode),
-            kernel,
-            mcpEnabled: Boolean(mcpNodeHandler),
-            productCount: products.length,
-          }),
-        );
-      }
-
-      if (method === 'GET' && pathname === '/api/storefront/config') {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        const policy = store.getOperatorPolicy();
-        return sendJson(res, 200, {
-          enabled: sf.enabled,
-          storeName: sf.storeName || meta.serverName,
-          tagline: sf.tagline,
-          theme: sf.theme || 'modern',
-          logoUrl: sf.logoUrl || null,
-          announcementText: sf.announcementText || null,
-          currency: sf.currency,
-          locale: sf.locale,
-          accentColor: sf.accentColor,
-          supportEmail: sf.supportEmail,
-          taxRateBps: sf.taxRateBps,
-          shippingFlatRate: sf.shippingFlatRate,
-          freeShippingThreshold: sf.freeShippingThreshold,
-          paymentMode: sf.paymentMode || 'invoice',
-          stripeCheckoutReady: Boolean(sf.paymentMode === 'stripe_checkout' && stripeSecretKey),
-          maintenanceMode: Boolean(policy.maintenanceMode),
-          checkoutAvailable: Boolean(sf.checkoutEnabled && allowApply && !policy.maintenanceMode),
-        });
-      }
-
-      if (method === 'GET' && pathname === '/api/storefront/products') {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        const q = url.searchParams.get('q') || '';
-        const limit = parseIntParam(url.searchParams.get('limit'), 100, { min: 1, max: 250 });
-        const products = await listPublicStorefrontProducts({ query: q });
-        return sendJson(res, 200, {
-          products: products.slice(0, limit),
-          total: products.length,
-          currency: sf.currency,
-        });
-      }
-
-      const storefrontReviewsMatch = pathname.match(
-        /^\/api\/storefront\/products\/([^/]+)\/reviews$/,
-      );
-      if (method === 'GET' && storefrontReviewsMatch) {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        const sku = decodeURIComponent(storefrontReviewsMatch[1]).trim();
-        const products = await listPublicStorefrontProducts();
-        const found = products.find((p) => p.sku === sku) || null;
-        if (!found) {
-          return sendJson(res, 404, { error: 'Product not found.' });
-        }
-        const summary =
-          typeof commerce?.reviews?.getSummary === 'function'
-            ? await commerce.reviews.getSummary(found.productId).catch(() => null)
-            : null;
-        const allRevs =
-          typeof commerce?.reviews?.list === 'function'
-            ? await safeCommerceList(() => commerce.reviews.list())
-            : [];
-        const reviews = allRevs
-          .filter(
-            (r) =>
-              r?.productId === found.productId &&
-              String(r?.status || '').toLowerCase() === 'approved',
-          )
-          .map((r) => ({
-            id: r.id,
-            rating: r.rating,
-            title: r.title || '',
-            body: r.body || '',
-            verifiedPurchase: Boolean(r.verifiedPurchase),
-            helpfulCount: Number(r.helpfulCount || 0),
-            createdAt: r.createdAt || null,
-          }));
-        return sendJson(res, 200, {
-          sku: found.sku,
-          productId: found.productId,
-          averageRating: Number(summary?.averageRating || 0),
-          totalReviews: Number(summary?.totalReviews || reviews.length),
-          ratingDistribution: summary?.ratingDistribution || [0, 0, 0, 0, 0],
-          reviews,
-        });
-      }
-
-      if (method === 'POST' && storefrontReviewsMatch) {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-checkout', 10)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        if (!checkCommerceWriteGuards(res)) return;
-        if (!commerce?.reviews || !commerce?.customers) {
-          return sendJson(res, 503, { error: 'Commerce reviews unavailable.' });
-        }
-        const sku = decodeURIComponent(storefrontReviewsMatch[1]).trim();
-        const products = await listPublicStorefrontProducts();
-        const found = products.find((p) => p.sku === sku) || null;
-        if (!found) {
-          return sendJson(res, 404, { error: 'Product not found.' });
-        }
-        const body = await readJsonBody(req);
-        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-        const rating = Number.parseInt(String(body.rating ?? 0), 10);
-        const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
-        const reviewBody = typeof body.body === 'string' ? body.body.trim().slice(0, 2000) : '';
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          return sendJson(res, 400, { error: 'A valid reviewer email is required.' });
-        }
-        if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-          return sendJson(res, 400, { error: 'Rating must be an integer between 1 and 5.' });
-        }
-        if (!title) {
-          return sendJson(res, 400, { error: 'Review title is required.' });
-        }
-
-        let customer = null;
-        if (typeof commerce.customers.getByEmail === 'function') {
-          customer = await commerce.customers.getByEmail(email).catch(() => null);
-        }
-        if (!customer) {
-          const allCustomers = await safeCommerceList(() => commerce.customers.list());
-          customer =
-            allCustomers.find(
-              (c) =>
-                String(c?.email || '')
-                  .trim()
-                  .toLowerCase() === email,
-            ) || null;
-        }
-        if (!customer) {
-          customer = await commerce.customers.create({
-            email,
-            firstName: email.split('@')[0] || 'Reviewer',
-            lastName: '-',
-          });
-        }
-
-        // Automatically verify if customer previously purchased this SKU
-        let verifiedPurchase = false;
-        const allOrders = await safeCommerceList(() => commerce.orders?.list?.());
-        for (const ord of allOrders) {
-          if (ord?.customerId !== customer.id) continue;
-          if (Array.isArray(ord.items) && ord.items.some((it) => it?.sku === found.sku)) {
-            verifiedPurchase = true;
-            break;
-          }
-        }
-
-        const created = await commerce.reviews.create({
-          productId: found.productId,
-          customerId: customer.id,
-          rating,
-          title,
-          ...(reviewBody ? { body: reviewBody } : {}),
-          verifiedPurchase,
-        });
-        const esc = store.createEscalation({
-          loopId: 'storefront-reviews',
-          type: 'review_moderation',
-          severity: 'low',
-          title: `New ${rating}★ review for ${found.name} (${found.sku})`,
-          description: `${verifiedPurchase ? '[Verified Buyer] ' : ''}"${title}" by ${email}`,
-          toolName: 'reviews.moderate',
-          toolInput: { reviewId: created.id, sku: found.sku, rating, verifiedPurchase },
-        });
-        eventBus.publish('commerce.review.submitted', {
-          review_id: created.id,
-          product_id: found.productId,
-          sku: found.sku,
-          rating,
-          verified_purchase: verifiedPurchase,
-          escalation_id: esc.id,
-          source: 'storefront',
-        });
-        eventBus.publish('escalation.created', {
-          escalation_id: esc.id,
-          title: esc.title,
-          severity: esc.severity,
-          type: esc.type,
-        });
-        return sendJson(res, 201, {
-          success: true,
-          review: {
-            id: created.id,
-            sku: found.sku,
-            rating: created.rating,
-            title: created.title,
-            body: created.body || '',
-            status: created.status,
-            verifiedPurchase: Boolean(created.verifiedPurchase),
-            createdAt: created.createdAt || null,
-          },
-          escalationId: esc.id,
-        });
-      }
-
-      if (method === 'GET' && pathname === '/api/storefront/loyalty') {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 60)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        const ref = String(url.searchParams.get('orderNumber') || '').trim();
-        const emailParam = String(url.searchParams.get('email') || '')
-          .trim()
-          .toLowerCase();
-        if (!ref || !emailParam) {
-          return sendJson(res, 400, {
-            error: 'Both orderNumber and email query parameters are required.',
-          });
-        }
-        const allOrders = await safeCommerceList(() => commerce?.orders?.list?.());
-        const order = allOrders.find((o) => o?.orderNumber === ref || o?.id === ref) || null;
-        if (!order || !order.customerId) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-        const customer =
-          typeof commerce?.customers?.get === 'function'
-            ? await commerce.customers.get(order.customerId).catch(() => null)
-            : null;
-        const ownerEmail = String(customer?.email || '')
-          .trim()
-          .toLowerCase();
-        const bufA = Buffer.from(emailParam, 'utf8');
-        const bufB = Buffer.from(ownerEmail, 'utf8');
-        if (
-          bufA.length === 0 ||
-          bufA.length !== bufB.length ||
-          !crypto.timingSafeEqual(bufA, bufB)
-        ) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-
-        const programs = await safeCommerceList(() => commerce?.loyalty?.listPrograms?.());
-        const activeProg =
-          programs.find((p) => String(p?.status || '').toLowerCase() === 'active') || null;
-        if (!activeProg || typeof commerce?.loyalty?.getAccountByCustomer !== 'function') {
-          return sendJson(res, 200, { enrolled: false, programName: null, pointsBalance: 0 });
-        }
-        const acct = await commerce.loyalty
-          .getAccountByCustomer(customer.id, activeProg.id)
-          .catch(() => null);
-        if (!acct) {
-          return sendJson(res, 200, {
-            enrolled: false,
-            programName: activeProg.name,
-            pointsBalance: 0,
-            lifetimePoints: 0,
-            tier: null,
-          });
-        }
-        return sendJson(res, 200, {
-          enrolled: true,
-          programName: activeProg.name,
-          pointsPerDollar: Number(activeProg.pointsPerDollar || 0),
-          pointsBalance: Number(acct.pointsBalance || 0),
-          lifetimePoints: Number(acct.lifetimePoints || 0),
-          tier: acct.tier || 'bronze',
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/storefront/carts/sync') {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 40)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        if (!checkCommerceWriteGuards(res)) return;
-        if (!commerce?.carts) {
-          return sendJson(res, 503, { error: 'Commerce carts unavailable.' });
-        }
-        const body = await readJsonBody(req);
-        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
-          return sendJson(res, 400, { error: 'A valid customer email is required to sync cart.' });
-        }
-        try {
-          const resolved = await resolveStorefrontQuote({ items: body.items });
-          const allCarts = await safeCommerceList(() => commerce.carts.list());
-          let cart =
-            allCarts.find(
-              (c) =>
-                String(c?.customerEmail || '')
-                  .trim()
-                  .toLowerCase() === email && String(c?.status || '').toLowerCase() === 'active',
-            ) || null;
-          if (!cart) {
-            cart = await commerce.carts.create({
-              customerEmail: email,
-              currency: resolved.quote.currency,
-            });
-          } else if (typeof commerce.carts.clearItems === 'function') {
-            await commerce.carts.clearItems(cart.id).catch(() => undefined);
-          }
-
-          for (const it of resolved.quote.items) {
-            if (typeof commerce.carts.addItemExact === 'function') {
-              await commerce.carts.addItemExact(cart.id, {
-                sku: it.sku,
-                name: it.name,
-                quantity: it.quantity,
-                unitPrice: it.unitPrice,
-              });
-            } else if (typeof commerce.carts.addItem === 'function') {
-              await commerce.carts.addItem(cart.id, {
-                sku: it.sku,
-                name: it.name,
-                quantity: it.quantity,
-                unitPrice: Number(it.unitPrice),
-              });
-            }
-          }
-          const updatedCart =
-            typeof commerce.carts.get === 'function'
-              ? await commerce.carts.get(cart.id).catch(() => cart)
-              : cart;
-          eventBus.publish('commerce.cart.synced', {
-            cart_id: updatedCart.id,
-            cart_number: updatedCart.cartNumber || null,
-            customer_email: email,
-            item_count: updatedCart.itemCount ?? resolved.quote.items.length,
-            subtotal: String(updatedCart.subtotalExact ?? resolved.quote.subtotal),
-            currency: resolved.quote.currency,
-            source: 'storefront',
-          });
-          return sendJson(res, 200, {
-            success: true,
-            cartId: updatedCart.id,
-            cartNumber: updatedCart.cartNumber || null,
-            itemCount: updatedCart.itemCount ?? resolved.quote.items.length,
-            subtotal: String(updatedCart.subtotalExact ?? resolved.quote.subtotal),
-            currency: resolved.quote.currency,
-          });
-        } catch (err) {
-          return sendJson(res, err.statusCode || 400, {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-
-      if (method === 'POST' && pathname === '/api/storefront/quote') {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 60)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        const body = await readJsonBody(req);
-        try {
-          const resolved = await resolveStorefrontQuote({
-            items: body.items,
-            couponCode: body.couponCode ?? body.coupon_code ?? null,
-            giftCardCode: body.giftCardCode ?? body.gift_card_code ?? null,
-            inPerson: Boolean(body.inPerson),
-          });
-          return sendJson(res, 200, {
-            quote: resolved.quote,
-            outOfStock: resolved.outOfStock,
-            couponWarning: resolved.couponWarning,
-            giftCardWarning: resolved.giftCardWarning,
-          });
-        } catch (err) {
-          return sendJson(res, err.statusCode || 400, {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-
-      if (method === 'POST' && pathname === '/api/storefront/checkout') {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-checkout', 15)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        if (!sf.checkoutEnabled) {
-          return sendJson(res, 403, { error: 'Public checkout is currently disabled.' });
-        }
-        if (!allowApply) {
-          return sendJson(res, 403, {
-            error: 'Server is running in preview-only mode. Restart with --apply to accept orders.',
-            previewOnly: true,
-          });
-        }
-        if (store.getOperatorPolicy().maintenanceMode) {
-          return sendJson(res, 503, {
-            error: 'Store is temporarily in maintenance mode. Please try again shortly.',
-            maintenanceMode: true,
-          });
-        }
-        if (!commerce) {
-          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
-        }
-
-        const body = await readJsonBody(req);
-        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-        const firstName = typeof body.firstName === 'string' ? body.firstName.trim() : '';
-        const lastName = typeof body.lastName === 'string' ? body.lastName.trim() : '';
-        const shippingAddress =
-          typeof body.shippingAddress === 'string' ? body.shippingAddress.trim() : '';
-        const couponCodeInput = body.couponCode ?? body.coupon_code ?? null;
-        const giftCardCodeInput = body.giftCardCode ?? body.gift_card_code ?? null;
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
-          return sendJson(res, 400, { error: 'A valid customer email is required.' });
-        }
-        if (!firstName || !lastName) {
-          return sendJson(res, 400, { error: 'Customer firstName and lastName are required.' });
-        }
-
-        const rawIdemKey =
-          (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key']) ||
-          (typeof body.idempotencyKey === 'string' && body.idempotencyKey) ||
-          '';
-        const idempotencyKey = rawIdemKey.trim().slice(0, 128) || null;
-        const requestHash = idempotencyKey
-          ? crypto
-              .createHash('sha256')
-              .update(
-                JSON.stringify({
-                  email,
-                  firstName,
-                  lastName,
-                  shippingAddress,
-                  couponCode: couponCodeInput,
-                  giftCardCode: giftCardCodeInput,
-                  items: body.items,
-                }),
-              )
-              .digest('hex')
-          : null;
-
-        if (idempotencyKey) {
-          const prior = store.getStorefrontIdempotency(idempotencyKey);
-          if (prior) {
-            if (prior.requestHash !== requestHash) {
-              return sendJson(res, 409, {
-                error: 'Idempotency-Key was already used with a different checkout payload.',
-              });
-            }
-            return sendJson(res, prior.statusCode, prior.payload, {
-              'X-Idempotent-Replay': 'true',
-            });
-          }
-        }
-
-        try {
-          const resolved = await resolveStorefrontQuote({
-            items: body.items,
-            couponCode: couponCodeInput,
-            giftCardCode: giftCardCodeInput,
-          });
-          if (resolved.outOfStock.length > 0) {
-            return sendJson(res, 409, {
-              error: 'Insufficient inventory for one or more requested items.',
-              outOfStock: resolved.outOfStock,
-            });
-          }
-
-          // Find or create customer
-          let customer = null;
-          if (typeof commerce.customers.getByEmail === 'function') {
-            customer = await commerce.customers.getByEmail(email).catch(() => null);
-          }
-          if (!customer) {
-            const allCustomers = await safeCommerceList(() => commerce.customers.list());
-            customer =
-              allCustomers.find(
-                (c) =>
-                  String(c?.email || '')
-                    .trim()
-                    .toLowerCase() === email,
-              ) || null;
-          }
-          if (!customer) {
-            customer = await commerce.customers.create({
-              email,
-              firstName,
-              lastName,
-              ...(typeof body.phone === 'string' && body.phone.trim()
-                ? { phone: body.phone.trim() }
-                : {}),
-            });
-          }
-
-          const orderItems = resolved.quote.items.map((it) => ({
-            sku: it.sku,
-            name: it.name,
-            quantity: it.quantity,
-            unitPrice: it.unitPrice,
-          }));
-          const order =
-            typeof commerce.orders.createExact === 'function'
-              ? await commerce.orders.createExact({
-                  customerId: customer.id,
-                  items: orderItems,
-                  currency: resolved.quote.currency,
-                })
-              : await commerce.orders.create({
-                  customerId: customer.id,
-                  items: orderItems.map((it) => ({ ...it, unitPrice: Number(it.unitPrice) })),
-                  currency: resolved.quote.currency,
-                });
-
-          const orderRef = order.orderNumber || order.id;
-
-          // Charge active gift card if applied in quote
-          let giftCardRedemption = null;
-          if (
-            resolved.giftCard &&
-            resolved.quote.appliedGiftCard &&
-            parseDecimalToScaled(resolved.quote.appliedGiftCard.appliedAmount, 'giftCard') > 0n &&
-            typeof commerce.giftCards?.charge === 'function'
-          ) {
-            const tx = await commerce.giftCards.charge(
-              resolved.giftCard.id,
-              resolved.quote.appliedGiftCard.appliedAmount,
-              order.id,
-              `Storefront checkout ${orderRef}`,
-            );
-            giftCardRedemption = {
-              code: resolved.giftCard.code,
-              amountApplied: resolved.quote.appliedGiftCard.appliedAmount,
-              balanceAfter: String(
-                tx?.balanceAfter ?? resolved.quote.appliedGiftCard.remainingBalance,
-              ),
-              transactionId: tx?.id || null,
-            };
-          }
-
-          // Optionally create a hosted Stripe Checkout Session when configured & balance remains due
-          let payment = {
-            provider: 'invoice',
-            amountDue: resolved.quote.amountDue,
-            currency: resolved.quote.currency,
-            checkoutUrl: null,
-            sessionId: null,
-          };
-          const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
-          if (sf.paymentMode === 'stripe_checkout' && dueScaled > 0n) {
-            if (!stripeSecretKey) {
-              return sendJson(res, 503, {
-                error:
-                  'Stripe Checkout is enabled on this storefront, but STATESET_STRIPE_SECRET_KEY is not configured.',
-              });
-            }
-            const origin = (
-              publicUrl ||
-              `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`
-            ).replace(/\/+$/, '');
-            const session = await createStripeCheckoutSession({
-              secretKey: stripeSecretKey,
-              order: { id: order.id, orderNumber: orderRef },
-              quote: resolved.quote,
-              customerEmail: email,
-              successUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&paid=1`,
-              cancelUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&cancelled=1`,
-              storeName: sf.storeName || meta.serverName,
-              idempotencyKey: idempotencyKey || order.id,
-              apiBaseUrl: stripeApiBaseUrl,
-              fetchImpl: stripeFetch || fetch,
-            });
-            payment = {
-              provider: session.provider,
-              amountDue: resolved.quote.amountDue,
-              currency: session.currency,
-              checkoutUrl: session.checkoutUrl,
-              sessionId: session.sessionId,
-            };
-          }
-
-          // Auto-earn loyalty points if an active loyalty program is configured
-          let loyaltyAward = null;
-          if (typeof commerce.loyalty?.listPrograms === 'function') {
-            try {
-              const programs = await safeCommerceList(() => commerce.loyalty.listPrograms());
-              const activeProg = programs.find(
-                (p) =>
-                  String(p?.status || '').toLowerCase() === 'active' &&
-                  Number(p?.pointsPerDollar || 0) > 0,
-              );
-              if (activeProg) {
-                const wholeUnits = parseDecimalToScaled(resolved.quote.total, 'total') / 10_000n;
-                const earnedBig =
-                  wholeUnits * BigInt(Math.floor(Number(activeProg.pointsPerDollar)));
-                const pointsEarned = Number(
-                  earnedBig > 1_000_000_000n ? 1_000_000_000n : earnedBig,
-                );
-                if (pointsEarned > 0) {
-                  let acct =
-                    typeof commerce.loyalty.getAccountByCustomer === 'function'
-                      ? await commerce.loyalty
-                          .getAccountByCustomer(customer.id, activeProg.id)
-                          .catch(() => null)
-                      : null;
-                  if (!acct && typeof commerce.loyalty.enroll === 'function') {
-                    acct = await commerce.loyalty.enroll({
-                      programId: activeProg.id,
-                      customerId: customer.id,
-                    });
-                  }
-                  if (acct && typeof commerce.loyalty.adjustPoints === 'function') {
-                    await commerce.loyalty.adjustPoints({
-                      accountId: acct.id,
-                      points: pointsEarned,
-                      transactionType: 'earn',
-                      reason: `Storefront checkout ${orderRef}`,
-                    });
-                    const refreshed =
-                      typeof commerce.loyalty.getAccount === 'function'
-                        ? await commerce.loyalty.getAccount(acct.id).catch(() => acct)
-                        : acct;
-                    loyaltyAward = {
-                      programId: activeProg.id,
-                      programName: activeProg.name,
-                      pointsEarned,
-                      pointsBalance: Number(refreshed?.pointsBalance ?? pointsEarned),
-                      tier: refreshed?.tier || 'bronze',
-                    };
-                  }
-                }
-              }
-            } catch {
-              // Loyalty award is best-effort and must not fail checkout.
-            }
-          }
-
-          const createdAt = order.createdAt || new Date().toISOString();
-          const receiptDigest = computeOrderReceiptDigest({
-            orderId: order.id,
-            orderNumber: orderRef,
-            currency: resolved.quote.currency,
-            totalAmount: resolved.quote.total,
-            amountDue: resolved.quote.amountDue,
-            giftCardApplied: resolved.quote.giftCardApplied,
-            items: resolved.quote.items,
-            createdAt,
-          });
-          const trackingUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}?email=${encodeURIComponent(email)}`;
-          const receiptUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}/receipt?email=${encodeURIComponent(email)}`;
-
-          // Note: the embedded commerce engine atomically allocates tracked inventory
-          // inside `orders.createExact` / `orders.create`; avoid double-decrementing here.
-
-          eventBus.publish('commerce.order.created', {
-            order_id: order.id,
-            order_number: order.orderNumber || null,
-            source: 'storefront',
-            customer_email: email,
-            total: resolved.quote.total,
-            amount_due: resolved.quote.amountDue,
-            gift_card_applied: resolved.quote.giftCardApplied,
-            payment_provider: payment.provider,
-            currency: resolved.quote.currency,
-            coupon_code: resolved.quote.appliedPromotion?.code || null,
-            shipping_address: shippingAddress || null,
-            receipt_digest: receiptDigest,
-            actor: `storefront:${email}`,
-          });
-
-          const responsePayload = {
-            success: true,
-            order: {
-              id: order.id,
-              orderNumber: orderRef,
-              status: order.status || 'pending',
-              currency: resolved.quote.currency,
-              totalAmount: resolved.quote.total,
-              amountDue: resolved.quote.amountDue,
-              items: resolved.quote.items,
-              createdAt,
-            },
-            quote: resolved.quote,
-            giftCard: giftCardRedemption,
-            loyalty: loyaltyAward,
-            payment,
-            receiptDigest,
-            receiptUrl,
-            trackingUrl,
-          };
-
-          if (idempotencyKey && requestHash) {
-            store.saveStorefrontIdempotency(idempotencyKey, requestHash, 201, responsePayload);
-          }
-
-          return sendJson(res, 201, responsePayload);
-        } catch (err) {
-          return sendJson(res, err.statusCode || 400, {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-
-      const storefrontReturnMatch = pathname.match(/^\/api\/storefront\/orders\/([^/]+)\/return$/);
-      if (method === 'POST' && storefrontReturnMatch) {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-checkout', 10)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        if (!checkCommerceWriteGuards(res)) return;
-        if (!commerce?.orders || !commerce?.returns) {
-          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
-        }
-        const ref = decodeURIComponent(storefrontReturnMatch[1]).trim();
-        const body = await readJsonBody(req);
-        const emailParam = String(body.email || '')
-          .trim()
-          .toLowerCase();
-        const rawReason = String(body.reason || '').trim();
-        if (!ref || !emailParam || !rawReason) {
-          return sendJson(res, 400, {
-            error: 'Order reference, customer email, and return reason are required.',
-          });
-        }
-
-        let order = null;
-        if (typeof commerce.orders.get === 'function') {
-          order = await commerce.orders.get(ref).catch(() => null);
-        }
-        if (!order) {
-          const allOrders = await safeCommerceList(() => commerce.orders.list());
-          order = allOrders.find((o) => o?.orderNumber === ref || o?.id === ref) || null;
-        }
-        if (!order || !order.customerId) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-        const customer =
-          typeof commerce.customers?.get === 'function'
-            ? await commerce.customers.get(order.customerId).catch(() => null)
-            : null;
-        const ownerEmail = String(customer?.email || '')
-          .trim()
-          .toLowerCase();
-        const bufA = Buffer.from(emailParam, 'utf8');
-        const bufB = Buffer.from(ownerEmail, 'utf8');
-        if (
-          bufA.length === 0 ||
-          bufA.length !== bufB.length ||
-          !crypto.timingSafeEqual(bufA, bufB)
-        ) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-
-        const VALID_REASONS = new Set([
-          'defective',
-          'wrong_item',
-          'not_as_described',
-          'changed_mind',
-          'better_price_found',
-          'no_longer_needed',
-          'damaged',
-          'other',
-        ]);
-        const normalizedReason = rawReason.toLowerCase().replace(/\s+/g, '_');
-        const reasonEnum = VALID_REASONS.has(normalizedReason) ? normalizedReason : 'other';
-        const returnItems =
-          Array.isArray(body.items) && body.items.length > 0
-            ? body.items.map((it) => ({
-                orderItemId: String(it.orderItemId),
-                quantity: Math.max(1, Number.parseInt(String(it.quantity ?? 1), 10) || 1),
-              }))
-            : (Array.isArray(order.items) ? order.items : []).map((it) => ({
-                orderItemId: it.id,
-                quantity: it.quantity || 1,
-              }));
-
-        try {
-          const createdReturn = await commerce.returns.create({
-            orderId: order.id,
-            reason: reasonEnum,
-            reasonDetails: rawReason.slice(0, 500),
-            items: returnItems,
-          });
-          const orderRef = order.orderNumber || order.id;
-          const esc = store.createEscalation({
-            loopId: 'storefront-returns',
-            type: 'customer_return',
-            severity: 'medium',
-            title: `Customer return requested for ${orderRef}`,
-            description: `${emailParam} requested a return (${rawReason.slice(0, 200)}). Refund amount: ${createdReturn.refundAmount ?? order.totalAmountExact ?? ''}.`,
-            toolName: 'returns.approve',
-            toolInput: {
-              returnId: createdReturn.id,
-              orderId: order.id,
-              orderNumber: orderRef,
-              email: emailParam,
-            },
-          });
-          eventBus.publish('commerce.return.requested', {
-            return_id: createdReturn.id,
-            order_id: order.id,
-            order_number: orderRef,
-            escalation_id: esc.id,
-            reason: reasonEnum,
-            customer_email: emailParam,
-            source: 'storefront',
-          });
-          eventBus.publish('escalation.created', {
-            escalation_id: esc.id,
-            title: esc.title,
-            severity: esc.severity,
-            type: esc.type,
-          });
-          return sendJson(res, 201, {
-            success: true,
-            returnRequest: createdReturn,
-            escalationId: esc.id,
-          });
-        } catch (err) {
-          return sendJson(res, err?.details?.httpStatus || 400, {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-
-      const storefrontReceiptMatch = pathname.match(
-        /^\/api\/storefront\/orders\/([^/]+)\/receipt$/,
-      );
-      if (method === 'GET' && storefrontReceiptMatch) {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 60)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        if (!commerce?.orders) {
-          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
-        }
-        const ref = decodeURIComponent(storefrontReceiptMatch[1]).trim();
-        const emailParam = String(url.searchParams.get('email') || '')
-          .trim()
-          .toLowerCase();
-        if (!ref || !emailParam) {
-          return sendJson(res, 400, {
-            error: 'Both order reference and email query are required.',
-          });
-        }
-        let order = null;
-        if (typeof commerce.orders.get === 'function') {
-          order = await commerce.orders.get(ref).catch(() => null);
-        }
-        if (!order) {
-          const allOrders = await safeCommerceList(() => commerce.orders.list());
-          order = allOrders.find((o) => o?.orderNumber === ref || o?.id === ref) || null;
-        }
-        if (!order || !order.customerId) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-        const customer =
-          typeof commerce.customers?.get === 'function'
-            ? await commerce.customers.get(order.customerId).catch(() => null)
-            : null;
-        const ownerEmail = String(customer?.email || '')
-          .trim()
-          .toLowerCase();
-        const bufA = Buffer.from(emailParam, 'utf8');
-        const bufB = Buffer.from(ownerEmail, 'utf8');
-        if (
-          bufA.length === 0 ||
-          bufA.length !== bufB.length ||
-          !crypto.timingSafeEqual(bufA, bufB)
-        ) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-
-        const receipt = {
-          orderId: order.id,
-          orderNumber: order.orderNumber || order.id,
-          status: order.status || 'pending',
-          currency: order.currency || sf.currency,
-          totalAmount: String(order.totalAmountExact ?? order.totalAmount ?? '0.00'),
-          items: Array.isArray(order.items)
-            ? order.items.map((it) => ({
-                sku: it.sku,
-                name: it.name,
-                quantity: it.quantity,
-                unitPrice: String(it.unitPriceExact ?? it.unitPrice ?? '0.00'),
-              }))
-            : [],
-          createdAt: order.createdAt || null,
-        };
-        const digest = computeOrderReceiptDigest(receipt);
-        if (url.searchParams.get('format') === 'json') {
-          return sendJson(res, 200, { receipt, receiptDigest: digest });
-        }
-        const { html, csp } = renderPrintableOrderReceiptHtml({
-          storeName: sf.storeName || meta.serverName,
-          accentColor: sf.accentColor,
-          supportEmail: sf.supportEmail,
-          receipt,
-          digest,
-        });
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'Content-Security-Policy': csp,
-          ...SECURITY_HEADERS,
-        });
-        res.end(html);
-        return;
-      }
-
-      const storefrontOrderMatch = pathname.match(/^\/api\/storefront\/orders\/([^/]+)$/);
-      if (method === 'GET' && storefrontOrderMatch) {
-        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 60)) return;
-        const sf = store.getStorefrontConfig();
-        if (!sf.enabled) {
-          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
-        }
-        if (!commerce?.orders) {
-          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
-        }
-        const ref = decodeURIComponent(storefrontOrderMatch[1]).trim();
-        const emailParam = String(url.searchParams.get('email') || '')
-          .trim()
-          .toLowerCase();
-        if (!ref || !emailParam) {
-          return sendJson(res, 400, {
-            error: 'Both order reference and email query are required.',
-          });
-        }
-
-        let order = null;
-        if (typeof commerce.orders.get === 'function') {
-          order = await commerce.orders.get(ref).catch(() => null);
-        }
-        if (!order) {
-          const allOrders = await safeCommerceList(() => commerce.orders.list());
-          order = allOrders.find((o) => o?.orderNumber === ref || o?.id === ref) || null;
-        }
-        if (!order || !order.customerId) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-
-        const customer =
-          typeof commerce.customers?.get === 'function'
-            ? await commerce.customers.get(order.customerId).catch(() => null)
-            : null;
-        const ownerEmail = String(customer?.email || '')
-          .trim()
-          .toLowerCase();
-        const bufA = Buffer.from(emailParam, 'utf8');
-        const bufB = Buffer.from(ownerEmail, 'utf8');
-        if (
-          bufA.length === 0 ||
-          bufA.length !== bufB.length ||
-          !crypto.timingSafeEqual(bufA, bufB)
-        ) {
-          return sendJson(res, 404, { error: 'Order not found.' });
-        }
-
-        const allShipments = await safeCommerceList(() => commerce.shipments?.list?.());
-        const orderShipments = allShipments
-          .filter((s) => s?.orderId === order.id)
-          .map((s) => ({
-            id: s.id,
-            status: s.status || 'pending',
-            carrier: s.carrier || null,
-            trackingNumber: s.trackingNumber || null,
-          }));
-
-        return sendJson(res, 200, {
-          order: {
-            id: order.id,
-            orderNumber: order.orderNumber || order.id,
-            status: order.status || 'pending',
-            currency: order.currency || sf.currency,
-            totalAmount: String(order.totalAmountExact ?? order.totalAmount ?? '0.00'),
-            trackingNumber: order.trackingNumber || orderShipments[0]?.trackingNumber || null,
-            items: Array.isArray(order.items)
-              ? order.items.map((it) => ({
-                  sku: it.sku,
-                  name: it.name,
-                  quantity: it.quantity,
-                  unitPrice: String(it.unitPriceExact ?? it.unitPrice ?? '0.00'),
-                }))
-              : [],
-            shipments: orderShipments,
-            createdAt: order.createdAt || null,
-            updatedAt: order.updatedAt || null,
-          },
-        });
-      }
+      if (await handleMediaRoutes(req, res, pathname, method, routeCtx)) return;
+      if (await handlePosRoutes(req, res, pathname, method, routeCtx)) return;
+      if (await handleStorefrontRoutes(req, res, pathname, method, url, routeCtx)) return;
+      if (await handleEmailShippingTaxRoutes(req, res, pathname, method, routeCtx)) return;
 
       // ------------------------------------------------------------------------
       // Public liveness & discovery
@@ -3017,828 +1784,10 @@ export async function createIcommerceServer(options = {}) {
       }
 
       // ------------------------------------------------------------------------
-      // Inbound Verified Webhooks (`/api/webhooks/:source`) + Admin CRUD
+      // Modular Domain Routes (Webhooks & Server Ops / Control Plane)
       // ------------------------------------------------------------------------
-      const inboundWebhookMatch = pathname.match(/^\/api\/webhooks\/([^/]+)$/);
-      if (method === 'POST' && inboundWebhookMatch) {
-        const sourceName = decodeURIComponent(inboundWebhookMatch[1]).toLowerCase();
-        const sourceCfg = store.getWebhookSource(sourceName);
-        if (!sourceCfg || !sourceCfg.enabled) {
-          return sendJson(res, 404, { error: `Unknown or disabled webhook source: ${sourceName}` });
-        }
-        const rawBuf = await readRawBody(req);
-        const sigResult = verifyInboundWebhookSignature(rawBuf, req.headers, sourceCfg.secret);
-        if (!sigResult.ok) {
-          return sendJson(res, 401, {
-            error:
-              sigResult.reason === 'timestamp_expired'
-                ? 'Webhook signature timestamp expired.'
-                : 'Invalid webhook signature.',
-            reason: sigResult.reason,
-          });
-        }
-        let payload = {};
-        try {
-          payload = rawBuf.length > 0 ? JSON.parse(rawBuf.toString('utf8')) : {};
-        } catch {
-          return sendJson(res, 400, { error: 'Webhook body must be valid JSON.' });
-        }
-        const eventType = String(
-          req.headers['x-stateset-event'] ||
-            req.headers['x-shopify-topic'] ||
-            payload?.type ||
-            payload?.event ||
-            'webhook',
-        );
-        const externalEventId = extractInboundWebhookEventId(req.headers, payload);
-        const recorded = store.recordWebhookEvent({
-          source: sourceName,
-          eventType,
-          externalEventId,
-          verified: true,
-          payload,
-        });
-
-        if (recorded.duplicate) {
-          duplicateWebhooksCount += 1;
-          return sendJson(res, 200, {
-            success: true,
-            duplicate: true,
-            id: recorded.id,
-            source: sourceName,
-            event_type: recorded.event_type,
-            external_event_id: recorded.external_event_id,
-            reconciliation: recorded.reconciliation,
-          });
-        }
-
-        let reconciliation = null;
-        if (sourceCfg.reconcile) {
-          reconciliation = await reconcileInboundWebhookEvent({
-            source: sourceName,
-            eventType,
-            webhookEventId: recorded.id,
-            payload,
-            commerce,
-            store,
-            eventBus,
-            allowApply,
-          });
-          store.updateWebhookEventReconciliation(recorded.id, reconciliation);
-        }
-
-        let triggeredLoopId = null;
-        if (sourceCfg.autoTask) {
-          const renderedTask = sourceCfg.autoTask
-            .replace(/\{\{source\}\}/g, sourceName)
-            .replace(/\{\{event_type\}\}/g, eventType)
-            .replace(/\{\{event_id\}\}/g, recorded.id);
-          const createdLoop = store.createLoop({
-            task: renderedTask,
-            idempotencyKey: `webhook:${recorded.id}`,
-          });
-          if (!createdLoop.conflict && createdLoop.loop?.loop_id) {
-            triggeredLoopId = createdLoop.loop.loop_id;
-            eventBus.publish(
-              'loop.started',
-              {
-                loop_id: triggeredLoopId,
-                task: renderedTask,
-                source: `webhook:${sourceName}`,
-                webhook_event_id: recorded.id,
-              },
-              { sessionId: triggeredLoopId },
-            );
-            loopRunner.dispatchLoop(triggeredLoopId);
-          }
-        }
-
-        eventBus.publish(`commerce.webhook.${sourceName}`, {
-          webhook_event_id: recorded.id,
-          external_event_id: recorded.external_event_id,
-          source: sourceName,
-          event_type: eventType,
-          triggered_loop_id: triggeredLoopId,
-          reconciliation,
-        });
-        return sendJson(res, 200, {
-          success: true,
-          duplicate: false,
-          id: recorded.id,
-          source: sourceName,
-          event_type: eventType,
-          external_event_id: recorded.external_event_id,
-          triggered_loop_id: triggeredLoopId,
-          reconciliation,
-        });
-      }
-
-      if (pathname === '/api/server/webhooks') {
-        if (method === 'GET') {
-          const auth = requireAuth(req, res, 'operator');
-          if (!auth) return;
-          return sendJson(res, 200, {
-            sources: store.listWebhookSources(),
-            recentEvents: store.listWebhookEvents({ limit: 25 }),
-          });
-        }
-        if (method === 'POST') {
-          const auth = requireAuth(req, res, 'admin');
-          if (!auth) return;
-          const body = await readJsonBody(req);
-          if (!body.source) return sendJson(res, 400, { error: 'source is required' });
-          const created = store.upsertWebhookSource({
-            source: body.source,
-            secret: body.secret || null,
-            description: body.description || null,
-            autoTask:
-              typeof body.autoTask === 'string'
-                ? body.autoTask
-                : typeof body.auto_task === 'string'
-                  ? body.auto_task
-                  : null,
-            reconcile: body.reconcile !== undefined ? Boolean(body.reconcile) : null,
-            enabled: body.enabled !== false,
-          });
-          return sendJson(res, 201, { success: true, webhook: created });
-        }
-      }
-
-      const webhookDeleteMatch = pathname.match(/^\/api\/server\/webhooks\/([^/]+)$/);
-      if (method === 'DELETE' && webhookDeleteMatch) {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const src = decodeURIComponent(webhookDeleteMatch[1]);
-        if (!store.deleteWebhookSource(src)) {
-          return sendJson(res, 404, { error: 'Webhook source not found.' });
-        }
-        return sendJson(res, 200, { success: true, source: src });
-      }
-
-      if (pathname === '/api/server/outbound-webhooks') {
-        if (method === 'GET') {
-          const auth = requireAuth(req, res, 'operator');
-          if (!auth) return;
-          return sendJson(res, 200, {
-            webhooks: store.listOutboundWebhooks(),
-            recentDeliveries: store.listOutboundDeliveries({ limit: 50 }),
-          });
-        }
-        if (method === 'POST') {
-          const auth = requireAuth(req, res, 'admin');
-          if (!auth) return;
-          const body = await readJsonBody(req);
-          const validated = validateOutboundWebhookUrl(body.url);
-          if (!validated.ok) {
-            return sendJson(res, 400, { error: validated.error });
-          }
-          const events = Array.isArray(body.events)
-            ? body.events.map((e) => String(e).trim()).filter(Boolean)
-            : typeof body.events === 'string'
-              ? body.events
-                  .split(',')
-                  .map((e) => e.trim())
-                  .filter(Boolean)
-              : ['commerce.*', 'escalation.*'];
-          const created = store.createOutboundWebhook({
-            name: body.name || new URL(validated.url).hostname,
-            url: validated.url,
-            secret: typeof body.secret === 'string' ? body.secret : null,
-            events: events.length > 0 ? events : ['*'],
-            enabled: body.enabled !== false,
-          });
-          return sendJson(res, 201, { success: true, webhook: created });
-        }
-      }
-
-      const outboundTestMatch = pathname.match(/^\/api\/server\/outbound-webhooks\/([^/]+)\/test$/);
-      if (method === 'POST' && outboundTestMatch) {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const id = decodeURIComponent(outboundTestMatch[1]);
-        const target = store.getOutboundWebhook(id);
-        if (!target) return sendJson(res, 404, { error: 'Outbound webhook not found.' });
-        const delivery = await outboundWebhooks.deliverToTarget(target, {
-          type: 'server.webhook.test',
-          seq: store.getLastEventSeq(),
-          timestamp: new Date().toISOString(),
-          payload: {
-            webhook_id: target.id,
-            triggered_by: auth.principal.name,
-          },
-        });
-        return sendJson(res, 200, { success: delivery.ok, delivery });
-      }
-
-      const outboundReplayMatch = pathname.match(
-        /^\/api\/server\/outbound-webhooks\/deliveries\/([^/]+)\/replay$/,
-      );
-      if (method === 'POST' && outboundReplayMatch) {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const deliveryId = decodeURIComponent(outboundReplayMatch[1]);
-        const replayed = await outboundWebhooks.replayDelivery(deliveryId);
-        if (replayed.notFound) {
-          return sendJson(res, 404, { error: replayed.error });
-        }
-        return sendJson(res, 200, { success: replayed.delivery.ok, delivery: replayed.delivery });
-      }
-
-      const outboundDeleteMatch = pathname.match(/^\/api\/server\/outbound-webhooks\/([^/]+)$/);
-      if (method === 'DELETE' && outboundDeleteMatch) {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const id = decodeURIComponent(outboundDeleteMatch[1]);
-        const deleted = store.deleteOutboundWebhook(id);
-        return sendJson(res, deleted ? 200 : 404, { success: deleted, id });
-      }
-
-      // ------------------------------------------------------------------------
-      // Rex-style Server Control Plane (`/api/server/*`) & Live Events (`/api/events`)
-      // ------------------------------------------------------------------------
-      if (method === 'GET' && pathname === '/api/events') {
-        const auth = requireAuth(req, res, 'viewer');
-        if (!auth) return;
-        const lastEventHeader = req.headers['last-event-id'];
-        const afterSeq = parseIntParam(
-          Array.isArray(lastEventHeader)
-            ? lastEventHeader[0]
-            : lastEventHeader || url.searchParams.get('after'),
-          0,
-          { min: 0, max: Number.MAX_SAFE_INTEGER },
-        );
-        const sessionId = url.searchParams.get('session') || null;
-        const typesParam = url.searchParams.get('types');
-        const types = typesParam ? typesParam.split(',').filter(Boolean) : null;
-        const clientId = `cli_${crypto.randomBytes(6).toString('hex')}`;
-
-        eventBus.publish('client.connected', {
-          client_id: clientId,
-          principal_id: auth.principal.id,
-          principal_name: auth.principal.name,
-        });
-        req.on('close', () => {
-          eventBus.publish('client.disconnected', {
-            client_id: clientId,
-            principal_id: auth.principal.id,
-          });
-        });
-
-        eventBus.attachSseClient(req, res, {
-          clientId,
-          principalId: auth.principal.id,
-          sessionId,
-          types,
-          afterSeq,
-        });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/server/events') {
-        const auth = requireAuth(req, res, 'viewer');
-        if (!auth) return;
-        const limit = parseIntParam(url.searchParams.get('limit'), 50, { min: 1, max: 200 });
-        const sessionId = url.searchParams.get('session') || null;
-        const typesParam = url.searchParams.get('types');
-        const types = typesParam ? typesParam.split(',').filter(Boolean) : null;
-        return sendJson(res, 200, {
-          events: store.listRecentEvents({ limit, sessionId, types }),
-          lastSeq: store.getLastEventSeq(),
-        });
-      }
-
-      if (method === 'GET' && pathname === '/api/server/audit') {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const limit = parseIntParam(url.searchParams.get('limit'), 50, { min: 1, max: 200 });
-        const entries = store.listRecentEvents({
-          limit,
-          types: [
-            'commerce',
-            'client',
-            'escalation',
-            'server.backup',
-            'server.policy',
-            'server.playbook',
-            'server.storefront',
-          ],
-        });
-        return sendJson(res, 200, {
-          entries,
-          lastSeq: store.getLastEventSeq(),
-        });
-      }
-
-      const storefrontMediaMatch = pathname.match(/^\/api\/server\/storefront\/media\/([^/]+)$/);
-      if (method === 'PUT' && storefrontMediaMatch) {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
-        const body = await readJsonBody(req);
-        try {
-          const media = store.setProductMedia(sku, {
-            imageUrl: body.imageUrl ?? body.image_url ?? null,
-            altText: body.altText ?? body.alt_text ?? null,
-          });
-          eventBus.publish('server.storefront.media_updated', {
-            sku,
-            has_image: Boolean(media),
-            actor: auth.principal.name,
-          });
-          return sendJson(res, 200, { success: true, media });
-        } catch (err) {
-          return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
-        }
-      }
-
-      if (method === 'DELETE' && storefrontMediaMatch) {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
-        store.setProductMedia(sku, { imageUrl: null });
-        return sendJson(res, 200, { success: true, sku, deleted: true });
-      }
-
-      // Autonomous Ops Playbooks (`/api/server/playbooks`)
-      if (method === 'GET' && pathname === '/api/server/storefront') {
-        const auth = requireAuth(req, res, 'viewer');
-        if (!auth) return;
-        const sf = store.getStorefrontConfig();
-        return sendJson(res, 200, {
-          storefront: {
-            ...sf,
-            storeName: sf.storeName || meta.serverName,
-          },
-          allowApply,
-        });
-      }
-
-      if (method === 'PUT' && pathname === '/api/server/storefront') {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const body = await readJsonBody(req);
-        try {
-          const updated = store.updateStorefrontConfig(body, auth.principal.name);
-          eventBus.publish('server.storefront.updated', {
-            actor: auth.principal.name,
-            currency: updated.currency,
-            locale: updated.locale,
-            enabled: updated.enabled,
-            checkout_enabled: updated.checkoutEnabled,
-            tax_rate_bps: updated.taxRateBps,
-          });
-          return sendJson(res, 200, {
-            success: true,
-            storefront: {
-              ...updated,
-              storeName: updated.storeName || meta.serverName,
-            },
-          });
-        } catch (err) {
-          return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
-        }
-      }
-
-      // Autonomous Ops Playbooks (`/api/server/playbooks`)
-      if (method === 'GET' && pathname === '/api/server/playbooks') {
-        const auth = requireAuth(req, res, 'viewer');
-        if (!auth) return;
-        return sendJson(res, 200, {
-          playbooks: listPlaybooksWithState(store),
-        });
-      }
-
-      const playbookActionMatch = pathname.match(
-        /^\/api\/server\/playbooks\/([^/]+)\/(enable|disable|run)$/,
-      );
-      if (method === 'POST' && playbookActionMatch) {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const playbookId = decodeURIComponent(playbookActionMatch[1]).toLowerCase();
-        const action = playbookActionMatch[2];
-        const pb = getPlaybookById(playbookId);
-        if (!pb) {
-          return sendJson(res, 404, { error: `Unknown playbook: ${playbookId}` });
-        }
-        const body = await readJsonBody(req);
-        try {
-          if (action === 'enable') {
-            const updated = enablePlaybook(store, playbookId, {
-              intervalMinutes: body.intervalMinutes ?? body.interval_minutes ?? null,
-            });
-            eventBus.publish('server.playbook.enabled', {
-              playbook_id: updated.id,
-              schedule_id: updated.scheduleId,
-              interval_minutes: updated.intervalMinutes,
-              actor: auth.principal.name,
-            });
-            return sendJson(res, 200, { success: true, playbook: updated });
-          }
-          if (action === 'disable') {
-            const updated = disablePlaybook(store, playbookId);
-            eventBus.publish('server.playbook.disabled', {
-              playbook_id: updated.id,
-              schedule_id: updated.scheduleId,
-              actor: auth.principal.name,
-            });
-            return sendJson(res, 200, { success: true, playbook: updated });
-          }
-          // action === 'run'
-          const createdLoop = store.createLoop({
-            task: pb.task,
-          });
-          const loopId = createdLoop.loop?.loop_id || null;
-          if (loopId) {
-            eventBus.publish(
-              'loop.started',
-              {
-                loop_id: loopId,
-                task: pb.task,
-                source: `playbook:${pb.id}`,
-                actor: auth.principal.name,
-              },
-              { sessionId: loopId },
-            );
-            eventBus.publish('server.playbook.triggered', {
-              playbook_id: pb.id,
-              loop_id: loopId,
-              actor: auth.principal.name,
-            });
-            loopRunner.dispatchLoop(loopId);
-          }
-          return sendJson(res, 200, {
-            success: true,
-            playbookId: pb.id,
-            loopId,
-          });
-        } catch (err) {
-          return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
-        }
-      }
-
-      if (method === 'GET' && pathname === '/api/server/metrics') {
-        const auth = requireAuth(req, res, 'viewer');
-        if (!auth) return;
-        return sendJson(res, 200, await collectServerMetrics());
-      }
-
-      if (method === 'GET' && pathname === '/metrics') {
-        const auth = requireAuth(req, res, 'viewer');
-        if (!auth) return;
-        const text = formatPrometheusMetrics(await collectServerMetrics());
-        res.writeHead(200, {
-          'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
-          'Cache-Control': 'no-store',
-          ...SECURITY_HEADERS,
-        });
-        res.end(text);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/server/doctor') {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const checks = [];
-
-        const stateCheck = store.checkIntegrity();
-        checks.push({
-          id: 'state_db',
-          label: 'Server State SQLite',
-          status: stateCheck.ok ? 'pass' : 'fail',
-          detail: stateCheck.detail,
-        });
-
-        if (commerce) {
-          const [orders, skus, pendingRets] = await Promise.all([
-            safeCommerceList(() => commerce.orders.list()),
-            safeCommerceList(() => commerce.inventory.list()),
-            safeCommerceList(() => commerce.returns.listPending()),
-          ]);
-          checks.push({
-            id: 'commerce_store',
-            label: 'Embedded Commerce Store',
-            status: 'pass',
-            detail: `${orders.length} orders, ${skus.length} SKUs, ${pendingRets.length} pending returns`,
-          });
-        } else {
-          checks.push({
-            id: 'commerce_store',
-            label: 'Embedded Commerce Store',
-            status: 'fail',
-            detail: 'Commerce engine unavailable',
-          });
-        }
-
-        checks.push({
-          id: 'write_governance',
-          label: 'Write & Kernel Governance',
-          status: !allowApply || kernel ? 'pass' : 'warn',
-          detail: !allowApply
-            ? 'Preview / read-only mode (--apply disabled)'
-            : kernel
-              ? `Strict kernel policy v${kernel.policy?.version || '1'} (${kernel.principal?.id || 'principal'})`
-              : 'Write mode enabled without strict kernel policy',
-        });
-
-        checks.push({
-          id: 'mcp_endpoint',
-          label: 'MCP Streamable HTTP (/mcp)',
-          status: mcpNodeHandler ? 'pass' : 'warn',
-          detail: mcpNodeHandler ? `Ready (profile: ${toolProfile})` : 'Disabled (--no-mcp)',
-        });
-
-        const activePrincipals = store.listPrincipals();
-        const liveStreams = eventBus.listConnectedClients();
-        checks.push({
-          id: 'paired_clients',
-          label: 'Paired Devices & Streams',
-          status: activePrincipals.length > 0 ? 'pass' : 'warn',
-          detail: `${activePrincipals.length} paired principal(s), ${liveStreams.length} live stream(s)`,
-        });
-
-        const webhookSources = store.listWebhookSources();
-        checks.push({
-          id: 'webhooks',
-          label: 'Inbound Webhooks',
-          status: 'pass',
-          detail: `${webhookSources.length} HMAC-verified source(s) configured`,
-        });
-
-        const backups = listHotBackups();
-        const autoLabel =
-          backupIntervalMs > 0
-            ? `, auto every ${Math.round((backupIntervalMs / 3600_000) * 10) / 10}h`
-            : '';
-        const retainLabel = backupRetainCount > 0 ? `, retain ${backupRetainCount}` : '';
-        checks.push({
-          id: 'backups',
-          label: 'Hot SQLite Backups',
-          status: backups.length > 0 ? 'pass' : 'warn',
-          detail:
-            backups.length > 0
-              ? `${backups.length} backup(s), latest ${backups[0].id}${autoLabel}${retainLabel}`
-              : `No hot backup taken yet — run \`stateset-server backup\`${autoLabel}${retainLabel}`,
-        });
-
-        const policy = store.getOperatorPolicy();
-        const capLabels = [
-          policy.maxSingleRefundAmount ? `refund<=${policy.maxSingleRefundAmount}` : null,
-          policy.maxStoreCreditAmount ? `credit<=${policy.maxStoreCreditAmount}` : null,
-          policy.maxGiftCardAmount ? `giftCard<=${policy.maxGiftCardAmount}` : null,
-        ].filter(Boolean);
-        checks.push({
-          id: 'operator_policy',
-          label: 'Operator Policy & Guardrails',
-          status: policy.maintenanceMode ? 'warn' : 'pass',
-          detail: policy.maintenanceMode
-            ? `Maintenance mode ACTIVE (commerce writes paused)${capLabels.length > 0 ? ` · caps: ${capLabels.join(', ')}` : ''}`
-            : capLabels.length > 0
-              ? `Normal operation (caps: ${capLabels.join(', ')})`
-              : 'Normal operation (no spend caps configured)',
-        });
-
-        const pushStatus = pushDispatcher.getStatus();
-        checks.push({
-          id: 'push_relay',
-          label: 'Mobile Push Relay',
-          status: pushStatus.configError
-            ? 'warn'
-            : pushStatus.configured
-              ? pushStatus.stats.lastError
-                ? 'warn'
-                : 'pass'
-              : 'pass',
-          detail: pushStatus.configError
-            ? `Relay URL rejected: ${pushStatus.configError}`
-            : pushStatus.configured
-              ? `${pushStatus.registeredTokens} token(s), ${pushStatus.stats.sent} sent, ${pushStatus.stats.failed} failed`
-              : `Not configured (${pushStatus.registeredTokens} token(s) registered)`,
-        });
-
-        const ok = checks.every((c) => c.status !== 'fail');
-        return sendJson(res, 200, {
-          ok,
-          serverId: meta.serverId,
-          serverName: meta.serverName,
-          version: CLI_VERSION,
-          observedAt: new Date().toISOString(),
-          checks,
-        });
-      }
-
-      if (pathname === '/api/server/policy') {
-        if (method === 'GET') {
-          const auth = requireAuth(req, res, 'viewer');
-          if (!auth) return;
-          return sendJson(res, 200, {
-            policy: store.getOperatorPolicy(),
-            allowApply,
-          });
-        }
-        if (method === 'PUT') {
-          const auth = requireAuth(req, res, 'admin');
-          if (!auth) return;
-          const body = await readJsonBody(req);
-          const patch = {};
-          if (body.maintenanceMode !== undefined) {
-            if (typeof body.maintenanceMode !== 'boolean') {
-              return sendJson(res, 400, { error: 'maintenanceMode must be a boolean.' });
-            }
-            patch.maintenanceMode = body.maintenanceMode;
-          }
-          if (body.maxSingleRefundAmount !== undefined) {
-            patch.maxSingleRefundAmount = body.maxSingleRefundAmount;
-          }
-          if (body.maxStoreCreditAmount !== undefined) {
-            patch.maxStoreCreditAmount = body.maxStoreCreditAmount;
-          }
-          if (body.maxGiftCardAmount !== undefined) {
-            patch.maxGiftCardAmount = body.maxGiftCardAmount;
-          }
-          try {
-            const policy = store.updateOperatorPolicy(
-              patch,
-              auth.principal.name || auth.principal.id,
-            );
-            eventBus.publish('server.policy.updated', {
-              maintenance_mode: policy.maintenanceMode,
-              max_single_refund_amount: policy.maxSingleRefundAmount,
-              max_store_credit_amount: policy.maxStoreCreditAmount,
-              max_gift_card_amount: policy.maxGiftCardAmount,
-              actor: auth.principal.name || auth.principal.id,
-            });
-            return sendJson(res, 200, { success: true, policy });
-          } catch (err) {
-            return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
-          }
-        }
-      }
-
-      if (method === 'GET' && pathname === '/api/server/push') {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        return sendJson(res, 200, pushDispatcher.getStatus());
-      }
-
-      if (method === 'POST' && pathname === '/api/server/push/test') {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        const body = await readJsonBody(req);
-        const result = await pushDispatcher.sendTestPush({
-          actor: auth.principal.name || auth.principal.id,
-          title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : null,
-          body: typeof body.body === 'string' && body.body.trim() ? body.body.trim() : null,
-        });
-        return sendJson(res, result.ok ? 200 : 400, {
-          success: result.ok,
-          ...result,
-        });
-      }
-
-      if (method === 'GET' && pathname === '/api/server/backups') {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        return sendJson(res, 200, { backups: listHotBackups() });
-      }
-
-      if (method === 'POST' && pathname === '/api/server/backup') {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const backup = createHotBackup(auth.principal.name || auth.principal.id);
-        eventBus.publish('server.backup.created', {
-          backup_id: backup.id,
-          total_bytes: backup.totalBytes,
-          actor: auth.principal.name || auth.principal.id,
-        });
-        return sendJson(res, 201, {
-          success: true,
-          backup: {
-            id: backup.id,
-            createdAt: backup.createdAt,
-            createdBy: backup.createdBy,
-            totalBytes: backup.totalBytes,
-            files: backup.files,
-          },
-        });
-      }
-
-      if (method === 'GET' && pathname === '/api/server/clients') {
-        const auth = requireAuth(req, res, 'operator');
-        if (!auth) return;
-        return sendJson(res, 200, {
-          principals: store.listPrincipals({ includeRevoked: url.searchParams.get('all') === '1' }),
-          liveStreams: eventBus.listConnectedClients(),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/server/pairings') {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const body = await readJsonBody(req);
-        const pairing = store.createPairingCode({
-          label: body.label || 'iPhone Console',
-          role: normalizeRole(body.role, 'admin'),
-          scopes: Array.isArray(body.scopes) ? body.scopes : [],
-          ttlSeconds: body.ttlSeconds || body.ttl_seconds || 600,
-        });
-        const advertisedUrl = body.serverUrl || publicUrl || `http://${host}:${port}`;
-        const deepLink = buildPairingDeepLink({
-          serverUrl: advertisedUrl,
-          code: pairing.code,
-          serverName: meta.serverName,
-          serverId: meta.serverId,
-        });
-        return sendJson(res, 201, {
-          ...pairing,
-          serverUrl: advertisedUrl,
-          deepLink,
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/server/agent-tokens') {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const body = await readJsonBody(req);
-        const rawRole = normalizeRole(body.role, 'agent');
-        const safeRole = rawRole === 'operator' ? 'operator' : 'agent';
-        const agentName =
-          typeof body.name === 'string' && body.name.trim()
-            ? body.name.trim().slice(0, 80)
-            : 'MCP Agent';
-        const created = store.createPrincipal({
-          name: agentName,
-          role: safeRole,
-          clientType: 'mcp',
-          deviceLabel: agentName,
-          scopes: Array.isArray(body.scopes) ? body.scopes : ['mcp'],
-        });
-        const baseServerUrl = String(
-          body.serverUrl || publicUrl || `http://${host}:${port}`,
-        ).replace(/\/+$/, '');
-        const mcpUrl = `${baseServerUrl}/mcp`;
-        const serverKey = `stateset-${meta.serverSlug || 'icommerce'}`;
-        const mcpConfig = {
-          mcpServers: {
-            [serverKey]: {
-              url: mcpUrl,
-              headers: {
-                Authorization: `Bearer ${created.token}`,
-              },
-            },
-          },
-        };
-        eventBus.publish('client.created', {
-          principal_id: created.principal.id,
-          principal_name: created.principal.name,
-          role: safeRole,
-          client_type: 'mcp',
-          created_by: auth.principal.id,
-        });
-        return sendJson(res, 201, {
-          success: true,
-          principal: created.principal,
-          token: created.token,
-          mcpUrl,
-          mcpConfig,
-        });
-      }
-
-      const rotateClientMatch = pathname.match(/^\/api\/server\/clients\/([^/]+)\/rotate$/);
-      if (method === 'POST' && rotateClientMatch) {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const targetId = decodeURIComponent(rotateClientMatch[1]);
-        const rotated = store.rotatePrincipalToken(targetId);
-        if (!rotated) {
-          return sendJson(res, 404, { error: 'Client principal not found or already revoked.' });
-        }
-        eventBus.publish('client.rotated', {
-          principal_id: targetId,
-          principal_name: rotated.principal?.name || null,
-          rotated_by: auth.principal.name || auth.principal.id,
-        });
-        return sendJson(res, 200, {
-          success: true,
-          principal: rotated.principal,
-          token: rotated.token,
-        });
-      }
-
-      const revokeMatch = pathname.match(/^\/api\/server\/clients\/([^/]+)$/);
-      if (method === 'DELETE' && revokeMatch) {
-        const auth = requireAuth(req, res, 'admin');
-        if (!auth) return;
-        const targetId = decodeURIComponent(revokeMatch[1]);
-        const revoked = store.revokePrincipal(targetId);
-        if (!revoked) {
-          return sendJson(res, 404, { error: 'Client principal not found or already revoked.' });
-        }
-        eventBus.publish('client.revoked', {
-          principal_id: targetId,
-          revoked_by: auth.principal.id,
-        });
-        return sendJson(res, 200, { success: true, id: targetId });
-      }
+      if (await handleWebhookRoutes(req, res, pathname, method, routeCtx)) return;
+      if (await handleOpsRoutes(req, res, pathname, method, url, routeCtx)) return;
 
       // ------------------------------------------------------------------------
       // Streaming Chat & Threads
@@ -4555,6 +2504,33 @@ export async function createIcommerceServer(options = {}) {
         const returnId = decodeURIComponent(returnApproveMatch[1]);
         try {
           const ret = await commerce.returns.approve(returnId);
+          if (emailService.getResolvedConfig().autoReturnNotice && ret?.orderId) {
+            const ord = await commerce.orders?.get?.(ret.orderId).catch(() => null);
+            const cust = ord?.customerId
+              ? await commerce.customers?.get?.(ord.customerId).catch(() => null)
+              : null;
+            if (cust?.email) {
+              const sf = store.getStorefrontConfig();
+              const rendered = renderReturnUpdateEmail({
+                storeName: sf.storeName || meta.serverName,
+                accentColor: sf.accentColor,
+                orderNumber: ord?.orderNumber || ret.orderId,
+                customerName: cust.firstName || 'Customer',
+                returnId,
+                status: 'approved',
+              });
+              await emailService
+                .send({
+                  to: cust.email,
+                  subject: rendered.subject,
+                  html: rendered.html,
+                  text: rendered.text,
+                  template: 'return_approved',
+                  metadata: { returnId, orderId: ret.orderId },
+                })
+                .catch(() => undefined);
+            }
+          }
           eventBus.publish('commerce.return.approved', {
             return_id: returnId,
             order_id: ret?.orderId || null,
@@ -4580,6 +2556,34 @@ export async function createIcommerceServer(options = {}) {
             : 'Rejected via iCommerce Server';
         try {
           const ret = await commerce.returns.reject(returnId, reason);
+          if (emailService.getResolvedConfig().autoReturnNotice && ret?.orderId) {
+            const ord = await commerce.orders?.get?.(ret.orderId).catch(() => null);
+            const cust = ord?.customerId
+              ? await commerce.customers?.get?.(ord.customerId).catch(() => null)
+              : null;
+            if (cust?.email) {
+              const sf = store.getStorefrontConfig();
+              const rendered = renderReturnUpdateEmail({
+                storeName: sf.storeName || meta.serverName,
+                accentColor: sf.accentColor,
+                orderNumber: ord?.orderNumber || ret.orderId,
+                customerName: cust.firstName || 'Customer',
+                returnId,
+                status: 'rejected',
+                reason,
+              });
+              await emailService
+                .send({
+                  to: cust.email,
+                  subject: rendered.subject,
+                  html: rendered.html,
+                  text: rendered.text,
+                  template: 'return_rejected',
+                  metadata: { returnId, orderId: ret.orderId },
+                })
+                .catch(() => undefined);
+            }
+          }
           eventBus.publish('commerce.return.rejected', {
             return_id: returnId,
             order_id: ret?.orderId || null,
@@ -5703,6 +3707,42 @@ export async function createIcommerceServer(options = {}) {
               );
             }
           }
+          if (
+            emailService.getResolvedConfig().autoShippingNotice &&
+            (body.shipNow === true || shipment?.trackingNumber)
+          ) {
+            const ord = await commerce.orders?.get?.(orderId).catch(() => null);
+            const cust = ord?.customerId
+              ? await commerce.customers?.get?.(ord.customerId).catch(() => null)
+              : null;
+            if (cust?.email) {
+              const sf = store.getStorefrontConfig();
+              const ordRef = ord?.orderNumber || orderId;
+              const rendered = renderShipmentDispatchedEmail({
+                storeName: sf.storeName || meta.serverName,
+                accentColor: sf.accentColor,
+                orderNumber: ordRef,
+                customerName: recipientName || cust.firstName || 'Customer',
+                carrier: shipment.carrier || carrier,
+                trackingNumber: shipment.trackingNumber || trackingNumber || '',
+                trackUrl: `${getOrigin(req)}/shop`,
+              });
+              await emailService
+                .send({
+                  to: cust.email,
+                  subject: rendered.subject,
+                  html: rendered.html,
+                  text: rendered.text,
+                  template: 'shipment_dispatched',
+                  metadata: {
+                    shipmentId: shipment.id,
+                    orderId,
+                    trackingNumber: shipment.trackingNumber || null,
+                  },
+                })
+                .catch(() => undefined);
+            }
+          }
           eventBus.publish('commerce.shipment.created', {
             shipment_id: shipment.id,
             shipment_number: shipment.shipmentNumber || null,
@@ -6316,6 +4356,8 @@ export async function createIcommerceServer(options = {}) {
     loopRunner,
     outboundWebhooks,
     pushDispatcher,
+    emailService,
+    mediaStorage,
     commerce,
     httpServer,
 

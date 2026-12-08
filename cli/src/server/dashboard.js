@@ -254,6 +254,11 @@ export function renderOperatorDashboard({
             <input id="qp-img" type="url" placeholder="Image HTTPS URL (optional)" style="flex:1;min-width:160px" />
             <button id="qp-create-btn" type="button" class="primary">Add Product</button>
           </div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <input id="qp-upload-sku" type="text" placeholder="SKU for photo upload" style="width:160px" />
+            <input id="qp-upload-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" style="flex:1;min-width:170px" />
+            <button id="qp-upload-btn" type="button">Upload Photo</button>
+          </div>
           <div class="row" style="flex-wrap:wrap">
             <input id="qc-code" type="text" placeholder="Coupon code (WELCOME20)" style="flex:1;min-width:140px" />
             <select id="qc-type" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
@@ -263,6 +268,26 @@ export function renderOperatorDashboard({
             </select>
             <input id="qc-val" type="text" placeholder="Value (20)" style="width:95px" />
             <button id="qc-create-btn" type="button">Create Coupon</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Transactional Email &amp; Cart Recovery</span><span id="em-status" class="sub"></span></div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <select id="em-provider" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="disabled">Disabled</option>
+              <option value="capture">SQLite Capture (Sandbox)</option>
+              <option value="resend">Resend</option>
+              <option value="postmark">Postmark</option>
+              <option value="webhook">Custom Webhook</option>
+            </select>
+            <input id="em-from" type="email" placeholder="orders@yourstore.com" style="flex:1;min-width:160px" />
+            <input id="em-key" type="password" placeholder="API key / secret (optional)" style="flex:1;min-width:150px" />
+            <button id="em-save-btn" type="button" class="primary">Save Email</button>
+          </div>
+          <div class="row" style="flex-wrap:wrap">
+            <button id="em-recover-preview-btn" type="button">Preview Cart Recovery</button>
+            <button id="em-recover-send-btn" type="button">Send Cart Recovery Emails</button>
           </div>
         </section>
       </div>
@@ -808,6 +833,74 @@ export function renderOperatorDashboard({
               document.getElementById('qp-img').value = '';
               void refreshAll();
             })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var qpUploadBtn = document.getElementById('qp-upload-btn');
+      if (qpUploadBtn) {
+        if (!allowApply) qpUploadBtn.disabled = true;
+        qpUploadBtn.addEventListener('click', function () {
+          var sku = (document.getElementById('qp-upload-sku').value || '').trim();
+          var fileInput = document.getElementById('qp-upload-file');
+          var file = fileInput && fileInput.files && fileInput.files[0];
+          if (!sku || !file) {
+            showOutput('Provide both a SKU and a JPEG/PNG/WebP/GIF image file.');
+            return;
+          }
+          fetch('/api/commerce/products/' + encodeURIComponent(sku) + '/image', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Image-Alt': sku },
+            body: file
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (data) { showOutput(data); fileInput.value = ''; void refreshAll(); })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var emSaveBtn = document.getElementById('em-save-btn');
+      if (emSaveBtn) {
+        emSaveBtn.addEventListener('click', function () {
+          var payload = {
+            provider: document.getElementById('em-provider').value,
+            fromEmail: (document.getElementById('em-from').value || '').trim() || undefined,
+            apiKey: (document.getElementById('em-key').value || '').trim() || undefined
+          };
+          api('/api/server/email', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          })
+            .then(function (r) {
+              document.getElementById('em-key').value = '';
+              var st = document.getElementById('em-status');
+              if (st && r.email) st.textContent = r.email.provider + (r.email.configured ? ' (active)' : '');
+              showOutput(r);
+            })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var emPrevBtn = document.getElementById('em-recover-preview-btn');
+      if (emPrevBtn) {
+        emPrevBtn.addEventListener('click', function () {
+          api('/api/server/email/recover-carts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apply: false, minAgeMinutes: 0 })
+          })
+            .then(function (r) { showOutput(r); })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var emSendBtn = document.getElementById('em-recover-send-btn');
+      if (emSendBtn) {
+        emSendBtn.addEventListener('click', function () {
+          api('/api/server/email/recover-carts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apply: true, minAgeMinutes: 0 })
+          })
+            .then(function (r) { showOutput(r); })
             .catch(function (e) { showOutput(e.message); });
         });
       }

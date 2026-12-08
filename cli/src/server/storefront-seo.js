@@ -204,6 +204,18 @@ export function renderProductDetailPage(params) {
     stockClass = 'stock-low';
   }
   const approvedReviews = Array.isArray(params.reviews) ? params.reviews : [];
+  const siblingVariants = Array.isArray(params.variants) ? params.variants : [];
+  const variantsHtml =
+    siblingVariants.length > 1
+      ? `<div class="variants" aria-label="Variants">${siblingVariants
+          .map((v) => {
+            const activeCls = v.sku === p.sku ? ' active' : '';
+            const label = v.variantName || v.sku;
+            const vUrl = `/shop/p/${encodeURIComponent(v.sku)}${params.lang ? `?lang=${encodeURIComponent(i18n.lang)}` : ''}`;
+            return `<a class="var-pill${activeCls}" href="${escapeHtml(vUrl)}">${escapeHtml(label)} · ${escapeHtml(params.currency)} ${escapeHtml(v.price)}</a>`;
+          })
+          .join('')}</div>`
+      : '';
   const ratingHtml =
     p.reviewCount > 0 && p.averageRating > 0
       ? `<div class="rating">&#9733; ${escapeHtml(Number(p.averageRating).toFixed(1))} / 5 (${escapeHtml(p.reviewCount)})</div>`
@@ -261,6 +273,9 @@ export function renderProductDetailPage(params) {
     .rev-form input,.rev-form select,.rev-form textarea{font:inherit;padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--ink)}
     .rev-form button{align-self:flex-start;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:9px 16px;font-weight:600;cursor:pointer}
     .hero-img{width:100%;max-height:360px;object-fit:cover;border-radius:12px;margin-bottom:16px;border:1px solid var(--border)}
+    .variants{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+    .var-pill{display:inline-block;padding:6px 12px;border-radius:999px;border:1px solid var(--border);color:var(--ink);text-decoration:none;font-size:13px;font-weight:600}
+    .var-pill.active{border-color:var(--accent);background:var(--accent);color:#fff}
     footer{margin-top:24px;color:var(--muted);font-size:12px}
   </style>
 </head>
@@ -275,6 +290,7 @@ export function renderProductDetailPage(params) {
       ${ratingHtml}
       <div class="price">${escapeHtml(params.currency)} ${escapeHtml(p.price)}</div>
       <div class="${stockClass}">${escapeHtml(stockText)}</div>
+      ${variantsHtml}
       ${p.description ? `<p class="desc">${escapeHtml(p.description)}</p>` : ''}
       <a class="cta${p.inStock === false ? ' disabled' : ''}" href="${escapeHtml(buyUrl)}">${escapeHtml(p.inStock === false ? L.outOfStock : L.addToBag)}</a>
     </main>

@@ -35,7 +35,21 @@ With **both** private Tailscale HTTPS (Dashboard `/`, Retail POS `/pos`, iPhone 
 docker compose --profile tailscale --profile public-https up -d --build
 ```
 
-Caddy (`Caddyfile`) enforces a strict public allowlist: only `/shop`, `/shop/p/*`, `/api/storefront/*`, `/api/webhooks/*`, `/sitemap.xml`, `/robots.txt`, `/.well-known/agent-commerce.json`, and `/health` are reachable publicly; all admin, POS, and MCP endpoints return `403` on the public domain and remain private to your tailnet.
+Caddy (`Caddyfile`) enforces a strict public allowlist: only `/shop`, `/shop/p/*`, `/media/*`, `/api/storefront/*`, `/api/webhooks/*`, `/sitemap.xml`, `/robots.txt`, `/.well-known/agent-commerce.json`, and `/health` are reachable publicly; all admin, POS, and MCP endpoints return `403` on the public domain and remain private to your tailnet.
+
+### 1-Click Cloud / VPS Launch
+
+- **Fly.io**:
+  ```bash
+  fly launch --config deploy/icommerce-server/fly.toml --no-deploy
+  fly volumes create icommerce_data --size 5 --region iad
+  fly secrets set STATESET_SERVER_TOKEN="$(openssl rand -hex 24)"
+  fly deploy --config deploy/icommerce-server/fly.toml
+  ```
+- **Linux VPS bootstrapper** (Docker + Caddy Let's Encrypt):
+  ```bash
+  STORE_NAME="My Store" STOREFRONT_DOMAIN="shop.yourbrand.com" bash deploy/icommerce-server/install.sh
+  ```
 
 On first boot with `STATESET_STRICT=true`, the entrypoint automatically runs
 `stateset-server init --strict` to create operator-owned mode-`0600` kernel

@@ -1,0 +1,240 @@
+/**
+ * Modular Routes: Transactional Email, Automated Cart Recovery,
+ * Regional Tax Rules, and Shipping Zones.
+ */
+
+import { recoverAbandonedCarts, renderTestEmail } from '../email-mailer.js';
+
+export async function handleEmailShippingTaxRoutes(req, res, pathname, method, ctx) {
+  const {
+    store,
+    commerce,
+    eventBus,
+    emailService,
+    requireAuth,
+    readJsonBody,
+    sendJson,
+    parseIntParam,
+    getOrigin,
+  } = ctx;
+
+  // ------------------------------------------------------------------------
+  // Transactional Email & Automated Cart Recovery
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/server/email') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const recent = store.listEmailDeliveries({ limit: 10 });
+    const recoveries = store.listCartRecoveries({ limit: 10 });
+    sendJson(res, 200, {
+      email: emailService.getPublicConfig(),
+      recentDeliveries: recent,
+      recentCartRecoveries: recoveries,
+    });
+    return true;
+  }
+
+  if (method === 'PUT' && pathname === '/api/server/email') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    try {
+      store.updateEmailConfig(body, auth.principal.name);
+      const sanitized = emailService.getPublicConfig();
+      eventBus.publish('server.email.config_updated', {
+        provider: sanitized.provider,
+        configured: sanitized.configured,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 200, { success: true, email: sanitized });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/email/deliveries') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const url = new URL(req.url || '/', 'http://localhost');
+    const limit = parseIntParam(url.searchParams.get('limit'), 50, { min: 1, max: 200 });
+    const includeHtml = url.searchParams.get('includeHtml') === 'true';
+    const deliveries = store.listEmailDeliveries({ limit, includeHtml });
+    sendJson(res, 200, { deliveries, total: deliveries.length });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/email/test') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const to = typeof body.to === 'string' ? body.to.trim() : '';
+    if (!to) {
+      sendJson(res, 400, { error: 'Recipient email ("to") is required.' });
+      return true;
+    }
+    const sf = store.getStorefrontConfig();
+    const meta = store.getServerMeta();
+    const rendered = renderTestEmail({
+      storeName: sf.storeName || meta.serverName,
+      accentColor: sf.accentColor,
+      recipientEmail: to,
+    });
+    try {
+      const result = await emailService.send({
+        to,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        template: 'test',
+        metadata: { actor: auth.principal.name },
+      });
+      sendJson(res, result.sent ? 200 : result.skipped ? 409 : 502, {
+        success: Boolean(result.sent),
+        ...result,
+      });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/email/recover-carts') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!commerce?.carts) {
+      sendJson(res, 503, { error: 'Commerce store unavailable.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const apply = Boolean(body.apply);
+    const minAgeMinutes =
+      body.minAgeMinutes !== undefined ? Math.max(0, Number(body.minAgeMinutes) || 0) : 30;
+    const cooldownHours =
+      body.cooldownHours !== undefined ? Math.max(0, Number(body.cooldownHours) || 0) : 24;
+    const sf = store.getStorefrontConfig();
+    const meta = store.getServerMeta();
+    const report = await recoverAbandonedCarts({
+      commerce,
+      store,
+      mailer: emailService,
+      storefrontConfig: { ...sf, storeName: sf.storeName || meta.serverName },
+      baseUrl: getOrigin(req),
+      minAgeMinutes,
+      cooldownHours,
+      apply,
+      eventBus,
+    });
+    sendJson(res, 200, { success: true, ...report });
+    return true;
+  }
+
+  // ------------------------------------------------------------------------
+  // Regional Shipping Zones
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/server/shipping-zones') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const zones = store.listShippingZones();
+    sendJson(res, 200, { zones, total: zones.length });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/shipping-zones') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    try {
+      const zone = store.upsertShippingZone(body);
+      eventBus.publish('server.shipping_zone.updated', {
+        zone_id: zone.id,
+        name: zone.name,
+        countries: zone.countries,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 201, { success: true, zone });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  const shipZoneMatch = /^\/api\/server\/shipping-zones\/([^/]+)$/.exec(pathname);
+  if (shipZoneMatch) {
+    const zoneId = decodeURIComponent(shipZoneMatch[1]);
+    if (method === 'PUT') {
+      const auth = requireAuth(req, res, 'admin');
+      if (!auth) return true;
+      const body = await readJsonBody(req);
+      try {
+        const zone = store.upsertShippingZone({ ...body, id: zoneId });
+        sendJson(res, 200, { success: true, zone });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
+    }
+    if (method === 'DELETE') {
+      const auth = requireAuth(req, res, 'admin');
+      if (!auth) return true;
+      const deleted = store.deleteShippingZone(zoneId);
+      sendJson(
+        res,
+        deleted ? 200 : 404,
+        deleted
+          ? { success: true, deleted: true, id: zoneId }
+          : { error: 'Shipping zone not found.' },
+      );
+      return true;
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Regional Tax Rules
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/server/tax-rules') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const rules = store.listTaxRules();
+    sendJson(res, 200, { rules, total: rules.length });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/tax-rules') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    try {
+      const rule = store.upsertTaxRule(body);
+      eventBus.publish('server.tax_rule.updated', {
+        rule_id: rule.id,
+        country_code: rule.countryCode,
+        region_code: rule.regionCode,
+        rate_bps: rule.rateBps,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 201, { success: true, rule });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  const taxRuleMatch = /^\/api\/server\/tax-rules\/([^/]+)$/.exec(pathname);
+  if (taxRuleMatch) {
+    const ruleId = decodeURIComponent(taxRuleMatch[1]);
+    if (method === 'DELETE') {
+      const auth = requireAuth(req, res, 'admin');
+      if (!auth) return true;
+      const deleted = store.deleteTaxRule(ruleId);
+      sendJson(
+        res,
+        deleted ? 200 : 404,
+        deleted ? { success: true, deleted: true, id: ruleId } : { error: 'Tax rule not found.' },
+      );
+      return true;
+    }
+  }
+
+  return false;
+}

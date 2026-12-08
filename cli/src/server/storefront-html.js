@@ -273,6 +273,20 @@ export function renderPublicStorefront({
             <label for="address-input">${escapeHtml(L.shippingAddress)}</label>
             <input id="address-input" type="text" required placeholder="123 Main St, City, Country" />
           </div>
+          <div class="search-row" style="margin-bottom:0">
+            <div class="field" style="flex:1">
+              <label for="country-input">Country (ISO-2)</label>
+              <input id="country-input" type="text" maxlength="2" placeholder="US" autocomplete="country" />
+            </div>
+            <div class="field" style="flex:1">
+              <label for="region-input">State / Region</label>
+              <input id="region-input" type="text" maxlength="12" placeholder="CA" autocomplete="address-level1" />
+            </div>
+          </div>
+          <div id="shipping-method-field" class="field hidden">
+            <label for="shipping-method-select">Shipping Method</label>
+            <select id="shipping-method-select"></select>
+          </div>
           <div id="checkout-error" class="notice danger hidden" style="margin-bottom:0"></div>
           <button id="checkout-btn" class="primary" type="submit">${escapeHtml(L.placeOrder)}</button>
         </form>
@@ -332,6 +346,7 @@ export function renderPublicStorefront({
       }
       var activeCoupon = '';
       var activeGiftCard = '';
+      var activeShippingMethod = '';
       var checkoutIdemKey = '';
       var latestQuote = null;
 
@@ -409,66 +424,114 @@ export function renderPublicStorefront({
           catalogGrid.appendChild(empty);
           return;
         }
+        var groupOrder = [];
+        var groupsByKey = Object.create(null);
         products.forEach(function (prod) {
+          var key = prod.productId || prod.sku;
+          if (!groupsByKey[key]) {
+            groupsByKey[key] = [];
+            groupOrder.push(key);
+          }
+          groupsByKey[key].push(prod);
+        });
+        groupOrder.forEach(function (key) {
+          var variants = groupsByKey[key];
+          var selected = variants.find(function (v) { return v.inStock; }) || variants[0];
           var card = document.createElement('div');
           card.className = 'card';
-          if (prod.imageUrl) {
-            var img = document.createElement('img');
-            img.className = 'card-img';
-            img.loading = 'lazy';
-            img.src = prod.imageUrl;
-            img.alt = prod.imageAlt || prod.name;
-            card.appendChild(img);
+          var imgEl = null;
+          if (variants.some(function (v) { return Boolean(v.imageUrl); })) {
+            imgEl = document.createElement('img');
+            imgEl.className = 'card-img';
+            imgEl.loading = 'lazy';
+            card.appendChild(imgEl);
           }
           var title = document.createElement('div');
           title.className = 'card-title';
-          title.textContent = prod.name;
+          title.textContent = variants.length > 1 ? (selected.productName || selected.name) : selected.name;
           var meta = document.createElement('div');
           meta.className = 'meta';
-          meta.textContent = prod.sku + (prod.description ? ' · ' + prod.description : '');
           var price = document.createElement('div');
           price.className = 'price';
-          price.textContent = fmtMoney(prod.price, config.currency);
-          if (prod.reviewCount > 0 && prod.averageRating > 0) {
-            var rate = document.createElement('div');
+          var rate = null;
+          if (selected.reviewCount > 0 && selected.averageRating > 0) {
+            rate = document.createElement('div');
             rate.className = 'meta';
             rate.style.color = '#f59e0b';
             rate.style.fontWeight = '600';
-            rate.textContent = '★ ' + Number(prod.averageRating).toFixed(1) + ' (' + prod.reviewCount + ')';
-            card.appendChild(rate);
+            rate.textContent = '★ ' + Number(selected.averageRating).toFixed(1) + ' (' + selected.reviewCount + ')';
           }
           var stock = document.createElement('div');
-          if (!prod.inStock) {
-            stock.className = 'stock-out';
-            stock.textContent = 'Sold out';
-          } else if (prod.availableQty !== null && prod.availableQty <= 5) {
-            stock.className = 'stock-low';
-            stock.textContent = 'Only ' + prod.availableQty + ' left';
-          } else {
-            stock.className = 'stock-ok';
-            stock.textContent = 'In stock';
+          var variantSel = null;
+          if (variants.length > 1) {
+            variantSel = document.createElement('select');
+            variantSel.className = 'pill';
+            variantSel.setAttribute('aria-label', 'Select variant');
+            variants.forEach(function (v, idx) {
+              var opt = document.createElement('option');
+              opt.value = String(idx);
+              opt.textContent = (v.variantName || v.sku) + ' — ' + fmtMoney(v.price, config.currency) + (v.inStock ? '' : ' (Sold out)');
+              if (v === selected) opt.selected = true;
+              variantSel.appendChild(opt);
+            });
           }
           var btnRow = document.createElement('div');
           btnRow.className = 'qty-row';
           var btn = document.createElement('button');
           btn.className = 'primary sm';
           btn.type = 'button';
-          btn.textContent = prod.inStock ? L.addToBag : L.outOfStock;
-          btn.disabled = !prod.inStock;
-          btn.addEventListener('click', function () { addToBag(prod); });
           var detailLink = document.createElement('a');
           detailLink.className = 'pill';
           detailLink.style.textDecoration = 'none';
           detailLink.style.color = 'inherit';
-          detailLink.href = '/shop/p/' + encodeURIComponent(prod.sku);
           detailLink.textContent = L.viewDetails;
           btnRow.appendChild(btn);
           btnRow.appendChild(detailLink);
+
+          function syncCard(v) {
+            selected = v;
+            if (imgEl) {
+              if (v.imageUrl) {
+                imgEl.src = v.imageUrl;
+                imgEl.alt = v.imageAlt || v.name;
+                imgEl.classList.remove('hidden');
+              } else {
+                imgEl.classList.add('hidden');
+              }
+            }
+            meta.textContent = v.sku + (v.description ? ' · ' + v.description : '');
+            price.textContent = fmtMoney(v.price, config.currency);
+            if (!v.inStock) {
+              stock.className = 'stock-out';
+              stock.textContent = 'Sold out';
+            } else if (v.availableQty !== null && v.availableQty <= 5) {
+              stock.className = 'stock-low';
+              stock.textContent = 'Only ' + v.availableQty + ' left';
+            } else {
+              stock.className = 'stock-ok';
+              stock.textContent = 'In stock';
+            }
+            btn.textContent = v.inStock ? L.addToBag : L.outOfStock;
+            btn.disabled = !v.inStock;
+            detailLink.href = '/shop/p/' + encodeURIComponent(v.sku);
+          }
+
+          btn.addEventListener('click', function () { addToBag(selected); });
+          if (variantSel) {
+            variantSel.addEventListener('change', function () {
+              var chosen = variants[Number(variantSel.value)] || variants[0];
+              syncCard(chosen);
+            });
+          }
+
           card.appendChild(title);
+          if (rate) card.appendChild(rate);
           card.appendChild(meta);
+          if (variantSel) card.appendChild(variantSel);
           card.appendChild(price);
           card.appendChild(stock);
           card.appendChild(btnRow);
+          syncCard(selected);
           catalogGrid.appendChild(card);
         });
       }
@@ -535,16 +598,39 @@ export function renderPublicStorefront({
 
         try {
           checkoutIdemKey = nextIdemKey();
+          var countryInput = document.getElementById('country-input');
+          var regionInput = document.getElementById('region-input');
+          var shipCountry = countryInput ? countryInput.value.trim().toUpperCase() : '';
+          var shipRegion = regionInput ? regionInput.value.trim().toUpperCase() : '';
           var quoteRes = await api('/api/storefront/quote', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; }),
               couponCode: activeCoupon || undefined,
-              giftCardCode: activeGiftCard || undefined
+              giftCardCode: activeGiftCard || undefined,
+              shippingCountry: shipCountry || undefined,
+              shippingRegion: shipRegion || undefined,
+              shippingMethod: activeShippingMethod || undefined
             })
           });
           latestQuote = quoteRes.quote;
+          var methodField = document.getElementById('shipping-method-field');
+          var methodSel = document.getElementById('shipping-method-select');
+          if (methodField && methodSel && Array.isArray(latestQuote.availableShippingMethods) && latestQuote.availableShippingMethods.length > 0) {
+            clearEl(methodSel);
+            latestQuote.availableShippingMethods.forEach(function (m) {
+              var opt = document.createElement('option');
+              opt.value = m.id;
+              var costTxt = m.freeApplied ? 'Free' : fmtMoney(m.amount, latestQuote.currency);
+              opt.textContent = m.name + ' (' + costTxt + (m.estimatedDays ? ', ' + m.estimatedDays : '') + ')';
+              if (latestQuote.shippingMethod && latestQuote.shippingMethod.id === m.id) opt.selected = true;
+              methodSel.appendChild(opt);
+            });
+            methodField.classList.remove('hidden');
+          } else if (methodField) {
+            methodField.classList.add('hidden');
+          }
           if (quoteRes.couponWarning) {
             couponMsg.textContent = quoteRes.couponWarning;
           } else if (latestQuote.appliedPromotion) {
@@ -577,7 +663,8 @@ export function renderPublicStorefront({
           }
           addTotalRow('Shipping', latestQuote.freeShippingApplied ? 'Free' : fmtMoney(latestQuote.shippingAmount, latestQuote.currency), false);
           if (latestQuote.taxRateBps > 0) {
-            addTotalRow('Tax (' + (latestQuote.taxRateBps / 100).toFixed(2) + '%)', fmtMoney(latestQuote.taxAmount, latestQuote.currency), false);
+            var taxLbl = (latestQuote.taxLabel || 'Tax') + ' (' + (latestQuote.taxRateBps / 100).toFixed(2) + '%)';
+            addTotalRow(taxLbl, fmtMoney(latestQuote.taxAmount, latestQuote.currency), false);
           }
           if (Number(latestQuote.giftCardApplied) > 0) {
             addTotalRow('Order Total', fmtMoney(latestQuote.total, latestQuote.currency), false);
@@ -673,6 +760,17 @@ export function renderPublicStorefront({
       if (emailField) {
         emailField.addEventListener('blur', function () { scheduleCartSync(); });
       }
+      var countryField = document.getElementById('country-input');
+      var regionField = document.getElementById('region-input');
+      var shipMethodSelect = document.getElementById('shipping-method-select');
+      if (countryField) countryField.addEventListener('change', function () { void refreshQuoteAndBag(); });
+      if (regionField) regionField.addEventListener('change', function () { void refreshQuoteAndBag(); });
+      if (shipMethodSelect) {
+        shipMethodSelect.addEventListener('change', function () {
+          activeShippingMethod = shipMethodSelect.value;
+          void refreshQuoteAndBag();
+        });
+      }
       document.getElementById('track-toggle-btn').addEventListener('click', function () {
         trackSection.classList.toggle('hidden');
       });
@@ -697,6 +795,9 @@ export function renderPublicStorefront({
               firstName: document.getElementById('first-input').value.trim(),
               lastName: document.getElementById('last-input').value.trim(),
               shippingAddress: document.getElementById('address-input').value.trim(),
+              shippingCountry: (document.getElementById('country-input') && document.getElementById('country-input').value.trim().toUpperCase()) || undefined,
+              shippingRegion: (document.getElementById('region-input') && document.getElementById('region-input').value.trim().toUpperCase()) || undefined,
+              shippingMethod: activeShippingMethod || undefined,
               couponCode: activeCoupon || undefined,
               giftCardCode: activeGiftCard || undefined,
               items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; })

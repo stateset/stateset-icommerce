@@ -12,9 +12,9 @@
 	@root path /
 	redir @root /shop 302
 
-	# Allowlist ONLY public customer, SEO, AI discovery, and signed webhook routes
+	# Allowlist ONLY public customer, product media, SEO, AI discovery, and signed webhook routes
 	@public {
-		path /shop /shop/* /api/storefront/* /api/webhooks/* /sitemap.xml /robots.txt /.well-known/agent-commerce.json /health
+		path /shop /shop/* /media/* /api/storefront/* /api/webhooks/* /sitemap.xml /robots.txt /.well-known/agent-commerce.json /health
 	}
 
 	handle @public {

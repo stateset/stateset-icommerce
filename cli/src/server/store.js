@@ -16,6 +16,8 @@ import {
   normalizeStorefrontConfigPatch,
   validateSafeMediaUrl,
 } from './storefront.js';
+import { DEFAULT_EMAIL_CONFIG, normalizeEmailConfigPatch } from './email-mailer.js';
+import { normalizeShippingZone, normalizeTaxRule } from './shipping-tax.js';
 import {
   generatePairingCode,
   generatePrincipalToken,
@@ -382,6 +384,53 @@ CREATE TABLE IF NOT EXISTS storefront_product_media (
   sku TEXT PRIMARY KEY,
   image_url TEXT NOT NULL,
   alt_text TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS server_email_deliveries (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  template TEXT NOT NULL,
+  to_email TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  status TEXT NOT NULL,
+  status_code INTEGER,
+  provider_message_id TEXT,
+  error TEXT,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  text_preview TEXT,
+  html_body TEXT,
+  metadata_json TEXT,
+  sent_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_deliveries_sent ON server_email_deliveries(sent_at DESC);
+
+CREATE TABLE IF NOT EXISTS storefront_cart_recovery_log (
+  id TEXT PRIMARY KEY,
+  cart_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  delivery_id TEXT,
+  sent_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cart_recovery_cart ON storefront_cart_recovery_log(cart_id, sent_at DESC);
+
+CREATE TABLE IF NOT EXISTS storefront_shipping_zones (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  countries_json TEXT NOT NULL,
+  methods_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS storefront_tax_rules (
+  id TEXT PRIMARY KEY,
+  country_code TEXT NOT NULL,
+  region_code TEXT,
+  rate_bps INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  tax_shipping INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 `;
@@ -2442,6 +2491,260 @@ export class ServerStateStore {
       });
     }
     return map;
+  }
+
+  getEmailConfig() {
+    const raw = this.db.prepare("SELECT value FROM server_meta WHERE key = 'email_config'").get();
+    const parsed = safeJsonParse(raw?.value, {});
+    return { ...DEFAULT_EMAIL_CONFIG, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+  }
+
+  updateEmailConfig(patch = {}, actor = 'operator') {
+    const current = this.getEmailConfig();
+    const normalized = normalizeEmailConfigPatch(patch);
+    const next = {
+      ...current,
+      ...normalized,
+      updatedAt: new Date().toISOString(),
+      updatedBy: String(actor || 'operator'),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO server_meta (key, value) VALUES ('email_config', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify(next));
+    return next;
+  }
+
+  recordEmailDelivery({
+    provider,
+    template = 'custom',
+    toEmail,
+    subject,
+    status = 'sent',
+    statusCode = null,
+    providerMessageId = null,
+    error = null,
+    durationMs = 0,
+    textPreview = null,
+    htmlBody = null,
+    metadata = {},
+  }) {
+    const id = `eml_${crypto.randomBytes(8).toString('hex')}`;
+    const sentAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO server_email_deliveries (
+          id, provider, template, to_email, subject, status, status_code,
+          provider_message_id, error, duration_ms, text_preview, html_body,
+          metadata_json, sent_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        String(provider || 'capture'),
+        String(template || 'custom'),
+        String(toEmail || ''),
+        String(subject || ''),
+        String(status || 'sent'),
+        statusCode !== null && statusCode !== undefined ? Number(statusCode) : null,
+        providerMessageId ? String(providerMessageId) : null,
+        error ? String(error) : null,
+        Math.max(0, Number(durationMs) || 0),
+        textPreview ? String(textPreview) : null,
+        htmlBody ? String(htmlBody) : null,
+        JSON.stringify(metadata || {}),
+        sentAt,
+      );
+    return {
+      id,
+      provider: String(provider || 'capture'),
+      template: String(template || 'custom'),
+      toEmail: String(toEmail || ''),
+      subject: String(subject || ''),
+      status: String(status || 'sent'),
+      statusCode: statusCode !== null && statusCode !== undefined ? Number(statusCode) : null,
+      providerMessageId: providerMessageId ? String(providerMessageId) : null,
+      error: error ? String(error) : null,
+      durationMs: Math.max(0, Number(durationMs) || 0),
+      textPreview: textPreview ? String(textPreview) : null,
+      metadata: metadata || {},
+      sentAt,
+    };
+  }
+
+  listEmailDeliveries({ limit = 50, includeHtml = false } = {}) {
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    const rows = this.db
+      .prepare(
+        `SELECT id, provider, template, to_email, subject, status, status_code,
+                provider_message_id, error, duration_ms, text_preview, html_body,
+                metadata_json, sent_at
+         FROM server_email_deliveries
+         ORDER BY sent_at DESC
+         LIMIT ?`,
+      )
+      .all(safeLimit);
+    return rows.map((r) => ({
+      id: r.id,
+      provider: r.provider,
+      template: r.template,
+      toEmail: r.to_email,
+      subject: r.subject,
+      status: r.status,
+      statusCode: r.status_code ?? null,
+      providerMessageId: r.provider_message_id || null,
+      error: r.error || null,
+      durationMs: Number(r.duration_ms || 0),
+      textPreview: r.text_preview || null,
+      ...(includeHtml ? { htmlBody: r.html_body || null } : {}),
+      metadata: safeJsonParse(r.metadata_json, {}),
+      sentAt: r.sent_at,
+    }));
+  }
+
+  hasRecentCartRecovery(cartId, cooldownHours = 24) {
+    const clean = String(cartId || '').trim();
+    if (!clean) return false;
+    const cutoff = new Date(
+      Date.now() - Math.max(0, Number(cooldownHours) || 0) * 3600_000,
+    ).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT id FROM storefront_cart_recovery_log
+         WHERE cart_id = ? AND sent_at >= ?
+         LIMIT 1`,
+      )
+      .get(clean, cutoff);
+    return Boolean(row);
+  }
+
+  recordCartRecovery(cartId, email, deliveryId = null) {
+    const id = `crec_${crypto.randomBytes(6).toString('hex')}`;
+    const sentAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_cart_recovery_log (id, cart_id, email, delivery_id, sent_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(id, String(cartId), String(email), deliveryId ? String(deliveryId) : null, sentAt);
+    return { id, cartId: String(cartId), email: String(email), deliveryId, sentAt };
+  }
+
+  listCartRecoveries({ limit = 50 } = {}) {
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    const rows = this.db
+      .prepare(
+        `SELECT id, cart_id, email, delivery_id, sent_at
+         FROM storefront_cart_recovery_log
+         ORDER BY sent_at DESC
+         LIMIT ?`,
+      )
+      .all(safeLimit);
+    return rows.map((r) => ({
+      id: r.id,
+      cartId: r.cart_id,
+      email: r.email,
+      deliveryId: r.delivery_id || null,
+      sentAt: r.sent_at,
+    }));
+  }
+
+  listShippingZones() {
+    const rows = this.db
+      .prepare(
+        `SELECT id, name, countries_json, methods_json, updated_at
+         FROM storefront_shipping_zones
+         ORDER BY name ASC`,
+      )
+      .all();
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      countries: safeJsonParse(r.countries_json, []),
+      methods: safeJsonParse(r.methods_json, []),
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  upsertShippingZone(input, currency = null) {
+    const cur = currency || this.getStorefrontConfig().currency || 'USD';
+    const norm = normalizeShippingZone(input, cur);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_shipping_zones (id, name, countries_json, methods_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           countries_json = excluded.countries_json,
+           methods_json = excluded.methods_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(norm.id, norm.name, JSON.stringify(norm.countries), JSON.stringify(norm.methods), now);
+    return { ...norm, updatedAt: now };
+  }
+
+  deleteShippingZone(id) {
+    const clean = String(id || '').trim();
+    if (!clean) return false;
+    const res = this.db.prepare('DELETE FROM storefront_shipping_zones WHERE id = ?').run(clean);
+    return Number(res?.changes || 0) > 0;
+  }
+
+  listTaxRules() {
+    const rows = this.db
+      .prepare(
+        `SELECT id, country_code, region_code, rate_bps, label, tax_shipping, updated_at
+         FROM storefront_tax_rules
+         ORDER BY country_code ASC, region_code ASC`,
+      )
+      .all();
+    return rows.map((r) => ({
+      id: r.id,
+      countryCode: r.country_code,
+      regionCode: r.region_code || null,
+      rateBps: Number(r.rate_bps || 0),
+      label: r.label,
+      taxShipping: Boolean(r.tax_shipping),
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  upsertTaxRule(input) {
+    const norm = normalizeTaxRule(input);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_tax_rules (
+          id, country_code, region_code, rate_bps, label, tax_shipping, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          country_code = excluded.country_code,
+          region_code = excluded.region_code,
+          rate_bps = excluded.rate_bps,
+          label = excluded.label,
+          tax_shipping = excluded.tax_shipping,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        norm.id,
+        norm.countryCode,
+        norm.regionCode,
+        norm.rateBps,
+        norm.label,
+        norm.taxShipping ? 1 : 0,
+        now,
+      );
+    return { ...norm, updatedAt: now };
+  }
+
+  deleteTaxRule(id) {
+    const clean = String(id || '').trim();
+    if (!clean) return false;
+    const res = this.db.prepare('DELETE FROM storefront_tax_rules WHERE id = ?').run(clean);
+    return Number(res?.changes || 0) > 0;
   }
 
   backupToFile(destPath) {

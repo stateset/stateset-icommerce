@@ -275,8 +275,15 @@ export function calculateStorefrontQuote({
   lineItems = [],
   currency = 'USD',
   taxRateBps = 0,
+  taxLabel = null,
+  taxShipping = false,
+  taxJurisdiction = null,
   shippingFlatRate = '0.00',
+  shippingPerItemRate = '0.00',
   freeShippingThreshold = null,
+  shippingZone = null,
+  shippingMethod = null,
+  availableShippingMethods = null,
   promotion = null,
   couponCode = null,
   giftCard = null,
@@ -355,7 +362,10 @@ export function calculateStorefrontQuote({
   }
 
   const discountedSubtotalScaled = subtotalScaled - discountScaled;
+  const totalQty = computedItems.reduce((sum, it) => sum + it.quantity, 0);
   const flatShipScaled = parseDecimalToScaled(shippingFlatRate ?? '0', 'shippingFlatRate');
+  const perItemShipScaled = parseDecimalToScaled(shippingPerItemRate ?? '0', 'shippingPerItemRate');
+  const computedShipScaled = flatShipScaled + perItemShipScaled * BigInt(totalQty);
   const thresholdScaled =
     freeShippingThreshold !== null && freeShippingThreshold !== undefined
       ? parseDecimalToScaled(freeShippingThreshold, 'freeShippingThreshold')
@@ -364,11 +374,14 @@ export function calculateStorefrontQuote({
   const freeShippingApplied =
     computedItems.length === 0 ||
     freeShippingFromPromo ||
-    flatShipScaled === 0n ||
+    computedShipScaled === 0n ||
     (thresholdScaled !== null && discountedSubtotalScaled >= thresholdScaled);
 
-  const shippingScaled = freeShippingApplied ? 0n : flatShipScaled;
-  const taxScaled = bps > 0 ? divRoundHalfUp(discountedSubtotalScaled * BigInt(bps), 10_000n) : 0n;
+  const shippingScaled = freeShippingApplied ? 0n : computedShipScaled;
+  const taxableBaseScaled = taxShipping
+    ? discountedSubtotalScaled + shippingScaled
+    : discountedSubtotalScaled;
+  const taxScaled = bps > 0 ? divRoundHalfUp(taxableBaseScaled * BigInt(bps), 10_000n) : 0n;
   const totalScaled = discountedSubtotalScaled + shippingScaled + taxScaled;
 
   let giftCardAppliedScaled = 0n;
@@ -404,6 +417,11 @@ export function calculateStorefrontQuote({
     shippingAmount: formatScaledDecimal(shippingScaled, decimals),
     taxAmount: formatScaledDecimal(taxScaled, decimals),
     taxRateBps: bps,
+    ...(taxLabel ? { taxLabel } : {}),
+    ...(taxJurisdiction ? { taxJurisdiction } : {}),
+    ...(shippingZone ? { shippingZone } : {}),
+    ...(shippingMethod ? { shippingMethod } : {}),
+    ...(Array.isArray(availableShippingMethods) ? { availableShippingMethods } : {}),
     total: formatScaledDecimal(totalScaled, decimals),
     giftCardApplied: formatScaledDecimal(giftCardAppliedScaled, decimals),
     amountDue: formatScaledDecimal(amountDueScaled, decimals),

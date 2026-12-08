@@ -89,6 +89,9 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
+  ${chalk.yellow('email')} [show|set|test|recover-carts] Configure transactional email & run abandoned cart recovery
+  ${chalk.yellow('shipping')} [ls|add|rm]       Manage regional shipping zones & multi-method exact-decimal rates
+  ${chalk.yellow('tax')} [ls|add|rm]            Manage regional country/state tax rules (US sales tax, EU/UK VAT)
   ${chalk.yellow('import')} <products|customers> <file.csv> Import Shopify or generic CSV (preview-first; pass --apply)
 
 ${chalk.dim('REMOTE ACCESS & HOSTS:')}
@@ -2577,6 +2580,197 @@ async function cmdStorefront(positionals, values) {
   console.log('');
 }
 
+async function cmdEmail(positionals, values) {
+  const sub = (positionals[1] || 'show').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'set') {
+    const patch = {};
+    if (values.provider !== undefined) patch.provider = values.provider;
+    if (values.from !== undefined) patch.fromEmail = values.from;
+    if (values.name !== undefined) patch.fromName = values.name;
+    if (values['api-key'] !== undefined) patch.apiKey = values['api-key'];
+    if (values.url !== undefined) patch.webhookUrl = values.url;
+    if (Object.keys(patch).length === 0) {
+      throw new Error(
+        'Usage: stateset-server email set --provider <disabled|capture|resend|postmark|webhook> [--from <email>] [--api-key <key>] [--url <webhook-url>]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/server/email', { method: 'PUT', body: patch });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Email provider updated: ${res.email.provider} (${res.email.fromEmail})`),
+      );
+    return;
+  }
+
+  if (sub === 'test') {
+    const to = positionals[2] || values.email;
+    if (!to) throw new Error('Usage: stateset-server email test <recipient-email>');
+    const res = await apiRequest(conn, '/api/server/email/test', { method: 'POST', body: { to } });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Test email sent to ${to} (${res.delivery?.id || 'ok'}).`));
+    return;
+  }
+
+  if (sub === 'recover-carts') {
+    const minAgeMinutes =
+      values['min-age'] !== undefined ? Number.parseInt(values['min-age'], 10) : 30;
+    const res = await apiRequest(conn, '/api/server/email/recover-carts', {
+      method: 'POST',
+      body: { apply: Boolean(values.apply), minAgeMinutes },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else if (res.dryRun) {
+      console.log(
+        chalk.yellow(
+          `Cart recovery PREVIEW: ${res.eligibleCount} eligible cart(s). Re-run with --apply to send emails.`,
+        ),
+      );
+    } else {
+      console.log(
+        chalk.green(
+          `Cart recovery sent ${res.sentCount} email(s) (${res.failedCount} failed, ${res.skippedCount} skipped).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/email');
+  if (values.json) console.log(JSON.stringify(data, null, 2));
+  else {
+    const em = data.email;
+    console.log('');
+    console.log(chalk.bold(`  Transactional Email (${em.provider})`));
+    console.log(`    Configured: ${em.configured ? chalk.green('yes') : chalk.dim('no')}`);
+    console.log(`    From:       ${em.fromName} <${em.fromEmail}>`);
+    console.log(`    Deliveries: ${(data.recentDeliveries || []).length} recent`);
+    console.log('');
+  }
+}
+
+async function cmdShipping(positionals, values) {
+  const sub = (positionals[1] || 'ls').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'add') {
+    const name = values.name || positionals[2];
+    const countries = values.countries
+      ? String(values.countries)
+          .split(',')
+          .map((c) => c.trim())
+          .filter(Boolean)
+      : [];
+    if (!name || countries.length === 0) {
+      throw new Error(
+        'Usage: stateset-server shipping add --name "US Domestic" --countries US --shipping 5.00 [--per-item 1.00] [--free-shipping 75.00]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/server/shipping-zones', {
+      method: 'POST',
+      body: {
+        name,
+        countries,
+        methods: [
+          {
+            id: values.method || 'standard',
+            name: values.label || 'Standard Shipping',
+            flatRate: values.shipping || '0.00',
+            perItemRate: values['per-item'] || '0.00',
+            freeShippingThreshold: values['free-shipping'] || null,
+          },
+        ],
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Saved shipping zone "${res.zone.name}" (${res.zone.id}).`));
+    return;
+  }
+
+  if (sub === 'rm' || sub === 'remove' || sub === 'delete') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server shipping rm <zone-id>');
+    const res = await apiRequest(conn, `/api/server/shipping-zones/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Deleted shipping zone ${id}.`));
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/shipping-zones');
+  if (values.json) console.log(JSON.stringify(data, null, 2));
+  else {
+    console.log('');
+    console.log(chalk.bold(`  Shipping Zones (${data.total})`));
+    for (const z of data.zones || []) {
+      console.log(
+        `    ${chalk.cyan(z.id)}  ${z.name}  [${z.countries.join(',')}]  (${z.methods.length} method(s))`,
+      );
+    }
+    console.log('');
+  }
+}
+
+async function cmdTax(positionals, values) {
+  const sub = (positionals[1] || 'ls').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'add') {
+    const countryCode = values.country || positionals[2];
+    const rateBps = values['tax-bps'] !== undefined ? Number.parseInt(values['tax-bps'], 10) : NaN;
+    if (!countryCode || !Number.isInteger(rateBps)) {
+      throw new Error(
+        'Usage: stateset-server tax add --country US [--region CA] --tax-bps 825 [--label "CA Sales Tax"]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/server/tax-rules', {
+      method: 'POST',
+      body: {
+        countryCode,
+        regionCode: values.region || null,
+        rateBps,
+        label: values.label || undefined,
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Saved tax rule ${res.rule.id}: ${(res.rule.rateBps / 100).toFixed(2)}% (${res.rule.label}).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'rm' || sub === 'remove' || sub === 'delete') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server tax rm <rule-id>');
+    const res = await apiRequest(conn, `/api/server/tax-rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Deleted tax rule ${id}.`));
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/tax-rules');
+  if (values.json) console.log(JSON.stringify(data, null, 2));
+  else {
+    console.log('');
+    console.log(chalk.bold(`  Regional Tax Rules (${data.total})`));
+    for (const r of data.rules || []) {
+      console.log(
+        `    ${chalk.cyan(r.id.padEnd(10))}  ${(r.rateBps / 100).toFixed(2)}%  ${r.label}`,
+      );
+    }
+    console.log('');
+  }
+}
+
 async function cmdPlaybooks(positionals, values) {
   const sub = (positionals[1] || 'ls').toLowerCase();
   const conn = resolveConnection(values);
@@ -3044,6 +3238,15 @@ async function main() {
       theme: { type: 'string' },
       announcement: { type: 'string' },
       logo: { type: 'string' },
+      provider: { type: 'string' },
+      from: { type: 'string' },
+      'api-key': { type: 'string' },
+      'min-age': { type: 'string' },
+      countries: { type: 'string' },
+      country: { type: 'string' },
+      region: { type: 'string' },
+      method: { type: 'string' },
+      'per-item': { type: 'string' },
       format: { type: 'string' },
       'on-conflict': { type: 'string' },
       'import-products': { type: 'string' },
@@ -3182,6 +3385,15 @@ async function main() {
     case 'storefront':
     case 'shop':
       await cmdStorefront(positionals, values);
+      return;
+    case 'email':
+      await cmdEmail(positionals, values);
+      return;
+    case 'shipping':
+      await cmdShipping(positionals, values);
+      return;
+    case 'tax':
+      await cmdTax(positionals, values);
       return;
     case 'backup':
     case 'backups':

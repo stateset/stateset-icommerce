@@ -1,0 +1,689 @@
+/**
+ * Modular Routes: Server Control Plane & Ops (SSE `/api/events`, audit, storefront admin,
+ * Autonomous Ops Playbooks, Prometheus `/metrics`, `/api/server/doctor`, policy, push,
+ * hot SQLite backups, pairings, agent tokens, and client lifecycle).
+ */
+
+import crypto from 'node:crypto';
+import { CLI_VERSION } from '../../config.js';
+import { normalizeRole } from '../auth.js';
+import { buildPairingDeepLink } from '../qr.js';
+import {
+  disablePlaybook,
+  enablePlaybook,
+  getPlaybookById,
+  listPlaybooksWithState,
+} from '../playbooks.js';
+import { recoverAbandonedCarts } from '../email-mailer.js';
+
+export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
+  const {
+    store,
+    commerce,
+    eventBus,
+    loopRunner,
+    pushDispatcher,
+    emailService,
+    meta,
+    host,
+    port,
+    publicUrl,
+    allowApply,
+    kernel,
+    mcpNodeHandler,
+    toolProfile,
+    backupIntervalMs,
+    backupRetainCount,
+    requireAuth,
+    readJsonBody,
+    sendJson,
+    parseIntParam,
+    safeCommerceList,
+    collectServerMetrics,
+    formatPrometheusMetrics,
+    listHotBackups,
+    createHotBackup,
+    getOrigin,
+    SECURITY_HEADERS,
+  } = ctx;
+
+  if (method === 'GET' && pathname === '/api/events') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const lastEventHeader = req.headers['last-event-id'];
+    const afterSeq = parseIntParam(
+      Array.isArray(lastEventHeader)
+        ? lastEventHeader[0]
+        : lastEventHeader || url.searchParams.get('after'),
+      0,
+      { min: 0, max: Number.MAX_SAFE_INTEGER },
+    );
+    const sessionId = url.searchParams.get('session') || null;
+    const typesParam = url.searchParams.get('types');
+    const types = typesParam ? typesParam.split(',').filter(Boolean) : null;
+    const clientId = `cli_${crypto.randomBytes(6).toString('hex')}`;
+
+    eventBus.publish('client.connected', {
+      client_id: clientId,
+      principal_id: auth.principal.id,
+      principal_name: auth.principal.name,
+    });
+    req.on('close', () => {
+      eventBus.publish('client.disconnected', {
+        client_id: clientId,
+        principal_id: auth.principal.id,
+      });
+    });
+
+    eventBus.attachSseClient(req, res, {
+      clientId,
+      principalId: auth.principal.id,
+      sessionId,
+      types,
+      afterSeq,
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/events') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const limit = parseIntParam(url.searchParams.get('limit'), 50, { min: 1, max: 200 });
+    const sessionId = url.searchParams.get('session') || null;
+    const typesParam = url.searchParams.get('types');
+    const types = typesParam ? typesParam.split(',').filter(Boolean) : null;
+    sendJson(res, 200, {
+      events: store.listRecentEvents({ limit, sessionId, types }),
+      lastSeq: store.getLastEventSeq(),
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/audit') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const limit = parseIntParam(url.searchParams.get('limit'), 50, { min: 1, max: 200 });
+    const entries = store.listRecentEvents({
+      limit,
+      types: [
+        'commerce',
+        'client',
+        'escalation',
+        'server.backup',
+        'server.policy',
+        'server.playbook',
+        'server.storefront',
+        'server.email',
+      ],
+    });
+    sendJson(res, 200, {
+      entries,
+      lastSeq: store.getLastEventSeq(),
+    });
+    return true;
+  }
+
+  const storefrontMediaMatch = pathname.match(/^\/api\/server\/storefront\/media\/([^/]+)$/);
+  if (method === 'PUT' && storefrontMediaMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
+    const body = await readJsonBody(req);
+    try {
+      const media = store.setProductMedia(sku, {
+        imageUrl: body.imageUrl ?? body.image_url ?? null,
+        altText: body.altText ?? body.alt_text ?? null,
+      });
+      eventBus.publish('server.storefront.media_updated', {
+        sku,
+        has_image: Boolean(media),
+        actor: auth.principal.name,
+      });
+      sendJson(res, 200, { success: true, media });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'DELETE' && storefrontMediaMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
+    store.setProductMedia(sku, { imageUrl: null });
+    sendJson(res, 200, { success: true, sku, deleted: true });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/storefront') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const sf = store.getStorefrontConfig();
+    sendJson(res, 200, {
+      storefront: {
+        ...sf,
+        storeName: sf.storeName || meta.serverName,
+      },
+      allowApply,
+    });
+    return true;
+  }
+
+  if (method === 'PUT' && pathname === '/api/server/storefront') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    try {
+      const updated = store.updateStorefrontConfig(body, auth.principal.name);
+      eventBus.publish('server.storefront.updated', {
+        actor: auth.principal.name,
+        currency: updated.currency,
+        locale: updated.locale,
+        enabled: updated.enabled,
+        checkout_enabled: updated.checkoutEnabled,
+        tax_rate_bps: updated.taxRateBps,
+      });
+      sendJson(res, 200, {
+        success: true,
+        storefront: {
+          ...updated,
+          storeName: updated.storeName || meta.serverName,
+        },
+      });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/playbooks') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    sendJson(res, 200, {
+      playbooks: listPlaybooksWithState(store),
+    });
+    return true;
+  }
+
+  const playbookActionMatch = pathname.match(
+    /^\/api\/server\/playbooks\/([^/]+)\/(enable|disable|run)$/,
+  );
+  if (method === 'POST' && playbookActionMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const playbookId = decodeURIComponent(playbookActionMatch[1]).toLowerCase();
+    const action = playbookActionMatch[2];
+    const pb = getPlaybookById(playbookId);
+    if (!pb) {
+      sendJson(res, 404, { error: `Unknown playbook: ${playbookId}` });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      if (action === 'enable') {
+        const updated = enablePlaybook(store, playbookId, {
+          intervalMinutes: body.intervalMinutes ?? body.interval_minutes ?? null,
+        });
+        eventBus.publish('server.playbook.enabled', {
+          playbook_id: updated.id,
+          schedule_id: updated.scheduleId,
+          interval_minutes: updated.intervalMinutes,
+          actor: auth.principal.name,
+        });
+        sendJson(res, 200, { success: true, playbook: updated });
+        return true;
+      }
+      if (action === 'disable') {
+        const updated = disablePlaybook(store, playbookId);
+        eventBus.publish('server.playbook.disabled', {
+          playbook_id: updated.id,
+          schedule_id: updated.scheduleId,
+          actor: auth.principal.name,
+        });
+        sendJson(res, 200, { success: true, playbook: updated });
+        return true;
+      }
+      // action === 'run': if abandoned-cart-digest AND email autoCartRecovery is configured, execute recovery too!
+      let cartRecovery = null;
+      if (
+        pb.id === 'abandoned-cart-digest' &&
+        commerce?.carts &&
+        emailService &&
+        emailService.getResolvedConfig().autoCartRecovery &&
+        emailService.getPublicConfig().configured
+      ) {
+        const sf = store.getStorefrontConfig();
+        cartRecovery = await recoverAbandonedCarts({
+          commerce,
+          store,
+          mailer: emailService,
+          storefrontConfig: { ...sf, storeName: sf.storeName || meta.serverName },
+          baseUrl: getOrigin(req),
+          minAgeMinutes: body.minAgeMinutes !== undefined ? Number(body.minAgeMinutes) : 30,
+          apply: allowApply && body.apply !== false,
+          eventBus,
+        }).catch(() => null);
+      }
+
+      const createdLoop = store.createLoop({ task: pb.task });
+      const loopId = createdLoop.loop?.loop_id || null;
+      if (loopId) {
+        eventBus.publish(
+          'loop.started',
+          {
+            loop_id: loopId,
+            task: pb.task,
+            source: `playbook:${pb.id}`,
+            actor: auth.principal.name,
+          },
+          { sessionId: loopId },
+        );
+        eventBus.publish('server.playbook.triggered', {
+          playbook_id: pb.id,
+          loop_id: loopId,
+          actor: auth.principal.name,
+        });
+        loopRunner.dispatchLoop(loopId);
+      }
+      sendJson(res, 200, {
+        success: true,
+        playbookId: pb.id,
+        loopId,
+        ...(cartRecovery ? { cartRecovery } : {}),
+      });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/metrics') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    sendJson(res, 200, await collectServerMetrics());
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/metrics') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const text = formatPrometheusMetrics(await collectServerMetrics());
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...SECURITY_HEADERS,
+    });
+    res.end(text);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/doctor') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const checks = [];
+
+    const stateCheck = store.checkIntegrity();
+    checks.push({
+      id: 'state_db',
+      label: 'Server State SQLite',
+      status: stateCheck.ok ? 'pass' : 'fail',
+      detail: stateCheck.detail,
+    });
+
+    if (commerce) {
+      const [orders, skus, pendingRets] = await Promise.all([
+        safeCommerceList(() => commerce.orders.list()),
+        safeCommerceList(() => commerce.inventory.list()),
+        safeCommerceList(() => commerce.returns.listPending()),
+      ]);
+      checks.push({
+        id: 'commerce_store',
+        label: 'Embedded Commerce Store',
+        status: 'pass',
+        detail: `${orders.length} orders, ${skus.length} SKUs, ${pendingRets.length} pending returns`,
+      });
+    } else {
+      checks.push({
+        id: 'commerce_store',
+        label: 'Embedded Commerce Store',
+        status: 'fail',
+        detail: 'Commerce engine unavailable',
+      });
+    }
+
+    checks.push({
+      id: 'write_governance',
+      label: 'Write & Kernel Governance',
+      status: !allowApply || kernel ? 'pass' : 'warn',
+      detail: !allowApply
+        ? 'Preview / read-only mode (--apply disabled)'
+        : kernel
+          ? `Strict kernel policy v${kernel.policy?.version || '1'} (${kernel.principal?.id || 'principal'})`
+          : 'Write mode enabled without strict kernel policy',
+    });
+
+    checks.push({
+      id: 'mcp_endpoint',
+      label: 'MCP Streamable HTTP (/mcp)',
+      status: mcpNodeHandler ? 'pass' : 'warn',
+      detail: mcpNodeHandler ? `Ready (profile: ${toolProfile})` : 'Disabled (--no-mcp)',
+    });
+
+    const activePrincipals = store.listPrincipals();
+    const liveStreams = eventBus.listConnectedClients();
+    checks.push({
+      id: 'paired_clients',
+      label: 'Paired Devices & Streams',
+      status: activePrincipals.length > 0 ? 'pass' : 'warn',
+      detail: `${activePrincipals.length} paired principal(s), ${liveStreams.length} live stream(s)`,
+    });
+
+    const webhookSources = store.listWebhookSources();
+    checks.push({
+      id: 'webhooks',
+      label: 'Inbound Webhooks',
+      status: 'pass',
+      detail: `${webhookSources.length} HMAC-verified source(s) configured`,
+    });
+
+    const emailPub = emailService ? emailService.getPublicConfig() : null;
+    checks.push({
+      id: 'transactional_email',
+      label: 'Transactional Email & Cart Recovery',
+      status: 'pass',
+      detail: emailPub?.configured
+        ? `Active (${emailPub.provider}, from ${emailPub.fromEmail})`
+        : 'Not configured (set provider via /api/server/email or STATESET_EMAIL_PROVIDER)',
+    });
+
+    const backups = listHotBackups();
+    const autoLabel =
+      backupIntervalMs > 0
+        ? `, auto every ${Math.round((backupIntervalMs / 3600_000) * 10) / 10}h`
+        : '';
+    const retainLabel = backupRetainCount > 0 ? `, retain ${backupRetainCount}` : '';
+    checks.push({
+      id: 'backups',
+      label: 'Hot SQLite Backups',
+      status: backups.length > 0 ? 'pass' : 'warn',
+      detail:
+        backups.length > 0
+          ? `${backups.length} backup(s), latest ${backups[0].id}${autoLabel}${retainLabel}`
+          : `No hot backup taken yet — run \`stateset-server backup\`${autoLabel}${retainLabel}`,
+    });
+
+    const policy = store.getOperatorPolicy();
+    const capLabels = [
+      policy.maxSingleRefundAmount ? `refund<=${policy.maxSingleRefundAmount}` : null,
+      policy.maxStoreCreditAmount ? `credit<=${policy.maxStoreCreditAmount}` : null,
+      policy.maxGiftCardAmount ? `giftCard<=${policy.maxGiftCardAmount}` : null,
+    ].filter(Boolean);
+    checks.push({
+      id: 'operator_policy',
+      label: 'Operator Policy & Guardrails',
+      status: policy.maintenanceMode ? 'warn' : 'pass',
+      detail: policy.maintenanceMode
+        ? `Maintenance mode ACTIVE (commerce writes paused)${capLabels.length > 0 ? ` · caps: ${capLabels.join(', ')}` : ''}`
+        : capLabels.length > 0
+          ? `Normal operation (caps: ${capLabels.join(', ')})`
+          : 'Normal operation (no spend caps configured)',
+    });
+
+    const pushStatus = pushDispatcher.getStatus();
+    checks.push({
+      id: 'push_relay',
+      label: 'Mobile Push Relay',
+      status: pushStatus.configError
+        ? 'warn'
+        : pushStatus.configured
+          ? pushStatus.stats.lastError
+            ? 'warn'
+            : 'pass'
+          : 'pass',
+      detail: pushStatus.configError
+        ? `Relay URL rejected: ${pushStatus.configError}`
+        : pushStatus.configured
+          ? `${pushStatus.registeredTokens} token(s), ${pushStatus.stats.sent} sent, ${pushStatus.stats.failed} failed`
+          : `Not configured (${pushStatus.registeredTokens} token(s) registered)`,
+    });
+
+    const ok = checks.every((c) => c.status !== 'fail');
+    sendJson(res, 200, {
+      ok,
+      serverId: meta.serverId,
+      serverName: meta.serverName,
+      version: CLI_VERSION,
+      observedAt: new Date().toISOString(),
+      checks,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/server/policy') {
+    if (method === 'GET') {
+      const auth = requireAuth(req, res, 'viewer');
+      if (!auth) return true;
+      sendJson(res, 200, {
+        policy: store.getOperatorPolicy(),
+        allowApply,
+      });
+      return true;
+    }
+    if (method === 'PUT') {
+      const auth = requireAuth(req, res, 'admin');
+      if (!auth) return true;
+      const body = await readJsonBody(req);
+      const patch = {};
+      if (body.maintenanceMode !== undefined) {
+        if (typeof body.maintenanceMode !== 'boolean') {
+          sendJson(res, 400, { error: 'maintenanceMode must be a boolean.' });
+          return true;
+        }
+        patch.maintenanceMode = body.maintenanceMode;
+      }
+      if (body.maxSingleRefundAmount !== undefined) {
+        patch.maxSingleRefundAmount = body.maxSingleRefundAmount;
+      }
+      if (body.maxStoreCreditAmount !== undefined) {
+        patch.maxStoreCreditAmount = body.maxStoreCreditAmount;
+      }
+      if (body.maxGiftCardAmount !== undefined) {
+        patch.maxGiftCardAmount = body.maxGiftCardAmount;
+      }
+      try {
+        const policy = store.updateOperatorPolicy(patch, auth.principal.name || auth.principal.id);
+        eventBus.publish('server.policy.updated', {
+          maintenance_mode: policy.maintenanceMode,
+          max_single_refund_amount: policy.maxSingleRefundAmount,
+          max_store_credit_amount: policy.maxStoreCreditAmount,
+          max_gift_card_amount: policy.maxGiftCardAmount,
+          actor: auth.principal.name || auth.principal.id,
+        });
+        sendJson(res, 200, { success: true, policy });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
+    }
+  }
+
+  if (method === 'GET' && pathname === '/api/server/push') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    sendJson(res, 200, pushDispatcher.getStatus());
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/push/test') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const result = await pushDispatcher.sendTestPush({
+      actor: auth.principal.name || auth.principal.id,
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : null,
+      body: typeof body.body === 'string' && body.body.trim() ? body.body.trim() : null,
+    });
+    sendJson(res, result.ok ? 200 : 400, {
+      success: result.ok,
+      ...result,
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/backups') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    sendJson(res, 200, { backups: listHotBackups() });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/backup') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const backup = createHotBackup(auth.principal.name || auth.principal.id);
+    eventBus.publish('server.backup.created', {
+      backup_id: backup.id,
+      total_bytes: backup.totalBytes,
+      actor: auth.principal.name || auth.principal.id,
+    });
+    sendJson(res, 201, {
+      success: true,
+      backup: {
+        id: backup.id,
+        createdAt: backup.createdAt,
+        createdBy: backup.createdBy,
+        totalBytes: backup.totalBytes,
+        files: backup.files,
+      },
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/server/clients') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    sendJson(res, 200, {
+      principals: store.listPrincipals({ includeRevoked: url.searchParams.get('all') === '1' }),
+      liveStreams: eventBus.listConnectedClients(),
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/pairings') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const pairing = store.createPairingCode({
+      label: body.label || 'iPhone Console',
+      role: normalizeRole(body.role, 'admin'),
+      scopes: Array.isArray(body.scopes) ? body.scopes : [],
+      ttlSeconds: body.ttlSeconds || body.ttl_seconds || 600,
+    });
+    const advertisedUrl = body.serverUrl || publicUrl || `http://${host}:${port}`;
+    const deepLink = buildPairingDeepLink({
+      serverUrl: advertisedUrl,
+      code: pairing.code,
+      serverName: meta.serverName,
+      serverId: meta.serverId,
+    });
+    sendJson(res, 201, {
+      ...pairing,
+      serverUrl: advertisedUrl,
+      deepLink,
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/agent-tokens') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const rawRole = normalizeRole(body.role, 'agent');
+    const safeRole = rawRole === 'operator' ? 'operator' : 'agent';
+    const agentName =
+      typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim().slice(0, 80)
+        : 'MCP Agent';
+    const created = store.createPrincipal({
+      name: agentName,
+      role: safeRole,
+      clientType: 'mcp',
+      deviceLabel: agentName,
+      scopes: Array.isArray(body.scopes) ? body.scopes : ['mcp'],
+    });
+    const baseServerUrl = String(body.serverUrl || publicUrl || `http://${host}:${port}`).replace(
+      /\/+$/,
+      '',
+    );
+    const mcpUrl = `${baseServerUrl}/mcp`;
+    const serverKey = `stateset-${meta.serverSlug || 'icommerce'}`;
+    const mcpConfig = {
+      mcpServers: {
+        [serverKey]: {
+          url: mcpUrl,
+          headers: {
+            Authorization: `Bearer ${created.token}`,
+          },
+        },
+      },
+    };
+    eventBus.publish('client.created', {
+      principal_id: created.principal.id,
+      principal_name: created.principal.name,
+      role: safeRole,
+      client_type: 'mcp',
+      created_by: auth.principal.id,
+    });
+    sendJson(res, 201, {
+      success: true,
+      principal: created.principal,
+      token: created.token,
+      mcpUrl,
+      mcpConfig,
+    });
+    return true;
+  }
+
+  const rotateClientMatch = pathname.match(/^\/api\/server\/clients\/([^/]+)\/rotate$/);
+  if (method === 'POST' && rotateClientMatch) {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const targetId = decodeURIComponent(rotateClientMatch[1]);
+    const rotated = store.rotatePrincipalToken(targetId);
+    if (!rotated) {
+      sendJson(res, 404, { error: 'Client principal not found or already revoked.' });
+      return true;
+    }
+    eventBus.publish('client.rotated', {
+      principal_id: targetId,
+      principal_name: rotated.principal?.name || null,
+      rotated_by: auth.principal.name || auth.principal.id,
+    });
+    sendJson(res, 200, {
+      success: true,
+      principal: rotated.principal,
+      token: rotated.token,
+    });
+    return true;
+  }
+
+  const revokeMatch = pathname.match(/^\/api\/server\/clients\/([^/]+)$/);
+  if (method === 'DELETE' && revokeMatch) {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const targetId = decodeURIComponent(revokeMatch[1]);
+    const revoked = store.revokePrincipal(targetId);
+    if (!revoked) {
+      sendJson(res, 404, { error: 'Client principal not found or already revoked.' });
+      return true;
+    }
+    eventBus.publish('client.revoked', {
+      principal_id: targetId,
+      revoked_by: auth.principal.id,
+    });
+    sendJson(res, 200, { success: true, id: targetId });
+    return true;
+  }
+
+  return false;
+}

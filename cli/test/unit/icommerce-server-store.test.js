@@ -48,7 +48,25 @@ import {
 import {
   calculateStorefrontQuote,
   normalizeStorefrontConfigPatch,
+  parseDecimalToScaled,
 } from '../../src/server/storefront.js';
+import {
+  TransactionalEmailService,
+  escapeEmailHtml,
+  normalizeEmailConfigPatch,
+  renderOrderConfirmationEmail,
+} from '../../src/server/email-mailer.js';
+import {
+  ProductMediaStorage,
+  decodeBase64Image,
+  detectSafeImageFormat,
+} from '../../src/server/media-storage.js';
+import {
+  normalizeShippingZone,
+  normalizeTaxRule,
+  resolveRegionalTaxRule,
+  resolveZoneShippingOptions,
+} from '../../src/server/shipping-tax.js';
 import {
   normalizePriceString,
   parseCustomersCsv,
@@ -1056,4 +1074,191 @@ test('POS cash tender calculator computes exact BigInt change due across USD, JP
   const kwd = calculateCashChange('4.125', '5.000', 'KWD');
   assert.equal(kwd.sufficient, true);
   assert.equal(kwd.changeDue, '0.875');
+});
+
+test('TransactionalEmailService blocks SSRF webhook URLs, escapes XSS, masks keys, and captures emails cleanly', async () => {
+  assert.throws(
+    () =>
+      normalizeEmailConfigPatch({
+        provider: 'webhook',
+        webhookUrl: 'http://169.254.169.254/latest',
+      }),
+    /Blocked outbound webhook host/,
+  );
+  assert.equal(
+    escapeEmailHtml('<script>alert(1)</script>'),
+    '&lt;script&gt;alert(1)&lt;/script&gt;',
+  );
+
+  const rendered = renderOrderConfirmationEmail({
+    storeName: 'Safe <Shop>',
+    orderNumber: 'ORD-100',
+    customerName: '<img src=x>',
+    currency: 'USD',
+    items: [{ sku: 'SKU-1', name: 'Beans', quantity: 2, lineTotal: '40.00' }],
+    subtotal: '40.00',
+    shippingAmount: '5.00',
+    taxAmount: '3.20',
+    total: '48.20',
+  });
+  assert.doesNotMatch(rendered.html, /<script>|<img src=x>/);
+  assert.match(rendered.html, /&lt;img src=x&gt;/);
+
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    store.updateEmailConfig(
+      { provider: 'capture', fromEmail: 'shop@example.com', apiKey: 're_secret_1234567890' },
+      'admin',
+    );
+    const svc = new TransactionalEmailService({ store });
+    const pub = svc.getPublicConfig();
+    assert.equal(pub.configured, true);
+    assert.equal(pub.hasApiKey, true);
+    assert.doesNotMatch(pub.apiKeyMasked, /123456/);
+
+    const sent = await svc.send({
+      to: 'buyer@example.com',
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      template: 'order_confirmation',
+    });
+    assert.equal(sent.sent, true);
+    assert.equal(sent.delivery.status, 'captured');
+    assert.equal(store.listEmailDeliveries().length, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test('ProductMediaStorage validates raster magic bytes, blocks SVG/XSS & path traversal, and stores content-addressed images', () => {
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  assert.deepEqual(detectSafeImageFormat(png1x1), { ext: 'png', contentType: 'image/png' });
+  assert.equal(detectSafeImageFormat(Buffer.from('<svg onload=alert(1)></svg>')), null);
+  assert.equal(detectSafeImageFormat(Buffer.from('<html>not an image</html>')), null);
+
+  const storage = new ProductMediaStorage({ mediaDir: null });
+  const saved = storage.saveImage(
+    decodeBase64Image(`data:image/png;base64,${png1x1.toString('base64')}`),
+  );
+  assert.match(saved.url, /^\/media\/[a-f0-9]{24}\.png$/);
+  assert.equal(saved.contentType, 'image/png');
+  const fetched = storage.getImage(saved.filename);
+  assert.ok(fetched);
+  assert.equal(fetched.bytes, png1x1.length);
+
+  // Path traversal & SVG rejection
+  assert.equal(storage.getImage('../etc/passwd'), null);
+  assert.equal(storage.getImage('a'.repeat(24) + '.svg'), null);
+  assert.throws(
+    () => storage.saveImage(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')),
+    /SVG is disallowed/i,
+  );
+});
+
+test('Regional tax tables & zone-based shipping calculate exact BigInt rates by country/state precedence', () => {
+  const rules = [
+    normalizeTaxRule({ countryCode: 'US', regionCode: 'CA', rateBps: 825, label: 'CA Sales Tax' }),
+    normalizeTaxRule({ countryCode: 'US', rateBps: 500, label: 'US Default Tax' }),
+    normalizeTaxRule({ countryCode: 'DE', rateBps: 1900, label: 'DE VAT', taxShipping: true }),
+    normalizeTaxRule({ countryCode: '*', rateBps: 0, label: 'Tax Exempt' }),
+  ];
+
+  const ca = resolveRegionalTaxRule({
+    taxRules: rules,
+    countryCode: 'US',
+    regionCode: 'CA',
+    defaultTaxRateBps: 100,
+  });
+  assert.equal(ca.rateBps, 825);
+  assert.equal(ca.matched, 'country_region');
+
+  const tx = resolveRegionalTaxRule({
+    taxRules: rules,
+    countryCode: 'US',
+    regionCode: 'TX',
+    defaultTaxRateBps: 100,
+  });
+  assert.equal(tx.rateBps, 500);
+  assert.equal(tx.matched, 'country');
+
+  const de = resolveRegionalTaxRule({ taxRules: rules, countryCode: 'DE', defaultTaxRateBps: 100 });
+  assert.equal(de.rateBps, 1900);
+  assert.equal(de.taxShipping, true);
+
+  const zones = [
+    normalizeShippingZone({
+      id: 'na',
+      name: 'North America',
+      countries: ['US', 'CA'],
+      methods: [
+        {
+          id: 'standard',
+          name: 'Standard',
+          flatRate: '5.00',
+          perItemRate: '1.50',
+          freeShippingThreshold: '100.00',
+        },
+        { id: 'express', name: 'Express 2-Day', flatRate: '18.00', perItemRate: '0.00' },
+      ],
+    }),
+    normalizeShippingZone({
+      id: 'intl',
+      name: 'International',
+      countries: ['*'],
+      methods: [{ id: 'dhl', name: 'DHL Global', flatRate: '25.00', perItemRate: '2.00' }],
+    }),
+  ];
+
+  // 2 items @ $30 = $60 subtotal -> US standard = $5 + 2 * $1.50 = $8.00
+  const usStd = resolveZoneShippingOptions({
+    shippingZones: zones,
+    countryCode: 'US',
+    shippingMethodId: 'standard',
+    discountedSubtotalScaled: parseDecimalToScaled('60.00'),
+    totalItemQty: 2,
+    currency: 'USD',
+  });
+  assert.equal(usStd.zoneId, 'na');
+  assert.equal(usStd.selectedMethod.amount, '8.00');
+  assert.equal(usStd.availableMethods.length, 2);
+
+  // Express selected -> $18.00
+  const usExp = resolveZoneShippingOptions({
+    shippingZones: zones,
+    countryCode: 'US',
+    shippingMethodId: 'express',
+    discountedSubtotalScaled: parseDecimalToScaled('60.00'),
+    totalItemQty: 2,
+    currency: 'USD',
+  });
+  assert.equal(usExp.selectedMethod.amount, '18.00');
+
+  // Germany matches wildcard International zone -> $25 + 2*$2 = $29.00, and DE VAT taxes shipping too!
+  const deShip = resolveZoneShippingOptions({
+    shippingZones: zones,
+    countryCode: 'DE',
+    discountedSubtotalScaled: parseDecimalToScaled('60.00'),
+    totalItemQty: 2,
+    currency: 'USD',
+  });
+  assert.equal(deShip.zoneId, 'intl');
+  assert.equal(deShip.selectedMethod.amount, '29.00');
+
+  // Compound tax on shipping ($60 + $29 = $89 * 19% = $16.91 -> total $105.91)
+  const deQuote = calculateStorefrontQuote({
+    lineItems: [{ sku: 'A', name: 'Item A', quantity: 2, unitPrice: '30.00' }],
+    currency: 'USD',
+    taxRateBps: 1900,
+    taxLabel: 'DE VAT',
+    taxShipping: true,
+    shippingFlatRate: '25.00',
+    shippingPerItemRate: '2.00',
+  });
+  assert.equal(deQuote.shippingAmount, '29.00');
+  assert.equal(deQuote.taxAmount, '16.91');
+  assert.equal(deQuote.total, '105.91');
 });

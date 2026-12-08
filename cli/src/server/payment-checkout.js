@@ -163,6 +163,135 @@ export async function createStripeCheckoutSession(params) {
 }
 
 /**
+ * Create a Stripe Terminal connection token (`POST /v1/terminal/connection_tokens`)
+ * for card-present POS hardware (Stripe Reader S700, WisePOS E, Tap to Pay on iPhone).
+ *
+ * @param {{ secretKey: string, location?: string | null, apiBaseUrl?: string, fetchImpl?: typeof fetch }} params
+ */
+export async function createStripeTerminalConnectionToken(params) {
+  const secretKey = String(params.secretKey || '').trim();
+  if (!secretKey) {
+    throw new Error('Stripe secret key is not configured (set STATESET_STRIPE_SECRET_KEY).');
+  }
+  const apiBase = String(params.apiBaseUrl || 'https://api.stripe.com').replace(/\/+$/, '');
+  const fetchFn = params.fetchImpl || fetch;
+  const form = new URLSearchParams();
+  if (params.location) {
+    form.set('location', String(params.location).trim());
+  }
+
+  const res = await fetchFn(`${apiBase}/v1/terminal/connection_tokens`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${secretKey}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: form.toString(),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  if (!res.ok || !json?.secret) {
+    const msg =
+      json?.error?.message || `Stripe Terminal connection_tokens API returned HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return {
+    provider: 'stripe_terminal',
+    secret: String(json.secret),
+    location: params.location ? String(params.location).trim() : null,
+  };
+}
+
+/**
+ * Create a card-present Stripe Terminal PaymentIntent (`POST /v1/payment_intents`)
+ * using exact BigInt minor-unit conversion.
+ *
+ * @param {{
+ *   secretKey: string,
+ *   amount: string,
+ *   currency?: string,
+ *   description?: string,
+ *   metadata?: Record<string, string>,
+ *   captureMethod?: 'automatic' | 'manual',
+ *   idempotencyKey?: string | null,
+ *   apiBaseUrl?: string,
+ *   fetchImpl?: typeof fetch,
+ * }} params
+ */
+export async function createStripeTerminalPaymentIntent(params) {
+  const secretKey = String(params.secretKey || '').trim();
+  if (!secretKey) {
+    throw new Error('Stripe secret key is not configured (set STATESET_STRIPE_SECRET_KEY).');
+  }
+  const currency = String(params.currency || 'USD').toLowerCase();
+  const amountMinor = decimalToMinorUnits(params.amount, currency);
+  if (amountMinor <= 0) {
+    throw new Error('Terminal PaymentIntent requires a positive amount.');
+  }
+
+  const form = new URLSearchParams();
+  form.set('amount', String(amountMinor));
+  form.set('currency', currency);
+  form.set('payment_method_types[0]', 'card_present');
+  form.set('capture_method', params.captureMethod === 'manual' ? 'manual' : 'automatic');
+  if (params.description) {
+    form.set('description', String(params.description).slice(0, 200));
+  }
+  form.set('metadata[source]', 'stateset_pos');
+  if (params.metadata && typeof params.metadata === 'object') {
+    for (const [k, v] of Object.entries(params.metadata)) {
+      if (v !== undefined && v !== null) {
+        form.set(`metadata[${String(k).slice(0, 40)}]`, String(v).slice(0, 200));
+      }
+    }
+  }
+
+  /** @type {Record<string, string>} */
+  const headers = {
+    Authorization: `Bearer ${secretKey}`,
+    'Content-Type': 'application/x-www-form-urlencoded',
+  };
+  if (params.idempotencyKey) {
+    headers['Idempotency-Key'] = `ss_pos_${String(params.idempotencyKey).slice(0, 120)}`;
+  }
+
+  const apiBase = String(params.apiBaseUrl || 'https://api.stripe.com').replace(/\/+$/, '');
+  const fetchFn = params.fetchImpl || fetch;
+  const res = await fetchFn(`${apiBase}/v1/payment_intents`, {
+    method: 'POST',
+    headers,
+    body: form.toString(),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  if (!res.ok || !json?.id || !json?.client_secret) {
+    const msg =
+      json?.error?.message || `Stripe Terminal payment_intents API returned HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return {
+    provider: 'stripe_terminal',
+    paymentIntentId: String(json.id),
+    clientSecret: String(json.client_secret),
+    status: String(json.status || 'requires_payment_method'),
+    amountMinor,
+    currency: currency.toUpperCase(),
+  };
+}
+
+/**
  * Compute an offline-verifiable canonical SHA-256 digest for a storefront order receipt.
  *
  * @param {{

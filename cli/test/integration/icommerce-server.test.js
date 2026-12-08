@@ -4301,3 +4301,439 @@ test('Offline-first Retail POS (/pos) enforces auth, computes exact cash change,
     await server.close();
   }
 });
+
+test('Transactional email & automated cart recovery deliver order, shipment, return, and deduplicated cart emails via API + CLI', async () => {
+  const adminToken = 'ss_srv_email_wave31_token';
+  const webhookDeliveries = [];
+  const mockEmailWebhook = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (raw) {
+        webhookDeliveries.push({
+          sig: req.headers['x-stateset-email-signature'],
+          body: JSON.parse(raw),
+        });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: `eml_wh_${webhookDeliveries.length}` }));
+    });
+  });
+  await new Promise((r) => mockEmailWebhook.listen(0, '127.0.0.1', r));
+  const emailHookUrl = `http://127.0.0.1:${mockEmailWebhook.address().port}/send`;
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Mail Craft Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    const prod = await server.commerce.products.create({
+      name: 'Pour-Over Kettle',
+      variants: [{ sku: 'KTL-01', name: 'Pour-Over Kettle', price: 65.0 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'KTL-01',
+      name: 'Pour-Over Kettle',
+      initialQuantity: 5,
+    });
+
+    // 1. Configure webhook email provider via CLI (`stateset-server email set`) and send test email
+    const setOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'email',
+          'set',
+          '--provider',
+          'webhook',
+          '--from',
+          'orders@mailcraft.example',
+          '--url',
+          emailHookUrl,
+          '--api-key',
+          'whsec_email_signing_key',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(setOut.success, true);
+    assert.equal(setOut.email.configured, true);
+
+    const testOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'email',
+          'test',
+          'ops@mailcraft.example',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(testOut.success, true);
+    assert.equal(webhookDeliveries.length, 1);
+    assert.match(webhookDeliveries[0].sig, /^sha256=[0-9a-f]{64}$/);
+
+    // 2. Storefront checkout automatically dispatches an Order Confirmation email with SHA-256 receipt
+    const ck = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'clara@mailcraft.example',
+        firstName: 'Clara',
+        lastName: 'Lin',
+        shippingAddress: '10 Roast Way',
+        items: [{ sku: 'KTL-01', quantity: 1 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(ck.success, true);
+    assert.ok(
+      webhookDeliveries.some(
+        (d) => d.body.template === 'order_confirmation' && d.body.to === 'clara@mailcraft.example',
+      ),
+    );
+
+    // 3. Creating & shipping a shipment automatically dispatches Shipment Dispatched email
+    const shp = await fetch(`${info.url}/api/commerce/shipments`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        orderId: ck.order.id,
+        carrier: 'ups',
+        trackingNumber: '1ZMAILCRAFT999',
+        shipNow: true,
+      }),
+    }).then((r) => r.json());
+    assert.equal(shp.success, true);
+    assert.ok(
+      webhookDeliveries.some(
+        (d) => d.body.template === 'shipment_dispatched' && d.body.text.includes('1ZMAILCRAFT999'),
+      ),
+    );
+
+    // 4. Sync an abandoned cart -> preview recovery (no email sent) -> apply recovery (sent once) -> second run deduplicates!
+    await fetch(`${info.url}/api/storefront/carts/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'abandoned@mailcraft.example',
+        items: [{ sku: 'KTL-01', quantity: 1 }],
+      }),
+    });
+
+    const previewRec = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'email',
+          'recover-carts',
+          '--min-age',
+          '0',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(previewRec.dryRun, true);
+    assert.equal(previewRec.eligibleCount, 1);
+
+    const appliedRec = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'email',
+          'recover-carts',
+          '--min-age',
+          '0',
+          '--apply',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(appliedRec.dryRun, false);
+    assert.equal(appliedRec.sentCount, 1);
+    assert.ok(
+      webhookDeliveries.some(
+        (d) => d.body.template === 'cart_recovery' && d.body.to === 'abandoned@mailcraft.example',
+      ),
+    );
+
+    // Cooldown prevents spamming the same cart twice
+    const secondRec = await fetch(`${info.url}/api/server/email/recover-carts`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ apply: true, minAgeMinutes: 0 }),
+    }).then((r) => r.json());
+    assert.equal(secondRec.eligibleCount, 0);
+    assert.equal(secondRec.sentCount, 0);
+  } finally {
+    await server.close();
+    await new Promise((r) => mockEmailWebhook.close(r));
+  }
+});
+
+test('First-party media uploads (/media/:file), multi-variant PDP, regional tax/shipping zones, POS idempotent replay, and Stripe Terminal work end-to-end', async () => {
+  const adminToken = 'ss_srv_aplus_all_token';
+  const stripeCalls = [];
+  const mockStripe = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      stripeCalls.push({
+        method: req.method,
+        url: req.url,
+        form: Object.fromEntries(form.entries()),
+      });
+      if (req.method === 'POST' && req.url === '/v1/terminal/connection_tokens') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ secret: 'pst_test_stateset_terminal_secret' }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/v1/payment_intents') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'pi_test_pos_123',
+            client_secret: 'pi_test_pos_123_secret_xyz',
+            status: 'requires_payment_method',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((r) => mockStripe.listen(0, '127.0.0.1', r));
+  const stripePort = mockStripe.address().port;
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Apex Omnichannel',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    stripeSecretKey: 'sk_test_terminal_key',
+    stripeApiBaseUrl: `http://127.0.0.1:${stripePort}`,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Multi-variant product (Small & Large) + first-party PNG upload + SVG XSS rejection
+    const prod = await server.commerce.products.create({
+      name: 'Merino Crewneck',
+      variants: [
+        { sku: 'MER-S', name: 'Small / Navy', price: 80.0 },
+        { sku: 'MER-L', name: 'Large / Navy', price: 85.0 },
+      ],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'MER-S',
+      name: 'Merino S',
+      initialQuantity: 5,
+    });
+    await server.commerce.inventory.createItem({
+      sku: 'MER-L',
+      name: 'Merino L',
+      initialQuantity: 5,
+    });
+
+    const png1x1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const upRes = await fetch(`${info.url}/api/commerce/products/MER-S/image`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'image/png',
+        'X-Image-Alt': 'Merino Small Navy',
+      },
+      body: png1x1,
+    });
+    assert.equal(upRes.status, 201);
+    const upJson = await upRes.json();
+    assert.match(upJson.media.imageUrl, /^\/media\/[a-f0-9]{24}\.png$/);
+
+    // SVG upload is strictly rejected with 400
+    const svgRes = await fetch(`${info.url}/api/commerce/products/MER-S/image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'image/svg+xml' },
+      body: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+    });
+    assert.equal(svgRes.status, 400);
+
+    // Public immutable /media/:file serves PNG with nosniff + long Cache-Control
+    const mediaFetch = await fetch(`${info.url}${upJson.media.imageUrl}`);
+    assert.equal(mediaFetch.status, 200);
+    assert.equal(mediaFetch.headers.get('content-type'), 'image/png');
+    assert.equal(mediaFetch.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(mediaFetch.headers.get('cache-control') || '', /immutable/);
+
+    // Multi-variant PDP renders sibling variant links & uploaded media URL
+    const pdpHtml = await fetch(`${info.url}/shop/p/MER-S`).then((r) => r.text());
+    assert.match(pdpHtml, new RegExp(upJson.media.imageUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(pdpHtml, /\/shop\/p\/MER-L/);
+
+    // 2. Regional Tax Rules + Zone Shipping via CLI (`stateset-server tax` & `stateset-server shipping`)
+    const taxOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'tax',
+          'add',
+          '--country',
+          'US',
+          '--region',
+          'CA',
+          '--tax-bps',
+          '825',
+          '--label',
+          'California Sales Tax',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(taxOut.success, true);
+    assert.equal(taxOut.rule.id, 'US:CA');
+
+    const shipOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'shipping',
+          'add',
+          '--name',
+          'US Domestic',
+          '--countries',
+          'US',
+          '--shipping',
+          '6.00',
+          '--per-item',
+          '2.00',
+          '--free-shipping',
+          '200.00',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(shipOut.success, true);
+
+    // Quote for 1x MER-S ($80) to US-CA -> shipping $6 + $2 = $8.00, CA tax 8.25% of $80 = $6.60 -> total $94.60
+    const caQuote = await fetch(`${info.url}/api/storefront/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ sku: 'MER-S', quantity: 1 }],
+        shippingCountry: 'US',
+        shippingRegion: 'CA',
+      }),
+    }).then((r) => r.json());
+    assert.equal(caQuote.quote.shippingAmount, '8.00');
+    assert.equal(caQuote.quote.taxRateBps, 825);
+    assert.equal(caQuote.quote.taxAmount, '6.60');
+    assert.equal(caQuote.quote.taxLabel, 'California Sales Tax');
+    assert.equal(caQuote.quote.total, '94.60');
+
+    // 3. Offline POS Queue Replay Safety (Idempotency-Key never double-decrements inventory!)
+    const posBody = JSON.stringify({
+      items: [{ sku: 'MER-L', quantity: 2 }],
+      paymentMethod: 'cash',
+      tenderedAmount: '200.00',
+    });
+    const pos1 = await fetch(`${info.url}/api/pos/checkout`, {
+      method: 'POST',
+      headers: { ...adminHeaders, 'Idempotency-Key': 'pos-offline-replay-001' },
+      body: posBody,
+    });
+    assert.equal(pos1.status, 201);
+    const pos1Json = await pos1.json();
+
+    const pos2 = await fetch(`${info.url}/api/pos/checkout`, {
+      method: 'POST',
+      headers: { ...adminHeaders, 'Idempotency-Key': 'pos-offline-replay-001' },
+      body: posBody,
+    });
+    assert.equal(pos2.status, 201);
+    assert.equal(pos2.headers.get('x-idempotent-replay'), 'true');
+    const pos2Json = await pos2.json();
+    assert.equal(pos2Json.order.id, pos1Json.order.id);
+    const stockAfterReplay = await server.commerce.inventory.getStock('MER-L');
+    assert.equal(Number(stockAfterReplay.totalAvailable), 3); // 5 - 2 = 3 (NOT 1!)
+
+    // 4. Card-Present Stripe Terminal Connection Token & PaymentIntent
+    const termTok = await fetch(`${info.url}/api/pos/terminal/connection-token`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ location: 'tml_loc_flagship' }),
+    }).then((r) => r.json());
+    assert.equal(termTok.success, true);
+    assert.equal(termTok.secret, 'pst_test_stateset_terminal_secret');
+
+    const termPi = await fetch(`${info.url}/api/pos/terminal/payment-intent`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ amount: '85.00', currency: 'USD', description: 'Merino L POS' }),
+    }).then((r) => r.json());
+    assert.equal(termPi.success, true);
+    assert.equal(termPi.paymentIntentId, 'pi_test_pos_123');
+    assert.equal(termPi.amountMinor, 8500);
+    assert.ok(
+      stripeCalls.some(
+        (c) =>
+          c.url === '/v1/payment_intents' && c.form['payment_method_types[0]'] === 'card_present',
+      ),
+    );
+  } finally {
+    await server.close();
+    await new Promise((r) => mockStripe.close(r));
+  }
+});

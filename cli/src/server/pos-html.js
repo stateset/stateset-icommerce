@@ -67,6 +67,7 @@ export function renderPosRegister({
   locale = 'en-US',
   accentColor = '#10b981',
   allowApply = false,
+  stripeTerminalEnabled = false,
 } = {}) {
   const nonce = crypto.randomBytes(16).toString('base64');
   const safeName = escapeHtml(serverName);
@@ -132,6 +133,8 @@ export function renderPosRegister({
       <span>${safeName} · POS Register</span>
       <span id="pos-currency" class="badge">${escapeHtml(currency)}</span>
       <span class="badge ${allowApply ? 'ok' : 'warn'}">${allowApply ? 'Live Register' : 'Preview Only'}</span>
+      <span id="pos-net-badge" class="badge ok">Online</span>
+      <button id="pos-sync-queue-btn" class="sm hidden" type="button">Sync Offline Queue (0)</button>
     </div>
     <div class="row">
       <a href="/" style="color:var(--muted);text-decoration:none;font-size:13px;padding:6px 10px">Dashboard</a>
@@ -182,6 +185,7 @@ export function renderPosRegister({
           <select id="pos-method" style="flex:1">
             <option value="cash">Cash</option>
             <option value="card">Card / Tap Terminal</option>
+            ${stripeTerminalEnabled ? '<option value="card_present">Stripe Terminal (Card Present)</option>' : ''}
             <option value="gift_card">Gift Card</option>
           </select>
           <input id="pos-tendered" type="text" placeholder="Cash tendered (e.g. 50.00)" style="flex:1" />
@@ -217,12 +221,70 @@ export function renderPosRegister({
       var receiptBox = document.getElementById('pos-receipt');
       var methodSel = document.getElementById('pos-method');
       var tenderedInput = document.getElementById('pos-tendered');
+      var netBadge = document.getElementById('pos-net-badge');
+      var syncQueueBtn = document.getElementById('pos-sync-queue-btn');
       var allowApply = ${allowApply ? 'true' : 'false'};
       var curCurrency = '${escapeHtml(currency)}';
       var curLocale = '${escapeHtml(locale)}';
+      var CATALOG_KEY = 'stateset_pos_catalog_v1';
+      var QUEUE_KEY = 'stateset_pos_offline_queue_v1';
       var products = [];
       var ticket = [];
       var latestQuote = null;
+      var offlineQueue = [];
+      try {
+        var savedQueue = JSON.parse(window.localStorage.getItem(QUEUE_KEY) || '[]');
+        if (Array.isArray(savedQueue)) offlineQueue = savedQueue;
+      } catch (_e) {}
+
+      function persistQueue() {
+        try { window.localStorage.setItem(QUEUE_KEY, JSON.stringify(offlineQueue)); } catch (_e) {}
+        if (offlineQueue.length > 0) {
+          syncQueueBtn.textContent = 'Sync Offline Queue (' + offlineQueue.length + ')';
+          syncQueueBtn.classList.remove('hidden');
+        } else {
+          syncQueueBtn.classList.add('hidden');
+        }
+      }
+      function updateNetStatus() {
+        var online = navigator.onLine !== false;
+        netBadge.textContent = online ? 'Online' : 'Offline Mode';
+        netBadge.className = 'badge ' + (online ? 'ok' : 'warn');
+      }
+      function nextPosIdemKey() {
+        return 'pos_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      }
+      async function syncOfflineQueue() {
+        if (offlineQueue.length === 0 || navigator.onLine === false) return;
+        syncQueueBtn.disabled = true;
+        var remaining = [];
+        var syncedCount = 0;
+        for (var i = 0; i < offlineQueue.length; i++) {
+          var item = offlineQueue[i];
+          try {
+            await api('/api/pos/checkout', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Idempotency-Key': item.idempotencyKey },
+              body: JSON.stringify(item.payload)
+            });
+            syncedCount += 1;
+          } catch (_e) {
+            remaining.push(item);
+          }
+        }
+        offlineQueue = remaining;
+        persistQueue();
+        syncQueueBtn.disabled = false;
+        if (syncedCount > 0) {
+          scanMsg.textContent = 'Synced ' + syncedCount + ' queued offline sale(s).';
+          await loadCatalog().catch(function () {});
+        }
+      }
+      window.addEventListener('online', function () { updateNetStatus(); void syncOfflineQueue(); });
+      window.addEventListener('offline', updateNetStatus);
+      syncQueueBtn.addEventListener('click', function () { void syncOfflineQueue(); });
+      updateNetStatus();
+      persistQueue();
 
       function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
       function fmt(amt, cur) {
@@ -355,14 +417,25 @@ export function renderPosRegister({
       }
 
       async function loadCatalog() {
-        var cfg = await api('/api/storefront/config').catch(function () { return null; });
-        if (cfg && cfg.currency) {
-          curCurrency = cfg.currency;
-          curLocale = cfg.locale || curLocale;
-          document.getElementById('pos-currency').textContent = curCurrency;
+        try {
+          var cfg = await api('/api/storefront/config').catch(function () { return null; });
+          if (cfg && cfg.currency) {
+            curCurrency = cfg.currency;
+            curLocale = cfg.locale || curLocale;
+            document.getElementById('pos-currency').textContent = curCurrency;
+          }
+          var data = await api('/api/storefront/products?limit=250');
+          products = data.products || [];
+          try { window.localStorage.setItem(CATALOG_KEY, JSON.stringify(products)); } catch (_e) {}
+        } catch (_e) {
+          try {
+            var cached = JSON.parse(window.localStorage.getItem(CATALOG_KEY) || '[]');
+            if (Array.isArray(cached) && cached.length > 0) {
+              products = cached;
+              scanMsg.textContent = 'Offline catalog loaded from device cache.';
+            }
+          } catch (_e2) {}
         }
-        var data = await api('/api/storefront/products?limit=250');
-        products = data.products || [];
         renderTiles(scanInput.value);
       }
 
@@ -433,18 +506,20 @@ export function renderPosRegister({
         errBox.classList.add('hidden');
         receiptBox.classList.add('hidden');
         chargeBtn.disabled = true;
+        var idemKey = nextPosIdemKey();
+        var payload = {
+          items: ticket.map(function (t) { return { sku: t.sku, quantity: t.quantity }; }),
+          paymentMethod: methodSel.value,
+          tenderedAmount: methodSel.value === 'cash' && tenderedInput.value.trim() ? tenderedInput.value.trim() : undefined,
+          customerEmail: document.getElementById('pos-email').value.trim() || undefined,
+          couponCode: document.getElementById('pos-coupon').value.trim() || undefined,
+          giftCardCode: document.getElementById('pos-gc').value.trim() || undefined
+        };
         try {
           var res = await api('/api/pos/checkout', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              items: ticket.map(function (t) { return { sku: t.sku, quantity: t.quantity }; }),
-              paymentMethod: methodSel.value,
-              tenderedAmount: methodSel.value === 'cash' && tenderedInput.value.trim() ? tenderedInput.value.trim() : undefined,
-              customerEmail: document.getElementById('pos-email').value.trim() || undefined,
-              couponCode: document.getElementById('pos-coupon').value.trim() || undefined,
-              giftCardCode: document.getElementById('pos-gc').value.trim() || undefined
-            })
+            headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idemKey },
+            body: JSON.stringify(payload)
           });
           clearEl(receiptBox);
           var txt = document.createElement('span');
@@ -464,6 +539,17 @@ export function renderPosRegister({
           await refreshTicket();
           scanInput.focus();
         } catch (err) {
+          if (navigator.onLine === false || (err && err.name === 'TypeError')) {
+            offlineQueue.push({ idempotencyKey: idemKey, payload: payload, queuedAt: new Date().toISOString() });
+            persistQueue();
+            clearEl(receiptBox);
+            receiptBox.textContent = 'Network offline — sale queued locally (' + idemKey + '). Will sync automatically when back online.';
+            receiptBox.classList.remove('hidden');
+            ticket = [];
+            tenderedInput.value = '';
+            await refreshTicket();
+            return;
+          }
           errBox.textContent = err.message;
           errBox.classList.remove('hidden');
           chargeBtn.disabled = !allowApply;
