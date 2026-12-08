@@ -68,6 +68,13 @@ export {
 } from './storefront.js';
 export { renderPublicStorefront } from './storefront-html.js';
 export {
+  decimalToMinorUnits,
+  buildStripeCheckoutFormBody,
+  createStripeCheckoutSession,
+  computeOrderReceiptDigest,
+  renderPrintableOrderReceiptHtml,
+} from './payment-checkout.js';
+export {
   MAX_CSV_BYTES,
   MAX_CSV_ROWS,
   parseCsvText,

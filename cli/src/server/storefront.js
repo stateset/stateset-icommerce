@@ -39,6 +39,7 @@ export const DEFAULT_STOREFRONT_CONFIG = Object.freeze({
   locale: 'en-US',
   accentColor: '#2563eb',
   supportEmail: null,
+  paymentMode: 'invoice',
   taxRateBps: 0,
   shippingFlatRate: '0.00',
   freeShippingThreshold: null,
@@ -170,6 +171,15 @@ export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STO
       next.supportEmail = email;
     }
   }
+  if (patch.paymentMode !== undefined) {
+    const mode = String(patch.paymentMode || '')
+      .trim()
+      .toLowerCase();
+    if (mode !== 'invoice' && mode !== 'stripe_checkout') {
+      throw new Error('paymentMode must be "invoice" or "stripe_checkout".');
+    }
+    next.paymentMode = mode;
+  }
   if (patch.taxRateBps !== undefined) {
     const bps = Number.parseInt(String(patch.taxRateBps), 10);
     if (!Number.isInteger(bps) || bps < 0 || bps > 5000) {
@@ -219,6 +229,7 @@ export function calculateStorefrontQuote({
   freeShippingThreshold = null,
   promotion = null,
   couponCode = null,
+  giftCard = null,
 } = {}) {
   const code = String(currency || 'USD')
     .trim()
@@ -310,6 +321,30 @@ export function calculateStorefrontQuote({
   const taxScaled = bps > 0 ? divRoundHalfUp(discountedSubtotalScaled * BigInt(bps), 10_000n) : 0n;
   const totalScaled = discountedSubtotalScaled + shippingScaled + taxScaled;
 
+  let giftCardAppliedScaled = 0n;
+  let appliedGiftCard = null;
+  if (
+    giftCard &&
+    String(giftCard.status || 'active').toLowerCase() === 'active' &&
+    (!giftCard.currency || String(giftCard.currency).trim().toUpperCase() === code)
+  ) {
+    const balanceScaled = parseDecimalToScaled(
+      giftCard.currentBalance ?? giftCard.balance ?? '0',
+      'giftCardBalance',
+    );
+    if (balanceScaled > 0n && totalScaled > 0n) {
+      giftCardAppliedScaled = balanceScaled >= totalScaled ? totalScaled : balanceScaled;
+      const remainingScaled = balanceScaled - giftCardAppliedScaled;
+      appliedGiftCard = {
+        id: giftCard.id || null,
+        code: String(giftCard.code || ''),
+        appliedAmount: formatScaledDecimal(giftCardAppliedScaled, decimals),
+        remainingBalance: formatScaledDecimal(remainingScaled, decimals),
+      };
+    }
+  }
+  const amountDueScaled = totalScaled - giftCardAppliedScaled;
+
   return {
     currency: code,
     decimals,
@@ -320,8 +355,11 @@ export function calculateStorefrontQuote({
     taxAmount: formatScaledDecimal(taxScaled, decimals),
     taxRateBps: bps,
     total: formatScaledDecimal(totalScaled, decimals),
+    giftCardApplied: formatScaledDecimal(giftCardAppliedScaled, decimals),
+    amountDue: formatScaledDecimal(amountDueScaled, decimals),
     freeShippingApplied,
     appliedPromotion,
+    appliedGiftCard,
   };
 }
 
@@ -359,6 +397,7 @@ export function buildAgentCommerceManifest({
       quote: `${origin}/api/storefront/quote`,
       checkout: `${origin}/api/storefront/checkout`,
       orderTracking: `${origin}/api/storefront/orders/{orderNumber}?email={email}`,
+      orderReceipt: `${origin}/api/storefront/orders/{orderNumber}/receipt?email={email}`,
       mcp: mcpEnabled ? `${origin}/mcp` : null,
       health: `${origin}/health`,
     },
@@ -367,7 +406,10 @@ export function buildAgentCommerceManifest({
       publicCheckout: Boolean(
         storefront?.enabled && storefront?.checkoutEnabled && allowApply && !maintenanceMode,
       ),
+      paymentMode: storefront?.paymentMode || 'invoice',
       coupons: true,
+      giftCards: true,
+      idempotentCheckout: true,
       exactDecimalPricing: true,
       mcpStreamableHttp: Boolean(mcpEnabled),
       kernelStrictGovernance: Boolean(kernel?.strict),

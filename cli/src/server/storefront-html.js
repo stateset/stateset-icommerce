@@ -188,6 +188,11 @@ export function renderPublicStorefront({
             <button id="apply-coupon-btn" class="sm" type="button">Apply</button>
           </div>
           <div id="coupon-msg" class="meta"></div>
+          <div class="search-row" style="margin-bottom:0">
+            <input id="giftcard-input" type="text" placeholder="Gift card code (optional)" autocomplete="off" />
+            <button id="apply-giftcard-btn" class="sm" type="button">Redeem</button>
+          </div>
+          <div id="giftcard-msg" class="meta"></div>
         </div>
 
         <div id="totals-box" class="totals hidden"></div>
@@ -243,13 +248,20 @@ export function renderPublicStorefront({
       var products = [];
       var bag = [];
       var activeCoupon = '';
+      var activeGiftCard = '';
+      var checkoutIdemKey = '';
       var latestQuote = null;
+
+      function nextIdemKey() {
+        return 'sf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      }
 
       var catalogGrid = document.getElementById('catalog-grid');
       var bagItemsEl = document.getElementById('bag-items');
       var totalsBox = document.getElementById('totals-box');
       var couponBox = document.getElementById('coupon-box');
       var couponMsg = document.getElementById('coupon-msg');
+      var giftCardMsg = document.getElementById('giftcard-msg');
       var checkoutForm = document.getElementById('checkout-form');
       var checkoutBtn = document.getElementById('checkout-btn');
       var checkoutErr = document.getElementById('checkout-error');
@@ -411,12 +423,14 @@ export function renderPublicStorefront({
         });
 
         try {
+          checkoutIdemKey = nextIdemKey();
           var quoteRes = await api('/api/storefront/quote', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; }),
-              couponCode: activeCoupon || undefined
+              couponCode: activeCoupon || undefined,
+              giftCardCode: activeGiftCard || undefined
             })
           });
           latestQuote = quoteRes.quote;
@@ -426,6 +440,13 @@ export function renderPublicStorefront({
             couponMsg.textContent = 'Applied: ' + latestQuote.appliedPromotion.name;
           } else {
             couponMsg.textContent = '';
+          }
+          if (quoteRes.giftCardWarning) {
+            giftCardMsg.textContent = quoteRes.giftCardWarning;
+          } else if (latestQuote.appliedGiftCard) {
+            giftCardMsg.textContent = 'Gift card applied: -' + fmtMoney(latestQuote.appliedGiftCard.appliedAmount, latestQuote.currency);
+          } else {
+            giftCardMsg.textContent = '';
           }
           clearEl(totalsBox);
           function addTotalRow(label, value, isGrand) {
@@ -447,7 +468,13 @@ export function renderPublicStorefront({
           if (latestQuote.taxRateBps > 0) {
             addTotalRow('Tax (' + (latestQuote.taxRateBps / 100).toFixed(2) + '%)', fmtMoney(latestQuote.taxAmount, latestQuote.currency), false);
           }
-          addTotalRow('Total', fmtMoney(latestQuote.total, latestQuote.currency), true);
+          if (Number(latestQuote.giftCardApplied) > 0) {
+            addTotalRow('Order Total', fmtMoney(latestQuote.total, latestQuote.currency), false);
+            addTotalRow('Gift Card', '-' + fmtMoney(latestQuote.giftCardApplied, latestQuote.currency), false);
+            addTotalRow('Amount Due', fmtMoney(latestQuote.amountDue, latestQuote.currency), true);
+          } else {
+            addTotalRow('Total', fmtMoney(latestQuote.total, latestQuote.currency), true);
+          }
           totalsBox.classList.remove('hidden');
         } catch (err) {
           totalsBox.classList.add('hidden');
@@ -500,11 +527,17 @@ export function renderPublicStorefront({
       clearBagBtn.addEventListener('click', function () {
         bag = [];
         activeCoupon = '';
+        activeGiftCard = '';
         document.getElementById('coupon-input').value = '';
+        document.getElementById('giftcard-input').value = '';
         void refreshQuoteAndBag();
       });
       document.getElementById('apply-coupon-btn').addEventListener('click', function () {
         activeCoupon = document.getElementById('coupon-input').value.trim().toUpperCase();
+        void refreshQuoteAndBag();
+      });
+      document.getElementById('apply-giftcard-btn').addEventListener('click', function () {
+        activeGiftCard = document.getElementById('giftcard-input').value.trim().toUpperCase();
         void refreshQuoteAndBag();
       });
       document.getElementById('track-toggle-btn').addEventListener('click', function () {
@@ -518,26 +551,49 @@ export function renderPublicStorefront({
         checkoutBtn.textContent = 'Placing order…';
         try {
           var email = document.getElementById('email-input').value.trim();
+          var idem = checkoutIdemKey || nextIdemKey();
+          checkoutIdemKey = idem;
           var res = await api('/api/storefront/checkout', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'Idempotency-Key': idem
+            },
             body: JSON.stringify({
               email: email,
               firstName: document.getElementById('first-input').value.trim(),
               lastName: document.getElementById('last-input').value.trim(),
               shippingAddress: document.getElementById('address-input').value.trim(),
               couponCode: activeCoupon || undefined,
+              giftCardCode: activeGiftCard || undefined,
               items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; })
             })
           });
+          if (res.payment && res.payment.checkoutUrl) {
+            window.location.assign(res.payment.checkoutUrl);
+            return;
+          }
           var orderRef = res.order.orderNumber || res.order.id;
-          receiptBox.textContent = 'Order confirmed: ' + orderRef + ' (' + fmtMoney(res.quote.total, res.quote.currency) + '). Use Track Order with ' + email + ' anytime.';
+          clearEl(receiptBox);
+          var msgSpan = document.createElement('span');
+          msgSpan.textContent = 'Order confirmed: ' + orderRef + ' (' + fmtMoney(res.quote.total, res.quote.currency) + '). ';
+          receiptBox.appendChild(msgSpan);
+          if (res.receiptUrl) {
+            var rLink = document.createElement('a');
+            rLink.href = res.receiptUrl;
+            rLink.target = '_blank';
+            rLink.rel = 'noopener';
+            rLink.textContent = 'Printable Receipt';
+            receiptBox.appendChild(rLink);
+          }
           receiptBox.classList.remove('hidden');
           document.getElementById('track-order-input').value = orderRef;
           document.getElementById('track-email-input').value = email;
           bag = [];
           activeCoupon = '';
+          activeGiftCard = '';
           document.getElementById('coupon-input').value = '';
+          document.getElementById('giftcard-input').value = '';
           await loadProducts(document.getElementById('search-input').value.trim());
           await refreshQuoteAndBag();
         } catch (err) {

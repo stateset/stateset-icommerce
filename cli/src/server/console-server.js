@@ -59,6 +59,11 @@ import {
 } from './storefront.js';
 import { renderPublicStorefront } from './storefront-html.js';
 import { MAX_CSV_BYTES, importCsvIntoCommerce } from './csv-import.js';
+import {
+  computeOrderReceiptDigest,
+  createStripeCheckoutSession,
+  renderPrintableOrderReceiptHtml,
+} from './payment-checkout.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -320,6 +325,9 @@ export async function createIcommerceServer(options = {}) {
     scheduleTickMs = 30_000,
     authRateLimitMax = 20,
     authRateLimitWindowMs = 5 * 60_000,
+    stripeSecretKey = process.env.STATESET_STRIPE_SECRET_KEY || null,
+    stripeApiBaseUrl = 'https://api.stripe.com',
+    stripeFetch = null,
     bootstrapPrincipals = [],
   } = options;
 
@@ -578,7 +586,7 @@ export async function createIcommerceServer(options = {}) {
     return catalog;
   }
 
-  async function resolveStorefrontQuote({ items, couponCode = null } = {}) {
+  async function resolveStorefrontQuote({ items, couponCode = null, giftCardCode = null } = {}) {
     if (!commerce?.products) {
       const err = new Error('Commerce store unavailable.');
       err.statusCode = 503;
@@ -681,6 +689,43 @@ export async function createIcommerceServer(options = {}) {
       }
     }
 
+    let giftCard = null;
+    let giftCardWarning = null;
+    const cleanGiftCode =
+      typeof giftCardCode === 'string' && giftCardCode.trim()
+        ? giftCardCode.trim().toUpperCase()
+        : null;
+    if (cleanGiftCode) {
+      try {
+        const foundCard =
+          typeof commerce.giftCards?.getByCode === 'function'
+            ? await commerce.giftCards.getByCode(cleanGiftCode)
+            : null;
+        if (!foundCard) {
+          giftCardWarning = `Gift card ${cleanGiftCode} was not found.`;
+        } else if (String(foundCard.status || '').toLowerCase() !== 'active') {
+          giftCardWarning = `Gift card ${cleanGiftCode} is ${foundCard.status || 'inactive'}.`;
+        } else if (
+          foundCard.currency &&
+          String(foundCard.currency).trim().toUpperCase() !== String(sf.currency).toUpperCase()
+        ) {
+          giftCardWarning = `Gift card currency (${foundCard.currency}) does not match store currency (${sf.currency}).`;
+        } else {
+          const balScaled = parseDecimalToScaled(
+            foundCard.currentBalance ?? '0',
+            'giftCardBalance',
+          );
+          if (balScaled <= 0n) {
+            giftCardWarning = `Gift card ${cleanGiftCode} has zero remaining balance.`;
+          } else {
+            giftCard = foundCard;
+          }
+        }
+      } catch {
+        giftCardWarning = `Gift card ${cleanGiftCode} could not be verified.`;
+      }
+    }
+
     const quote = calculateStorefrontQuote({
       lineItems: resolvedItems,
       currency: sf.currency,
@@ -689,6 +734,7 @@ export async function createIcommerceServer(options = {}) {
       freeShippingThreshold: sf.freeShippingThreshold,
       promotion,
       couponCode: cleanCode,
+      giftCard,
     });
 
     return {
@@ -697,6 +743,9 @@ export async function createIcommerceServer(options = {}) {
       outOfStock,
       couponCode: cleanCode,
       couponWarning,
+      giftCard,
+      giftCardCode: cleanGiftCode,
+      giftCardWarning,
       storefront: sf,
     };
   }
@@ -1435,6 +1484,8 @@ export async function createIcommerceServer(options = {}) {
           taxRateBps: sf.taxRateBps,
           shippingFlatRate: sf.shippingFlatRate,
           freeShippingThreshold: sf.freeShippingThreshold,
+          paymentMode: sf.paymentMode || 'invoice',
+          stripeCheckoutReady: Boolean(sf.paymentMode === 'stripe_checkout' && stripeSecretKey),
           maintenanceMode: Boolean(policy.maintenanceMode),
           checkoutAvailable: Boolean(sf.checkoutEnabled && allowApply && !policy.maintenanceMode),
         });
@@ -1467,11 +1518,13 @@ export async function createIcommerceServer(options = {}) {
           const resolved = await resolveStorefrontQuote({
             items: body.items,
             couponCode: body.couponCode ?? body.coupon_code ?? null,
+            giftCardCode: body.giftCardCode ?? body.gift_card_code ?? null,
           });
           return sendJson(res, 200, {
             quote: resolved.quote,
             outOfStock: resolved.outOfStock,
             couponWarning: resolved.couponWarning,
+            giftCardWarning: resolved.giftCardWarning,
           });
         } catch (err) {
           return sendJson(res, err.statusCode || 400, {
@@ -1511,6 +1564,8 @@ export async function createIcommerceServer(options = {}) {
         const lastName = typeof body.lastName === 'string' ? body.lastName.trim() : '';
         const shippingAddress =
           typeof body.shippingAddress === 'string' ? body.shippingAddress.trim() : '';
+        const couponCodeInput = body.couponCode ?? body.coupon_code ?? null;
+        const giftCardCodeInput = body.giftCardCode ?? body.gift_card_code ?? null;
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
           return sendJson(res, 400, { error: 'A valid customer email is required.' });
         }
@@ -1518,10 +1573,47 @@ export async function createIcommerceServer(options = {}) {
           return sendJson(res, 400, { error: 'Customer firstName and lastName are required.' });
         }
 
+        const rawIdemKey =
+          (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key']) ||
+          (typeof body.idempotencyKey === 'string' && body.idempotencyKey) ||
+          '';
+        const idempotencyKey = rawIdemKey.trim().slice(0, 128) || null;
+        const requestHash = idempotencyKey
+          ? crypto
+              .createHash('sha256')
+              .update(
+                JSON.stringify({
+                  email,
+                  firstName,
+                  lastName,
+                  shippingAddress,
+                  couponCode: couponCodeInput,
+                  giftCardCode: giftCardCodeInput,
+                  items: body.items,
+                }),
+              )
+              .digest('hex')
+          : null;
+
+        if (idempotencyKey) {
+          const prior = store.getStorefrontIdempotency(idempotencyKey);
+          if (prior) {
+            if (prior.requestHash !== requestHash) {
+              return sendJson(res, 409, {
+                error: 'Idempotency-Key was already used with a different checkout payload.',
+              });
+            }
+            return sendJson(res, prior.statusCode, prior.payload, {
+              'X-Idempotent-Replay': 'true',
+            });
+          }
+        }
+
         try {
           const resolved = await resolveStorefrontQuote({
             items: body.items,
-            couponCode: body.couponCode ?? body.coupon_code ?? null,
+            couponCode: couponCodeInput,
+            giftCardCode: giftCardCodeInput,
           });
           if (resolved.outOfStock.length > 0) {
             return sendJson(res, 409, {
@@ -1577,6 +1669,85 @@ export async function createIcommerceServer(options = {}) {
 
           const orderRef = order.orderNumber || order.id;
 
+          // Charge active gift card if applied in quote
+          let giftCardRedemption = null;
+          if (
+            resolved.giftCard &&
+            resolved.quote.appliedGiftCard &&
+            parseDecimalToScaled(resolved.quote.appliedGiftCard.appliedAmount, 'giftCard') > 0n &&
+            typeof commerce.giftCards?.charge === 'function'
+          ) {
+            const tx = await commerce.giftCards.charge(
+              resolved.giftCard.id,
+              resolved.quote.appliedGiftCard.appliedAmount,
+              order.id,
+              `Storefront checkout ${orderRef}`,
+            );
+            giftCardRedemption = {
+              code: resolved.giftCard.code,
+              amountApplied: resolved.quote.appliedGiftCard.appliedAmount,
+              balanceAfter: String(
+                tx?.balanceAfter ?? resolved.quote.appliedGiftCard.remainingBalance,
+              ),
+              transactionId: tx?.id || null,
+            };
+          }
+
+          // Optionally create a hosted Stripe Checkout Session when configured & balance remains due
+          let payment = {
+            provider: 'invoice',
+            amountDue: resolved.quote.amountDue,
+            currency: resolved.quote.currency,
+            checkoutUrl: null,
+            sessionId: null,
+          };
+          const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
+          if (sf.paymentMode === 'stripe_checkout' && dueScaled > 0n) {
+            if (!stripeSecretKey) {
+              return sendJson(res, 503, {
+                error:
+                  'Stripe Checkout is enabled on this storefront, but STATESET_STRIPE_SECRET_KEY is not configured.',
+              });
+            }
+            const origin = (
+              publicUrl ||
+              `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`
+            ).replace(/\/+$/, '');
+            const session = await createStripeCheckoutSession({
+              secretKey: stripeSecretKey,
+              order: { id: order.id, orderNumber: orderRef },
+              quote: resolved.quote,
+              customerEmail: email,
+              successUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&paid=1`,
+              cancelUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&cancelled=1`,
+              storeName: sf.storeName || meta.serverName,
+              idempotencyKey: idempotencyKey || order.id,
+              apiBaseUrl: stripeApiBaseUrl,
+              fetchImpl: stripeFetch || fetch,
+            });
+            payment = {
+              provider: session.provider,
+              amountDue: resolved.quote.amountDue,
+              currency: session.currency,
+              checkoutUrl: session.checkoutUrl,
+              sessionId: session.sessionId,
+            };
+          }
+
+          const createdAt = order.createdAt || new Date().toISOString();
+          const receiptDigest = computeOrderReceiptDigest({
+            orderId: order.id,
+            orderNumber: orderRef,
+            currency: resolved.quote.currency,
+            totalAmount: resolved.quote.total,
+            amountDue: resolved.quote.amountDue,
+            giftCardApplied: resolved.quote.giftCardApplied,
+            items: resolved.quote.items,
+            createdAt,
+          });
+          const trackingUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}?email=${encodeURIComponent(email)}`;
+          const receiptUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}/receipt?email=${encodeURIComponent(email)}`;
+
           // Note: the embedded commerce engine atomically allocates tracked inventory
           // inside `orders.createExact` / `orders.create`; avoid double-decrementing here.
 
@@ -1586,31 +1757,132 @@ export async function createIcommerceServer(options = {}) {
             source: 'storefront',
             customer_email: email,
             total: resolved.quote.total,
+            amount_due: resolved.quote.amountDue,
+            gift_card_applied: resolved.quote.giftCardApplied,
+            payment_provider: payment.provider,
             currency: resolved.quote.currency,
             coupon_code: resolved.quote.appliedPromotion?.code || null,
             shipping_address: shippingAddress || null,
+            receipt_digest: receiptDigest,
             actor: `storefront:${email}`,
           });
 
-          return sendJson(res, 201, {
+          const responsePayload = {
             success: true,
             order: {
               id: order.id,
-              orderNumber: order.orderNumber || order.id,
+              orderNumber: orderRef,
               status: order.status || 'pending',
               currency: resolved.quote.currency,
               totalAmount: resolved.quote.total,
+              amountDue: resolved.quote.amountDue,
               items: resolved.quote.items,
-              createdAt: order.createdAt || new Date().toISOString(),
+              createdAt,
             },
             quote: resolved.quote,
-            trackingUrl: `/api/storefront/orders/${encodeURIComponent(orderRef)}?email=${encodeURIComponent(email)}`,
-          });
+            giftCard: giftCardRedemption,
+            payment,
+            receiptDigest,
+            receiptUrl,
+            trackingUrl,
+          };
+
+          if (idempotencyKey && requestHash) {
+            store.saveStorefrontIdempotency(idempotencyKey, requestHash, 201, responsePayload);
+          }
+
+          return sendJson(res, 201, responsePayload);
         } catch (err) {
           return sendJson(res, err.statusCode || 400, {
             error: err instanceof Error ? err.message : String(err),
           });
         }
+      }
+
+      const storefrontReceiptMatch = pathname.match(
+        /^\/api\/storefront\/orders\/([^/]+)\/receipt$/,
+      );
+      if (method === 'GET' && storefrontReceiptMatch) {
+        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 60)) return;
+        const sf = store.getStorefrontConfig();
+        if (!sf.enabled) {
+          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+        }
+        if (!commerce?.orders) {
+          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
+        }
+        const ref = decodeURIComponent(storefrontReceiptMatch[1]).trim();
+        const emailParam = String(url.searchParams.get('email') || '')
+          .trim()
+          .toLowerCase();
+        if (!ref || !emailParam) {
+          return sendJson(res, 400, {
+            error: 'Both order reference and email query are required.',
+          });
+        }
+        let order = null;
+        if (typeof commerce.orders.get === 'function') {
+          order = await commerce.orders.get(ref).catch(() => null);
+        }
+        if (!order) {
+          const allOrders = await safeCommerceList(() => commerce.orders.list());
+          order = allOrders.find((o) => o?.orderNumber === ref || o?.id === ref) || null;
+        }
+        if (!order || !order.customerId) {
+          return sendJson(res, 404, { error: 'Order not found.' });
+        }
+        const customer =
+          typeof commerce.customers?.get === 'function'
+            ? await commerce.customers.get(order.customerId).catch(() => null)
+            : null;
+        const ownerEmail = String(customer?.email || '')
+          .trim()
+          .toLowerCase();
+        const bufA = Buffer.from(emailParam, 'utf8');
+        const bufB = Buffer.from(ownerEmail, 'utf8');
+        if (
+          bufA.length === 0 ||
+          bufA.length !== bufB.length ||
+          !crypto.timingSafeEqual(bufA, bufB)
+        ) {
+          return sendJson(res, 404, { error: 'Order not found.' });
+        }
+
+        const receipt = {
+          orderId: order.id,
+          orderNumber: order.orderNumber || order.id,
+          status: order.status || 'pending',
+          currency: order.currency || sf.currency,
+          totalAmount: String(order.totalAmountExact ?? order.totalAmount ?? '0.00'),
+          items: Array.isArray(order.items)
+            ? order.items.map((it) => ({
+                sku: it.sku,
+                name: it.name,
+                quantity: it.quantity,
+                unitPrice: String(it.unitPriceExact ?? it.unitPrice ?? '0.00'),
+              }))
+            : [],
+          createdAt: order.createdAt || null,
+        };
+        const digest = computeOrderReceiptDigest(receipt);
+        if (url.searchParams.get('format') === 'json') {
+          return sendJson(res, 200, { receipt, receiptDigest: digest });
+        }
+        const { html, csp } = renderPrintableOrderReceiptHtml({
+          storeName: sf.storeName || meta.serverName,
+          accentColor: sf.accentColor,
+          supportEmail: sf.supportEmail,
+          receipt,
+          digest,
+        });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': csp,
+          ...SECURITY_HEADERS,
+        });
+        res.end(html);
+        return;
       }
 
       const storefrontOrderMatch = pathname.match(/^\/api\/storefront\/orders\/([^/]+)$/);

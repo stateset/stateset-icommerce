@@ -1972,7 +1972,13 @@ test('Store credit issuance, subscription pause/resume/cancel, and failed outbou
   const receiver = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (!raw) {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    const body = JSON.parse(raw);
     payloads.push(body);
     if (shouldFail) {
       res.writeHead(500);
@@ -3603,5 +3609,174 @@ test('Shopify CSV migration API/CLI and 60-second stateset-server setup bootstra
   } finally {
     await server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Storefront checkout redeems gift cards, creates Stripe Checkout Sessions, enforces Idempotency-Key, and serves verifiable receipts', async () => {
+  const adminToken = 'ss_srv_stripe_gc_token_888';
+  const stripeCalls = [];
+
+  // Spin up a local mock Stripe API server to verify real wire payload & auth headers
+  const mockStripe = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      stripeCalls.push({
+        url: req.url,
+        auth: req.headers.authorization,
+        idemKey: req.headers['idempotency-key'],
+        unitAmount: form.get('line_items[0][price_data][unit_amount]'),
+        currency: form.get('line_items[0][price_data][currency]'),
+        orderId: form.get('payment_intent_data[metadata][order_id]'),
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: `cs_test_${stripeCalls.length}`,
+          url: `https://checkout.stripe.com/c/pay/cs_test_${stripeCalls.length}`,
+        }),
+      );
+    });
+  });
+
+  await new Promise((resolve) => mockStripe.listen(0, '127.0.0.1', resolve));
+  const stripePort = mockStripe.address().port;
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Apex Coffee',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    stripeSecretKey: 'sk_test_stateset_mock_key',
+    stripeApiBaseUrl: `http://127.0.0.1:${stripePort}`,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+
+    // 1. Configure storefront for USD + 10% tax + stripe_checkout rail
+    server.store.updateStorefrontConfig(
+      {
+        currency: 'USD',
+        taxRateBps: 1000,
+        shippingFlatRate: '0.00',
+        paymentMode: 'stripe_checkout',
+      },
+      'test',
+    );
+
+    const prod = await server.commerce.products.create({
+      name: 'Apex Grinder',
+      variants: [{ sku: 'APX-GRD', name: 'Apex Grinder', price: 40.0 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'APX-GRD',
+      name: 'Apex Grinder',
+      initialQuantity: 5,
+    });
+    const gc = await server.commerce.giftCards.create({
+      initialBalance: '25.00',
+      currency: 'USD',
+      recipientEmail: 'ada@apex.example',
+    });
+
+    // 2. Quote 2 units ($80 + $8 tax = $88) with $25 gift card -> $63.00 due
+    const qRes = await fetch(`${info.url}/api/storefront/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ sku: 'APX-GRD', quantity: 2 }],
+        giftCardCode: gc.code,
+      }),
+    }).then((r) => r.json());
+    assert.equal(qRes.quote.total, '88.00');
+    assert.equal(qRes.quote.giftCardApplied, '25.00');
+    assert.equal(qRes.quote.amountDue, '63.00');
+
+    // 3. Checkout with Idempotency-Key charges gift card, creates Stripe Session for 6300 cents, and returns receipt digest
+    const payload = {
+      email: 'ada@apex.example',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      shippingAddress: '10 Downing St',
+      giftCardCode: gc.code,
+      items: [{ sku: 'APX-GRD', quantity: 2 }],
+    };
+    const first = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'idem-apex-001',
+      },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(first.status, 201);
+    const firstJson = await first.json();
+    assert.equal(firstJson.payment.provider, 'stripe_checkout');
+    assert.equal(firstJson.payment.sessionId, 'cs_test_1');
+    assert.match(firstJson.payment.checkoutUrl, /checkout\.stripe\.com/);
+    assert.equal(firstJson.giftCard.amountApplied, '25.00');
+    assert.equal(firstJson.giftCard.balanceAfter, '0.00');
+    assert.match(firstJson.receiptDigest, /^sha256:[0-9a-f]{64}$/);
+    assert.equal(stripeCalls.length, 1);
+    assert.equal(stripeCalls[0].unitAmount, '6300');
+    assert.equal(stripeCalls[0].currency, 'usd');
+    assert.equal(stripeCalls[0].orderId, firstJson.order.id);
+    assert.equal(stripeCalls[0].auth, 'Bearer sk_test_stateset_mock_key');
+
+    // 4. Exact idempotent retry replays original 201 without creating a second order or second Stripe session
+    const replay = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'idem-apex-001',
+      },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(replay.status, 201);
+    assert.equal(replay.headers.get('x-idempotent-replay'), 'true');
+    const replayJson = await replay.json();
+    assert.equal(replayJson.order.id, firstJson.order.id);
+    assert.equal(stripeCalls.length, 1);
+    const stock = await server.commerce.inventory.getStock('APX-GRD');
+    assert.equal(Number(stock.totalAvailable), 3);
+
+    // 5. Reusing same Idempotency-Key with a DIFFERENT payload fails with 409 Conflict
+    const conflict = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'idem-apex-001',
+      },
+      body: JSON.stringify({ ...payload, items: [{ sku: 'APX-GRD', quantity: 1 }] }),
+    });
+    assert.equal(conflict.status, 409);
+
+    // 6. Printable CSP-nonce HTML receipt & JSON receipt enforce email verification
+    const htmlReceipt = await fetch(`${info.url}${firstJson.receiptUrl}`);
+    assert.equal(htmlReceipt.status, 200);
+    assert.match(htmlReceipt.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+    const htmlText = await htmlReceipt.text();
+    assert.match(htmlText, /Receipt SHA-256 Digest: sha256:/);
+    assert.match(htmlText, /Apex Coffee/);
+
+    const jsonReceipt = await fetch(`${info.url}${firstJson.receiptUrl}&format=json`).then((r) =>
+      r.json(),
+    );
+    assert.match(jsonReceipt.receiptDigest, /^sha256:[0-9a-f]{64}$/);
+
+    const badReceipt = await fetch(
+      `${info.url}/api/storefront/orders/${encodeURIComponent(firstJson.order.orderNumber)}/receipt?email=wrong@evil.example`,
+    );
+    assert.equal(badReceipt.status, 404);
+  } finally {
+    await server.close();
+    await new Promise((resolve) => mockStripe.close(resolve));
   }
 });

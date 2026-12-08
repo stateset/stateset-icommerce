@@ -362,6 +362,17 @@ CREATE TABLE IF NOT EXISTS outbound_webhook_deliveries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbound_deliveries_time ON outbound_webhook_deliveries(delivered_at DESC);
+
+CREATE TABLE IF NOT EXISTS storefront_idempotency (
+  idempotency_key TEXT PRIMARY KEY,
+  request_hash TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_storefront_idem_expires ON storefront_idempotency(expires_at);
 `;
 
 export class ServerStateStore {
@@ -2320,6 +2331,50 @@ export class ServerStateStore {
       .run(JSON.stringify(next));
 
     return next;
+  }
+
+  getStorefrontIdempotency(key) {
+    const clean = String(key || '').trim();
+    if (!clean) return null;
+    const now = Date.now();
+    this.db.prepare('DELETE FROM storefront_idempotency WHERE expires_at <= ?').run(now);
+    const row = this.db
+      .prepare(
+        `SELECT idempotency_key, request_hash, status_code, response_json, created_at, expires_at
+         FROM storefront_idempotency
+         WHERE idempotency_key = ?`,
+      )
+      .get(clean);
+    if (!row) return null;
+    return {
+      key: row.idempotency_key,
+      requestHash: row.request_hash,
+      statusCode: Number(row.status_code) || 200,
+      payload: safeJsonParse(row.response_json, null),
+      createdAt: row.created_at,
+      expiresAt: Number(row.expires_at),
+    };
+  }
+
+  saveStorefrontIdempotency(key, requestHash, statusCode, payload, ttlMs = 24 * 60 * 60 * 1000) {
+    const clean = String(key || '').trim();
+    if (!clean) return;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_idempotency (
+          idempotency_key, request_hash, status_code, response_json, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(idempotency_key) DO NOTHING`,
+      )
+      .run(
+        clean,
+        String(requestHash),
+        Number(statusCode) || 201,
+        JSON.stringify(payload),
+        new Date(now).toISOString(),
+        now + Math.max(60_000, Number(ttlMs) || 86_400_000),
+      );
   }
 
   backupToFile(destPath) {

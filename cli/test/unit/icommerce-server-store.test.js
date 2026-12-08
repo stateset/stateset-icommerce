@@ -55,6 +55,11 @@ import {
   parseProductsCsv,
   stripHtmlToText,
 } from '../../src/server/csv-import.js';
+import {
+  buildStripeCheckoutFormBody,
+  computeOrderReceiptDigest,
+  decimalToMinorUnits,
+} from '../../src/server/payment-checkout.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -886,4 +891,92 @@ test('CSV importer parses Shopify multi-variant exports, generic catalogs, and c
   assert.equal(cust.customers.length, 1);
   assert.equal(cust.customers[0].email, 'hana@example.jp');
   assert.equal(cust.errors.length, 1);
+});
+
+test('Payment checkout rail converts exact minor units, deducts gift cards, and computes tamper-evident receipts', () => {
+  // 1. Exact BigInt minor-unit conversion (0/2/3-decimal world currencies)
+  assert.equal(decimalToMinorUnits('82.66', 'EUR'), 8266);
+  assert.equal(decimalToMinorUnits('0.05', 'USD'), 5);
+  assert.equal(decimalToMinorUnits('4950', 'JPY'), 4950);
+  assert.equal(decimalToMinorUnits('12.345', 'KWD'), 12345);
+  assert.throws(() => decimalToMinorUnits('-1.00', 'USD'));
+
+  // 2. Partial & full Gift Card exact-decimal quote deduction + currency guard
+  const partial = calculateStorefrontQuote({
+    lineItems: [{ sku: 'GC-1', name: 'Kettle', quantity: 1, unitPrice: '60.00' }],
+    currency: 'USD',
+    taxRateBps: 1000,
+    giftCard: {
+      id: 'gc_1',
+      code: 'GIFT-25',
+      currentBalance: '25.00',
+      currency: 'USD',
+      status: 'active',
+    },
+  });
+  assert.equal(partial.total, '66.00');
+  assert.equal(partial.giftCardApplied, '25.00');
+  assert.equal(partial.amountDue, '41.00');
+  assert.equal(partial.appliedGiftCard.remainingBalance, '0.00');
+
+  const full = calculateStorefrontQuote({
+    lineItems: [{ sku: 'GC-1', name: 'Kettle', quantity: 1, unitPrice: '20.00' }],
+    currency: 'USD',
+    giftCard: {
+      id: 'gc_2',
+      code: 'GIFT-50',
+      currentBalance: '50.00',
+      currency: 'USD',
+      status: 'active',
+    },
+  });
+  assert.equal(full.giftCardApplied, '20.00');
+  assert.equal(full.amountDue, '0.00');
+  assert.equal(full.appliedGiftCard.remainingBalance, '30.00');
+
+  const wrongCur = calculateStorefrontQuote({
+    lineItems: [{ sku: 'GC-1', name: 'Kettle', quantity: 1, unitPrice: '20.00' }],
+    currency: 'EUR',
+    giftCard: {
+      id: 'gc_3',
+      code: 'GIFT-USD',
+      currentBalance: '50.00',
+      currency: 'USD',
+      status: 'active',
+    },
+  });
+  assert.equal(wrongCur.giftCardApplied, '0.00');
+  assert.equal(wrongCur.appliedGiftCard, null);
+
+  // 3. Stripe Checkout form body binds order metadata & exact amountDue minor units
+  const stripeForm = buildStripeCheckoutFormBody({
+    order: { id: 'ord_123', orderNumber: 'ORD-1001' },
+    quote: partial,
+    customerEmail: 'buyer@example.com',
+    successUrl: 'https://shop.example/shop?paid=1',
+    cancelUrl: 'https://shop.example/shop?cancelled=1',
+    storeName: 'Kettle Works',
+  });
+  assert.equal(stripeForm.amountMinor, 4100);
+  assert.equal(stripeForm.body.get('line_items[0][price_data][unit_amount]'), '4100');
+  assert.equal(stripeForm.body.get('metadata[order_id]'), 'ord_123');
+  assert.equal(stripeForm.body.get('payment_intent_data[metadata][order_id]'), 'ord_123');
+
+  // 4. Canonical SHA-256 receipt digest detects tampering
+  const r1 = {
+    orderId: 'ord_123',
+    orderNumber: 'ORD-1001',
+    currency: 'USD',
+    totalAmount: '66.00',
+    amountDue: '41.00',
+    giftCardApplied: '25.00',
+    items: [{ sku: 'GC-1', name: 'Kettle', quantity: 1, unitPrice: '60.00' }],
+    createdAt: '2026-12-08T00:00:00Z',
+  };
+  const d1 = computeOrderReceiptDigest(r1);
+  const d1Again = computeOrderReceiptDigest(r1);
+  const dTampered = computeOrderReceiptDigest({ ...r1, totalAmount: '65.00' });
+  assert.match(d1, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(d1, d1Again);
+  assert.notEqual(d1, dTampered);
 });

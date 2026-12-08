@@ -167,6 +167,7 @@ ${chalk.dim('COMMON OPTIONS:')}
   --free-shipping <dec|none> Free shipping threshold (e.g. "75.00" or "none") for \`storefront set\`
   --enabled <on|off>         Enable or disable public /shop storefront via \`storefront set\`
   --checkout <on|off>        Enable or disable public checkout via \`storefront set\`
+  --payment-mode <mode>      Checkout payment mode: invoice or stripe_checkout
   --format <auto|shopify|generic> CSV format for \`import\` (default: auto)
   --on-conflict <skip|update> Existing SKU behavior for \`import\` (default: skip)
   --import-products <file>   Shopify or generic products CSV to import during \`setup\`
@@ -272,6 +273,9 @@ function buildStorefrontPatchFromValues(values) {
   if (values['support-email'] !== undefined) {
     patch.supportEmail =
       String(values['support-email']).toLowerCase() === 'none' ? null : values['support-email'];
+  }
+  if (values['payment-mode'] !== undefined) {
+    patch.paymentMode = values['payment-mode'];
   }
   if (values['tax-bps'] !== undefined) {
     patch.taxRateBps = Number.parseInt(values['tax-bps'], 10);
@@ -2455,6 +2459,9 @@ async function cmdStorefront(positionals, values) {
       patch.supportEmail =
         String(values['support-email']).toLowerCase() === 'none' ? null : values['support-email'];
     }
+    if (values['payment-mode'] !== undefined) {
+      patch.paymentMode = values['payment-mode'];
+    }
     if (values['tax-bps'] !== undefined) {
       patch.taxRateBps = Number.parseInt(values['tax-bps'], 10);
     }
@@ -2985,6 +2992,7 @@ async function main() {
       'free-shipping': { type: 'string' },
       enabled: { type: 'string' },
       checkout: { type: 'string' },
+      'payment-mode': { type: 'string' },
       format: { type: 'string' },
       'on-conflict': { type: 'string' },
       'import-products': { type: 'string' },
