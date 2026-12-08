@@ -1315,5 +1315,168 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
     return true;
   }
 
+  // ------------------------------------------------------------------------
+  // Public Storefront Subscription Plans & Self-Service Signup
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/storefront/plans') {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return true;
+    const sf = store.getStorefrontConfig();
+    if (!sf.enabled) {
+      sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+      return true;
+    }
+    const subsApi =
+      typeof commerce?.subscriptions === 'function'
+        ? commerce.subscriptions()
+        : commerce?.subscriptions || null;
+    const allPlans =
+      subsApi && typeof subsApi.listPlans === 'function'
+        ? await safeCommerceList(() => subsApi.listPlans())
+        : [];
+    const activePlans = allPlans
+      .filter((p) => String(p?.status || 'active').toLowerCase() === 'active')
+      .map((p) => ({
+        id: p.id,
+        code: p.code || null,
+        name: p.name || 'Subscription Plan',
+        description: p.description || '',
+        price: String(p.priceExact ?? p.price ?? '0.00'),
+        currency: String(p.currency || sf.currency || 'USD').toUpperCase(),
+        billingInterval: String(p.billingInterval || 'monthly').toLowerCase(),
+        trialDays: Number(p.trialDays || 0),
+      }));
+    sendJson(res, 200, {
+      plans: activePlans,
+      total: activePlans.length,
+      currency: sf.currency,
+      checkoutAvailable: Boolean(allowApply && sf.checkoutEnabled),
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/storefront/subscriptions') {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-checkout', 15)) return true;
+    const sf = store.getStorefrontConfig();
+    if (!sf.enabled) {
+      sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+      return true;
+    }
+    if (!sf.checkoutEnabled) {
+      sendJson(res, 403, { error: 'Storefront checkout is currently paused.' });
+      return true;
+    }
+    if (!checkCommerceWriteGuards(res)) return true;
+    const subsApi =
+      typeof commerce?.subscriptions === 'function'
+        ? commerce.subscriptions()
+        : commerce?.subscriptions || null;
+    if (!commerce?.customers || !subsApi || typeof subsApi.subscribe !== 'function') {
+      sendJson(res, 503, { error: 'Subscriptions engine is unavailable on this server.' });
+      return true;
+    }
+
+    const body = await readJsonBody(req);
+    const planId = String(body.planId || '').trim();
+    const email = String(body.email || '')
+      .trim()
+      .toLowerCase();
+    const firstName = String(body.firstName || '').trim() || email.split('@')[0] || 'Subscriber';
+    const lastName = String(body.lastName || '').trim() || 'Member';
+    if (!planId) {
+      sendJson(res, 400, { error: 'planId is required.' });
+      return true;
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      sendJson(res, 400, { error: 'A valid customer email is required.' });
+      return true;
+    }
+
+    const rawIdemHeader = req.headers['idempotency-key'];
+    const idempotencyKey =
+      typeof rawIdemHeader === 'string' && rawIdemHeader.trim()
+        ? `sub:${rawIdemHeader.trim().slice(0, 128)}`
+        : null;
+    const requestHash = idempotencyKey
+      ? crypto.createHash('sha256').update(JSON.stringify({ planId, email })).digest('hex')
+      : null;
+    if (idempotencyKey) {
+      const existing = store.getStorefrontIdempotency(idempotencyKey);
+      if (existing) {
+        if (existing.requestHash !== requestHash) {
+          sendJson(res, 409, {
+            error: 'Idempotency-Key was already used with a different subscription request.',
+          });
+          return true;
+        }
+        sendJson(
+          res,
+          existing.statusCode,
+          { ...existing.payload, idempotentReplay: true },
+          { 'X-Idempotent-Replay': 'true' },
+        );
+        return true;
+      }
+    }
+
+    const allPlans =
+      typeof subsApi.listPlans === 'function'
+        ? await safeCommerceList(() => subsApi.listPlans())
+        : [];
+    const targetPlan = allPlans.find(
+      (p) =>
+        (p?.id === planId || p?.code === planId) &&
+        String(p?.status || 'active').toLowerCase() === 'active',
+    );
+    if (!targetPlan) {
+      sendJson(res, 404, { error: 'Active subscription plan not found.' });
+      return true;
+    }
+
+    try {
+      const customers = await safeCommerceList(() => commerce.customers.list());
+      let customer = customers.find((c) => String(c?.email || '').toLowerCase() === email) || null;
+      if (!customer) {
+        customer = await commerce.customers.create({
+          email,
+          firstName,
+          lastName,
+        });
+      }
+      const subscription = await subsApi.subscribe({
+        customerId: customer.id,
+        planId: targetPlan.id,
+      });
+      eventBus.publish('storefront.subscription.created', {
+        subscription_id: subscription.id,
+        plan_id: targetPlan.id,
+        plan_name: targetPlan.name,
+        customer_email: email,
+        actor: `storefront:${email}`,
+      });
+      const payload = {
+        success: true,
+        subscription,
+        plan: {
+          id: targetPlan.id,
+          name: targetPlan.name,
+          price: String(targetPlan.priceExact ?? targetPlan.price ?? '0.00'),
+          currency: String(targetPlan.currency || sf.currency || 'USD').toUpperCase(),
+          billingInterval: String(targetPlan.billingInterval || 'monthly').toLowerCase(),
+        },
+        customer: {
+          id: customer.id,
+          email,
+        },
+      };
+      if (idempotencyKey && requestHash) {
+        store.saveStorefrontIdempotency(idempotencyKey, requestHash, 201, payload);
+      }
+      sendJson(res, 201, payload);
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
   return false;
 }

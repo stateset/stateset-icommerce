@@ -294,6 +294,50 @@ export function buildStorefrontOpenApiSpec({
           responses: { 200: { description: 'Subscription state updated' } },
         },
       },
+      '/api/storefront/plans': {
+        get: {
+          operationId: 'listStorefrontSubscriptionPlans',
+          summary: 'List active storefront membership and recurring subscription plans',
+          responses: { 200: { description: 'Active subscription plans' } },
+        },
+      },
+      '/api/storefront/subscriptions': {
+        post: {
+          operationId: 'subscribeToStorefrontPlan',
+          summary:
+            'Idempotently enroll a customer into an active subscription plan (manageable via Customer Account OTP portal)',
+          parameters: [
+            {
+              name: 'Idempotency-Key',
+              in: 'header',
+              required: false,
+              schema: { type: 'string', maxLength: 128 },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['planId', 'email'],
+                  properties: {
+                    planId: { type: 'string' },
+                    email: { type: 'string', format: 'email' },
+                    firstName: { type: 'string' },
+                    lastName: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            201: { description: 'Subscription created' },
+            404: { description: 'Active plan not found' },
+            409: { description: 'Idempotency-Key conflict' },
+          },
+        },
+      },
     },
   };
 }

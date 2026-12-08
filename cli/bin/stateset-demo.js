@@ -555,16 +555,19 @@ export async function runViralDemo({ fast = false, silent = false, useColor = tr
     log('');
     log(s.bold('Next 1-command moves:'));
     log(
-      `  ${s.cyan('1.')} Boot local MCP HTTP + Studio UI:  ${s.white('npx -y -p @stateset/cli stateset-dev')}`,
+      `  ${s.cyan('1.')} Launch self-hosted store (/shop + /pos + Dashboard): ${s.white('npx -y -p @stateset/cli stateset-server setup --name "My Store" --apply')}`,
     );
     log(
-      `  ${s.cyan('2.')} Wire into Claude Code in 1 line:  ${s.white('claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db')}`,
+      `  ${s.cyan('2.')} Boot local MCP HTTP + Studio UI:                     ${s.white('npx -y -p @stateset/cli stateset-dev')}`,
     );
     log(
-      `  ${s.cyan('3.')} Scaffold a Next.js storefront:    ${s.white('npm create stateset-app@latest my-store')}`,
+      `  ${s.cyan('3.')} Wire into Claude Code in 1 line:                     ${s.white('claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db')}`,
     );
     log(
-      `  ${s.cyan('4.')} Export Shopify CSV → 1 SQLite db: ${s.white('npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db')}`,
+      `  ${s.cyan('4.')} Scaffold a Next.js storefront:                       ${s.white('npm create stateset-app@latest my-store')}`,
+    );
+    log(
+      `  ${s.cyan('5.')} Export Shopify CSV → 1 SQLite db:                    ${s.white('npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db')}`,
     );
     log('');
 

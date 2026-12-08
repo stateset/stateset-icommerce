@@ -504,10 +504,21 @@ export function renderOperatorDashboard({
                 (o.currency || 'USD') + ' ' + String(o.totalAmountExact || o.totalAmount || '0')
               );
               var st = String(o.status || '').toLowerCase();
+              var btns = document.createElement('div');
+              btns.className = 'row';
+              btns.style.marginTop = '8px';
+              var slipBtn = document.createElement('button');
+              slipBtn.type = 'button';
+              slipBtn.textContent = 'Packing Slip';
+              slipBtn.addEventListener('click', function () {
+                window.open(
+                  '/api/commerce/orders/' + encodeURIComponent(o.id) + '/packing-slip',
+                  '_blank',
+                  'noopener'
+                );
+              });
+              btns.appendChild(slipBtn);
               if (allowApply && (st === 'pending' || st === 'confirmed' || st === 'processing')) {
-                var btns = document.createElement('div');
-                btns.className = 'row';
-                btns.style.marginTop = '8px';
                 var shipBtn = document.createElement('button');
                 shipBtn.type = 'button';
                 shipBtn.className = 'primary';
@@ -531,8 +542,8 @@ export function renderOperatorDashboard({
                 });
                 btns.appendChild(shipBtn);
                 btns.appendChild(cancelBtn);
-                row.appendChild(btns);
               }
+              row.appendChild(btns);
               oList.appendChild(row);
             });
           }

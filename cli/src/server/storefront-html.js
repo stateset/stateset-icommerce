@@ -237,6 +237,15 @@ export function renderPublicStorefront({
           <button id="search-btn" type="button">${escapeHtml(L.search)}</button>
         </div>
         <div id="catalog-grid" class="grid"></div>
+        <div id="plans-section" class="track-box hidden">
+          <h2 style="font-size:1.15rem;margin-bottom:8px">Memberships &amp; Subscriptions</h2>
+          <div id="plans-msg" class="meta" style="margin-bottom:10px"></div>
+          <div class="search-row" style="margin-bottom:12px;flex-wrap:wrap">
+            <input id="plan-email-input" type="email" placeholder="Your email to subscribe" style="flex:1;min-width:200px" />
+            <input id="plan-name-input" type="text" placeholder="Your name (optional)" style="width:170px" />
+          </div>
+          <div id="plans-grid" class="grid"></div>
+        </div>
       </section>
 
       <aside class="card bag-card">
@@ -1092,7 +1101,86 @@ export function renderPublicStorefront({
         }
       });
 
+      async function loadSubscriptionPlans() {
+        var sec = document.getElementById('plans-section');
+        var grid = document.getElementById('plans-grid');
+        var msg = document.getElementById('plans-msg');
+        if (!sec || !grid) return;
+        try {
+          var data = await api('/api/storefront/plans');
+          var plans = data.plans || [];
+          if (plans.length === 0) {
+            sec.classList.add('hidden');
+            return;
+          }
+          clearEl(grid);
+          plans.forEach(function (pl) {
+            var card = document.createElement('div');
+            card.className = 'card';
+            var title = document.createElement('div');
+            title.className = 'card-title';
+            title.textContent = pl.name;
+            var price = document.createElement('div');
+            price.className = 'price';
+            price.textContent = fmtMoney(pl.price, pl.currency) + ' / ' + pl.billingInterval;
+            var desc = document.createElement('div');
+            desc.className = 'meta';
+            desc.textContent = pl.description || (pl.trialDays > 0 ? (pl.trialDays + '-day free trial') : 'Cancel or pause anytime in My Account');
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'primary sm';
+            btn.textContent = 'Subscribe';
+            btn.disabled = !data.checkoutAvailable;
+            btn.addEventListener('click', async function () {
+              var emailInput = document.getElementById('plan-email-input');
+              var nameInput = document.getElementById('plan-name-input');
+              var email = emailInput ? emailInput.value.trim() : '';
+              if (!email) {
+                if (msg) msg.textContent = 'Enter your email above to subscribe to ' + pl.name + '.';
+                if (emailInput) emailInput.focus();
+                return;
+              }
+              btn.disabled = true;
+              if (msg) msg.textContent = 'Subscribing to ' + pl.name + '…';
+              try {
+                var fullName = nameInput ? nameInput.value.trim() : '';
+                var parts = fullName.split(/\\s+/).filter(Boolean);
+                var subRes = await api('/api/storefront/subscriptions', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'Idempotency-Key': nextIdemKey()
+                  },
+                  body: JSON.stringify({
+                    planId: pl.id,
+                    email: email,
+                    firstName: parts[0] || undefined,
+                    lastName: parts.slice(1).join(' ') || undefined
+                  })
+                });
+                if (msg) {
+                  msg.textContent = 'Subscribed to ' + pl.name + ' (ID: ' + subRes.subscription.id + '). Manage anytime in My Account.';
+                }
+              } catch (serr) {
+                if (msg) msg.textContent = serr.message;
+              } finally {
+                btn.disabled = !data.checkoutAvailable;
+              }
+            });
+            card.appendChild(title);
+            card.appendChild(price);
+            card.appendChild(desc);
+            card.appendChild(btn);
+            grid.appendChild(card);
+          });
+          sec.classList.remove('hidden');
+        } catch (_e) {
+          sec.classList.add('hidden');
+        }
+      }
+
       void init();
+      void loadSubscriptionPlans();
     })();
   </script>
 </body>

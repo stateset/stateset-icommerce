@@ -4959,3 +4959,177 @@ test('Passwordless Customer Account Portal (/api/storefront/auth/* & /account) s
     await server.close();
   }
 });
+
+test('Storefront subscriptions catalog/signup (/api/storefront/plans, /subscriptions) and printable Packing Slips work end-to-end', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'icommerce-subs-pack-'));
+  const adminToken = 'ss_srv_subs_pack_admin_1234567890';
+  const server = await createIcommerceServer({
+    dbPath: path.join(tmpDir, 'store.db'),
+    stateDir: path.join(tmpDir, 'state'),
+    host: '127.0.0.1',
+    port: 0,
+    socketPath: null,
+    serverName: 'Roasters <Club> & Co',
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = { Authorization: `Bearer ${adminToken}` };
+
+    // 1. Create active & draft plans and a physical order
+    const activePlan = await server.commerce.subscriptions.createPlan({
+      name: 'Single-Origin Monthly',
+      description: 'Two bags of seasonal single-origin beans every month',
+      billingInterval: 'monthly',
+      price: 34.0,
+      currency: 'USD',
+    });
+    await server.commerce.subscriptions.activatePlan(activePlan.id);
+    await server.commerce.subscriptions.createPlan({
+      name: 'Hidden Draft Plan',
+      billingInterval: 'monthly',
+      price: 99.0,
+      currency: 'USD',
+    });
+
+    const prod = await server.commerce.products.create({
+      name: 'Pour-Over <Kettle>',
+      variants: [{ sku: 'KET-01', name: 'Matte Black', price: 68.0, isDefault: true }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'KET-01',
+      name: prod.name,
+      initialQuantity: 10,
+    });
+    const cust = await server.commerce.customers.create({
+      email: 'packer@roasters.example',
+      firstName: 'Linus',
+      lastName: 'Packer',
+    });
+    const order = await server.commerce.orders.create({
+      customerId: cust.id,
+      currency: 'USD',
+      items: [
+        {
+          productId: prod.id,
+          sku: 'KET-01',
+          name: prod.name,
+          quantity: 2,
+          unitPrice: 68.0,
+        },
+      ],
+    });
+
+    // 2. Public GET /api/storefront/plans returns only active plans (excludes draft plans)
+    const plansRes = await fetch(`${info.url}/api/storefront/plans`).then((r) => r.json());
+    const foundActive = plansRes.plans.find((p) => p.id === activePlan.id);
+    assert.ok(foundActive, 'Expected activated plan in /api/storefront/plans');
+    assert.equal(foundActive.name, 'Single-Origin Monthly');
+    assert.equal(
+      plansRes.plans.some((p) => p.name === 'Hidden Draft Plan'),
+      false,
+      'Draft plans must never leak to /api/storefront/plans',
+    );
+    assert.equal(plansRes.checkoutAvailable, true);
+
+    // 3. OpenAPI 3.1 advertises /plans & /subscriptions and /shop renders Memberships section
+    const openapi = await fetch(`${info.url}/api/storefront/openapi.json`).then((r) => r.json());
+    assert.ok(openapi.paths['/api/storefront/plans']);
+    assert.ok(openapi.paths['/api/storefront/subscriptions']);
+    const shopHtml = await fetch(`${info.url}/shop`).then((r) => r.text());
+    assert.match(shopHtml, /id="plans-section"/);
+    assert.match(shopHtml, /Memberships &amp; Subscriptions/);
+
+    // 4. Idempotent POST /api/storefront/subscriptions enrolls shopper cleanly
+    const subRes = await fetch(`${info.url}/api/storefront/subscriptions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'sub-idem-001',
+      },
+      body: JSON.stringify({
+        planId: activePlan.id,
+        email: 'member@roasters.example',
+        firstName: 'Maya',
+        lastName: 'Lin',
+      }),
+    });
+    assert.equal(subRes.status, 201);
+    const subBody = await subRes.json();
+    assert.equal(subBody.success, true);
+    assert.ok(subBody.subscription.id);
+    assert.equal(subBody.customer.email, 'member@roasters.example');
+
+    // Exact replay returns the same subscription without duplicating
+    const replayRes = await fetch(`${info.url}/api/storefront/subscriptions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'sub-idem-001',
+      },
+      body: JSON.stringify({
+        planId: activePlan.id,
+        email: 'member@roasters.example',
+      }),
+    });
+    assert.equal(replayRes.status, 201);
+    const replayBody = await replayRes.json();
+    assert.equal(replayBody.idempotentReplay, true);
+    assert.equal(replayBody.subscription.id, subBody.subscription.id);
+
+    // Conflicting Idempotency-Key payload returns 409
+    const conflictRes = await fetch(`${info.url}/api/storefront/subscriptions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'sub-idem-001',
+      },
+      body: JSON.stringify({
+        planId: activePlan.id,
+        email: 'different@roasters.example',
+      }),
+    });
+    assert.equal(conflictRes.status, 409);
+
+    // Unknown plan returns 404
+    const missingPlan = await fetch(`${info.url}/api/storefront/subscriptions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ planId: 'plan_missing', email: 'x@roasters.example' }),
+    });
+    assert.equal(missingPlan.status, 404);
+
+    // 5. Printable Packing Slip enforces auth and escapes HTML safely
+    const unauthSlip = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(order.id)}/packing-slip`,
+    );
+    assert.equal(unauthSlip.status, 401);
+
+    const slipRes = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(order.id)}/packing-slip`,
+      { headers: adminHeaders },
+    );
+    assert.equal(slipRes.status, 200);
+    assert.match(slipRes.headers.get('content-type') || '', /text\/html/);
+    assert.match(slipRes.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+    const slipHtml = await slipRes.text();
+    assert.match(slipHtml, /PACKING SLIP/);
+    assert.match(slipHtml, /Roasters &lt;Club&gt; &amp; Co/);
+    assert.match(slipHtml, /Pour-Over &lt;Kettle&gt;/);
+    assert.match(slipHtml, /KET-01/);
+    assert.match(slipHtml, /Linus Packer/);
+    assert.match(slipHtml, /Print Packing Slip/);
+
+    // Dashboard exposes Packing Slip button
+    const dashHtml = await fetch(`${info.url}/`).then((r) => r.text());
+    assert.match(dashHtml, /Packing Slip/);
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

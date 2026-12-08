@@ -6,8 +6,155 @@
  * carts, B2B invoices, reviews, loyalty, formula-safe CSV export, and Shopify/CSV import.
  */
 
+import crypto from 'node:crypto';
 import { MAX_CSV_BYTES, importCsvIntoCommerce } from '../csv-import.js';
 import { renderReturnUpdateEmail, renderShipmentDispatchedEmail } from '../email-mailer.js';
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderOrderPackingSlipHtml({ storeName, order, customer, shipments = [] }) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const orderRef = order.orderNumber || order.id;
+  const currency = String(order.currency || 'USD').toUpperCase();
+  const items = Array.isArray(order.items) ? order.items : [];
+  const totalUnits = items.reduce((acc, it) => acc + Number(it?.quantity || 0), 0);
+  const tracking =
+    order.trackingNumber || shipments.find((s) => s?.trackingNumber)?.trackingNumber || null;
+  const customerName = customer
+    ? `${customer.firstName || ''} ${customer.lastName || ''}`.trim() ||
+      customer.email ||
+      'Customer'
+    : 'Walk-in / Guest';
+  const shipAddress =
+    typeof order.shippingAddress === 'string'
+      ? order.shippingAddress
+      : order.shippingAddress && typeof order.shippingAddress === 'object'
+        ? [
+            order.shippingAddress.line1,
+            order.shippingAddress.line2,
+            order.shippingAddress.city,
+            order.shippingAddress.state,
+            order.shippingAddress.postalCode,
+            order.shippingAddress.country,
+          ]
+            .filter(Boolean)
+            .join(', ')
+        : '';
+
+  const rowsHtml =
+    items.length > 0
+      ? items
+          .map(
+            (it) => `<tr>
+          <td class="chk">&#9744;</td>
+          <td class="mono">${escapeHtml(it.sku || '-')}</td>
+          <td>${escapeHtml(it.name || it.sku || 'Item')}</td>
+          <td class="num">${escapeHtml(it.quantity ?? 1)}</td>
+          <td class="num mono">${escapeHtml(currency)} ${escapeHtml(it.unitPriceExact ?? it.unitPrice ?? '0.00')}</td>
+          <td class="num mono">${escapeHtml(currency)} ${escapeHtml(it.totalExact ?? it.total ?? it.unitPriceExact ?? '0.00')}</td>
+        </tr>`,
+          )
+          .join('\n')
+      : '<tr><td colspan="6" class="muted">No line items recorded on order.</td></tr>';
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Packing Slip — ${escapeHtml(orderRef)}</title>
+  <style nonce="${nonce}">
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; padding: 28px; background: #fff; }
+    .sheet { max-width: 780px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 12px; padding: 28px; }
+    .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #0f172a; padding-bottom: 16px; margin-bottom: 20px; }
+    h1 { margin: 0 0 4px; font-size: 1.35rem; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #0f172a; color: #fff; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; font-size: 0.9rem; }
+    .box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
+    .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; margin-bottom: 4px; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 0.9rem; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 9px 8px; text-align: left; }
+    th { background: #f8fafc; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; }
+    .chk { width: 32px; font-size: 1.15rem; text-align: center; }
+    .num { text-align: right; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .muted { color: #64748b; }
+    .summary { display: flex; justify-content: space-between; align-items: center; padding-top: 12px; border-top: 2px solid #0f172a; font-weight: 700; }
+    .actions { margin-top: 20px; display: flex; gap: 10px; }
+    button { padding: 9px 16px; border-radius: 8px; border: 1px solid #0f172a; background: #0f172a; color: #fff; font-weight: 600; cursor: pointer; }
+    @media print { .actions { display: none; } body { padding: 0; } .sheet { border: none; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="top">
+      <div>
+        <h1>${escapeHtml(storeName)}</h1>
+        <div class="muted">Order <span class="mono">${escapeHtml(orderRef)}</span> · ${escapeHtml(order.createdAt || new Date().toISOString())}</div>
+      </div>
+      <span class="badge">PACKING SLIP</span>
+    </div>
+    <div class="grid">
+      <div class="box">
+        <div class="label">Ship To</div>
+        <div><strong>${escapeHtml(customerName)}</strong></div>
+        ${customer?.email ? `<div class="muted">${escapeHtml(customer.email)}</div>` : ''}
+        ${shipAddress ? `<div style="margin-top:4px">${escapeHtml(shipAddress)}</div>` : '<div class="muted">In-person / digital fulfillment</div>'}
+      </div>
+      <div class="box">
+        <div class="label">Fulfillment Details</div>
+        <div>Status: <strong>${escapeHtml(order.status || 'pending')}</strong></div>
+        <div>Units to pick: <strong>${escapeHtml(totalUnits)}</strong></div>
+        ${tracking ? `<div>Tracking: <span class="mono">${escapeHtml(tracking)}</span></div>` : ''}
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th class="chk">Pick</th>
+          <th>SKU</th>
+          <th>Item</th>
+          <th class="num">Qty</th>
+          <th class="num">Unit</th>
+          <th class="num">Line Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+    <div class="summary">
+      <span>Packed by: _______________________</span>
+      <span class="mono">Total: ${escapeHtml(currency)} ${escapeHtml(order.totalAmountExact ?? order.totalAmount ?? '0.00')}</span>
+    </div>
+    <div class="actions">
+      <button id="print-slip-btn" type="button">Print Packing Slip</button>
+    </div>
+  </div>
+  <script nonce="${nonce}">
+    document.getElementById('print-slip-btn').addEventListener('click', function () { window.print(); });
+  </script>
+</body>
+</html>`;
+
+  const csp = [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}'`,
+    `style-src 'nonce-${nonce}'`,
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+  ].join('; ');
+
+  return { html, csp };
+}
 
 function getGiftCardsApi(commerce) {
   if (!commerce) return null;
@@ -221,6 +368,40 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
       } catch (err) {
         return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }
+    }
+
+    const orderPackingSlipMatch = pathname.match(
+      /^\/api\/commerce\/orders\/([^/]+)\/packing-slip$/,
+    );
+    if (method === 'GET' && orderPackingSlipMatch) {
+      const auth = requireAuth(req, res, 'viewer');
+      if (!auth) return;
+      if (!commerce) return sendJson(res, 503, { error: 'Commerce store unavailable' });
+      const orderId = decodeURIComponent(orderPackingSlipMatch[1]);
+      const order = await commerce.orders.get(orderId).catch(() => null);
+      if (!order) return sendJson(res, 404, { error: 'Order not found' });
+      const shipApi = getShipmentsApi(commerce);
+      const [customer, allShipments] = await Promise.all([
+        order.customerId ? commerce.customers.get(order.customerId).catch(() => null) : null,
+        shipApi && typeof shipApi.list === 'function'
+          ? safeCommerceList(() => shipApi.list())
+          : Promise.resolve([]),
+      ]);
+      const sf = store.getStorefrontConfig();
+      const { html, csp } = renderOrderPackingSlipHtml({
+        storeName: sf.storeName || meta.serverName,
+        order,
+        customer,
+        shipments: allShipments.filter((s) => s?.orderId === order.id),
+      });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': csp,
+        ...ctx.SECURITY_HEADERS,
+      });
+      res.end(html);
+      return;
     }
 
     const orderDetailMatch = pathname.match(/^\/api\/commerce\/orders\/([^/]+)$/);
