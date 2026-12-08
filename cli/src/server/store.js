@@ -13,9 +13,13 @@ import path from 'node:path';
 import { openSqliteDatabase } from './sqlite.js';
 import {
   DEFAULT_STOREFRONT_CONFIG,
+  currencyMinorDecimals,
+  formatScaledDecimal,
   normalizeStorefrontConfigPatch,
+  parseDecimalToScaled,
   validateSafeMediaUrl,
 } from './storefront.js';
+import { computePosShiftZReport } from './pos-shifts.js';
 import { DEFAULT_EMAIL_CONFIG, normalizeEmailConfigPatch } from './email-mailer.js';
 import { normalizeShippingZone, normalizeTaxRule } from './shipping-tax.js';
 import {
@@ -487,6 +491,43 @@ CREATE TABLE IF NOT EXISTS storefront_product_categories (
   category TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pos_shifts (
+  id TEXT PRIMARY KEY,
+  register_id TEXT NOT NULL,
+  cashier TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  currency TEXT NOT NULL DEFAULT 'USD',
+  opening_float TEXT NOT NULL DEFAULT '0.00',
+  expected_cash TEXT,
+  counted_cash TEXT,
+  cash_variance TEXT,
+  z_report_json TEXT,
+  z_report_digest TEXT,
+  notes TEXT,
+  opened_at TEXT NOT NULL,
+  closed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_shifts_register_status ON pos_shifts(register_id, status, opened_at DESC);
+
+CREATE TABLE IF NOT EXISTS pos_shift_events (
+  id TEXT PRIMARY KEY,
+  shift_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  order_id TEXT,
+  order_number TEXT,
+  payment_method TEXT,
+  amount TEXT NOT NULL DEFAULT '0.00',
+  tax_amount TEXT NOT NULL DEFAULT '0.00',
+  cash_delta TEXT NOT NULL DEFAULT '0.00',
+  note TEXT,
+  actor TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (shift_id) REFERENCES pos_shifts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_shift_events_shift ON pos_shift_events(shift_id, created_at ASC);
 `;
 
 export class ServerStateStore {
@@ -3217,6 +3258,327 @@ export class ServerStateStore {
       map.set(r.sku, r.category);
     }
     return map;
+  }
+
+  // --------------------------------------------------------------------------
+  // POS Cash Drawer Shifts & Exact-BigInt Z-Report Ledger
+  // --------------------------------------------------------------------------
+
+  _rowToPosShift(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      registerId: row.register_id,
+      cashier: row.cashier,
+      status: row.status,
+      currency: row.currency,
+      openingFloat: row.opening_float,
+      expectedCash: row.expected_cash ?? null,
+      countedCash: row.counted_cash ?? null,
+      cashVariance: row.cash_variance ?? null,
+      zReport: safeJsonParse(row.z_report_json, null),
+      zReportDigest: row.z_report_digest ?? null,
+      notes: row.notes ?? null,
+      openedAt: row.opened_at,
+      closedAt: row.closed_at ?? null,
+    };
+  }
+
+  _rowToPosShiftEvent(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      shiftId: row.shift_id,
+      type: row.type,
+      orderId: row.order_id ?? null,
+      orderNumber: row.order_number ?? null,
+      paymentMethod: row.payment_method ?? null,
+      amount: row.amount,
+      taxAmount: row.tax_amount,
+      cashDelta: row.cash_delta,
+      note: row.note ?? null,
+      actor: row.actor ?? null,
+      createdAt: row.created_at,
+    };
+  }
+
+  openPosShift({
+    registerId = 'register-1',
+    cashier = 'cashier',
+    currency = 'USD',
+    openingFloat = '0.00',
+    notes = null,
+  } = {}) {
+    const cleanReg =
+      String(registerId || 'register-1')
+        .trim()
+        .slice(0, 64) || 'register-1';
+    const cleanCashier =
+      String(cashier || 'cashier')
+        .trim()
+        .slice(0, 80) || 'cashier';
+    const cleanCur =
+      String(currency || 'USD')
+        .trim()
+        .toUpperCase()
+        .slice(0, 8) || 'USD';
+    const decimals = currencyMinorDecimals(cleanCur);
+    const openingScaled = parseDecimalToScaled(String(openingFloat ?? '0'), 'openingFloat');
+    if (openingScaled < 0n) {
+      const err = new Error('openingFloat must be a non-negative decimal amount.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const existing = this.getOpenPosShift(cleanReg);
+    if (existing) {
+      const err = new Error(
+        `Register "${cleanReg}" already has an open shift (${existing.id}). Close it before opening a new shift.`,
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+    const id = `shift_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    const formattedFloat = formatScaledDecimal(openingScaled, decimals);
+    const cleanNotes = notes ? String(notes).trim().slice(0, 500) : null;
+    this.db
+      .prepare(
+        `INSERT INTO pos_shifts (
+           id, register_id, cashier, status, currency, opening_float, expected_cash, notes, opened_at
+         ) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
+      )
+      .run(id, cleanReg, cleanCashier, cleanCur, formattedFloat, formattedFloat, cleanNotes, now);
+    const shift = this.getPosShift(id);
+    return {
+      shift,
+      events: [],
+      zReport: computePosShiftZReport({ shift, events: [] }),
+    };
+  }
+
+  getPosShift(shiftId) {
+    const cleanId = String(shiftId || '').trim();
+    if (!cleanId) return null;
+    const row = this.db.prepare('SELECT * FROM pos_shifts WHERE id = ?').get(cleanId);
+    return this._rowToPosShift(row);
+  }
+
+  getOpenPosShift(registerId = 'register-1') {
+    const cleanReg = String(registerId || 'register-1').trim() || 'register-1';
+    const row = this.db
+      .prepare(
+        `SELECT * FROM pos_shifts
+         WHERE register_id = ? AND status = 'open'
+         ORDER BY opened_at DESC
+         LIMIT 1`,
+      )
+      .get(cleanReg);
+    return this._rowToPosShift(row);
+  }
+
+  listPosShifts({ registerId = null, status = null, limit = 50 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (registerId && String(registerId).trim()) {
+      clauses.push('register_id = ?');
+      params.push(String(registerId).trim());
+    }
+    if (status && String(status).trim()) {
+      clauses.push('status = ?');
+      params.push(String(status).trim().toLowerCase());
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(String(limit || 50), 10) || 50));
+    params.push(safeLimit);
+    const rows = this.db
+      .prepare(`SELECT * FROM pos_shifts ${whereSql} ORDER BY opened_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => this._rowToPosShift(r));
+  }
+
+  listPosShiftEvents(shiftId) {
+    const cleanId = String(shiftId || '').trim();
+    if (!cleanId) return [];
+    const rows = this.db
+      .prepare('SELECT * FROM pos_shift_events WHERE shift_id = ? ORDER BY created_at ASC, id ASC')
+      .all(cleanId);
+    return rows.map((r) => this._rowToPosShiftEvent(r));
+  }
+
+  recordPosShiftEvent({
+    shiftId,
+    type,
+    orderId = null,
+    orderNumber = null,
+    paymentMethod = null,
+    amount = '0.00',
+    taxAmount = '0.00',
+    cashDelta = null,
+    note = null,
+    actor = null,
+  } = {}) {
+    const shift = this.getPosShift(shiftId);
+    if (!shift) {
+      const err = new Error(`POS shift not found: ${shiftId}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (shift.status !== 'open') {
+      const err = new Error(`POS shift ${shift.id} is already closed.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    const cleanType = String(type || '')
+      .trim()
+      .toLowerCase();
+    if (!['sale', 'cash_in', 'cash_out', 'refund'].includes(cleanType)) {
+      const err = new Error('type must be one of: sale, cash_in, cash_out, refund.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const decimals = currencyMinorDecimals(shift.currency);
+    const amtScaled = parseDecimalToScaled(String(amount ?? '0'), 'amount');
+    if (cleanType !== 'sale' && amtScaled <= 0n) {
+      const err = new Error(`${cleanType} requires a positive decimal amount.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const taxScaled = parseDecimalToScaled(String(taxAmount ?? '0'), 'taxAmount');
+    const cleanMethod = paymentMethod
+      ? String(paymentMethod).trim().toLowerCase().slice(0, 40)
+      : cleanType === 'cash_in' || cleanType === 'cash_out'
+        ? 'cash'
+        : null;
+
+    let cashDeltaStr;
+    if (cashDelta !== null && cashDelta !== undefined && String(cashDelta).trim() !== '') {
+      const rawDelta = String(cashDelta).trim();
+      const neg = rawDelta.startsWith('-');
+      const magStr = neg || rawDelta.startsWith('+') ? rawDelta.slice(1) : rawDelta;
+      const magScaled = parseDecimalToScaled(magStr, 'cashDelta');
+      cashDeltaStr =
+        neg && magScaled > 0n
+          ? `-${formatScaledDecimal(magScaled, decimals)}`
+          : formatScaledDecimal(magScaled, decimals);
+    } else if (cleanType === 'cash_in') {
+      cashDeltaStr = formatScaledDecimal(amtScaled, decimals);
+    } else if (cleanType === 'cash_out' || cleanType === 'refund') {
+      cashDeltaStr = `-${formatScaledDecimal(amtScaled, decimals)}`;
+    } else if (cleanType === 'sale' && cleanMethod === 'cash') {
+      cashDeltaStr = formatScaledDecimal(amtScaled, decimals);
+    } else {
+      cashDeltaStr = formatScaledDecimal(0n, decimals);
+    }
+
+    const id = `shiftev_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO pos_shift_events (
+           id, shift_id, type, order_id, order_number, payment_method,
+           amount, tax_amount, cash_delta, note, actor, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        shift.id,
+        cleanType,
+        orderId ? String(orderId).trim().slice(0, 120) : null,
+        orderNumber ? String(orderNumber).trim().slice(0, 120) : null,
+        cleanMethod,
+        formatScaledDecimal(amtScaled, decimals),
+        formatScaledDecimal(taxScaled, decimals),
+        cashDeltaStr,
+        note ? String(note).trim().slice(0, 300) : null,
+        actor ? String(actor).trim().slice(0, 80) : null,
+        now,
+      );
+
+    // Keep expected_cash updated on the shift row for fast list views
+    const events = this.listPosShiftEvents(shift.id);
+    const liveReport = computePosShiftZReport({ shift, events });
+    this.db
+      .prepare('UPDATE pos_shifts SET expected_cash = ? WHERE id = ?')
+      .run(liveReport.expectedCash, shift.id);
+
+    const createdRow = this.db.prepare('SELECT * FROM pos_shift_events WHERE id = ?').get(id);
+    return {
+      event: this._rowToPosShiftEvent(createdRow),
+      zReport: liveReport,
+    };
+  }
+
+  getPosShiftZReport(shiftId) {
+    const shift = this.getPosShift(shiftId);
+    if (!shift) return null;
+    const events = this.listPosShiftEvents(shift.id);
+    const zReport =
+      shift.status === 'closed' && shift.zReport
+        ? shift.zReport
+        : computePosShiftZReport({ shift, events });
+    return { shift, events, zReport };
+  }
+
+  closePosShift(shiftId, { countedCash, notes = null } = {}) {
+    const shift = this.getPosShift(shiftId);
+    if (!shift) {
+      const err = new Error(`POS shift not found: ${shiftId}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (shift.status !== 'open') {
+      const err = new Error(`POS shift ${shift.id} is already closed.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    if (countedCash === null || countedCash === undefined || String(countedCash).trim() === '') {
+      const err = new Error('countedCash is required to close a POS shift (exact decimal string).');
+      err.statusCode = 400;
+      throw err;
+    }
+    const decimals = currencyMinorDecimals(shift.currency);
+    const countedScaled = parseDecimalToScaled(String(countedCash), 'countedCash');
+    if (countedScaled < 0n) {
+      const err = new Error('countedCash must be a non-negative decimal amount.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const formattedCounted = formatScaledDecimal(countedScaled, decimals);
+    const closedAt = new Date().toISOString();
+    const events = this.listPosShiftEvents(shift.id);
+    const closingShift = {
+      ...shift,
+      status: 'closed',
+      countedCash: formattedCounted,
+      closedAt,
+    };
+    const zReport = computePosShiftZReport({ shift: closingShift, events });
+    const mergedNotes = notes ? String(notes).trim().slice(0, 500) : shift.notes;
+    this.db
+      .prepare(
+        `UPDATE pos_shifts
+         SET status = 'closed',
+             expected_cash = ?,
+             counted_cash = ?,
+             cash_variance = ?,
+             z_report_json = ?,
+             z_report_digest = ?,
+             notes = ?,
+             closed_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        zReport.expectedCash,
+        zReport.countedCash,
+        zReport.cashVariance,
+        JSON.stringify(zReport),
+        zReport.zReportDigest,
+        mergedNotes,
+        closedAt,
+        shift.id,
+      );
+    const updatedShift = this.getPosShift(shift.id);
+    return { shift: updatedShift, events, zReport };
   }
 
   backupToFile(destPath) {

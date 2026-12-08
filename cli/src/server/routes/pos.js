@@ -26,6 +26,12 @@ import {
   computeIndiaGstBreakdown,
 } from '../regional-compliance.js';
 import { renderQrSvg } from '../qr.js';
+import {
+  buildPwaManifest,
+  renderPosServiceWorkerJs,
+  renderPosZReportHtml,
+  renderPwaIconSvg,
+} from '../pos-shifts.js';
 
 export async function handlePosRoutes(req, res, pathname, method, ctx) {
   const {
@@ -58,6 +64,221 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       pricesIncludeTax: Boolean(sf.pricesIncludeTax),
       stripeTerminalEnabled: Boolean(stripeSecretKey),
       bankPaymentConfig: sf.bankPaymentConfig || {},
+    });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': csp,
+      ...SECURITY_HEADERS,
+    });
+    res.end(html);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/pos/manifest.webmanifest') {
+    const sf = store.getStorefrontConfig();
+    const manifest = buildPwaManifest({
+      appName: `${sf.storeName || meta.serverName} POS`,
+      shortName: 'StateSet POS',
+      startUrl: '/pos',
+      scope: '/pos',
+      iconPath: '/pos/icon.svg',
+      themeColor: sf.accentColor || '#10b981',
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/manifest+json; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+      ...SECURITY_HEADERS,
+    });
+    res.end(JSON.stringify(manifest, null, 2));
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/pos/icon.svg') {
+    const sf = store.getStorefrontConfig();
+    res.writeHead(200, {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+      ...SECURITY_HEADERS,
+    });
+    res.end(renderPwaIconSvg({ accentColor: sf.accentColor || '#10b981', label: 'POS' }));
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/pos/sw.js') {
+    res.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'Service-Worker-Allowed': '/pos',
+      ...SECURITY_HEADERS,
+    });
+    res.end(renderPosServiceWorkerJs());
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/pos/shifts') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const shifts = store.listPosShifts({
+      registerId: reqUrl.searchParams.get('registerId') || null,
+      status: reqUrl.searchParams.get('status') || null,
+      limit: reqUrl.searchParams.get('limit') || 50,
+    });
+    sendJson(res, 200, { shifts });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/pos/shifts/current') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const registerId =
+      String(reqUrl.searchParams.get('registerId') || 'register-1').trim() || 'register-1';
+    const open = store.getOpenPosShift(registerId);
+    if (!open) {
+      sendJson(res, 200, { registerId, shift: null, events: [], zReport: null });
+      return true;
+    }
+    const report = store.getPosShiftZReport(open.id);
+    sendJson(res, 200, {
+      registerId,
+      shift: report.shift,
+      events: report.events,
+      zReport: report.zReport,
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/pos/shifts/open') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!checkCommerceWriteGuards(res)) return true;
+    const body = await readJsonBody(req);
+    const sf = store.getStorefrontConfig();
+    try {
+      const opened = store.openPosShift({
+        registerId: body.registerId || 'register-1',
+        cashier: body.cashier || auth.principal.name,
+        currency: body.currency || sf.currency || 'USD',
+        openingFloat: body.openingFloat ?? '0.00',
+        notes: body.notes ?? null,
+      });
+      eventBus.publish('commerce.pos.shift_opened', {
+        shift_id: opened.shift.id,
+        register_id: opened.shift.registerId,
+        cashier: opened.shift.cashier,
+        currency: opened.shift.currency,
+        opening_float: opened.shift.openingFloat,
+      });
+      sendJson(res, 201, { success: true, ...opened });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
+  }
+
+  const posShiftCashEventMatch = pathname.match(/^\/api\/pos\/shifts\/([^/]+)\/cash-event$/);
+  if (method === 'POST' && posShiftCashEventMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!checkCommerceWriteGuards(res)) return true;
+    const shiftId = decodeURIComponent(posShiftCashEventMatch[1]).trim();
+    const body = await readJsonBody(req);
+    const evType = String(body.type || '')
+      .trim()
+      .toLowerCase();
+    if (evType !== 'cash_in' && evType !== 'cash_out') {
+      sendJson(res, 400, { error: 'type must be "cash_in" or "cash_out".' });
+      return true;
+    }
+    try {
+      const recorded = store.recordPosShiftEvent({
+        shiftId,
+        type: evType,
+        amount: body.amount,
+        note: body.note ?? body.reason ?? null,
+        actor: auth.principal.name,
+      });
+      eventBus.publish('commerce.pos.shift_cash_event', {
+        shift_id: shiftId,
+        event_id: recorded.event.id,
+        type: evType,
+        amount: recorded.event.amount,
+        expected_cash: recorded.zReport.expectedCash,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 201, { success: true, ...recorded });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
+  }
+
+  const posShiftCloseMatch = pathname.match(/^\/api\/pos\/shifts\/([^/]+)\/close$/);
+  if (method === 'POST' && posShiftCloseMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!checkCommerceWriteGuards(res)) return true;
+    const shiftId = decodeURIComponent(posShiftCloseMatch[1]).trim();
+    const body = await readJsonBody(req);
+    try {
+      const closed = store.closePosShift(shiftId, {
+        countedCash: body.countedCash,
+        notes: body.notes ?? null,
+      });
+      const thermalZReportUrl = `/api/pos/shifts/${encodeURIComponent(shiftId)}/z-report?layout=thermal`;
+      const a4ZReportUrl = `/api/pos/shifts/${encodeURIComponent(shiftId)}/z-report?layout=a4`;
+      eventBus.publish('commerce.pos.shift_closed', {
+        shift_id: shiftId,
+        register_id: closed.shift.registerId,
+        expected_cash: closed.zReport.expectedCash,
+        counted_cash: closed.zReport.countedCash,
+        cash_variance: closed.zReport.cashVariance,
+        variance_status: closed.zReport.cashVarianceStatus,
+        z_report_digest: closed.zReport.zReportDigest,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 200, {
+        success: true,
+        ...closed,
+        thermalZReportUrl,
+        a4ZReportUrl,
+      });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
+  }
+
+  const posShiftZReportMatch = pathname.match(/^\/api\/pos\/shifts\/([^/]+)\/z-report$/);
+  if (method === 'GET' && posShiftZReportMatch) {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const shiftId = decodeURIComponent(posShiftZReportMatch[1]).trim();
+    const report = store.getPosShiftZReport(shiftId);
+    if (!report) {
+      sendJson(res, 404, { error: `POS shift not found: ${shiftId}` });
+      return true;
+    }
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    if (reqUrl.searchParams.get('format') === 'json') {
+      sendJson(res, 200, report);
+      return true;
+    }
+    const sf = store.getStorefrontConfig();
+    const layout = reqUrl.searchParams.get('layout') === 'a4' ? 'a4' : 'thermal';
+    const { html, csp } = renderPosZReportHtml({
+      storeName: sf.storeName || meta.serverName,
+      zReport: report.zReport,
+      layout,
+      accentColor: sf.accentColor,
     });
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
@@ -570,13 +791,56 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
         }
       }
 
+      // Auto-record sale into active open cash drawer shift for this register (exact BigInt cash delta)
+      const registerId =
+        String(body.registerId || 'register-1')
+          .trim()
+          .slice(0, 64) || 'register-1';
+      let attachedShiftId = null;
+      const openShift = store.getOpenPosShift(registerId);
+      if (openShift && openShift.currency === resolved.quote.currency) {
+        const curDecimals = currencyMinorDecimals(resolved.quote.currency);
+        let netCashDelta = formatScaledDecimal(0n, curDecimals);
+        if (paymentMethodRaw === 'cash' && dueScaled > 0n) {
+          netCashDelta = resolved.quote.amountDue;
+        } else if (paymentMethodRaw === 'split' && splitTender) {
+          let cashLegScaled = 0n;
+          for (const leg of splitTender.legs) {
+            if (leg.method === 'cash') {
+              cashLegScaled += parseDecimalToScaled(leg.amount, 'splitCashLeg');
+            }
+          }
+          const changeScaled = parseDecimalToScaled(splitTender.changeDue, 'splitChange');
+          const netScaled = cashLegScaled > changeScaled ? cashLegScaled - changeScaled : 0n;
+          netCashDelta = formatScaledDecimal(netScaled, curDecimals);
+        }
+        try {
+          store.recordPosShiftEvent({
+            shiftId: openShift.id,
+            type: 'sale',
+            orderId: order.id,
+            orderNumber: orderRef,
+            paymentMethod: paymentMethodRaw,
+            amount: resolved.quote.total,
+            taxAmount: resolved.quote.taxAmount,
+            cashDelta: netCashDelta,
+            actor: auth.principal.name,
+          });
+          attachedShiftId = openShift.id;
+        } catch {
+          // Non-blocking: order & ledger payment already succeeded.
+        }
+      }
+
       eventBus.publish('commerce.pos.sale_completed', {
         order_id: order.id,
         order_number: orderRef,
+        register_id: registerId,
+        shift_id: attachedShiftId,
         payment_method: paymentMethodRaw,
         total: resolved.quote.total,
         currency: resolved.quote.currency,
-        change_due: cash?.changeDue || '0.00',
+        change_due: cash?.changeDue || splitTender?.changeDue || '0.00',
         cashier: auth.principal.name,
         receipt_digest: receiptDigest,
       });
@@ -602,6 +866,8 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
           createdAt,
         },
         quote: resolved.quote,
+        registerId,
+        shiftId: attachedShiftId,
         paymentMethod: paymentMethodRaw,
         paymentRecord,
         paymentInstruction,

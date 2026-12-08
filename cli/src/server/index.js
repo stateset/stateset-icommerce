@@ -79,6 +79,13 @@ export {
   calculateSplitTender,
   renderPosRegister,
 } from './pos-html.js';
+export {
+  computePosShiftZReport,
+  renderPosZReportHtml,
+  buildPwaManifest,
+  renderPwaIconSvg,
+  renderPosServiceWorkerJs,
+} from './pos-shifts.js';
 export { SUPPORTED_STOREFRONT_LANGS, resolveStorefrontLanguage } from './storefront-i18n.js';
 export {
   GLOBAL_REGIONAL_PROFILES,

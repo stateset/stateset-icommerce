@@ -37,6 +37,7 @@ import {
   listRegionalProfiles,
   resolveRegionalProfile,
 } from '../regions.js';
+import { buildPwaManifest, renderPwaIconSvg } from '../pos-shifts.js';
 
 export async function handleStorefrontRoutes(req, res, pathname, method, url, ctx) {
   const {
@@ -74,6 +75,38 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       ...SECURITY_HEADERS,
     });
     res.end(buildRobotsTxt({ origin: getOrigin(req), storefrontEnabled: Boolean(sf.enabled) }));
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/shop/manifest.webmanifest') {
+    const sf = store.getStorefrontConfig();
+    const manifest = buildPwaManifest({
+      appName: sf.storeName || meta.serverName,
+      shortName: (sf.storeName || 'Shop').slice(0, 20),
+      description: sf.tagline || 'Direct-to-customer commerce powered by StateSet iCommerce',
+      startUrl: '/shop',
+      scope: '/shop',
+      iconPath: '/shop/icon.svg',
+      themeColor: sf.accentColor || '#2563eb',
+      backgroundColor: '#f8fafc',
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/manifest+json; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+      ...SECURITY_HEADERS,
+    });
+    res.end(JSON.stringify(manifest, null, 2));
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/shop/icon.svg') {
+    const sf = store.getStorefrontConfig();
+    res.writeHead(200, {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+      ...SECURITY_HEADERS,
+    });
+    res.end(renderPwaIconSvg({ accentColor: sf.accentColor || '#2563eb', label: 'SHOP' }));
     return true;
   }
 

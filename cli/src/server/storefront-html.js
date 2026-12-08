@@ -78,6 +78,9 @@ export function renderPublicStorefront({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="${safeAccent}" />
+  <link rel="manifest" href="/shop/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/shop/icon.svg" />
   <title>${safeName}</title>
   <meta name="description" content="${safeTagline}" />
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
@@ -1538,6 +1541,7 @@ export function renderPublicStorefront({
     `style-src 'nonce-${nonce}'`,
     "connect-src 'self'",
     "img-src 'self' data: https:",
+    "manifest-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",

@@ -90,6 +90,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
+  ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report] Manage POS cash drawer shifts & 80mm Z-reports
   ${chalk.yellow('email')} [show|set|test|recover-carts] Configure transactional email & run abandoned cart recovery
   ${chalk.yellow('shipping')} [ls|add|preset|rm] Manage regional shipping zones, presets & exact-decimal rates
   ${chalk.yellow('tax')} [ls|add|preset|rm]     Manage regional country/state tax rules & presets (12 global regions)
@@ -191,6 +192,9 @@ ${chalk.dim('COMMON OPTIONS:')}
   --import-products <file>   Shopify or generic products CSV to import during \`setup\`
   --import-customers <file>  Shopify or generic customers CSV to import during \`setup\`
   --no-strict                Skip strict kernel bootstrap during \`setup\`
+  --register <id>            POS register ID for \`pos\` commands (default: register-1)
+  --opening-float <decimal>  Starting cash drawer float for \`pos open\` (e.g. "200.00")
+  --counted-cash <decimal>   Counted drawer cash for \`pos close\` (e.g. "415.50")
   --recent                   Print recent \`events\` history and exit
   --types <a,b>              Filter \`events\` by comma-separated event types
   --json                     Output machine-readable JSON
@@ -3447,6 +3451,200 @@ async function cmdPush(positionals, values) {
   console.log('');
 }
 
+async function cmdPos(positionals, values) {
+  const sub = (positionals[1] || 'current').toLowerCase();
+  const conn = resolveConnection(values);
+  const registerId = values.register || 'register-1';
+
+  if (sub === 'shifts' || sub === 'ls' || sub === 'list') {
+    const qs = new URLSearchParams();
+    if (values.register) qs.set('registerId', values.register);
+    if (values.status) qs.set('status', values.status);
+    const data = await apiRequest(conn, `/api/pos/shifts${qs.toString() ? `?${qs}` : ''}`);
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  POS Shifts (${data.shifts?.length || 0})`));
+    for (const s of data.shifts || []) {
+      const badge = s.status === 'open' ? chalk.green('OPEN') : chalk.dim('CLOSED');
+      console.log(
+        `  ${s.id}  ${badge}  ${s.registerId}  float=${s.openingFloat} ${s.currency}  expected=${s.expectedCash ?? s.openingFloat}${s.cashVariance ? `  var=${s.cashVariance}` : ''}`,
+      );
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'open') {
+    const res = await apiRequest(conn, '/api/pos/shifts/open', {
+      method: 'POST',
+      body: {
+        registerId,
+        openingFloat: values['opening-float'] ?? values.amount ?? '0.00',
+        notes: values.reason ?? null,
+      },
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Opened POS shift ${res.shift.id} on ${res.shift.registerId} (float ${res.shift.openingFloat} ${res.shift.currency}).`,
+      ),
+    );
+    return;
+  }
+
+  if (sub === 'cash-in' || sub === 'cash-out') {
+    const cur = await apiRequest(
+      conn,
+      `/api/pos/shifts/current?registerId=${encodeURIComponent(registerId)}`,
+    );
+    if (!cur.shift) {
+      throw new Error(
+        `No open POS shift found on ${registerId}. Run \`stateset-server pos open\` first.`,
+      );
+    }
+    const amount = values.amount || positionals[2];
+    if (!amount) {
+      throw new Error(`Usage: stateset-server pos ${sub} --amount <decimal> [--reason <note>]`);
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/pos/shifts/${encodeURIComponent(cur.shift.id)}/cash-event`,
+      {
+        method: 'POST',
+        body: {
+          type: sub === 'cash-in' ? 'cash_in' : 'cash_out',
+          amount: String(amount),
+          note: values.reason ?? null,
+        },
+      },
+    );
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Recorded ${sub} of ${res.event.amount} ${cur.shift.currency} on ${cur.shift.id} (expected cash: ${res.zReport.expectedCash}).`,
+      ),
+    );
+    return;
+  }
+
+  if (sub === 'close') {
+    let shiftId = positionals[2];
+    if (!shiftId) {
+      const cur = await apiRequest(
+        conn,
+        `/api/pos/shifts/current?registerId=${encodeURIComponent(registerId)}`,
+      );
+      if (!cur.shift) {
+        throw new Error(`No open POS shift found on ${registerId}.`);
+      }
+      shiftId = cur.shift.id;
+    }
+    const countedCash = values['counted-cash'] ?? values.amount;
+    if (countedCash === undefined || countedCash === null || String(countedCash).trim() === '') {
+      throw new Error(
+        'Usage: stateset-server pos close [shift-id] --counted-cash <decimal> [--reason <note>]',
+      );
+    }
+    const res = await apiRequest(conn, `/api/pos/shifts/${encodeURIComponent(shiftId)}/close`, {
+      method: 'POST',
+      body: { countedCash: String(countedCash), notes: values.reason ?? null },
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Closed shift ${res.shift.id} (${res.zReport.cashVarianceStatus.toUpperCase()} · expected ${res.zReport.expectedCash}, counted ${res.zReport.countedCash}, variance ${res.zReport.cashVariance} ${res.zReport.currency}).`,
+      ),
+    );
+    console.log(`  Z-Report Digest: ${res.zReport.zReportDigest}`);
+    return;
+  }
+
+  if (sub === 'z-report' || sub === 'zreport') {
+    let shiftId = positionals[2];
+    if (!shiftId) {
+      const cur = await apiRequest(
+        conn,
+        `/api/pos/shifts/current?registerId=${encodeURIComponent(registerId)}`,
+      );
+      if (cur.shift) {
+        shiftId = cur.shift.id;
+      } else {
+        const list = await apiRequest(
+          conn,
+          `/api/pos/shifts?registerId=${encodeURIComponent(registerId)}&limit=1`,
+        );
+        shiftId = list.shifts?.[0]?.id;
+      }
+    }
+    if (!shiftId) {
+      throw new Error(`No POS shifts found for ${registerId}.`);
+    }
+    const fmt = (values.format || (values.json ? 'json' : 'json')).toLowerCase();
+    if (fmt === 'thermal' || fmt === 'a4') {
+      const url = `${conn.url}/api/pos/shifts/${encodeURIComponent(shiftId)}/z-report?layout=${fmt}`;
+      const headers = {};
+      if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+      const res = await fetch(url, { headers });
+      const html = await res.text();
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${html}`);
+      if (values.out) {
+        fs.writeFileSync(path.resolve(values.out), html, 'utf8');
+        console.log(chalk.green(`Wrote ${fmt} Z-Report to ${path.resolve(values.out)}`));
+        return;
+      }
+      console.log(html);
+      return;
+    }
+    const data = await apiRequest(
+      conn,
+      `/api/pos/shifts/${encodeURIComponent(shiftId)}/z-report?format=json`,
+    );
+    if (values.out) {
+      fs.writeFileSync(path.resolve(values.out), JSON.stringify(data, null, 2), 'utf8');
+      console.log(chalk.green(`Wrote Z-Report JSON to ${path.resolve(values.out)}`));
+      return;
+    }
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  // Default: current shift summary
+  const data = await apiRequest(
+    conn,
+    `/api/pos/shifts/current?registerId=${encodeURIComponent(registerId)}`,
+  );
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  if (!data.shift) {
+    console.log(chalk.yellow(`No open POS shift on ${registerId}.`));
+    return;
+  }
+  const z = data.zReport;
+  console.log('');
+  console.log(chalk.bold(`  Active POS Shift (${z.shiftId}) — ${z.registerId}`));
+  console.log(`  ${chalk.dim('Cashier:')}        ${z.cashier}`);
+  console.log(`  ${chalk.dim('Opening float:')}  ${z.openingFloat} ${z.currency}`);
+  console.log(
+    `  ${chalk.dim('Gross sales:')}    ${z.grossSalesTotal} ${z.currency} (${z.orderCount} orders)`,
+  );
+  console.log(`  ${chalk.dim('Expected cash:')}  ${z.expectedCash} ${z.currency}`);
+  console.log('');
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -3536,6 +3734,9 @@ async function main() {
       'max-gift-card': { type: 'string' },
       period: { type: 'string' },
       status: { type: 'string' },
+      register: { type: 'string' },
+      'opening-float': { type: 'string' },
+      'counted-cash': { type: 'string' },
       recent: { type: 'boolean', default: false },
       'no-mcp': { type: 'boolean', default: false },
       tailscale: { type: 'boolean', default: false },
@@ -3647,6 +3848,9 @@ async function main() {
     case 'storefront':
     case 'shop':
       await cmdStorefront(positionals, values);
+      return;
+    case 'pos':
+      await cmdPos(positionals, values);
       return;
     case 'email':
       await cmdEmail(positionals, values);

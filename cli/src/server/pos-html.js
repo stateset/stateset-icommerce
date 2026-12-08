@@ -210,6 +210,10 @@ export function renderPosRegister({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="${safeAccent}" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/pos/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/pos/icon.svg" />
   <title>${safeName} — Point of Sale</title>
   <style nonce="${nonce}">
     :root {
@@ -268,6 +272,8 @@ export function renderPosRegister({
       <span id="pos-currency" class="badge">${escapeHtml(currency)}</span>
       <span class="badge ${allowApply ? 'ok' : 'warn'}">${allowApply ? 'Live Register' : 'Preview Only'}</span>
       <span id="pos-net-badge" class="badge ok">Online</span>
+      <span id="pos-shift-badge" class="badge hidden">No Open Shift</span>
+      <button id="pos-shift-btn" class="sm hidden" type="button">Cash Drawer / Z-Report</button>
       <button id="pos-sync-queue-btn" class="sm hidden" type="button">Sync Offline Queue (0)</button>
     </div>
     <div class="row">
@@ -363,6 +369,47 @@ export function renderPosRegister({
     </div>
   </div>
 
+  <div id="pos-shift-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Cash Drawer Shift and Z-Report">
+    <div class="modal-card" style="max-width:480px;text-align:left;align-items:stretch">
+      <div class="line">
+        <strong style="font-size:1.05rem">Cash Drawer Shift &amp; Z-Report</strong>
+        <button id="pos-shift-close-modal" type="button" class="sm">Close</button>
+      </div>
+      <div class="row">
+        <input id="pos-register-id" type="text" value="register-1" placeholder="Register ID (e.g. register-1)" style="flex:1" />
+        <button id="pos-shift-refresh-btn" type="button" class="sm">Load</button>
+      </div>
+      <div id="pos-shift-status-box" class="notice">Checking register shift…</div>
+      <div id="pos-shift-open-form" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+        <input id="pos-open-float" type="text" value="0.00" placeholder="Opening float (exact decimal, e.g. 200.00)" />
+        <input id="pos-open-notes" type="text" placeholder="Opening note (optional)" />
+        <button id="pos-open-shift-btn" type="button" class="primary">Open Cash Drawer Shift</button>
+      </div>
+      <div id="pos-shift-active-controls" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+        <div class="row">
+          <select id="pos-cash-ev-type" style="flex:1">
+            <option value="cash_out">Cash Drop / Paid Out (-)</option>
+            <option value="cash_in">Cash Paid In (+)</option>
+          </select>
+          <input id="pos-cash-ev-amount" type="text" placeholder="Amount" style="flex:1" />
+        </div>
+        <div class="row">
+          <input id="pos-cash-ev-note" type="text" placeholder="Reason (e.g. Safe drop, petty cash)" style="flex:1" />
+          <button id="pos-cash-ev-btn" type="button" class="sm">Record</button>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:0.9rem">End of Shift — Count Drawer &amp; Print Z-Report</strong>
+          <input id="pos-counted-cash" type="text" placeholder="Counted drawer cash (exact decimal)" />
+          <div class="row">
+            <button id="pos-close-shift-btn" type="button" class="primary" style="flex:1">Close Shift &amp; Print 80mm Z-Report</button>
+            <a id="pos-live-z-link" href="#" target="_blank" rel="noopener" class="sm" style="display:inline-flex;align-items:center;padding:6px 10px;border:1px solid var(--border);border-radius:10px;color:var(--ink);text-decoration:none">X-Report</a>
+          </div>
+        </div>
+      </div>
+      <div id="pos-shift-msg" class="notice hidden"></div>
+    </div>
+  </div>
+
   <script nonce="${nonce}">
     (function () {
       var authCard = document.getElementById('pos-auth');
@@ -397,6 +444,25 @@ export function renderPosRegister({
       var qrPayloadBox = document.getElementById('pos-qr-payload');
       var qrConfirmBtn = document.getElementById('pos-qr-confirm-btn');
       var qrCloseBtn = document.getElementById('pos-qr-close-btn');
+      var shiftBadge = document.getElementById('pos-shift-badge');
+      var shiftBtn = document.getElementById('pos-shift-btn');
+      var shiftModal = document.getElementById('pos-shift-modal');
+      var shiftRegisterInput = document.getElementById('pos-register-id');
+      var shiftStatusBox = document.getElementById('pos-shift-status-box');
+      var shiftOpenForm = document.getElementById('pos-shift-open-form');
+      var shiftActiveControls = document.getElementById('pos-shift-active-controls');
+      var shiftMsg = document.getElementById('pos-shift-msg');
+      var liveZLink = document.getElementById('pos-live-z-link');
+      var REGISTER_KEY = 'stateset_pos_register_id_v1';
+      var activeShift = null;
+      var activeShiftZReport = null;
+      try {
+        var savedReg = window.localStorage.getItem(REGISTER_KEY);
+        if (savedReg) shiftRegisterInput.value = savedReg;
+      } catch (_e) {}
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/pos/sw.js', { scope: '/pos' }).catch(function () {});
+      }
       var CATALOG_KEY = 'stateset_pos_catalog_v1';
       var QUEUE_KEY = 'stateset_pos_offline_queue_v1';
       var products = [];
@@ -620,8 +686,11 @@ export function renderPosRegister({
             authCard.classList.add('hidden');
             appEl.classList.remove('hidden');
             logoutBtn.classList.remove('hidden');
+            shiftBadge.classList.remove('hidden');
+            shiftBtn.classList.remove('hidden');
             await loadCatalog();
             await refreshTicket();
+            await loadCurrentShift();
             scanInput.focus();
             return;
           }
@@ -629,7 +698,129 @@ export function renderPosRegister({
         authCard.classList.remove('hidden');
         appEl.classList.add('hidden');
         logoutBtn.classList.add('hidden');
+        shiftBadge.classList.add('hidden');
+        shiftBtn.classList.add('hidden');
       }
+
+      function currentRegisterId() {
+        var reg = (shiftRegisterInput.value || 'register-1').trim() || 'register-1';
+        try { window.localStorage.setItem(REGISTER_KEY, reg); } catch (_e) {}
+        return reg;
+      }
+
+      async function loadCurrentShift() {
+        try {
+          var data = await api('/api/pos/shifts/current?registerId=' + encodeURIComponent(currentRegisterId()));
+          activeShift = data.shift || null;
+          activeShiftZReport = data.zReport || null;
+          if (activeShift && activeShiftZReport) {
+            shiftBadge.textContent = activeShift.registerId + ' · Drawer ' + fmt(activeShiftZReport.expectedCash, activeShiftZReport.currency);
+            shiftBadge.className = 'badge ok';
+            shiftStatusBox.textContent = 'Open Shift ' + activeShift.id + ' · Float ' + fmt(activeShiftZReport.openingFloat, activeShiftZReport.currency) + ' · Cash Sales ' + fmt(activeShiftZReport.cashSalesTotal, activeShiftZReport.currency) + ' · Expected Cash ' + fmt(activeShiftZReport.expectedCash, activeShiftZReport.currency) + ' (' + activeShiftZReport.orderCount + ' orders)';
+            shiftOpenForm.classList.add('hidden');
+            shiftActiveControls.classList.remove('hidden');
+            liveZLink.href = '/api/pos/shifts/' + encodeURIComponent(activeShift.id) + '/z-report?layout=thermal';
+          } else {
+            shiftBadge.textContent = currentRegisterId() + ' · Shift Closed';
+            shiftBadge.className = 'badge warn';
+            shiftStatusBox.textContent = 'No open shift on ' + currentRegisterId() + '. Open a shift to reconcile your cash drawer and print an 80mm Z-Report.';
+            shiftOpenForm.classList.remove('hidden');
+            shiftActiveControls.classList.add('hidden');
+          }
+        } catch (_e) {}
+      }
+
+      shiftBtn.addEventListener('click', function () {
+        shiftMsg.classList.add('hidden');
+        shiftModal.classList.remove('hidden');
+        void loadCurrentShift();
+      });
+      document.getElementById('pos-shift-close-modal').addEventListener('click', function () {
+        shiftModal.classList.add('hidden');
+      });
+      document.getElementById('pos-shift-refresh-btn').addEventListener('click', function () {
+        shiftMsg.classList.add('hidden');
+        void loadCurrentShift();
+      });
+      document.getElementById('pos-open-shift-btn').addEventListener('click', async function () {
+        shiftMsg.classList.add('hidden');
+        try {
+          await api('/api/pos/shifts/open', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              registerId: currentRegisterId(),
+              openingFloat: document.getElementById('pos-open-float').value.trim() || '0.00',
+              notes: document.getElementById('pos-open-notes').value.trim() || undefined
+            })
+          });
+          shiftMsg.className = 'notice ok';
+          shiftMsg.textContent = 'Cash drawer shift opened.';
+          shiftMsg.classList.remove('hidden');
+          await loadCurrentShift();
+        } catch (err) {
+          shiftMsg.className = 'notice danger';
+          shiftMsg.textContent = err.message;
+          shiftMsg.classList.remove('hidden');
+        }
+      });
+      document.getElementById('pos-cash-ev-btn').addEventListener('click', async function () {
+        if (!activeShift) return;
+        shiftMsg.classList.add('hidden');
+        try {
+          await api('/api/pos/shifts/' + encodeURIComponent(activeShift.id) + '/cash-event', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              type: document.getElementById('pos-cash-ev-type').value,
+              amount: document.getElementById('pos-cash-ev-amount').value.trim(),
+              note: document.getElementById('pos-cash-ev-note').value.trim() || undefined
+            })
+          });
+          document.getElementById('pos-cash-ev-amount').value = '';
+          document.getElementById('pos-cash-ev-note').value = '';
+          shiftMsg.className = 'notice ok';
+          shiftMsg.textContent = 'Drawer cash movement recorded.';
+          shiftMsg.classList.remove('hidden');
+          await loadCurrentShift();
+        } catch (err) {
+          shiftMsg.className = 'notice danger';
+          shiftMsg.textContent = err.message;
+          shiftMsg.classList.remove('hidden');
+        }
+      });
+      document.getElementById('pos-close-shift-btn').addEventListener('click', async function () {
+        if (!activeShift) return;
+        shiftMsg.classList.add('hidden');
+        try {
+          var closed = await api('/api/pos/shifts/' + encodeURIComponent(activeShift.id) + '/close', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              countedCash: document.getElementById('pos-counted-cash').value.trim()
+            })
+          });
+          document.getElementById('pos-counted-cash').value = '';
+          clearEl(shiftMsg);
+          shiftMsg.className = 'notice ok';
+          var summarySpan = document.createElement('span');
+          summarySpan.textContent = 'Shift closed (' + closed.zReport.cashVarianceStatus.toUpperCase() + ' · Variance ' + closed.zReport.cashVariance + ' ' + closed.zReport.currency + ') · ';
+          shiftMsg.appendChild(summarySpan);
+          var zLink = document.createElement('a');
+          zLink.href = closed.thermalZReportUrl || ('/api/pos/shifts/' + encodeURIComponent(closed.shift.id) + '/z-report?layout=thermal');
+          zLink.target = '_blank';
+          zLink.rel = 'noopener';
+          zLink.style.color = '#86efac';
+          zLink.textContent = 'Open 80mm Z-Report';
+          shiftMsg.appendChild(zLink);
+          shiftMsg.classList.remove('hidden');
+          await loadCurrentShift();
+        } catch (err) {
+          shiftMsg.className = 'notice danger';
+          shiftMsg.textContent = err.message;
+          shiftMsg.classList.remove('hidden');
+        }
+      });
 
       document.getElementById('pos-login-btn').addEventListener('click', async function () {
         authMsg.textContent = '';
@@ -748,6 +939,7 @@ export function renderPosRegister({
         var payload = {
           items: ticket.map(function (t) { return { sku: t.sku, quantity: t.quantity }; }),
           paymentMethod: methodSel.value,
+          registerId: currentRegisterId(),
           tenderedAmount: methodSel.value === 'cash' && tenderedInput.value.trim() ? tenderedInput.value.trim() : undefined,
           splitPayments: splitPayments,
           customerEmail: document.getElementById('pos-email').value.trim() || undefined,
@@ -785,6 +977,7 @@ export function renderPosRegister({
           tenderedInput.value = '';
           await loadCatalog();
           await refreshTicket();
+          await loadCurrentShift();
           scanInput.focus();
         } catch (err) {
           if (navigator.onLine === false || (err && err.name === 'TypeError')) {
@@ -816,6 +1009,8 @@ export function renderPosRegister({
     `style-src 'nonce-${nonce}'`,
     "connect-src 'self'",
     "img-src 'self' https: data:",
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
