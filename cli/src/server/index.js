@@ -58,6 +58,8 @@ export {
 } from './playbooks.js';
 export {
   DEFAULT_STOREFRONT_CONFIG,
+  STOREFRONT_THEMES,
+  validateSafeMediaUrl,
   currencyMinorDecimals,
   parseDecimalToScaled,
   formatScaledDecimal,

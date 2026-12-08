@@ -11,7 +11,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openSqliteDatabase } from './sqlite.js';
-import { DEFAULT_STOREFRONT_CONFIG, normalizeStorefrontConfigPatch } from './storefront.js';
+import {
+  DEFAULT_STOREFRONT_CONFIG,
+  normalizeStorefrontConfigPatch,
+  validateSafeMediaUrl,
+} from './storefront.js';
 import {
   generatePairingCode,
   generatePrincipalToken,
@@ -373,6 +377,13 @@ CREATE TABLE IF NOT EXISTS storefront_idempotency (
 );
 
 CREATE INDEX IF NOT EXISTS idx_storefront_idem_expires ON storefront_idempotency(expires_at);
+
+CREATE TABLE IF NOT EXISTS storefront_product_media (
+  sku TEXT PRIMARY KEY,
+  image_url TEXT NOT NULL,
+  alt_text TEXT,
+  updated_at TEXT NOT NULL
+);
 `;
 
 export class ServerStateStore {
@@ -2375,6 +2386,62 @@ export class ServerStateStore {
         new Date(now).toISOString(),
         now + Math.max(60_000, Number(ttlMs) || 86_400_000),
       );
+  }
+
+  setProductMedia(sku, { imageUrl, altText = null } = {}) {
+    const cleanSku = String(sku || '').trim();
+    if (!cleanSku) throw new Error('SKU is required.');
+    const cleanUrl = validateSafeMediaUrl(imageUrl, 'imageUrl');
+    if (!cleanUrl) {
+      this.db.prepare('DELETE FROM storefront_product_media WHERE sku = ?').run(cleanSku);
+      return null;
+    }
+    const cleanAlt = altText ? String(altText).trim().slice(0, 200) : null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_product_media (sku, image_url, alt_text, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(sku) DO UPDATE SET
+           image_url = excluded.image_url,
+           alt_text = excluded.alt_text,
+           updated_at = excluded.updated_at`,
+      )
+      .run(cleanSku, cleanUrl, cleanAlt, now);
+    return { sku: cleanSku, imageUrl: cleanUrl, altText: cleanAlt, updatedAt: now };
+  }
+
+  getProductMedia(sku) {
+    const cleanSku = String(sku || '').trim();
+    if (!cleanSku) return null;
+    const row = this.db
+      .prepare(
+        'SELECT sku, image_url, alt_text, updated_at FROM storefront_product_media WHERE sku = ?',
+      )
+      .get(cleanSku);
+    if (!row) return null;
+    return {
+      sku: row.sku,
+      imageUrl: row.image_url,
+      altText: row.alt_text || null,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  getProductMediaMap() {
+    const rows = this.db
+      .prepare('SELECT sku, image_url, alt_text, updated_at FROM storefront_product_media')
+      .all();
+    const map = new Map();
+    for (const row of rows) {
+      map.set(row.sku, {
+        sku: row.sku,
+        imageUrl: row.image_url,
+        altText: row.alt_text || null,
+        updatedAt: row.updated_at,
+      });
+    }
+    return map;
   }
 
   backupToFile(destPath) {

@@ -258,12 +258,22 @@ export function parseProductsCsv(csvText, opts = {}) {
           name: title,
           description: stripHtmlToText(bodyHtml),
           status,
+          imageUrl: pickCol(data, ['Image Src', 'image_src', 'Image URL', 'image_url']) || null,
+          imageAlt: pickCol(data, ['Image Alt Text', 'image_alt']) || null,
           variants: [],
         });
       }
 
       const product = grouped.get(handle);
       if (!product) continue;
+
+      const rowImg =
+        pickCol(data, ['Variant Image', 'Image Src', 'image_src', 'image_url']) || null;
+      const rowAlt = pickCol(data, ['Image Alt Text', 'image_alt']) || null;
+      if (!product.imageUrl && rowImg) {
+        product.imageUrl = rowImg;
+        if (rowAlt) product.imageAlt = rowAlt;
+      }
 
       const rawSku = pickCol(data, ['Variant SKU', 'SKU', 'sku']);
       const rawPrice = pickCol(data, ['Variant Price', 'Price', 'price']);
@@ -321,7 +331,14 @@ export function parseProductsCsv(csvText, opts = {}) {
           ? `${product.name} — ${optParts.join(' / ')}`
           : explicitVariantTitle || product.name;
 
-      product.variants.push({ sku, name: variantLabel, price, stock });
+      product.variants.push({
+        sku,
+        name: variantLabel,
+        price,
+        stock,
+        imageUrl: rowImg || product.imageUrl || null,
+        imageAlt: rowAlt || product.imageAlt || product.name,
+      });
     }
 
     const products = Array.from(grouped.values()).filter((p) => p.variants.length > 0);
@@ -376,12 +393,16 @@ export function parseProductsCsv(csvText, opts = {}) {
 
     const resolvedName = name || rawSku;
     const sku = rawSku || deriveFallbackSku(resolvedName, rowNumber - 1);
+    const imageUrl = pickCol(data, ['image_url', 'image', 'imageUrl', 'Image Src']) || null;
+    const imageAlt = pickCol(data, ['image_alt', 'imageAlt', 'Image Alt Text']) || resolvedName;
     products.push({
       handle: sku.toLowerCase(),
       name: resolvedName,
       description,
       status,
-      variants: [{ sku, name: resolvedName, price, stock }],
+      imageUrl,
+      imageAlt,
+      variants: [{ sku, name: resolvedName, price, stock, imageUrl, imageAlt }],
     });
   }
 
@@ -469,6 +490,7 @@ export async function importCsvIntoCommerce(commerce, params) {
   }
   const onConflict = params.onConflict === 'update' ? 'update' : 'skip';
   const apply = Boolean(params.apply);
+  const onProductMedia = typeof params.onProductMedia === 'function' ? params.onProductMedia : null;
   const formatOpt =
     params.format === 'shopify' || params.format === 'generic' ? params.format : 'auto';
 
@@ -583,6 +605,16 @@ export async function importCsvIntoCommerce(commerce, params) {
                   initialQuantity: variant.stock,
                 })
                 .catch(() => undefined);
+            }
+          }
+          if (onProductMedia && variant.imageUrl) {
+            try {
+              onProductMedia(variant.sku, {
+                imageUrl: variant.imageUrl,
+                altText: variant.imageAlt || variant.name,
+              });
+            } catch {
+              // Ignore invalid media URLs during bulk CSV import.
             }
           }
         }

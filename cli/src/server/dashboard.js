@@ -226,6 +226,15 @@ export function renderOperatorDashboard({
               <option value="invoice">Invoice / Local</option>
               <option value="stripe_checkout">Stripe Checkout</option>
             </select>
+            <select id="sf-theme" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="modern">Theme: Modern</option>
+              <option value="editorial">Theme: Editorial</option>
+              <option value="minimal">Theme: Minimal</option>
+              <option value="bold">Theme: Bold</option>
+            </select>
+          </div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <input id="sf-banner" type="text" placeholder="Custom announcement banner (optional)" style="flex:1;min-width:200px" />
           </div>
           <div class="row" style="flex-wrap:wrap">
             <button id="sf-save-btn" type="button" class="primary">Save Storefront</button>
@@ -241,6 +250,7 @@ export function renderOperatorDashboard({
             <input id="qp-sku" type="text" placeholder="SKU" style="width:110px" />
             <input id="qp-price" type="text" placeholder="Price (24.99)" style="width:110px" />
             <input id="qp-qty" type="number" min="0" placeholder="Stock" style="width:85px" />
+            <input id="qp-img" type="url" placeholder="Image HTTPS URL (optional)" style="flex:1;min-width:160px" />
             <button id="qp-create-btn" type="button" class="primary">Add Product</button>
           </div>
           <div class="row" style="flex-wrap:wrap">
@@ -336,6 +346,8 @@ export function renderOperatorDashboard({
           var sfShip = document.getElementById('sf-ship');
           var sfFree = document.getElementById('sf-free');
           var sfPay = document.getElementById('sf-pay');
+          var sfTheme = document.getElementById('sf-theme');
+          var sfBanner = document.getElementById('sf-banner');
           if (sfName && document.activeElement !== sfName) sfName.value = sf.storeName || '';
           if (sfCur && document.activeElement !== sfCur) sfCur.value = sf.currency || 'USD';
           if (sfLoc && document.activeElement !== sfLoc) sfLoc.value = sf.locale || 'en-US';
@@ -343,6 +355,8 @@ export function renderOperatorDashboard({
           if (sfShip && document.activeElement !== sfShip) sfShip.value = sf.shippingFlatRate || '0.00';
           if (sfFree && document.activeElement !== sfFree) sfFree.value = sf.freeShippingThreshold || '';
           if (sfPay && document.activeElement !== sfPay) sfPay.value = sf.paymentMode || 'invoice';
+          if (sfTheme && document.activeElement !== sfTheme) sfTheme.value = sf.theme || 'modern';
+          if (sfBanner && document.activeElement !== sfBanner) sfBanner.value = sf.announcementText || '';
         }
 
         if (results[8] && results[8].status === 'fulfilled') {
@@ -740,7 +754,9 @@ export function renderOperatorDashboard({
             taxRateBps: Number.parseInt(document.getElementById('sf-tax').value || '0', 10) || 0,
             shippingFlatRate: document.getElementById('sf-ship').value.trim() || '0.00',
             freeShippingThreshold: document.getElementById('sf-free').value.trim() || null,
-            paymentMode: document.getElementById('sf-pay').value
+            paymentMode: document.getElementById('sf-pay').value,
+            theme: document.getElementById('sf-theme').value,
+            announcementText: document.getElementById('sf-banner').value.trim() || null
           };
           api('/api/server/storefront', {
             method: 'PUT',
@@ -775,6 +791,7 @@ export function renderOperatorDashboard({
               sku: document.getElementById('qp-sku').value.trim(),
               price: document.getElementById('qp-price').value.trim(),
               initialQuantity: Number.parseInt(document.getElementById('qp-qty').value || '0', 10) || 0,
+              imageUrl: (document.getElementById('qp-img').value || '').trim() || undefined,
               activate: true
             })
           })
@@ -784,6 +801,7 @@ export function renderOperatorDashboard({
               document.getElementById('qp-sku').value = '';
               document.getElementById('qp-price').value = '';
               document.getElementById('qp-qty').value = '';
+              document.getElementById('qp-img').value = '';
               void refreshAll();
             })
             .catch(function (e) { showOutput(e.message); });

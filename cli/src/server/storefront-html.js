@@ -22,6 +22,9 @@ function escapeHtml(str) {
 export function renderPublicStorefront({
   storeName = 'StateSet Store',
   tagline = 'Direct-to-customer commerce powered by StateSet iCommerce',
+  theme = 'modern',
+  logoUrl = null,
+  announcementText = null,
   accentColor = '#2563eb',
   supportEmail = null,
   locale = 'en-US',
@@ -35,10 +38,21 @@ export function renderPublicStorefront({
   const L = i18n.labels;
   const safeName = escapeHtml(storeName);
   const safeTagline = escapeHtml(tagline);
+  const safeTheme = ['modern', 'editorial', 'minimal', 'bold'].includes(theme) ? theme : 'modern';
+  const safeLogo = logoUrl ? escapeHtml(logoUrl) : '';
+  const safeAnnouncement = announcementText ? escapeHtml(announcementText) : '';
   const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || ''))
     ? String(accentColor).toLowerCase()
     : '#2563eb';
   const safeSupport = supportEmail ? escapeHtml(supportEmail) : '';
+  const themeCss =
+    safeTheme === 'editorial'
+      ? 'body { font-family: Georgia, "Times New Roman", serif; } .card { border-radius: 6px; }'
+      : safeTheme === 'minimal'
+        ? '.card { border-radius: 4px; box-shadow: none; } .banner { letter-spacing: 0.04em; text-transform: uppercase; font-size: 0.78rem; }'
+        : safeTheme === 'bold'
+          ? '.card { border-width: 2px; border-radius: 18px; } button.primary { text-transform: uppercase; letter-spacing: 0.04em; }'
+          : '';
   const cleanOrigin = String(origin || '').replace(/\/+$/, '');
   const canonicalUrl = cleanOrigin ? `${cleanOrigin}/shop` : '/shop';
   const catalogJsonLd = serializeSafeJsonLd(
@@ -177,19 +191,26 @@ export function renderPublicStorefront({
     .section-gap { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
     .track-box { margin-top: 32px; }
     .hidden { display: none; }
+    .card-img { width: 100%; height: 168px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); }
+    .store-logo { height: 36px; max-width: 140px; object-fit: contain; border-radius: 6px; }
+    .brand-row { display: flex; align-items: center; gap: 12px; }
+    ${themeCss}
     footer {
       margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--border);
       color: var(--muted); font-size: 0.82rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
     }
   </style>
 </head>
-<body>
-  <div id="promo-banner" class="banner hidden"></div>
+<body data-theme="${safeTheme}">
+  <div id="promo-banner" class="banner${safeAnnouncement ? '' : ' hidden'}">${safeAnnouncement}</div>
   <div class="wrap">
     <header>
-      <div>
-        <h1 id="store-title">${safeName}</h1>
-        <div id="store-tagline" class="sub">${safeTagline}</div>
+      <div class="brand-row">
+        ${safeLogo ? `<img class="store-logo" src="${safeLogo}" alt="${safeName}" />` : ''}
+        <div>
+          <h1 id="store-title">${safeName}</h1>
+          <div id="store-tagline" class="sub">${safeTagline}</div>
+        </div>
       </div>
       <div class="nav">
         <select id="lang-select" class="pill" aria-label="Language">${langOptionsHtml}</select>
@@ -282,7 +303,33 @@ export function renderPublicStorefront({
       var L = ${clientLabelsJson};
       var config = { currency: '${escapeHtml(currency)}', locale: '${escapeHtml(locale)}', checkoutAvailable: false };
       var products = [];
+      var BAG_STORAGE_KEY = 'stateset_sf_bag_v1';
       var bag = [];
+      try {
+        var savedBag = JSON.parse(window.localStorage.getItem(BAG_STORAGE_KEY) || '[]');
+        if (Array.isArray(savedBag)) bag = savedBag.filter(function (i) { return i && i.sku && i.quantity > 0; });
+      } catch (_e) {}
+      function persistBag() {
+        try { window.localStorage.setItem(BAG_STORAGE_KEY, JSON.stringify(bag)); } catch (_e) {}
+      }
+      var syncTimer = null;
+      function scheduleCartSync() {
+        if (syncTimer) clearTimeout(syncTimer);
+        if (!config.checkoutAvailable || bag.length === 0) return;
+        var emailEl = document.getElementById('email-input');
+        var email = emailEl ? emailEl.value.trim() : '';
+        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return;
+        syncTimer = setTimeout(function () {
+          fetch('/api/storefront/carts/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: email,
+              items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; })
+            })
+          }).catch(function () {});
+        }, 700);
+      }
       var activeCoupon = '';
       var activeGiftCard = '';
       var checkoutIdemKey = '';
@@ -365,6 +412,14 @@ export function renderPublicStorefront({
         products.forEach(function (prod) {
           var card = document.createElement('div');
           card.className = 'card';
+          if (prod.imageUrl) {
+            var img = document.createElement('img');
+            img.className = 'card-img';
+            img.loading = 'lazy';
+            img.src = prod.imageUrl;
+            img.alt = prod.imageAlt || prod.name;
+            card.appendChild(img);
+          }
           var title = document.createElement('div');
           title.className = 'card-title';
           title.textContent = prod.name;
@@ -419,6 +474,8 @@ export function renderPublicStorefront({
       }
 
       async function refreshQuoteAndBag() {
+        persistBag();
+        scheduleCartSync();
         var totalUnits = bag.reduce(function (s, i) { return s + i.quantity; }, 0);
         bagPill.textContent = 'Bag (' + totalUnits + ')';
         clearEl(bagItemsEl);
@@ -550,7 +607,10 @@ export function renderPublicStorefront({
           document.getElementById('store-title').textContent = cfg.storeName || '${safeName}';
           document.getElementById('store-tagline').textContent = cfg.tagline || '${safeTagline}';
           currencyPill.textContent = cfg.currency || 'USD';
-          if (cfg.freeShippingThreshold) {
+          if (cfg.announcementText) {
+            promoBanner.textContent = cfg.announcementText;
+            promoBanner.classList.remove('hidden');
+          } else if (cfg.freeShippingThreshold) {
             promoBanner.textContent = 'Free shipping on orders over ' + fmtMoney(cfg.freeShippingThreshold, cfg.currency);
             promoBanner.classList.remove('hidden');
           }
@@ -609,6 +669,10 @@ export function renderPublicStorefront({
         activeGiftCard = document.getElementById('giftcard-input').value.trim().toUpperCase();
         void refreshQuoteAndBag();
       });
+      var emailField = document.getElementById('email-input');
+      if (emailField) {
+        emailField.addEventListener('blur', function () { scheduleCartSync(); });
+      }
       document.getElementById('track-toggle-btn').addEventListener('click', function () {
         trackSection.classList.toggle('hidden');
       });

@@ -528,6 +528,7 @@ export async function createIcommerceServer(options = {}) {
     const q = String(query || '')
       .trim()
       .toLowerCase();
+    const mediaMap = store.getProductMediaMap();
     const catalog = [];
     for (const prod of activeProducts) {
       let averageRating = null;
@@ -574,6 +575,7 @@ export async function createIcommerceServer(options = {}) {
             // Untracked SKU defaults to inStock = true.
           }
         }
+        const media = mediaMap.get(String(variant.sku)) || null;
         const entry = {
           productId: prod.id,
           variantId: variant.id || null,
@@ -584,6 +586,8 @@ export async function createIcommerceServer(options = {}) {
               ? `${prod.name} — ${variant.name}`
               : prod.name,
           description: prod.description || '',
+          imageUrl: media?.imageUrl || null,
+          imageAlt: media?.altText || prod.name,
           price,
           currency: sf.currency,
           availableQty,
@@ -1485,6 +1489,9 @@ export async function createIcommerceServer(options = {}) {
         const { html, csp } = renderPublicStorefront({
           storeName: sf.storeName || meta.serverName,
           tagline: sf.tagline,
+          theme: sf.theme,
+          logoUrl: sf.logoUrl,
+          announcementText: sf.announcementText,
           accentColor: sf.accentColor,
           supportEmail: sf.supportEmail,
           locale: sf.locale,
@@ -1593,6 +1600,9 @@ export async function createIcommerceServer(options = {}) {
           enabled: sf.enabled,
           storeName: sf.storeName || meta.serverName,
           tagline: sf.tagline,
+          theme: sf.theme || 'modern',
+          logoUrl: sf.logoUrl || null,
+          announcementText: sf.announcementText || null,
           currency: sf.currency,
           locale: sf.locale,
           accentColor: sf.accentColor,
@@ -1846,6 +1856,85 @@ export async function createIcommerceServer(options = {}) {
           lifetimePoints: Number(acct.lifetimePoints || 0),
           tier: acct.tier || 'bronze',
         });
+      }
+
+      if (method === 'POST' && pathname === '/api/storefront/carts/sync') {
+        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 40)) return;
+        const sf = store.getStorefrontConfig();
+        if (!sf.enabled) {
+          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+        }
+        if (!checkCommerceWriteGuards(res)) return;
+        if (!commerce?.carts) {
+          return sendJson(res, 503, { error: 'Commerce carts unavailable.' });
+        }
+        const body = await readJsonBody(req);
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
+          return sendJson(res, 400, { error: 'A valid customer email is required to sync cart.' });
+        }
+        try {
+          const resolved = await resolveStorefrontQuote({ items: body.items });
+          const allCarts = await safeCommerceList(() => commerce.carts.list());
+          let cart =
+            allCarts.find(
+              (c) =>
+                String(c?.customerEmail || '')
+                  .trim()
+                  .toLowerCase() === email && String(c?.status || '').toLowerCase() === 'active',
+            ) || null;
+          if (!cart) {
+            cart = await commerce.carts.create({
+              customerEmail: email,
+              currency: resolved.quote.currency,
+            });
+          } else if (typeof commerce.carts.clearItems === 'function') {
+            await commerce.carts.clearItems(cart.id).catch(() => undefined);
+          }
+
+          for (const it of resolved.quote.items) {
+            if (typeof commerce.carts.addItemExact === 'function') {
+              await commerce.carts.addItemExact(cart.id, {
+                sku: it.sku,
+                name: it.name,
+                quantity: it.quantity,
+                unitPrice: it.unitPrice,
+              });
+            } else if (typeof commerce.carts.addItem === 'function') {
+              await commerce.carts.addItem(cart.id, {
+                sku: it.sku,
+                name: it.name,
+                quantity: it.quantity,
+                unitPrice: Number(it.unitPrice),
+              });
+            }
+          }
+          const updatedCart =
+            typeof commerce.carts.get === 'function'
+              ? await commerce.carts.get(cart.id).catch(() => cart)
+              : cart;
+          eventBus.publish('commerce.cart.synced', {
+            cart_id: updatedCart.id,
+            cart_number: updatedCart.cartNumber || null,
+            customer_email: email,
+            item_count: updatedCart.itemCount ?? resolved.quote.items.length,
+            subtotal: String(updatedCart.subtotalExact ?? resolved.quote.subtotal),
+            currency: resolved.quote.currency,
+            source: 'storefront',
+          });
+          return sendJson(res, 200, {
+            success: true,
+            cartId: updatedCart.id,
+            cartNumber: updatedCart.cartNumber || null,
+            itemCount: updatedCart.itemCount ?? resolved.quote.items.length,
+            subtotal: String(updatedCart.subtotalExact ?? resolved.quote.subtotal),
+            currency: resolved.quote.currency,
+          });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
 
       if (method === 'POST' && pathname === '/api/storefront/quote') {
@@ -2997,6 +3086,36 @@ export async function createIcommerceServer(options = {}) {
           entries,
           lastSeq: store.getLastEventSeq(),
         });
+      }
+
+      const storefrontMediaMatch = pathname.match(/^\/api\/server\/storefront\/media\/([^/]+)$/);
+      if (method === 'PUT' && storefrontMediaMatch) {
+        const auth = requireAuth(req, res, 'operator');
+        if (!auth) return;
+        const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
+        const body = await readJsonBody(req);
+        try {
+          const media = store.setProductMedia(sku, {
+            imageUrl: body.imageUrl ?? body.image_url ?? null,
+            altText: body.altText ?? body.alt_text ?? null,
+          });
+          eventBus.publish('server.storefront.media_updated', {
+            sku,
+            has_image: Boolean(media),
+            actor: auth.principal.name,
+          });
+          return sendJson(res, 200, { success: true, media });
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+
+      if (method === 'DELETE' && storefrontMediaMatch) {
+        const auth = requireAuth(req, res, 'operator');
+        if (!auth) return;
+        const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
+        store.setProductMedia(sku, { imageUrl: null });
+        return sendJson(res, 200, { success: true, sku, deleted: true });
       }
 
       // Autonomous Ops Playbooks (`/api/server/playbooks`)
@@ -4413,13 +4532,20 @@ export async function createIcommerceServer(options = {}) {
               .createItem({ sku, name, initialQuantity })
               .catch(() => null);
           }
+          let media = null;
+          if (typeof body.imageUrl === 'string' && body.imageUrl.trim()) {
+            media = store.setProductMedia(sku, {
+              imageUrl: body.imageUrl.trim(),
+              altText: typeof body.imageAlt === 'string' ? body.imageAlt.trim() : name,
+            });
+          }
           eventBus.publish('commerce.product.created', {
             product_id: product.id,
             sku,
             name: product.name,
             actor: auth.principal.name,
           });
-          return sendJson(res, 201, { success: true, product, inventoryItem });
+          return sendJson(res, 201, { success: true, product, inventoryItem, media });
         } catch (err) {
           return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
         }
@@ -4452,6 +4578,7 @@ export async function createIcommerceServer(options = {}) {
             format: /** @type {'auto' | 'shopify' | 'generic'} */ (format),
             apply,
             onConflict: /** @type {'skip' | 'update'} */ (onConflict),
+            onProductMedia: (sku, media) => store.setProductMedia(sku, media),
           });
           if (apply) {
             eventBus.publish('commerce.import.completed', {

@@ -76,6 +76,7 @@ export function buildStorefrontCatalogJsonLd(params) {
             '@type': 'Product',
             name: p.name,
             sku: p.sku,
+            ...(p.imageUrl ? { image: p.imageUrl } : {}),
             ...(p.description ? { description: p.description } : {}),
             ...(p.reviewCount > 0 && p.averageRating > 0
               ? {
@@ -123,6 +124,7 @@ export function buildProductPageJsonLd(params) {
     '@type': 'Product',
     name: p.name,
     sku: p.sku,
+    ...(p.imageUrl ? { image: p.imageUrl } : {}),
     ...(p.description ? { description: p.description } : {}),
     brand: {
       '@type': 'Brand',
@@ -229,9 +231,9 @@ export function renderProductDetailPage(params) {
   <meta property="og:title" content="${escapeHtml(p.name)} — ${escapeHtml(params.storeName)}" />
   <meta property="og:description" content="${escapeHtml(p.description || `${params.currency} ${p.price}`)}" />
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+  ${p.imageUrl ? `<meta property="og:image" content="${escapeHtml(p.imageUrl)}" />\n  <meta name="twitter:card" content="summary_large_image" />` : '<meta name="twitter:card" content="summary" />'}
   <meta property="product:price:amount" content="${escapeHtml(p.price)}" />
   <meta property="product:price:currency" content="${escapeHtml(params.currency)}" />
-  <meta name="twitter:card" content="summary" />
   <script type="application/ld+json" nonce="${nonce}">${jsonLd}</script>
   <style nonce="${nonce}">
     :root{--accent:${accent};--bg:#f8fafc;--card:#ffffff;--ink:#0f172a;--muted:#64748b;--border:#e2e8f0}
@@ -258,6 +260,7 @@ export function renderProductDetailPage(params) {
     .rev-form{display:flex;flex-direction:column;gap:10px;margin-top:14px}
     .rev-form input,.rev-form select,.rev-form textarea{font:inherit;padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--ink)}
     .rev-form button{align-self:flex-start;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:9px 16px;font-weight:600;cursor:pointer}
+    .hero-img{width:100%;max-height:360px;object-fit:cover;border-radius:12px;margin-bottom:16px;border:1px solid var(--border)}
     footer{margin-top:24px;color:var(--muted);font-size:12px}
   </style>
 </head>
@@ -265,6 +268,7 @@ export function renderProductDetailPage(params) {
   <div class="wrap">
     <a class="back" href="${escapeHtml(backUrl)}">&larr; ${escapeHtml(L.backToStore)}</a>
     <main class="card">
+      ${p.imageUrl ? `<img class="hero-img" src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.imageAlt || p.name)}" />` : ''}
       <div class="brand">${escapeHtml(params.storeName)}</div>
       <h1>${escapeHtml(p.name)}</h1>
       <div class="sku">SKU: ${escapeHtml(p.sku)}</div>
@@ -322,6 +326,7 @@ export function renderProductDetailPage(params) {
     "default-src 'none'",
     `style-src 'nonce-${nonce}'`,
     `script-src 'nonce-${nonce}'`,
+    "img-src 'self' https: data:",
     "connect-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'self'",

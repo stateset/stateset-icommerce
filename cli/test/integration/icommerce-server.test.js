@@ -4073,3 +4073,92 @@ test('Storefront awards loyalty points on checkout, verifies buyer reviews, and 
     await server.close();
   }
 });
+
+test('Storefront imports Shopify Image Src media, applies visual themes/banners, and syncs abandoned carts', async () => {
+  const adminToken = 'ss_srv_wave27_token_7272';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Editorial Goods',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+
+    // 1. Configure editorial theme + custom announcement banner
+    const cfgRes = await fetch(`${info.url}/api/server/storefront`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        theme: 'editorial',
+        announcementText: 'Winter Studio Drop Live Now',
+        logoUrl: 'https://cdn.example.com/logo.svg',
+      }),
+    });
+    assert.equal(cfgRes.status, 200);
+
+    // 2. Import Shopify CSV with Image Src -> automatically persists media & exposes on /shop & /shop/p/:sku
+    const csv = [
+      'Handle,Title,Body (HTML),Status,Option1 Value,Variant SKU,Variant Price,Variant Inventory Qty,Image Src,Image Alt Text',
+      'linen-tote,Japanese Linen Tote,<p>Heavyweight woven linen.</p>,active,Natural,TOT-01,68.00,12,https://cdn.example.com/tote.jpg,Natural linen tote bag',
+    ].join('\n');
+    const imp = await fetch(`${info.url}/api/commerce/import/csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ entity: 'products', csv, apply: true }),
+    });
+    assert.equal(imp.status, 201);
+
+    // 3. Reject unsafe javascript: media URL
+    const badMedia = await fetch(`${info.url}/api/server/storefront/media/TOT-01`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ imageUrl: 'javascript:alert(1)' }),
+    });
+    assert.equal(badMedia.status, 400);
+
+    // 4. Verify theme, announcement, logo, and image render on /shop, /api/storefront/products, and /shop/p/TOT-01
+    const cat = await fetch(`${info.url}/api/storefront/products`).then((r) => r.json());
+    assert.equal(cat.products[0].imageUrl, 'https://cdn.example.com/tote.jpg');
+
+    const shopHtml = await fetch(`${info.url}/shop`).then((r) => r.text());
+    assert.match(shopHtml, /data-theme="editorial"/);
+    assert.match(shopHtml, /Winter Studio Drop Live Now/);
+    assert.match(shopHtml, /https:\/\/cdn\.example\.com\/logo\.svg/);
+
+    const prodHtml = await fetch(`${info.url}/shop/p/TOT-01`).then((r) => r.text());
+    assert.match(prodHtml, /property="og:image" content="https:\/\/cdn\.example\.com\/tote\.jpg"/);
+    assert.match(prodHtml, /summary_large_image/);
+    assert.match(prodHtml, /class="hero-img" src="https:\/\/cdn\.example\.com\/tote\.jpg"/);
+
+    // 5. Server-side abandoned cart sync creates & updates an active commerce cart cleanly
+    const sync1 = await fetch(`${info.url}/api/storefront/carts/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'shopper@studio.example',
+        items: [{ sku: 'TOT-01', quantity: 1 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(sync1.success, true);
+    assert.equal(sync1.subtotal, '68.00');
+
+    const sync2 = await fetch(`${info.url}/api/storefront/carts/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'shopper@studio.example',
+        items: [{ sku: 'TOT-01', quantity: 2 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(sync2.cartId, sync1.cartId);
+    assert.equal(sync2.subtotal, '136.00');
+  } finally {
+    await server.close();
+  }
+});

@@ -30,11 +30,40 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
 
 const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
 
+export const STOREFRONT_THEMES = Object.freeze(['modern', 'editorial', 'minimal', 'bold']);
+
+export function validateSafeMediaUrl(raw, fieldName = 'imageUrl') {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  const str = String(raw).trim();
+  if (str.length > 2048) {
+    throw new Error(`${fieldName} must be 2048 characters or fewer.`);
+  }
+  if (str.startsWith('/') && !str.startsWith('//')) {
+    return str;
+  }
+  let parsed;
+  try {
+    parsed = new URL(str);
+  } catch {
+    throw new Error(`${fieldName} must be a valid https:// URL or relative path.`);
+  }
+  const proto = parsed.protocol.toLowerCase();
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (proto !== 'https:' && !(proto === 'http:' && isLoopback)) {
+    throw new Error(`${fieldName} must use https:// (http:// is allowed only for localhost).`);
+  }
+  return parsed.toString();
+}
+
 export const DEFAULT_STOREFRONT_CONFIG = Object.freeze({
   enabled: true,
   checkoutEnabled: true,
   storeName: null,
   tagline: 'Direct-to-customer commerce powered by StateSet iCommerce',
+  theme: 'modern',
+  logoUrl: null,
+  announcementText: null,
   currency: 'USD',
   locale: 'en-US',
   accentColor: '#2563eb',
@@ -136,6 +165,27 @@ export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STO
     const clean = String(patch.tagline ?? '').trim();
     if (clean.length > 200) throw new Error('tagline must be 200 characters or fewer.');
     next.tagline = clean || DEFAULT_STOREFRONT_CONFIG.tagline;
+  }
+  if (patch.theme !== undefined) {
+    const t = String(patch.theme || '')
+      .trim()
+      .toLowerCase();
+    if (!STOREFRONT_THEMES.includes(t)) {
+      throw new Error(`theme must be one of: ${STOREFRONT_THEMES.join(', ')}.`);
+    }
+    next.theme = t;
+  }
+  if (patch.logoUrl !== undefined) {
+    next.logoUrl = validateSafeMediaUrl(patch.logoUrl, 'logoUrl');
+  }
+  if (patch.announcementText !== undefined) {
+    if (patch.announcementText === null || String(patch.announcementText).trim() === '') {
+      next.announcementText = null;
+    } else {
+      const clean = String(patch.announcementText).trim();
+      if (clean.length > 200) throw new Error('announcementText must be 200 characters or fewer.');
+      next.announcementText = clean;
+    }
   }
   if (patch.currency !== undefined) {
     const code = String(patch.currency || '')

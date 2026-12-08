@@ -168,6 +168,9 @@ ${chalk.dim('COMMON OPTIONS:')}
   --enabled <on|off>         Enable or disable public /shop storefront via \`storefront set\`
   --checkout <on|off>        Enable or disable public checkout via \`storefront set\`
   --payment-mode <mode>      Checkout payment mode: invoice or stripe_checkout
+  --theme <preset>           Storefront visual theme: modern, editorial, minimal, bold
+  --announcement <text|none> Custom storefront announcement banner text
+  --logo <https-url|none>    Optional storefront logo image URL
   --format <auto|shopify|generic> CSV format for \`import\` (default: auto)
   --on-conflict <skip|update> Existing SKU behavior for \`import\` (default: skip)
   --import-products <file>   Shopify or generic products CSV to import during \`setup\`
@@ -276,6 +279,16 @@ function buildStorefrontPatchFromValues(values) {
   }
   if (values['payment-mode'] !== undefined) {
     patch.paymentMode = values['payment-mode'];
+  }
+  if (values.theme !== undefined) {
+    patch.theme = values.theme;
+  }
+  if (values.announcement !== undefined) {
+    patch.announcementText =
+      String(values.announcement).toLowerCase() === 'none' ? null : values.announcement;
+  }
+  if (values.logo !== undefined) {
+    patch.logoUrl = String(values.logo).toLowerCase() === 'none' ? null : values.logo;
   }
   if (values['tax-bps'] !== undefined) {
     patch.taxRateBps = Number.parseInt(values['tax-bps'], 10);
@@ -2462,6 +2475,16 @@ async function cmdStorefront(positionals, values) {
     if (values['payment-mode'] !== undefined) {
       patch.paymentMode = values['payment-mode'];
     }
+    if (values.theme !== undefined) {
+      patch.theme = values.theme;
+    }
+    if (values.announcement !== undefined) {
+      patch.announcementText =
+        String(values.announcement).toLowerCase() === 'none' ? null : values.announcement;
+    }
+    if (values.logo !== undefined) {
+      patch.logoUrl = String(values.logo).toLowerCase() === 'none' ? null : values.logo;
+    }
     if (values['tax-bps'] !== undefined) {
       patch.taxRateBps = Number.parseInt(values['tax-bps'], 10);
     }
@@ -2993,6 +3016,9 @@ async function main() {
       enabled: { type: 'string' },
       checkout: { type: 'string' },
       'payment-mode': { type: 'string' },
+      theme: { type: 'string' },
+      announcement: { type: 'string' },
+      logo: { type: 'string' },
       format: { type: 'string' },
       'on-conflict': { type: 'string' },
       'import-products': { type: 'string' },
