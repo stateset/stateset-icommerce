@@ -397,6 +397,7 @@ export function renderPrintableOrderReceiptHtml(params) {
       <div>
         <h1>${escapeHtml(params.storeName)}</h1>
         <div class="muted">Order ${escapeHtml(r.orderNumber)}${r.createdAt ? ` · ${escapeHtml(r.createdAt)}` : ''}</div>
+        ${params.compliance?.taxIdNumber ? `<div class="muted">${escapeHtml(params.compliance.taxIdLabel || 'Tax ID')}: ${escapeHtml(params.compliance.taxIdNumber)}</div>` : ''}
       </div>
       <span class="badge">${escapeHtml(r.status)}</span>
     </div>
@@ -405,6 +406,8 @@ export function renderPrintableOrderReceiptHtml(params) {
       <tbody>${rowsHtml}</tbody>
     </table>
     <div class="total"><span>Total</span><span>${escapeHtml(r.currency)} ${escapeHtml(r.totalAmount)}</span></div>
+    ${params.compliance?.indiaGstBreakdown ? `<p class="muted">GST Breakdown (${escapeHtml(params.compliance.indiaGstBreakdown.mode)}): ${params.compliance.indiaGstBreakdown.mode === 'intra_state' ? `CGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.cgstAmount)} + SGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.sgstAmount)}` : `IGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.igstAmount)}`}</p>` : ''}
+    ${params.compliance?.zatcaQrBase64 ? `<div class="digest">ZATCA Phase 1 TLV QR (Base64): ${escapeHtml(params.compliance.zatcaQrBase64)}</div>` : ''}
     ${params.supportEmail ? `<p class="muted">Support: ${escapeHtml(params.supportEmail)}</p>` : ''}
     <div class="digest">Receipt SHA-256 Digest: ${escapeHtml(params.digest)}</div>
     <div class="actions"><button id="print-btn" type="button">Print / Save PDF</button></div>

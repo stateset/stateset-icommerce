@@ -240,6 +240,13 @@ export function renderOperatorDashboard({
             <select id="sf-pay" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
               <option value="invoice">Invoice / Local</option>
               <option value="stripe_checkout">Stripe Checkout</option>
+              <option value="cod">Cash on Delivery (COD)</option>
+              <option value="net_invoice">Open Invoice (Kauf auf Rechnung)</option>
+              <option value="pix_qr">Pix QR (Brazil)</option>
+              <option value="upi_qr">UPI QR (India)</option>
+              <option value="sepa_qr">SEPA GiroCode QR (EU/DACH)</option>
+              <option value="promptpay_qr">PromptPay QR (Thailand)</option>
+              <option value="paynow_qr">PayNow QR (Singapore)</option>
             </select>
             <select id="sf-theme" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
               <option value="modern">Theme: Modern</option>
@@ -561,6 +568,17 @@ export function renderOperatorDashboard({
                 );
               });
               btns.appendChild(slipBtn);
+              var einvBtn = document.createElement('button');
+              einvBtn.type = 'button';
+              einvBtn.textContent = 'E-Invoice XML';
+              einvBtn.addEventListener('click', function () {
+                window.open(
+                  '/api/commerce/orders/' + encodeURIComponent(o.id) + '/e-invoice',
+                  '_blank',
+                  'noopener'
+                );
+              });
+              btns.appendChild(einvBtn);
               if (allowApply && (st === 'pending' || st === 'confirmed' || st === 'processing')) {
                 var shipBtn = document.createElement('button');
                 shipBtn.type = 'button';

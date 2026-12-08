@@ -69,6 +69,11 @@ export const DEFAULT_STOREFRONT_CONFIG = Object.freeze({
   accentColor: '#2563eb',
   supportEmail: null,
   paymentMode: 'invoice',
+  paymentMethods: null,
+  codMaxAmount: null,
+  invoiceTermsDays: 14,
+  bankPaymentConfig: null,
+  compliance: null,
   pricesIncludeTax: false,
   taxRateBps: 0,
   shippingFlatRate: '0.00',
@@ -226,10 +231,128 @@ export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STO
     const mode = String(patch.paymentMode || '')
       .trim()
       .toLowerCase();
-    if (mode !== 'invoice' && mode !== 'stripe_checkout') {
-      throw new Error('paymentMode must be "invoice" or "stripe_checkout".');
+    const ALLOWED_MODES = [
+      'invoice',
+      'stripe_checkout',
+      'cod',
+      'net_invoice',
+      'pix_qr',
+      'upi_qr',
+      'sepa_qr',
+      'promptpay_qr',
+      'paynow_qr',
+    ];
+    if (!ALLOWED_MODES.includes(mode)) {
+      throw new Error(`paymentMode must be one of: ${ALLOWED_MODES.join(', ')}.`);
     }
     next.paymentMode = mode;
+  }
+  if (patch.paymentMethods !== undefined) {
+    if (patch.paymentMethods === null) {
+      next.paymentMethods = null;
+    } else if (!Array.isArray(patch.paymentMethods) || patch.paymentMethods.length === 0) {
+      throw new Error('paymentMethods must be a non-empty array of payment method identifiers.');
+    } else {
+      const ALLOWED_METHODS = new Set([
+        'invoice',
+        'stripe_checkout',
+        'cod',
+        'net_invoice',
+        'pix_qr',
+        'upi_qr',
+        'sepa_qr',
+        'promptpay_qr',
+        'paynow_qr',
+      ]);
+      const cleaned = [];
+      for (const rawM of patch.paymentMethods) {
+        const m = String(rawM || '')
+          .trim()
+          .toLowerCase();
+        if (!ALLOWED_METHODS.has(m)) {
+          throw new Error(`Unsupported payment method: "${rawM}".`);
+        }
+        if (!cleaned.includes(m)) cleaned.push(m);
+      }
+      next.paymentMethods = cleaned;
+    }
+  }
+  if (patch.invoiceTermsDays !== undefined) {
+    const days = Number.parseInt(String(patch.invoiceTermsDays), 10);
+    if (!Number.isInteger(days) || days < 1 || days > 180) {
+      throw new Error('invoiceTermsDays must be an integer between 1 and 180.');
+    }
+    next.invoiceTermsDays = days;
+  }
+  if (patch.bankPaymentConfig !== undefined) {
+    if (patch.bankPaymentConfig === null) {
+      next.bankPaymentConfig = null;
+    } else if (
+      typeof patch.bankPaymentConfig === 'object' &&
+      !Array.isArray(patch.bankPaymentConfig)
+    ) {
+      const prev =
+        next.bankPaymentConfig && typeof next.bankPaymentConfig === 'object'
+          ? next.bankPaymentConfig
+          : {};
+      const merged = { ...prev };
+      for (const key of [
+        'pixKey',
+        'merchantCity',
+        'upiVpa',
+        'sepaIban',
+        'sepaBic',
+        'promptPayTarget',
+        'payNowUen',
+      ]) {
+        if (patch.bankPaymentConfig[key] !== undefined) {
+          const val = patch.bankPaymentConfig[key];
+          merged[key] =
+            val === null || String(val).trim() === '' ? null : String(val).trim().slice(0, 120);
+        }
+      }
+      next.bankPaymentConfig = merged;
+    } else {
+      throw new Error('bankPaymentConfig must be an object or null.');
+    }
+  }
+  if (patch.compliance !== undefined) {
+    if (patch.compliance === null) {
+      next.compliance = null;
+    } else if (typeof patch.compliance === 'object' && !Array.isArray(patch.compliance)) {
+      const prev = next.compliance && typeof next.compliance === 'object' ? next.compliance : {};
+      const merged = { ...prev };
+      if (patch.compliance.sellerCountry !== undefined) {
+        merged.sellerCountry = patch.compliance.sellerCountry
+          ? String(patch.compliance.sellerCountry).trim().toUpperCase().slice(0, 2)
+          : null;
+      }
+      if (patch.compliance.sellerState !== undefined) {
+        merged.sellerState = patch.compliance.sellerState
+          ? String(patch.compliance.sellerState).trim().toUpperCase().slice(0, 12)
+          : null;
+      }
+      for (const strKey of ['taxIdNumber', 'taxIdLabel', 'withdrawalNotice']) {
+        if (patch.compliance[strKey] !== undefined) {
+          const val = patch.compliance[strKey];
+          merged[strKey] =
+            val === null || String(val).trim() === '' ? null : String(val).trim().slice(0, 200);
+        }
+      }
+      for (const urlKey of ['impressumUrl', 'termsUrl', 'privacyUrl']) {
+        if (patch.compliance[urlKey] !== undefined) {
+          merged[urlKey] = validateSafeMediaUrl(patch.compliance[urlKey], `compliance.${urlKey}`);
+        }
+      }
+      for (const boolKey of ['enableEuReverseCharge', 'enableZatcaQr', 'collectBuyerTaxId']) {
+        if (patch.compliance[boolKey] !== undefined) {
+          merged[boolKey] = Boolean(patch.compliance[boolKey]);
+        }
+      }
+      next.compliance = merged;
+    } else {
+      throw new Error('compliance must be an object or null.');
+    }
   }
   if (patch.pricesIncludeTax !== undefined) {
     if (typeof patch.pricesIncludeTax !== 'boolean') {
@@ -270,6 +393,17 @@ export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STO
       'freeShippingThreshold',
       { allowNull: true, decimals },
     );
+  }
+  if (patch.codMaxAmount !== undefined) {
+    next.codMaxAmount = normalizeNonNegativeDecimal(patch.codMaxAmount, 'codMaxAmount', {
+      allowNull: true,
+      decimals,
+    });
+  } else if (patch.currency !== undefined && next.codMaxAmount !== null) {
+    next.codMaxAmount = normalizeNonNegativeDecimal(next.codMaxAmount, 'codMaxAmount', {
+      allowNull: true,
+      decimals,
+    });
   }
 
   return next;
@@ -505,7 +639,14 @@ export function buildAgentCommerceManifest({
         storefront?.enabled && storefront?.checkoutEnabled && allowApply && !maintenanceMode,
       ),
       paymentMode: storefront?.paymentMode || 'invoice',
+      paymentMethods: Array.isArray(storefront?.paymentMethods)
+        ? storefront.paymentMethods
+        : [storefront?.paymentMode || 'invoice'],
       pricesIncludeTax: Boolean(storefront?.pricesIncludeTax),
+      zeroSaasLocalQrPayments: true,
+      euReverseCharge: Boolean(storefront?.compliance?.enableEuReverseCharge),
+      zatcaQrReceipts: Boolean(storefront?.compliance?.enableZatcaQr),
+      ubl21EInvoicing: true,
       coupons: true,
       giftCards: true,
       idempotentCheckout: true,

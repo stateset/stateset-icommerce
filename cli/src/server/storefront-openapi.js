@@ -84,6 +84,10 @@ export function buildStorefrontOpenApiSpec({
               type: 'string',
               description: 'Shipping zone method ID (e.g. standard, express)',
             },
+            buyerTaxId: {
+              type: 'string',
+              description: 'Optional B2B VAT ID (enables EU Reverse Charge) / CPF / GSTIN',
+            },
             inPerson: { type: 'boolean', default: false },
           },
         },
@@ -99,6 +103,15 @@ export function buildStorefrontOpenApiSpec({
             shippingCountry: { type: 'string' },
             shippingRegion: { type: 'string' },
             shippingMethod: { type: 'string' },
+            paymentMethod: {
+              type: 'string',
+              description:
+                'Enabled checkout rail: invoice, stripe_checkout, cod, net_invoice, pix_qr, upi_qr, sepa_qr, promptpay_qr, paynow_qr',
+            },
+            buyerTaxId: {
+              type: 'string',
+              description: 'Optional B2B VAT ID / CPF / CNPJ / GSTIN / RFC / RUT',
+            },
             couponCode: { type: 'string' },
             giftCardCode: { type: 'string' },
             paymentLinkSlug: {

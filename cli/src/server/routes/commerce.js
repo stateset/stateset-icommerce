@@ -13,6 +13,8 @@ import {
   renderReturnUpdateEmail,
   renderShipmentDispatchedEmail,
 } from '../email-mailer.js';
+import { computeOrderReceiptDigest } from '../payment-checkout.js';
+import { renderUbl21EInvoiceXml } from '../regional-compliance.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -405,6 +407,56 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
         ...ctx.SECURITY_HEADERS,
       });
       res.end(html);
+      return;
+    }
+
+    const orderEInvoiceMatch = pathname.match(/^\/api\/commerce\/orders\/([^/]+)\/e-invoice$/);
+    if (method === 'GET' && orderEInvoiceMatch) {
+      const auth = requireAuth(req, res, 'viewer');
+      if (!auth) return;
+      if (!commerce) return sendJson(res, 503, { error: 'Commerce store unavailable' });
+      const orderId = decodeURIComponent(orderEInvoiceMatch[1]);
+      const order = await commerce.orders.get(orderId).catch(() => null);
+      if (!order) return sendJson(res, 404, { error: 'Order not found' });
+      const customer = order.customerId
+        ? await commerce.customers.get(order.customerId).catch(() => null)
+        : null;
+      const sf = store.getStorefrontConfig();
+      const orderRef = order.orderNumber || order.id;
+      const receiptDigest = computeOrderReceiptDigest({
+        orderId: order.id,
+        orderNumber: orderRef,
+        currency: order.currency || sf.currency || 'EUR',
+        totalAmount: String(order.totalAmountExact ?? order.totalAmount ?? '0.00'),
+        items: Array.isArray(order.items)
+          ? order.items.map((it) => ({
+              sku: it.sku,
+              name: it.name,
+              quantity: it.quantity,
+              unitPrice: String(it.unitPriceExact ?? it.unitPrice ?? '0.00'),
+            }))
+          : [],
+        createdAt: order.createdAt || null,
+      });
+      const xml = renderUbl21EInvoiceXml({
+        storeName: sf.storeName || meta.serverName,
+        sellerTaxId: sf.compliance?.taxIdNumber || null,
+        sellerCountry: sf.compliance?.sellerCountry || 'DE',
+        order,
+        customer,
+        buyerTaxId: url.searchParams.get('buyerTaxId') || null,
+        taxRateBps: sf.taxRateBps || 0,
+        pricesIncludeTax: Boolean(sf.pricesIncludeTax),
+        receiptDigest,
+      });
+      const safeFile = String(orderRef).replace(/[^A-Za-z0-9._-]/g, '_');
+      res.writeHead(200, {
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Content-Disposition': `attachment; filename="e-invoice-${safeFile}.xml"`,
+        'Cache-Control': 'no-store',
+        ...ctx.SECURITY_HEADERS,
+      });
+      res.end(xml);
       return;
     }
 

@@ -49,6 +49,16 @@ This project follows Keep a Changelog and Semantic Versioning.
   - **Printable Warehouse Packing Slips**: Authenticated CSP-hardened
     `GET /api/commerce/orders/:id/packing-slip` pick-pack sheets linked from
     every order card in `/dashboard`.
+  - **Zero-SaaS Global Payment Rails & Statutory Compliance Engine**:
+    Multi-method storefront checkout supporting Cash on Delivery (`cod` with
+    exact-decimal `codMaxAmount` cap), DACH/B2B Open Invoice (`net_invoice` /
+    Kauf auf Rechnung), and standards-compliant zero-fee QR bank payloads for
+    Brazil **Pix** (EMVCo BR Code CRC-16), India **UPI**, Europe/DACH **SEPA
+    EPC069-12 GiroCode**, Thailand **PromptPay**, and Singapore **PayNow**.
+    Includes EU Cross-Border B2B Reverse Charge (0% VAT), Saudi **ZATCA Phase 1**
+    TLV Base64 QR receipts, pure-`BigInt` India **CGST/SGST vs IGST** breakdown,
+    DACH legal links (`Impressum`/Terms/Privacy), and EN 16931 / **UBL 2.1 /
+    XRechnung** XML e-invoices (`GET /api/commerce/orders/:id/e-invoice`).
   - **Global Regional Launchpad (12 World Regions, Tax-Inclusive `BigInt` VAT/GST & 18 Languages)**:
     Pure-`BigInt` tax-inclusive pricing (`pricesIncludeTax`) extracting VAT/GST
     across 0/2/3-decimal currencies, 1-command regional bootstrap (`stateset-server

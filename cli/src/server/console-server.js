@@ -47,6 +47,7 @@ import {
 import { TransactionalEmailService } from './email-mailer.js';
 import { ProductMediaStorage } from './media-storage.js';
 import { resolveRegionalTaxRule, resolveZoneShippingOptions } from './shipping-tax.js';
+import { isEuReverseChargeEligible } from './regional-compliance.js';
 import { handleCommerceRoutes } from './routes/commerce.js';
 import { handleCustomerAccountRoutes } from './routes/customer-account.js';
 import { handleEmailShippingTaxRoutes } from './routes/email-shipping-tax.js';
@@ -574,6 +575,7 @@ export async function createIcommerceServer(options = {}) {
     shippingCountry = null,
     shippingRegion = null,
     shippingMethod = null,
+    buyerTaxId = null,
     inPerson = false,
   } = {}) {
     if (!commerce?.products) {
@@ -716,12 +718,28 @@ export async function createIcommerceServer(options = {}) {
     }
 
     // Resolve regional jurisdiction tax & shipping zone rules (pure BigInt)
-    const taxRule = resolveRegionalTaxRule({
+    const rawTaxRule = resolveRegionalTaxRule({
       taxRules: store.listTaxRules(),
       countryCode: shippingCountry,
       regionCode: shippingRegion,
       defaultTaxRateBps: sf.taxRateBps,
     });
+    const reverseChargeApplied = Boolean(
+      sf.compliance?.enableEuReverseCharge &&
+      isEuReverseChargeEligible({
+        sellerCountry: sf.compliance?.sellerCountry,
+        buyerCountry: shippingCountry,
+        buyerTaxId,
+      }),
+    );
+    const taxRule = reverseChargeApplied
+      ? {
+          ...rawTaxRule,
+          rateBps: 0,
+          label: 'EU B2B Reverse Charge (0% VAT)',
+          matched: 'eu_reverse_charge',
+        }
+      : rawTaxRule;
     const prelim = calculateStorefrontQuote({
       lineItems: resolvedItems,
       currency: sf.currency,
@@ -797,6 +815,12 @@ export async function createIcommerceServer(options = {}) {
       couponCode: cleanCode,
       giftCard,
     });
+    if (reverseChargeApplied) {
+      quote.reverseChargeApplied = true;
+      quote.buyerTaxId = String(buyerTaxId || '')
+        .replace(/\s+/g, '')
+        .toUpperCase();
+    }
 
     return {
       quote,
@@ -807,6 +831,7 @@ export async function createIcommerceServer(options = {}) {
       giftCard,
       giftCardCode: cleanGiftCode,
       giftCardWarning,
+      reverseChargeApplied,
       storefront: sf,
     };
   }

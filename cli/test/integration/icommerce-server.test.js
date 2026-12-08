@@ -5563,3 +5563,227 @@ test('Global Regional Launchpad configures all 12 world regions via setup --regi
     fs.rmSync(srvDir, { recursive: true, force: true });
   }
 });
+
+test('Zero-SaaS local payment rails (SEPA QR, COD cap, Pix, UPI) & regional compliance (EU Reverse Charge, ZATCA QR, India GST, UBL 2.1 E-Invoice) work end-to-end', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-waveb-'));
+  const adminToken = 'ss_srv_waveb_compliance_token_888';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    stateDir: tmpDir,
+    dbPath: path.join(tmpDir, 'store.db'),
+    serverName: 'Global Commerce GmbH',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. DACH setup with SEPA GiroCode QR, COD (capped at €50), Net Invoice, and EU B2B Reverse Charge
+    await fetch(`${info.url}/api/server/regions/apply`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ region: 'dach' }),
+    });
+    await fetch(`${info.url}/api/server/storefront`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        paymentMode: 'sepa_qr',
+        paymentMethods: ['sepa_qr', 'net_invoice', 'cod'],
+        codMaxAmount: '50.00',
+        invoiceTermsDays: 30,
+        bankPaymentConfig: {
+          sepaIban: 'DE89370400440532013000',
+          sepaBic: 'COBADEFFXXX',
+          pixKey: 'vendas@global.com.br',
+          upiVpa: 'store@okaxis',
+        },
+        compliance: {
+          sellerCountry: 'DE',
+          taxIdNumber: 'DE123456789',
+          taxIdLabel: 'USt-IdNr.',
+          impressumUrl: 'https://global.example/impressum',
+          enableEuReverseCharge: true,
+          collectBuyerTaxId: true,
+        },
+      }),
+    });
+
+    await fetch(`${info.url}/api/commerce/products`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'Industrial Grinder',
+        sku: 'GRIND-100',
+        price: '119.00',
+        initialQuantity: 20,
+        activate: true,
+      }),
+    });
+
+    // EU cross-border B2B quote (DE seller -> FR buyer with valid FR VAT ID) zeroes VAT via Reverse Charge
+    const rcQuote = await fetch(`${info.url}/api/storefront/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ sku: 'GRIND-100', quantity: 1 }],
+        shippingCountry: 'FR',
+        buyerTaxId: 'FR40303265045',
+      }),
+    }).then((r) => r.json());
+    assert.equal(rcQuote.quote.taxRateBps, 0);
+    assert.equal(rcQuote.quote.taxAmount, '0.00');
+    assert.equal(rcQuote.quote.reverseChargeApplied, true);
+
+    // COD over €50.00 cap is rejected cleanly with 400
+    const codOverCap = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'buyer@berlin.de',
+        firstName: 'Lukas',
+        lastName: 'Weber',
+        shippingCountry: 'DE',
+        paymentMethod: 'cod',
+        items: [{ sku: 'GRIND-100', quantity: 1 }],
+      }),
+    });
+    assert.equal(codOverCap.status, 400);
+
+    // SEPA GiroCode QR checkout succeeds and returns valid EPC069-12 QR payload
+    const sepaRes = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'wb-sepa-01' },
+      body: JSON.stringify({
+        email: 'b2b@paris.fr',
+        firstName: 'Claire',
+        lastName: 'Moreau',
+        shippingCountry: 'FR',
+        buyerTaxId: 'FR40303265045',
+        paymentMethod: 'sepa_qr',
+        items: [{ sku: 'GRIND-100', quantity: 1 }],
+      }),
+    });
+    assert.equal(sepaRes.status, 201);
+    const sepaJson = await sepaRes.json();
+    assert.equal(sepaJson.payment.provider, 'sepa_qr');
+    assert.match(sepaJson.payment.qrPayload, /^BCD\n002\n1\nSCT\nCOBADEFFXXX/);
+    assert.equal(sepaJson.compliance.reverseChargeApplied, true);
+    assert.equal(sepaJson.compliance.sellerTaxId, 'DE123456789');
+
+    // EN 16931 / UBL 2.1 / XRechnung E-Invoice XML endpoint enforces auth and returns valid XML
+    const unauthXml = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(sepaJson.order.id)}/e-invoice`,
+    );
+    assert.equal(unauthXml.status, 401);
+
+    const xmlRes = await fetch(
+      `${info.url}/api/commerce/orders/${encodeURIComponent(sepaJson.order.id)}/e-invoice?buyerTaxId=FR40303265045`,
+      { headers: adminHeaders },
+    );
+    assert.equal(xmlRes.status, 200);
+    assert.match(xmlRes.headers.get('content-type') || '', /application\/xml/);
+    const xmlText = await xmlRes.text();
+    assert.match(xmlText, /xrechnung_3\.0/);
+    assert.match(xmlText, /DE123456789/);
+    assert.match(xmlText, /FR40303265045/);
+
+    // 2. India UPI QR + intra-state CGST/SGST breakdown
+    await fetch(`${info.url}/api/server/regions/apply`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ region: 'india' }),
+    });
+    await fetch(`${info.url}/api/server/storefront`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        paymentMode: 'upi_qr',
+        paymentMethods: ['upi_qr', 'cod'],
+        compliance: {
+          sellerCountry: 'IN',
+          sellerState: 'KA',
+          taxIdNumber: '29ABCDE1234F1Z5',
+          taxIdLabel: 'GSTIN',
+        },
+      }),
+    });
+    const upiCheckout = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'wb-upi-01' },
+      body: JSON.stringify({
+        email: 'aarav@bengaluru.in',
+        firstName: 'Aarav',
+        lastName: 'Sharma',
+        shippingCountry: 'IN',
+        shippingRegion: 'KA',
+        paymentMethod: 'upi_qr',
+        items: [{ sku: 'GRIND-100', quantity: 1 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(upiCheckout.payment.provider, 'upi_qr');
+    assert.match(upiCheckout.payment.qrPayload, /^upi:\/\/pay\?pa=store%40okaxis/);
+    assert.equal(upiCheckout.compliance.indiaGstBreakdown.mode, 'intra_state');
+
+    // 3. Saudi Arabia ZATCA Phase 1 TLV QR on checkout & printable HTML receipt
+    await fetch(`${info.url}/api/server/regions/apply`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ region: 'mena' }),
+    });
+    await fetch(`${info.url}/api/server/storefront`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        paymentMode: 'cod',
+        paymentMethods: ['cod'],
+        codMaxAmount: null,
+        compliance: {
+          sellerCountry: 'SA',
+          taxIdNumber: '310122393500003',
+          taxIdLabel: 'VAT Number',
+          enableZatcaQr: true,
+        },
+      }),
+    });
+    const saCheckout = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'wb-sa-01' },
+      body: JSON.stringify({
+        email: 'noura@riyadh.sa',
+        firstName: 'Noura',
+        lastName: 'Al-Saud',
+        shippingCountry: 'SA',
+        paymentMethod: 'cod',
+        items: [{ sku: 'GRIND-100', quantity: 1 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(saCheckout.payment.provider, 'cod');
+    assert.ok(saCheckout.compliance.zatcaQrBase64);
+
+    const saReceiptHtml = await fetch(`${info.url}${saCheckout.receiptUrl}`).then((r) => r.text());
+    assert.match(saReceiptHtml, /310122393500003/);
+    assert.match(saReceiptHtml, /ZATCA Phase 1 TLV QR/);
+
+    // Verify /shop & /dashboard expose multi-method payment & E-Invoice XML controls
+    const [shopHtml, dashHtml] = await Promise.all([
+      fetch(`${info.url}/shop`).then((r) => r.text()),
+      fetch(`${info.url}/`).then((r) => r.text()),
+    ]);
+    assert.match(shopHtml, /id="payment-method-select"/);
+    assert.match(shopHtml, /id="buyer-tax-id-input"/);
+    assert.match(dashHtml, /E-Invoice XML/);
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -306,6 +306,14 @@ export function renderPublicStorefront({
             <label for="shipping-method-select">Shipping Method</label>
             <select id="shipping-method-select"></select>
           </div>
+          <div id="payment-method-field" class="field hidden">
+            <label for="payment-method-select">Payment Method</label>
+            <select id="payment-method-select"></select>
+          </div>
+          <div id="buyer-tax-id-field" class="field hidden">
+            <label for="buyer-tax-id-input">VAT / Tax ID (optional B2B / CPF / GSTIN)</label>
+            <input id="buyer-tax-id-input" type="text" maxlength="64" placeholder="e.g. DE123456789 / GSTIN / CPF" />
+          </div>
           <div id="checkout-error" class="notice danger hidden" style="margin-bottom:0"></div>
           <button id="checkout-btn" class="primary" type="submit">${escapeHtml(L.placeOrder)}</button>
         </form>
@@ -347,7 +355,7 @@ export function renderPublicStorefront({
 
     <footer>
       <span>${escapeHtml(L.poweredBy)}</span>
-      <span>${safeSupport ? `${safeSupport} · ` : ''}<a href="/api/storefront/docs" style="color:inherit">API Docs</a> · <a href="/.well-known/agent-commerce.json" style="color:inherit">AI Discovery</a></span>
+      <span id="legal-links-bar">${safeSupport ? `${safeSupport} · ` : ''}<a href="/api/storefront/docs" style="color:inherit">API Docs</a> · <a href="/.well-known/agent-commerce.json" style="color:inherit">AI Discovery</a></span>
     </footer>
   </div>
 
@@ -712,6 +720,8 @@ export function renderPublicStorefront({
           var regionInput = document.getElementById('region-input');
           var shipCountry = countryInput ? countryInput.value.trim().toUpperCase() : '';
           var shipRegion = regionInput ? regionInput.value.trim().toUpperCase() : '';
+          var buyerTaxEl = document.getElementById('buyer-tax-id-input');
+          var buyerTaxId = buyerTaxEl ? buyerTaxEl.value.trim().toUpperCase() : '';
           var quoteRes = await api('/api/storefront/quote', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -721,7 +731,8 @@ export function renderPublicStorefront({
               giftCardCode: activeGiftCard || undefined,
               shippingCountry: shipCountry || undefined,
               shippingRegion: shipRegion || undefined,
-              shippingMethod: activeShippingMethod || undefined
+              shippingMethod: activeShippingMethod || undefined,
+              buyerTaxId: buyerTaxId || undefined
             })
           });
           latestQuote = quoteRes.quote;
@@ -845,6 +856,53 @@ export function renderPublicStorefront({
           } else if (!cfg.checkoutAvailable) {
             statusBanner.textContent = 'Preview mode active (start server with --apply to accept live customer checkouts).';
             statusBanner.classList.remove('hidden');
+          }
+          var pmField = document.getElementById('payment-method-field');
+          var pmSel = document.getElementById('payment-method-select');
+          var pmLabels = {
+            stripe_checkout: 'Card / Apple Pay / Local APM (Stripe)',
+            cod: 'Cash on Delivery (COD)',
+            net_invoice: 'Open Invoice (Kauf auf Rechnung)',
+            pix_qr: 'Pix Instant QR (Brazil)',
+            upi_qr: 'UPI Instant QR (India)',
+            sepa_qr: 'SEPA GiroCode QR (Europe)',
+            promptpay_qr: 'PromptPay QR (Thailand)',
+            paynow_qr: 'PayNow QR (Singapore)',
+            invoice: 'Direct Order / Invoice'
+          };
+          if (pmField && pmSel && Array.isArray(cfg.paymentMethods) && cfg.paymentMethods.length > 1) {
+            clearEl(pmSel);
+            cfg.paymentMethods.forEach(function (m) {
+              var opt = document.createElement('option');
+              opt.value = m;
+              opt.textContent = pmLabels[m] || m;
+              if (m === cfg.paymentMode) opt.selected = true;
+              pmSel.appendChild(opt);
+            });
+            pmField.classList.remove('hidden');
+          }
+          var taxIdField = document.getElementById('buyer-tax-id-field');
+          if (taxIdField && cfg.compliance && (cfg.compliance.enableEuReverseCharge || cfg.compliance.collectBuyerTaxId)) {
+            taxIdField.classList.remove('hidden');
+          }
+          var legalBar = document.getElementById('legal-links-bar');
+          if (legalBar && cfg.compliance) {
+            [
+              ['Impressum', cfg.compliance.impressumUrl],
+              ['Terms', cfg.compliance.termsUrl],
+              ['Privacy', cfg.compliance.privacyUrl]
+            ].forEach(function (pair) {
+              if (!pair[1]) return;
+              var sep = document.createTextNode(' · ');
+              var a = document.createElement('a');
+              a.href = pair[1];
+              a.target = '_blank';
+              a.rel = 'noopener';
+              a.style.color = 'inherit';
+              a.textContent = pair[0];
+              legalBar.appendChild(sep);
+              legalBar.appendChild(a);
+            });
           }
           await loadProducts('');
           var params = new URLSearchParams(window.location.search);
@@ -978,6 +1036,8 @@ export function renderPublicStorefront({
       var shipMethodSelect = document.getElementById('shipping-method-select');
       if (countryField) countryField.addEventListener('change', function () { void refreshQuoteAndBag(); });
       if (regionField) regionField.addEventListener('change', function () { void refreshQuoteAndBag(); });
+      var buyerTaxField = document.getElementById('buyer-tax-id-input');
+      if (buyerTaxField) buyerTaxField.addEventListener('change', function () { void refreshQuoteAndBag(); });
       if (shipMethodSelect) {
         shipMethodSelect.addEventListener('change', function () {
           activeShippingMethod = shipMethodSelect.value;
@@ -1114,6 +1174,8 @@ export function renderPublicStorefront({
               shippingCountry: (document.getElementById('country-input') && document.getElementById('country-input').value.trim().toUpperCase()) || undefined,
               shippingRegion: (document.getElementById('region-input') && document.getElementById('region-input').value.trim().toUpperCase()) || undefined,
               shippingMethod: activeShippingMethod || undefined,
+              paymentMethod: (document.getElementById('payment-method-select') && document.getElementById('payment-method-select').value) || undefined,
+              buyerTaxId: (document.getElementById('buyer-tax-id-input') && document.getElementById('buyer-tax-id-input').value.trim().toUpperCase()) || undefined,
               couponCode: activeCoupon || undefined,
               giftCardCode: activeGiftCard || undefined,
               paymentLinkSlug: activePaymentLinkSlug || undefined,
@@ -1137,6 +1199,24 @@ export function renderPublicStorefront({
             rLink.rel = 'noopener';
             rLink.textContent = 'Printable Receipt';
             receiptBox.appendChild(rLink);
+          }
+          if (res.payment && (res.payment.instructions || res.payment.qrPayload)) {
+            var pInfo = document.createElement('div');
+            pInfo.className = 'meta';
+            pInfo.style.marginTop = '8px';
+            pInfo.textContent = res.payment.instructions || '';
+            receiptBox.appendChild(pInfo);
+            if (res.payment.qrPayload) {
+              var qrCode = document.createElement('pre');
+              qrCode.style.margin = '6px 0 0';
+              qrCode.style.padding = '8px';
+              qrCode.style.fontSize = '0.75rem';
+              qrCode.style.overflowX = 'auto';
+              qrCode.style.borderRadius = '6px';
+              qrCode.style.background = 'var(--surface)';
+              qrCode.textContent = res.payment.qrPayload;
+              receiptBox.appendChild(qrCode);
+            }
           }
           receiptBox.classList.remove('hidden');
           document.getElementById('track-order-input').value = orderRef;

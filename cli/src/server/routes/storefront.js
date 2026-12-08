@@ -19,6 +19,11 @@ import {
   renderReturnUpdateEmail,
   renderSubscriptionWelcomeEmail,
 } from '../email-mailer.js';
+import {
+  buildZatcaPhase1TlvBase64,
+  buildZeroSaasPaymentInstruction,
+  computeIndiaGstBreakdown,
+} from '../regional-compliance.js';
 
 export async function handleStorefrontRoutes(req, res, pathname, method, url, ctx) {
   const {
@@ -339,7 +344,18 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       shippingZones,
       taxRules,
       paymentMode: sf.paymentMode || 'invoice',
-      stripeCheckoutReady: Boolean(sf.paymentMode === 'stripe_checkout' && stripeSecretKey),
+      paymentMethods:
+        Array.isArray(sf.paymentMethods) && sf.paymentMethods.length > 0
+          ? sf.paymentMethods
+          : [sf.paymentMode || 'invoice'],
+      codMaxAmount: sf.codMaxAmount || null,
+      invoiceTermsDays: sf.invoiceTermsDays || 14,
+      compliance: sf.compliance || null,
+      stripeCheckoutReady: Boolean(
+        (sf.paymentMode === 'stripe_checkout' ||
+          (Array.isArray(sf.paymentMethods) && sf.paymentMethods.includes('stripe_checkout'))) &&
+        stripeSecretKey,
+      ),
       maintenanceMode: Boolean(policy.maintenanceMode),
       checkoutAvailable: Boolean(sf.checkoutEnabled && allowApply && !policy.maintenanceMode),
     });
@@ -831,6 +847,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         shippingCountry: body.shippingCountry ?? body.shipping_country ?? null,
         shippingRegion: body.shippingRegion ?? body.shipping_region ?? null,
         shippingMethod: body.shippingMethod ?? body.shipping_method ?? null,
+        buyerTaxId: body.buyerTaxId ?? body.buyer_tax_id ?? null,
         inPerson: Boolean(body.inPerson),
       });
       sendJson(res, 200, {
@@ -888,6 +905,27 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
     const shippingMethod = body.shippingMethod ?? body.shipping_method ?? null;
     const couponCodeInput = body.couponCode ?? body.coupon_code ?? null;
     const giftCardCodeInput = body.giftCardCode ?? body.gift_card_code ?? null;
+    const buyerTaxIdInput =
+      typeof (body.buyerTaxId ?? body.buyer_tax_id) === 'string'
+        ? String(body.buyerTaxId ?? body.buyer_tax_id)
+            .trim()
+            .toUpperCase()
+            .slice(0, 64)
+        : null;
+    const enabledMethods =
+      Array.isArray(sf.paymentMethods) && sf.paymentMethods.length > 0
+        ? sf.paymentMethods
+        : [sf.paymentMode || 'invoice'];
+    const rawPayMethod = body.paymentMethod ?? body.payment_method ?? null;
+    const selectedPaymentMethod = rawPayMethod
+      ? String(rawPayMethod).trim().toLowerCase()
+      : sf.paymentMode || enabledMethods[0] || 'invoice';
+    if (rawPayMethod && !enabledMethods.includes(selectedPaymentMethod)) {
+      sendJson(res, 400, {
+        error: `Payment method "${selectedPaymentMethod}" is not enabled on this storefront. Allowed: ${enabledMethods.join(', ')}.`,
+      });
+      return true;
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
       sendJson(res, 400, { error: 'A valid customer email is required.' });
       return true;
@@ -916,6 +954,8 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
               shippingMethod,
               couponCode: couponCodeInput,
               giftCardCode: giftCardCodeInput,
+              paymentMethod: selectedPaymentMethod,
+              buyerTaxId: buyerTaxIdInput,
               items: body.items,
             }),
           )
@@ -946,6 +986,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         shippingCountry,
         shippingRegion,
         shippingMethod,
+        buyerTaxId: buyerTaxIdInput,
       });
       if (resolved.outOfStock.length > 0) {
         sendJson(res, 409, {
@@ -953,6 +994,16 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
           outOfStock: resolved.outOfStock,
         });
         return true;
+      }
+      if (selectedPaymentMethod === 'cod' && sf.codMaxAmount) {
+        const dueCheck = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
+        const capCheck = parseDecimalToScaled(sf.codMaxAmount, 'codMaxAmount');
+        if (dueCheck > capCheck) {
+          sendJson(res, 400, {
+            error: `Cash on Delivery is capped at ${resolved.quote.currency} ${sf.codMaxAmount}.`,
+          });
+          return true;
+        }
       }
 
       let customer = null;
@@ -1023,7 +1074,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       }
 
       let payment = {
-        provider: 'invoice',
+        provider: selectedPaymentMethod,
         amountDue: resolved.quote.amountDue,
         currency: resolved.quote.currency,
         checkoutUrl: null,
@@ -1031,7 +1082,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       };
       const origin = getOrigin(req);
       const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
-      if (sf.paymentMode === 'stripe_checkout' && dueScaled > 0n) {
+      if (selectedPaymentMethod === 'stripe_checkout' && dueScaled > 0n) {
         if (!stripeSecretKey) {
           sendJson(res, 503, {
             error:
@@ -1058,6 +1109,16 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
           checkoutUrl: session.checkoutUrl,
           sessionId: session.sessionId,
         };
+      } else if (dueScaled > 0n && selectedPaymentMethod !== 'invoice') {
+        payment = buildZeroSaasPaymentInstruction({
+          paymentMethod: selectedPaymentMethod,
+          amountDue: resolved.quote.amountDue,
+          currency: resolved.quote.currency,
+          orderRef,
+          storeName: sf.storeName || meta.serverName,
+          bankPaymentConfig: sf.bankPaymentConfig,
+          invoiceTermsDays: sf.invoiceTermsDays,
+        });
       }
 
       let loyaltyAward = null;
@@ -1174,6 +1235,34 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         actor: `storefront:${email}`,
       });
 
+      const complianceInfo = {
+        sellerTaxId: sf.compliance?.taxIdNumber || null,
+        taxIdLabel: sf.compliance?.taxIdLabel || 'Tax ID',
+        buyerTaxId: buyerTaxIdInput || null,
+        reverseChargeApplied: Boolean(resolved.reverseChargeApplied),
+        zatcaQrBase64:
+          sf.compliance?.enableZatcaQr || sf.compliance?.sellerCountry === 'SA'
+            ? buildZatcaPhase1TlvBase64({
+                sellerName: sf.storeName || meta.serverName,
+                vatNumber: sf.compliance?.taxIdNumber || '',
+                timestampIso: createdAt,
+                totalWithVat: resolved.quote.total,
+                vatTotal: resolved.quote.taxAmount,
+              })
+            : null,
+        indiaGstBreakdown:
+          sf.compliance?.sellerCountry === 'IN' ||
+          String(shippingCountry || '').toUpperCase() === 'IN'
+            ? computeIndiaGstBreakdown({
+                taxAmount: resolved.quote.taxAmount,
+                rateBps: resolved.quote.taxRateBps,
+                sellerState: sf.compliance?.sellerState || null,
+                buyerState: shippingRegion || null,
+                currency: resolved.quote.currency,
+              })
+            : null,
+      };
+
       const responsePayload = {
         success: true,
         order: {
@@ -1190,6 +1279,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         giftCard: giftCardRedemption,
         loyalty: loyaltyAward,
         payment,
+        compliance: complianceInfo,
         receiptDigest,
         receiptUrl,
         trackingUrl,
@@ -1425,8 +1515,24 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       createdAt: order.createdAt || null,
     };
     const digest = computeOrderReceiptDigest(receipt);
+    const receiptCompliance = sf.compliance
+      ? {
+          taxIdNumber: sf.compliance.taxIdNumber || null,
+          taxIdLabel: sf.compliance.taxIdLabel || 'Tax ID',
+          zatcaQrBase64:
+            sf.compliance.enableZatcaQr || sf.compliance.sellerCountry === 'SA'
+              ? buildZatcaPhase1TlvBase64({
+                  sellerName: sf.storeName || meta.serverName,
+                  vatNumber: sf.compliance.taxIdNumber || '',
+                  timestampIso: receipt.createdAt || new Date().toISOString(),
+                  totalWithVat: receipt.totalAmount,
+                  vatTotal: '0.00',
+                })
+              : null,
+        }
+      : null;
     if (url.searchParams.get('format') === 'json') {
-      sendJson(res, 200, { receipt, receiptDigest: digest });
+      sendJson(res, 200, { receipt, receiptDigest: digest, compliance: receiptCompliance });
       return true;
     }
     const { html, csp } = renderPrintableOrderReceiptHtml({
@@ -1435,6 +1541,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       supportEmail: sf.supportEmail,
       receipt,
       digest,
+      compliance: receiptCompliance,
     });
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',

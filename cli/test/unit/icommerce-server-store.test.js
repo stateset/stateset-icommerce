@@ -92,6 +92,18 @@ import {
   resolveRegionalProfile,
 } from '../../src/server/regions.js';
 import {
+  buildPayNowQrPayload,
+  buildPixBrCodePayload,
+  buildPromptPayQrPayload,
+  buildSepaEpcQrPayload,
+  buildUpiPaymentUri,
+  buildZatcaPhase1TlvBase64,
+  computeIndiaGstBreakdown,
+  crc16CcittFalse,
+  isEuReverseChargeEligible,
+  renderUbl21EInvoiceXml,
+} from '../../src/server/regional-compliance.js';
+import {
   buildProductPageJsonLd,
   buildRobotsTxt,
   buildSitemapXml,
@@ -1521,4 +1533,150 @@ test('Tax-inclusive BigInt quote math & all 12 Global Regional Launchpad profile
   } finally {
     store.close();
   }
+});
+
+test('Zero-SaaS local QR payment rails (Pix, UPI, SEPA, PromptPay, PayNow) & statutory compliance (ZATCA, India GST, EU Reverse Charge, UBL 2.1) are standards-compliant', () => {
+  // 1. Official ITU-T / EMVCo CRC-16/CCITT-FALSE vector
+  assert.equal(crc16CcittFalse('123456789'), '29B1');
+
+  // 2. Brazil Pix EMVCo BR Code
+  const pix = buildPixBrCodePayload({
+    pixKey: 'loja@stateset.com.br',
+    merchantName: 'Café São Paulo',
+    merchantCity: 'São Paulo',
+    amount: '49.90',
+    txid: 'ORD12345',
+  });
+  assert.ok(pix.startsWith('000201'));
+  assert.match(pix, /br\.gov\.bcb\.pix/);
+  assert.match(pix, /5303986/);
+  assert.match(pix, /540549\.90/);
+  const pixBody = pix.slice(0, -4);
+  assert.equal(pix.slice(-4), crc16CcittFalse(pixBody));
+
+  // 3. India UPI URI
+  const upi = buildUpiPaymentUri({
+    vpa: 'chai@okaxis',
+    payeeName: 'Darjeeling Tea Co',
+    amount: '499.00',
+    transactionRef: 'ORD-IN-1',
+  });
+  assert.ok(upi.startsWith('upi://pay?'));
+  assert.match(upi, /pa=chai%40okaxis/);
+  assert.match(upi, /am=499\.00/);
+  assert.match(upi, /cu=INR/);
+
+  // 4. Europe / DACH SEPA EPC069-12 GiroCode QR
+  const sepa = buildSepaEpcQrPayload({
+    beneficiaryName: 'Berliner Rösterei GmbH',
+    iban: 'DE89 3704 0044 0532 0130 00',
+    bic: 'COBADEFFXXX',
+    amount: '119.00',
+    reference: 'ORD-DE-101',
+  });
+  assert.ok(sepa.startsWith('BCD\n002\n1\nSCT\nCOBADEFFXXX\n'));
+  assert.match(sepa, /DE89370400440532013000/);
+  assert.match(sepa, /EUR119\.00/);
+
+  // 5. Thailand PromptPay & Singapore PayNow EMVCo QRs with valid CRC-16
+  const pp = buildPromptPayQrPayload({ target: '0812345678', amount: '250.00' });
+  assert.match(pp, /A000000677010111/);
+  assert.match(pp, /5303764/);
+  assert.equal(pp.slice(-4), crc16CcittFalse(pp.slice(0, -4)));
+
+  const pn = buildPayNowQrPayload({
+    uen: '202012345K',
+    merchantName: 'Lion City Store',
+    amount: '88.50',
+    reference: 'ORD-SG-9',
+  });
+  assert.match(pn, /SG\.PAYNOW/);
+  assert.match(pn, /5303702/);
+  assert.equal(pn.slice(-4), crc16CcittFalse(pn.slice(0, -4)));
+
+  // 6. Saudi ZATCA Phase 1 TLV Base64 QR (verifying multi-byte Arabic UTF-8 length byte!)
+  const sellerAr = 'متجر الرياض';
+  const zatca = buildZatcaPhase1TlvBase64({
+    sellerName: sellerAr,
+    vatNumber: '310122393500003',
+    timestampIso: '2026-12-08T10:00:00Z',
+    totalWithVat: '115.00',
+    vatTotal: '15.00',
+  });
+  const buf = Buffer.from(zatca, 'base64');
+  assert.equal(buf[0], 1);
+  assert.equal(buf[1], Buffer.byteLength(sellerAr, 'utf8'));
+  assert.equal(buf.subarray(2, 2 + buf[1]).toString('utf8'), sellerAr);
+
+  // 7. India GST CGST+SGST exact BigInt split (even on odd paise!) vs IGST
+  const intra = computeIndiaGstBreakdown({
+    taxAmount: '10.01',
+    rateBps: 1800,
+    sellerState: 'KA',
+    buyerState: 'KA',
+  });
+  assert.equal(intra.mode, 'intra_state');
+  assert.equal(intra.cgstAmount, '5.00');
+  assert.equal(intra.sgstAmount, '5.01');
+  assert.equal(intra.igstAmount, '0.00');
+
+  const inter = computeIndiaGstBreakdown({
+    taxAmount: '18.00',
+    rateBps: 1800,
+    sellerState: 'KA',
+    buyerState: 'MH',
+  });
+  assert.equal(inter.mode, 'inter_state');
+  assert.equal(inter.igstAmount, '18.00');
+
+  // 8. EU Cross-Border B2B Reverse Charge eligibility
+  assert.equal(
+    isEuReverseChargeEligible({
+      sellerCountry: 'DE',
+      buyerCountry: 'FR',
+      buyerTaxId: 'FR40303265045',
+    }),
+    true,
+  );
+  assert.equal(
+    isEuReverseChargeEligible({
+      sellerCountry: 'DE',
+      buyerCountry: 'DE',
+      buyerTaxId: 'DE123456789',
+    }),
+    false,
+  );
+  assert.equal(
+    isEuReverseChargeEligible({
+      sellerCountry: 'DE',
+      buyerCountry: 'US',
+      buyerTaxId: 'FR40303265045',
+    }),
+    false,
+  );
+
+  // 9. EN 16931 / UBL 2.1 / XRechnung XML E-Invoice escapes XML & formats exact decimals
+  const xml = renderUbl21EInvoiceXml({
+    storeName: 'Rösterei <Berlin> & Co',
+    sellerTaxId: 'DE123456789',
+    sellerCountry: 'DE',
+    order: {
+      id: 'ord_1',
+      orderNumber: 'ORD-DE-1',
+      currency: 'EUR',
+      totalAmountExact: '119.00',
+      createdAt: '2026-12-08T00:00:00Z',
+      items: [{ sku: 'KAF-1', name: 'Espresso <Dark>', quantity: 1, unitPriceExact: '119.00' }],
+    },
+    customer: { firstName: 'Max', lastName: 'Mustermann' },
+    buyerTaxId: 'FR40303265045',
+    taxRateBps: 1900,
+    pricesIncludeTax: true,
+    receiptDigest: 'sha256:abc',
+  });
+  assert.match(xml, /xrechnung_3\.0/);
+  assert.match(xml, /Rösterei &lt;Berlin&gt; &amp; Co/);
+  assert.match(xml, /<cbc:TaxAmount currencyID="EUR">19\.00<\/cbc:TaxAmount>/);
+  assert.match(xml, /<cbc:TaxExclusiveAmount currencyID="EUR">100\.00<\/cbc:TaxExclusiveAmount>/);
+  assert.match(xml, /<cbc:PayableAmount currencyID="EUR">119\.00<\/cbc:PayableAmount>/);
 });
