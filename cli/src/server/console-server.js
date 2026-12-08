@@ -58,6 +58,7 @@ import {
   parseDecimalToScaled,
 } from './storefront.js';
 import { renderPublicStorefront } from './storefront-html.js';
+import { buildRobotsTxt, buildSitemapXml, renderProductDetailPage } from './storefront-seo.js';
 import { MAX_CSV_BYTES, importCsvIntoCommerce } from './csv-import.js';
 import {
   computeOrderReceiptDigest,
@@ -1420,18 +1421,98 @@ export async function createIcommerceServer(options = {}) {
       }
 
       // ------------------------------------------------------------------------
-      // Public Storefront Web App (`GET /shop`), AI Discovery, & Headless API
+      // Public Storefront Web App (`GET /shop`, `/shop/p/:sku`), SEO, & API
       // ------------------------------------------------------------------------
+      if (method === 'GET' && pathname === '/robots.txt') {
+        const sf = store.getStorefrontConfig();
+        const origin =
+          publicUrl ||
+          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=300',
+          ...SECURITY_HEADERS,
+        });
+        res.end(buildRobotsTxt({ origin, storefrontEnabled: Boolean(sf.enabled) }));
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/sitemap.xml') {
+        const sf = store.getStorefrontConfig();
+        const origin =
+          publicUrl ||
+          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
+        const products = sf.enabled ? await listPublicStorefrontProducts() : [];
+        res.writeHead(200, {
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=300',
+          ...SECURITY_HEADERS,
+        });
+        res.end(
+          buildSitemapXml({
+            origin,
+            storefrontEnabled: Boolean(sf.enabled),
+            products,
+          }),
+        );
+        return;
+      }
+
       if (method === 'GET' && (pathname === '/shop' || pathname === '/shop/')) {
         const sf = store.getStorefrontConfig();
         if (!sf.enabled) {
           return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
         }
+        const origin =
+          publicUrl ||
+          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
+        const products = await listPublicStorefrontProducts();
         const { html, csp } = renderPublicStorefront({
           storeName: sf.storeName || meta.serverName,
           tagline: sf.tagline,
           accentColor: sf.accentColor,
           supportEmail: sf.supportEmail,
+          locale: sf.locale,
+          lang: url.searchParams.get('lang'),
+          origin,
+          currency: sf.currency,
+          products,
+        });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': csp,
+          ...SECURITY_HEADERS,
+        });
+        res.end(html);
+        return;
+      }
+
+      const productPageMatch = pathname.match(/^\/shop\/p\/([^/]+)$/);
+      if (method === 'GET' && productPageMatch) {
+        if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return;
+        const sf = store.getStorefrontConfig();
+        if (!sf.enabled) {
+          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+        }
+        const sku = decodeURIComponent(productPageMatch[1]).trim();
+        const products = await listPublicStorefrontProducts();
+        const found = products.find((p) => p.sku === sku) || null;
+        if (!found) {
+          return sendJson(res, 404, { error: 'Product not found.' });
+        }
+        const origin =
+          publicUrl ||
+          `${isRequestHttps(req) ? 'https' : 'http'}://${req.headers.host || `${host}:${port}`}`;
+        const { html, csp } = renderProductDetailPage({
+          storeName: sf.storeName || meta.serverName,
+          accentColor: sf.accentColor,
+          supportEmail: sf.supportEmail,
+          locale: sf.locale,
+          lang: url.searchParams.get('lang'),
+          origin,
+          currency: sf.currency,
+          product: found,
         });
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -1794,6 +1875,129 @@ export async function createIcommerceServer(options = {}) {
           return sendJson(res, 201, responsePayload);
         } catch (err) {
           return sendJson(res, err.statusCode || 400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      const storefrontReturnMatch = pathname.match(/^\/api\/storefront\/orders\/([^/]+)\/return$/);
+      if (method === 'POST' && storefrontReturnMatch) {
+        if (!checkPublicStorefrontRateLimit(req, res, 'sf-checkout', 10)) return;
+        const sf = store.getStorefrontConfig();
+        if (!sf.enabled) {
+          return sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+        }
+        if (!checkCommerceWriteGuards(res)) return;
+        if (!commerce?.orders || !commerce?.returns) {
+          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
+        }
+        const ref = decodeURIComponent(storefrontReturnMatch[1]).trim();
+        const body = await readJsonBody(req);
+        const emailParam = String(body.email || '')
+          .trim()
+          .toLowerCase();
+        const rawReason = String(body.reason || '').trim();
+        if (!ref || !emailParam || !rawReason) {
+          return sendJson(res, 400, {
+            error: 'Order reference, customer email, and return reason are required.',
+          });
+        }
+
+        let order = null;
+        if (typeof commerce.orders.get === 'function') {
+          order = await commerce.orders.get(ref).catch(() => null);
+        }
+        if (!order) {
+          const allOrders = await safeCommerceList(() => commerce.orders.list());
+          order = allOrders.find((o) => o?.orderNumber === ref || o?.id === ref) || null;
+        }
+        if (!order || !order.customerId) {
+          return sendJson(res, 404, { error: 'Order not found.' });
+        }
+        const customer =
+          typeof commerce.customers?.get === 'function'
+            ? await commerce.customers.get(order.customerId).catch(() => null)
+            : null;
+        const ownerEmail = String(customer?.email || '')
+          .trim()
+          .toLowerCase();
+        const bufA = Buffer.from(emailParam, 'utf8');
+        const bufB = Buffer.from(ownerEmail, 'utf8');
+        if (
+          bufA.length === 0 ||
+          bufA.length !== bufB.length ||
+          !crypto.timingSafeEqual(bufA, bufB)
+        ) {
+          return sendJson(res, 404, { error: 'Order not found.' });
+        }
+
+        const VALID_REASONS = new Set([
+          'defective',
+          'wrong_item',
+          'not_as_described',
+          'changed_mind',
+          'better_price_found',
+          'no_longer_needed',
+          'damaged',
+          'other',
+        ]);
+        const normalizedReason = rawReason.toLowerCase().replace(/\s+/g, '_');
+        const reasonEnum = VALID_REASONS.has(normalizedReason) ? normalizedReason : 'other';
+        const returnItems =
+          Array.isArray(body.items) && body.items.length > 0
+            ? body.items.map((it) => ({
+                orderItemId: String(it.orderItemId),
+                quantity: Math.max(1, Number.parseInt(String(it.quantity ?? 1), 10) || 1),
+              }))
+            : (Array.isArray(order.items) ? order.items : []).map((it) => ({
+                orderItemId: it.id,
+                quantity: it.quantity || 1,
+              }));
+
+        try {
+          const createdReturn = await commerce.returns.create({
+            orderId: order.id,
+            reason: reasonEnum,
+            reasonDetails: rawReason.slice(0, 500),
+            items: returnItems,
+          });
+          const orderRef = order.orderNumber || order.id;
+          const esc = store.createEscalation({
+            loopId: 'storefront-returns',
+            type: 'customer_return',
+            severity: 'medium',
+            title: `Customer return requested for ${orderRef}`,
+            description: `${emailParam} requested a return (${rawReason.slice(0, 200)}). Refund amount: ${createdReturn.refundAmount ?? order.totalAmountExact ?? ''}.`,
+            toolName: 'returns.approve',
+            toolInput: {
+              returnId: createdReturn.id,
+              orderId: order.id,
+              orderNumber: orderRef,
+              email: emailParam,
+            },
+          });
+          eventBus.publish('commerce.return.requested', {
+            return_id: createdReturn.id,
+            order_id: order.id,
+            order_number: orderRef,
+            escalation_id: esc.id,
+            reason: reasonEnum,
+            customer_email: emailParam,
+            source: 'storefront',
+          });
+          eventBus.publish('escalation.created', {
+            escalation_id: esc.id,
+            title: esc.title,
+            severity: esc.severity,
+            type: esc.type,
+          });
+          return sendJson(res, 201, {
+            success: true,
+            returnRequest: createdReturn,
+            escalationId: esc.id,
+          });
+        } catch (err) {
+          return sendJson(res, err?.details?.httpStatus || 400, {
             error: err instanceof Error ? err.message : String(err),
           });
         }

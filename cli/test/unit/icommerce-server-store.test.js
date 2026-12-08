@@ -60,6 +60,17 @@ import {
   computeOrderReceiptDigest,
   decimalToMinorUnits,
 } from '../../src/server/payment-checkout.js';
+import {
+  SUPPORTED_STOREFRONT_LANGS,
+  resolveStorefrontLanguage,
+} from '../../src/server/storefront-i18n.js';
+import {
+  buildProductPageJsonLd,
+  buildRobotsTxt,
+  buildSitemapXml,
+  buildStorefrontCatalogJsonLd,
+  serializeSafeJsonLd,
+} from '../../src/server/storefront-seo.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -979,4 +990,50 @@ test('Payment checkout rail converts exact minor units, deducts gift cards, and 
   assert.match(d1, /^sha256:[0-9a-f]{64}$/);
   assert.equal(d1, d1Again);
   assert.notEqual(d1, dTampered);
+});
+
+test('Storefront i18n (8 languages + Arabic RTL) and SEO JSON-LD/sitemap/robots sanitize outputs safely', () => {
+  assert.equal(SUPPORTED_STOREFRONT_LANGS.length, 8);
+  assert.equal(resolveStorefrontLanguage({ locale: 'ja-JP' }).lang, 'ja');
+  assert.equal(resolveStorefrontLanguage({ locale: 'de-DE' }).dir, 'ltr');
+  const ar = resolveStorefrontLanguage({ locale: 'ar-SA' });
+  assert.equal(ar.lang, 'ar');
+  assert.equal(ar.dir, 'rtl');
+  assert.equal(resolveStorefrontLanguage({ lang: 'es', locale: 'en-US' }).lang, 'es');
+  assert.equal(resolveStorefrontLanguage({ lang: 'xx', locale: 'zz-ZZ' }).lang, 'en');
+
+  // Script-breakout neutralization in JSON-LD
+  const safe = serializeSafeJsonLd({ name: 'Mug </script><script>alert(1)</script>' });
+  assert.ok(!safe.includes('</script>'));
+  assert.match(safe, /\\u003c\/script\\u003e/);
+
+  const catalogLd = buildStorefrontCatalogJsonLd({
+    storeName: 'Global Shop',
+    origin: 'https://shop.example',
+    currency: 'EUR',
+    products: [{ sku: 'EU-1', name: 'Espresso', price: '18.50', inStock: true }],
+  });
+  assert.equal(catalogLd['@graph'][0]['@type'], 'Store');
+  assert.equal(catalogLd['@graph'][1].itemListElement[0].item.offers.priceCurrency, 'EUR');
+
+  const prodLd = buildProductPageJsonLd({
+    storeName: 'Global Shop',
+    origin: 'https://shop.example',
+    currency: 'EUR',
+    product: { sku: 'EU-1', name: 'Espresso', price: '18.50', inStock: false },
+  });
+  assert.equal(prodLd.offers.availability, 'https://schema.org/OutOfStock');
+
+  const xml = buildSitemapXml({
+    origin: 'https://shop.example',
+    storefrontEnabled: true,
+    products: [{ sku: 'EU-1' }],
+  });
+  assert.match(xml, /https:\/\/shop\.example\/shop\/p\/EU-1/);
+  assert.match(xml, /\/\.well-known\/agent-commerce\.json/);
+
+  const robots = buildRobotsTxt({ origin: 'https://shop.example', storefrontEnabled: true });
+  assert.match(robots, /Allow: \/shop/);
+  assert.match(robots, /Disallow: \/api\/server\//);
+  assert.match(robots, /Sitemap: https:\/\/shop\.example\/sitemap\.xml/);
 });

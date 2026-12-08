@@ -7,6 +7,8 @@
  */
 
 import crypto from 'node:crypto';
+import { SUPPORTED_STOREFRONT_LANGS, resolveStorefrontLanguage } from './storefront-i18n.js';
+import { buildStorefrontCatalogJsonLd, serializeSafeJsonLd } from './storefront-seo.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -22,21 +24,53 @@ export function renderPublicStorefront({
   tagline = 'Direct-to-customer commerce powered by StateSet iCommerce',
   accentColor = '#2563eb',
   supportEmail = null,
+  locale = 'en-US',
+  lang = null,
+  origin = '',
+  currency = 'USD',
+  products = [],
 } = {}) {
   const nonce = crypto.randomBytes(16).toString('base64');
+  const i18n = resolveStorefrontLanguage({ lang, locale });
+  const L = i18n.labels;
   const safeName = escapeHtml(storeName);
   const safeTagline = escapeHtml(tagline);
   const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || ''))
     ? String(accentColor).toLowerCase()
     : '#2563eb';
   const safeSupport = supportEmail ? escapeHtml(supportEmail) : '';
+  const cleanOrigin = String(origin || '').replace(/\/+$/, '');
+  const canonicalUrl = cleanOrigin ? `${cleanOrigin}/shop` : '/shop';
+  const catalogJsonLd = serializeSafeJsonLd(
+    buildStorefrontCatalogJsonLd({
+      storeName,
+      tagline,
+      origin: cleanOrigin || 'http://localhost',
+      currency,
+      products,
+    }),
+  );
+  const langOptionsHtml = SUPPORTED_STOREFRONT_LANGS.map((code) => {
+    const label = resolveStorefrontLanguage({ lang: code }).labels.langName;
+    const selected = code === i18n.lang ? ' selected' : '';
+    return `<option value="${code}"${selected}>${escapeHtml(label)}</option>`;
+  }).join('');
+  const clientLabelsJson = serializeSafeJsonLd(L);
 
   const html = `<!doctype html>
-<html lang="en">
+<html lang="${escapeHtml(i18n.lang)}" dir="${escapeHtml(i18n.dir)}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${safeName}</title>
+  <meta name="description" content="${safeTagline}" />
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${safeName}" />
+  <meta property="og:description" content="${safeTagline}" />
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+  <meta name="twitter:card" content="summary" />
+  <script type="application/ld+json" nonce="${nonce}">${catalogJsonLd}</script>
   <style nonce="${nonce}">
     :root {
       color-scheme: light dark;
@@ -158,9 +192,10 @@ export function renderPublicStorefront({
         <div id="store-tagline" class="sub">${safeTagline}</div>
       </div>
       <div class="nav">
-        <span id="currency-pill" class="pill">USD</span>
-        <span id="bag-pill" class="pill">Bag (0)</span>
-        <button id="track-toggle-btn" class="sm" type="button">Track Order</button>
+        <select id="lang-select" class="pill" aria-label="Language">${langOptionsHtml}</select>
+        <span id="currency-pill" class="pill">${escapeHtml(currency)}</span>
+        <span id="bag-pill" class="pill">${escapeHtml(L.bag)} (0)</span>
+        <button id="track-toggle-btn" class="sm" type="button">${escapeHtml(L.trackOrder)}</button>
       </div>
     </header>
 
@@ -169,28 +204,28 @@ export function renderPublicStorefront({
     <div class="layout">
       <section>
         <div class="search-row">
-          <input id="search-input" type="search" placeholder="Search products or SKUs…" autocomplete="off" />
-          <button id="search-btn" type="button">Search</button>
+          <input id="search-input" type="search" placeholder="${escapeHtml(L.searchPlaceholder)}" autocomplete="off" />
+          <button id="search-btn" type="button">${escapeHtml(L.search)}</button>
         </div>
         <div id="catalog-grid" class="grid"></div>
       </section>
 
       <aside class="card bag-card">
         <div class="line">
-          <span class="card-title">Your Bag</span>
-          <button id="clear-bag-btn" class="sm hidden" type="button">Clear</button>
+          <span class="card-title">${escapeHtml(L.yourBag)}</span>
+          <button id="clear-bag-btn" class="sm hidden" type="button">${escapeHtml(L.clear)}</button>
         </div>
         <div id="bag-items"></div>
 
         <div id="coupon-box" class="section-gap hidden">
           <div class="search-row" style="margin-bottom:0">
-            <input id="coupon-input" type="text" placeholder="Promo / coupon code" autocomplete="off" />
-            <button id="apply-coupon-btn" class="sm" type="button">Apply</button>
+            <input id="coupon-input" type="text" placeholder="${escapeHtml(L.couponPlaceholder)}" autocomplete="off" />
+            <button id="apply-coupon-btn" class="sm" type="button">${escapeHtml(L.apply)}</button>
           </div>
           <div id="coupon-msg" class="meta"></div>
           <div class="search-row" style="margin-bottom:0">
-            <input id="giftcard-input" type="text" placeholder="Gift card code (optional)" autocomplete="off" />
-            <button id="apply-giftcard-btn" class="sm" type="button">Redeem</button>
+            <input id="giftcard-input" type="text" placeholder="${escapeHtml(L.giftCardPlaceholder)}" autocomplete="off" />
+            <button id="apply-giftcard-btn" class="sm" type="button">${escapeHtml(L.redeem)}</button>
           </div>
           <div id="giftcard-msg" class="meta"></div>
         </div>
@@ -198,27 +233,27 @@ export function renderPublicStorefront({
         <div id="totals-box" class="totals hidden"></div>
 
         <form id="checkout-form" class="section-gap hidden">
-          <div class="card-title">Checkout</div>
+          <div class="card-title">${escapeHtml(L.checkout)}</div>
           <div class="field">
-            <label for="email-input">Email</label>
+            <label for="email-input">${escapeHtml(L.email)}</label>
             <input id="email-input" type="email" required placeholder="you@example.com" />
           </div>
           <div class="search-row" style="margin-bottom:0">
             <div class="field" style="flex:1">
-              <label for="first-input">First name</label>
+              <label for="first-input">${escapeHtml(L.firstName)}</label>
               <input id="first-input" type="text" required placeholder="Ada" />
             </div>
             <div class="field" style="flex:1">
-              <label for="last-input">Last name</label>
+              <label for="last-input">${escapeHtml(L.lastName)}</label>
               <input id="last-input" type="text" required placeholder="Lovelace" />
             </div>
           </div>
           <div class="field">
-            <label for="address-input">Shipping address</label>
+            <label for="address-input">${escapeHtml(L.shippingAddress)}</label>
             <input id="address-input" type="text" required placeholder="123 Main St, City, Country" />
           </div>
           <div id="checkout-error" class="notice danger hidden" style="margin-bottom:0"></div>
-          <button id="checkout-btn" class="primary" type="submit">Place Order</button>
+          <button id="checkout-btn" class="primary" type="submit">${escapeHtml(L.placeOrder)}</button>
         </form>
 
         <div id="receipt-box" class="notice ok hidden" style="margin-bottom:0"></div>
@@ -226,25 +261,26 @@ export function renderPublicStorefront({
     </div>
 
     <section id="track-section" class="card track-box hidden">
-      <div class="card-title">Track Your Order</div>
-      <div class="sub">Enter your order number and checkout email to check fulfillment &amp; shipment status.</div>
+      <div class="card-title">${escapeHtml(L.trackTitle)}</div>
+      <div class="sub">${escapeHtml(L.trackSubtitle)}</div>
       <form id="track-form" class="search-row" style="margin-top:8px; margin-bottom:0; flex-wrap:wrap">
-        <input id="track-order-input" type="text" required placeholder="Order number (e.g. ORD-...)" style="flex:1; min-width:200px" />
-        <input id="track-email-input" type="email" required placeholder="Order email" style="flex:1; min-width:200px" />
-        <button class="primary" type="submit">Look Up</button>
+        <input id="track-order-input" type="text" required placeholder="${escapeHtml(L.orderNumberPlaceholder)}" style="flex:1; min-width:200px" />
+        <input id="track-email-input" type="email" required placeholder="${escapeHtml(L.orderEmailPlaceholder)}" style="flex:1; min-width:200px" />
+        <button class="primary" type="submit">${escapeHtml(L.lookUp)}</button>
       </form>
       <div id="track-result" class="section-gap hidden"></div>
     </section>
 
     <footer>
-      <span>Powered by StateSet iCommerce · Exact-decimal local commerce engine</span>
-      <span>${safeSupport ? `Support: ${safeSupport} · ` : ''}AI Discovery: /.well-known/agent-commerce.json</span>
+      <span>${escapeHtml(L.poweredBy)}</span>
+      <span>${safeSupport ? `${safeSupport} · ` : ''}AI Discovery: /.well-known/agent-commerce.json</span>
     </footer>
   </div>
 
   <script nonce="${nonce}">
     (function () {
-      var config = { currency: 'USD', locale: 'en-US', checkoutAvailable: false };
+      var L = ${clientLabelsJson};
+      var config = { currency: '${escapeHtml(currency)}', locale: '${escapeHtml(locale)}', checkoutAvailable: false };
       var products = [];
       var bag = [];
       var activeCoupon = '';
@@ -349,17 +385,27 @@ export function renderPublicStorefront({
             stock.className = 'stock-ok';
             stock.textContent = 'In stock';
           }
+          var btnRow = document.createElement('div');
+          btnRow.className = 'qty-row';
           var btn = document.createElement('button');
           btn.className = 'primary sm';
           btn.type = 'button';
-          btn.textContent = prod.inStock ? 'Add to Bag' : 'Out of Stock';
+          btn.textContent = prod.inStock ? L.addToBag : L.outOfStock;
           btn.disabled = !prod.inStock;
           btn.addEventListener('click', function () { addToBag(prod); });
+          var detailLink = document.createElement('a');
+          detailLink.className = 'pill';
+          detailLink.style.textDecoration = 'none';
+          detailLink.style.color = 'inherit';
+          detailLink.href = '/shop/p/' + encodeURIComponent(prod.sku);
+          detailLink.textContent = L.viewDetails;
+          btnRow.appendChild(btn);
+          btnRow.appendChild(detailLink);
           card.appendChild(title);
           card.appendChild(meta);
           card.appendChild(price);
           card.appendChild(stock);
-          card.appendChild(btn);
+          card.appendChild(btnRow);
           catalogGrid.appendChild(card);
         });
       }
@@ -508,11 +554,26 @@ export function renderPublicStorefront({
             statusBanner.classList.remove('hidden');
           }
           await loadProducts('');
+          var params = new URLSearchParams(window.location.search);
+          var preAddSku = params.get('add');
+          if (preAddSku) {
+            var found = products.find(function (p) { return p.sku === preAddSku && p.inStock; });
+            if (found) addToBag(found);
+          }
           await refreshQuoteAndBag();
         } catch (err) {
           statusBanner.textContent = err.message;
           statusBanner.classList.remove('hidden');
         }
+      }
+
+      var langSel = document.getElementById('lang-select');
+      if (langSel) {
+        langSel.addEventListener('change', function () {
+          var url = new URL(window.location.href);
+          url.searchParams.set('lang', langSel.value);
+          window.location.assign(url.toString());
+        });
       }
 
       document.getElementById('search-btn').addEventListener('click', function () {
@@ -619,6 +680,58 @@ export function renderPublicStorefront({
           summary.style.marginBottom = '0';
           summary.textContent = 'Order ' + (ord.orderNumber || ord.id) + ' · Status: ' + ord.status + (ord.trackingNumber ? (' · Tracking: ' + ord.trackingNumber) : '') + ' · Total: ' + fmtMoney(ord.totalAmount, ord.currency);
           trackResult.appendChild(summary);
+
+          var actionsRow = document.createElement('div');
+          actionsRow.className = 'qty-row';
+          var rLink = document.createElement('a');
+          rLink.className = 'pill';
+          rLink.style.textDecoration = 'none';
+          rLink.style.color = 'inherit';
+          rLink.target = '_blank';
+          rLink.rel = 'noopener';
+          rLink.href = '/api/storefront/orders/' + encodeURIComponent(ord.orderNumber || ord.id) + '/receipt?email=' + encodeURIComponent(email);
+          rLink.textContent = L.printableReceipt;
+          actionsRow.appendChild(rLink);
+          trackResult.appendChild(actionsRow);
+
+          if (ord.status === 'shipped' || ord.status === 'delivered') {
+            var retForm = document.createElement('form');
+            retForm.className = 'search-row';
+            retForm.style.marginBottom = '0';
+            var rInput = document.createElement('input');
+            rInput.type = 'text';
+            rInput.required = true;
+            rInput.placeholder = L.returnReasonPlaceholder;
+            var rBtn = document.createElement('button');
+            rBtn.type = 'submit';
+            rBtn.className = 'sm';
+            rBtn.textContent = L.submitReturn;
+            retForm.appendChild(rInput);
+            retForm.appendChild(rBtn);
+            retForm.addEventListener('submit', async function (rev) {
+              rev.preventDefault();
+              rBtn.disabled = true;
+              try {
+                await api('/api/storefront/orders/' + encodeURIComponent(ord.orderNumber || ord.id) + '/return', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ email: email, reason: rInput.value.trim() })
+                });
+                var okNote = document.createElement('div');
+                okNote.className = 'notice ok';
+                okNote.textContent = L.returnSubmitted;
+                trackResult.appendChild(okNote);
+                retForm.remove();
+              } catch (rerr) {
+                var eNote = document.createElement('div');
+                eNote.className = 'notice danger';
+                eNote.textContent = rerr.message;
+                trackResult.appendChild(eNote);
+                rBtn.disabled = false;
+              }
+            });
+            trackResult.appendChild(retForm);
+          }
         } catch (err) {
           var errBox = document.createElement('div');
           errBox.className = 'notice danger';

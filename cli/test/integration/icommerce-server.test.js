@@ -3780,3 +3780,130 @@ test('Storefront checkout redeems gift cards, creates Stripe Checkout Sessions, 
     await new Promise((resolve) => mockStripe.close(resolve));
   }
 });
+
+test('Storefront serves 8-language RTL i18n, SEO JSON-LD, /shop/p/:sku, /sitemap.xml, and self-service returns', async () => {
+  const adminToken = 'ss_srv_wave24_token_4242';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Berlin Roastery',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    server.store.updateStorefrontConfig(
+      {
+        storeName: 'Berlin Roastery',
+        currency: 'EUR',
+        locale: 'de-DE',
+      },
+      'test',
+    );
+
+    const prod = await server.commerce.products.create({
+      name: 'Berlin Espresso Blend',
+      description: 'Dark roasted single-origin beans.',
+      variants: [{ sku: 'BER-001', name: 'Berlin Espresso Blend', price: 22.5 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'BER-001',
+      name: 'Berlin Espresso Blend',
+      initialQuantity: 8,
+    });
+
+    // 1. Default /shop inherits de-DE language + Schema.org JSON-LD + OpenGraph
+    const deHtml = await fetch(`${info.url}/shop`).then((r) => r.text());
+    assert.match(deHtml, /<html lang="de" dir="ltr">/);
+    assert.match(deHtml, /application\/ld\+json/);
+    assert.match(deHtml, /"BER-001"/);
+    assert.match(deHtml, /property="og:title"/);
+
+    // 2. Explicit ?lang=ar renders Arabic RTL automatically
+    const arHtml = await fetch(`${info.url}/shop?lang=ar`).then((r) => r.text());
+    assert.match(arHtml, /<html lang="ar" dir="rtl">/);
+
+    // 3. Dedicated shareable product landing page (/shop/p/:sku) + 404 for missing SKU
+    const prodRes = await fetch(`${info.url}/shop/p/BER-001`);
+    assert.equal(prodRes.status, 200);
+    assert.match(prodRes.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+    const prodHtml = await prodRes.text();
+    assert.match(prodHtml, /Berlin Espresso Blend/);
+    assert.match(prodHtml, /\/shop\?add=BER-001/);
+    assert.match(prodHtml, /schema\.org/);
+    assert.equal((await fetch(`${info.url}/shop/p/MISSING-SKU`)).status, 404);
+
+    // 4. /sitemap.xml and /robots.txt
+    const sitemapRes = await fetch(`${info.url}/sitemap.xml`);
+    assert.equal(sitemapRes.status, 200);
+    assert.match(sitemapRes.headers.get('content-type') || '', /xml/);
+    const sitemapXml = await sitemapRes.text();
+    assert.match(sitemapXml, /\/shop\/p\/BER-001/);
+    assert.match(sitemapXml, /\/\.well-known\/agent-commerce\.json/);
+
+    const robotsTxt = await fetch(`${info.url}/robots.txt`).then((r) => r.text());
+    assert.match(robotsTxt, /Allow: \/shop/);
+    assert.match(robotsTxt, /Disallow: \/api\/server\//);
+
+    // 5. Checkout -> return blocked before ship (422) -> ship -> self-service return creates Return + Escalation!
+    const checkout = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'lena@berlin.de',
+        firstName: 'Lena',
+        lastName: 'Weber',
+        shippingAddress: 'Alexanderplatz 5, Berlin',
+        items: [{ sku: 'BER-001', quantity: 1 }],
+      }),
+    }).then((r) => r.json());
+    const orderRef = checkout.order.orderNumber;
+
+    const earlyRet = await fetch(
+      `${info.url}/api/storefront/orders/${encodeURIComponent(orderRef)}/return`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'lena@berlin.de', reason: 'damaged' }),
+      },
+    );
+    assert.equal(earlyRet.status, 422);
+
+    await server.commerce.orders.ship(checkout.order.id, 'DHL-BER-99');
+
+    const badEmailRet = await fetch(
+      `${info.url}/api/storefront/orders/${encodeURIComponent(orderRef)}/return`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'spoof@evil.example', reason: 'damaged' }),
+      },
+    );
+    assert.equal(badEmailRet.status, 404);
+
+    const okRet = await fetch(
+      `${info.url}/api/storefront/orders/${encodeURIComponent(orderRef)}/return`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'lena@berlin.de', reason: 'damaged' }),
+      },
+    );
+    assert.equal(okRet.status, 201);
+    const retJson = await okRet.json();
+    assert.equal(retJson.success, true);
+    assert.equal(retJson.returnRequest.status, 'requested');
+    assert.ok(retJson.escalationId);
+
+    const esc = server.store.getEscalation(retJson.escalationId);
+    assert.ok(esc);
+    assert.equal(esc.type, 'customer_return');
+  } finally {
+    await server.close();
+  }
+});
