@@ -207,19 +207,33 @@ export function renderOperatorDashboard({
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <input id="sf-name" type="text" placeholder="Store name" style="flex:1;min-width:140px" />
             <select id="sf-currency" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
-              <option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option>
-              <option value="JPY">JPY</option><option value="CAD">CAD</option><option value="AUD">AUD</option>
-              <option value="CHF">CHF</option><option value="BRL">BRL</option><option value="INR">INR</option>
-              <option value="KWD">KWD</option>
+              <option value="USD">USD</option><option value="EUR">EUR</option><option value="CHF">CHF</option>
+              <option value="GBP">GBP</option><option value="JPY">JPY</option><option value="KRW">KRW</option>
+              <option value="CNY">CNY</option><option value="SGD">SGD</option><option value="INR">INR</option>
+              <option value="BRL">BRL</option><option value="MXN">MXN</option><option value="SAR">SAR</option>
+              <option value="AED">AED</option><option value="ZAR">ZAR</option><option value="NGN">NGN</option>
+              <option value="KES">KES</option><option value="AUD">AUD</option><option value="NZD">NZD</option>
+              <option value="CAD">CAD</option><option value="KWD">KWD</option>
             </select>
             <select id="sf-locale" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
-              <option value="en-US">English (en-US)</option><option value="es-ES">Español (es-ES)</option>
-              <option value="fr-FR">Français (fr-FR)</option><option value="de-DE">Deutsch (de-DE)</option>
-              <option value="ja-JP">日本語 (ja-JP)</option><option value="pt-BR">Português (pt-BR)</option>
-              <option value="zh-CN">中文 (zh-CN)</option><option value="ar-SA">العربية RTL (ar-SA)</option>
+              <option value="en-US">English US (en-US)</option><option value="en-AU">English AU (en-AU)</option>
+              <option value="en-ZA">English ZA (en-ZA)</option><option value="en-SG">English SG (en-SG)</option>
+              <option value="de-DE">Deutsch DE (de-DE)</option><option value="de-CH">Deutsch CH (de-CH)</option>
+              <option value="fr-FR">Français (fr-FR)</option><option value="es-ES">Español (es-ES)</option>
+              <option value="it-IT">Italiano (it-IT)</option><option value="nl-NL">Nederlands (nl-NL)</option>
+              <option value="pt-BR">Português BR (pt-BR)</option><option value="ja-JP">日本語 (ja-JP)</option>
+              <option value="ko-KR">한국어 (ko-KR)</option><option value="zh-CN">简体中文 (zh-CN)</option>
+              <option value="zh-TW">繁體中文 (zh-TW)</option><option value="hi-IN">हिन्दी (hi-IN)</option>
+              <option value="id-ID">Bahasa Indonesia (id-ID)</option><option value="th-TH">ไทย (th-TH)</option>
+              <option value="vi-VN">Tiếng Việt (vi-VN)</option><option value="ms-MY">Bahasa Melayu (ms-MY)</option>
+              <option value="sw-KE">Kiswahili (sw-KE)</option><option value="ar-SA">العربية RTL (ar-SA)</option>
             </select>
           </div>
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <select id="sf-tax-incl" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="false">Tax-Exclusive (US)</option>
+              <option value="true">Tax-Inclusive (VAT/GST)</option>
+            </select>
             <input id="sf-tax" type="number" min="0" max="5000" placeholder="Tax bps (e.g. 825)" style="width:130px" />
             <input id="sf-ship" type="text" placeholder="Shipping (5.00)" style="width:120px" />
             <input id="sf-free" type="text" placeholder="Free over (75.00)" style="width:130px" />
@@ -244,9 +258,27 @@ export function renderOperatorDashboard({
             <button id="sf-docs-btn" type="button">API Docs</button>
             <button id="sf-sitemap-btn" type="button">Sitemap XML</button>
           </div>
-          <div class="item-top" style="margin:6px 0"><span>Regional Tax &amp; Shipping Presets</span><span id="reg-status" class="sub"></span></div>
+          <div class="item-top" style="margin:6px 0"><span>Global Region Launchpad &amp; Presets</span><span id="reg-status" class="sub"></span></div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <select id="reg-region-select" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px;flex:1;min-width:190px">
+              <option value="us">United States (USD · Tax-Excl)</option>
+              <option value="dach">DACH — DE/AT/CH (EUR · 19% MwSt Incl)</option>
+              <option value="eu">Europe EU &amp; UK (EUR · VAT Incl)</option>
+              <option value="latam">South America / LATAM (BRL · IVA Incl)</option>
+              <option value="sea">Southeast Asia (SGD · GST/VAT Incl)</option>
+              <option value="china">China (CNY · 13% VAT Incl)</option>
+              <option value="japan">Japan (JPY · 10% Tax Incl)</option>
+              <option value="korea">South Korea (KRW · 10% VAT Incl)</option>
+              <option value="india">India (INR · 18% GST Incl)</option>
+              <option value="mena">Middle East / GCC (SAR · RTL · 15% VAT Incl)</option>
+              <option value="africa">Africa (ZAR · VAT Incl)</option>
+              <option value="australia">Australia &amp; NZ (AUD · 10% GST Incl)</option>
+            </select>
+            <button id="reg-apply-btn" type="button" class="primary">Apply Region</button>
+          </div>
           <div class="row" style="flex-wrap:wrap">
             <button type="button" data-tax-preset="us-top-states">US States</button>
+            <button type="button" data-tax-preset="dach">DACH</button>
             <button type="button" data-tax-preset="eu-vat">EU VAT</button>
             <button type="button" data-tax-preset="uk-jp-ca">UK / JP / CA</button>
             <button id="ship-preset-global-btn" type="button">Global Shipping</button>
@@ -400,6 +432,7 @@ export function renderOperatorDashboard({
           var sfName = document.getElementById('sf-name');
           var sfCur = document.getElementById('sf-currency');
           var sfLoc = document.getElementById('sf-locale');
+          var sfTaxIncl = document.getElementById('sf-tax-incl');
           var sfTax = document.getElementById('sf-tax');
           var sfShip = document.getElementById('sf-ship');
           var sfFree = document.getElementById('sf-free');
@@ -409,6 +442,7 @@ export function renderOperatorDashboard({
           if (sfName && document.activeElement !== sfName) sfName.value = sf.storeName || '';
           if (sfCur && document.activeElement !== sfCur) sfCur.value = sf.currency || 'USD';
           if (sfLoc && document.activeElement !== sfLoc) sfLoc.value = sf.locale || 'en-US';
+          if (sfTaxIncl && document.activeElement !== sfTaxIncl) sfTaxIncl.value = sf.pricesIncludeTax ? 'true' : 'false';
           if (sfTax && document.activeElement !== sfTax) sfTax.value = String(sf.taxRateBps || 0);
           if (sfShip && document.activeElement !== sfShip) sfShip.value = sf.shippingFlatRate || '0.00';
           if (sfFree && document.activeElement !== sfFree) sfFree.value = sf.freeShippingThreshold || '';
@@ -823,6 +857,7 @@ export function renderOperatorDashboard({
             storeName: document.getElementById('sf-name').value.trim() || null,
             currency: document.getElementById('sf-currency').value,
             locale: document.getElementById('sf-locale').value,
+            pricesIncludeTax: document.getElementById('sf-tax-incl').value === 'true',
             taxRateBps: Number.parseInt(document.getElementById('sf-tax').value || '0', 10) || 0,
             shippingFlatRate: document.getElementById('sf-ship').value.trim() || '0.00',
             freeShippingThreshold: document.getElementById('sf-free').value.trim() || null,
@@ -861,6 +896,20 @@ export function renderOperatorDashboard({
       if (sfSitemapBtn) {
         sfSitemapBtn.addEventListener('click', function () {
           window.open('/sitemap.xml', '_blank', 'noopener');
+        });
+      }
+      var regApplyBtn = document.getElementById('reg-apply-btn');
+      if (regApplyBtn) {
+        regApplyBtn.addEventListener('click', function () {
+          var sel = document.getElementById('reg-region-select');
+          var region = sel ? sel.value : 'us';
+          api('/api/server/regions/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ region: region })
+          })
+            .then(function (r) { showOutput(r); void refreshAll(); })
+            .catch(function (e) { showOutput(e.message); });
         });
       }
       document.querySelectorAll('[data-tax-preset]').forEach(function (btn) {

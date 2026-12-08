@@ -86,6 +86,12 @@ import {
   resolveStorefrontLanguage,
 } from '../../src/server/storefront-i18n.js';
 import {
+  GLOBAL_REGIONAL_PROFILES,
+  applyRegionalProfileToStore,
+  listRegionalProfiles,
+  resolveRegionalProfile,
+} from '../../src/server/regions.js';
+import {
   buildProductPageJsonLd,
   buildRobotsTxt,
   buildSitemapXml,
@@ -1014,9 +1020,20 @@ test('Payment checkout rail converts exact minor units, deducts gift cards, and 
   assert.notEqual(d1, dTampered);
 });
 
-test('Storefront i18n (8 languages + Arabic RTL) and SEO JSON-LD/sitemap/robots sanitize outputs safely', () => {
-  assert.equal(SUPPORTED_STOREFRONT_LANGS.length, 8);
+test('Storefront i18n (18 global languages + Arabic RTL + Traditional Chinese) and SEO JSON-LD/sitemap/robots sanitize outputs safely', () => {
+  assert.equal(SUPPORTED_STOREFRONT_LANGS.length, 18);
   assert.equal(resolveStorefrontLanguage({ locale: 'ja-JP' }).lang, 'ja');
+  assert.equal(resolveStorefrontLanguage({ locale: 'ko-KR' }).lang, 'ko');
+  assert.equal(resolveStorefrontLanguage({ locale: 'hi-IN' }).lang, 'hi');
+  assert.equal(resolveStorefrontLanguage({ locale: 'id-ID' }).lang, 'id');
+  assert.equal(resolveStorefrontLanguage({ locale: 'th-TH' }).lang, 'th');
+  assert.equal(resolveStorefrontLanguage({ locale: 'vi-VN' }).lang, 'vi');
+  assert.equal(resolveStorefrontLanguage({ locale: 'ms-MY' }).lang, 'ms');
+  assert.equal(resolveStorefrontLanguage({ locale: 'zh-TW' }).lang, 'zh-tw');
+  assert.equal(resolveStorefrontLanguage({ locale: 'zh-HK' }).lang, 'zh-tw');
+  assert.equal(resolveStorefrontLanguage({ locale: 'it-IT' }).lang, 'it');
+  assert.equal(resolveStorefrontLanguage({ locale: 'nl-NL' }).lang, 'nl');
+  assert.equal(resolveStorefrontLanguage({ locale: 'sw-KE' }).lang, 'sw');
   assert.equal(resolveStorefrontLanguage({ locale: 'de-DE' }).dir, 'ltr');
   const ar = resolveStorefrontLanguage({ locale: 'ar-SA' });
   assert.equal(ar.lang, 'ar');
@@ -1424,6 +1441,83 @@ test('ServerStateStore manages back-in-stock alerts with atomic claim, shareable
     assert.equal(catMap.get('MUG-01'), 'Ceramics');
     store.setProductCategory('MUG-01', '');
     assert.equal(store.getProductCategoryMap().has('MUG-01'), false);
+  } finally {
+    store.close();
+  }
+});
+
+test('Tax-inclusive BigInt quote math & all 12 Global Regional Launchpad profiles work accurately', () => {
+  // 1. DACH Germany 19% MwSt tax-inclusive: €119.00 item -> €19.00 extracted MwSt, total stays €119.00
+  const deQuote = calculateStorefrontQuote({
+    lineItems: [{ sku: 'DE-1', name: 'Kaffeemaschine', quantity: 1, unitPrice: '119.00' }],
+    currency: 'EUR',
+    pricesIncludeTax: true,
+    taxRateBps: 1900,
+    taxLabel: 'Germany MwSt',
+    taxShipping: true,
+    shippingFlatRate: '0.00',
+  });
+  assert.equal(deQuote.pricesIncludeTax, true);
+  assert.equal(deQuote.taxAmount, '19.00');
+  assert.equal(deQuote.total, '119.00');
+
+  // 2. Japan 10% Consumption Tax inclusive (0-decimal JPY): ¥1,100 -> ¥100 tax, total ¥1,100
+  const jpQuote = calculateStorefrontQuote({
+    lineItems: [{ sku: 'JP-1', name: 'Matcha', quantity: 1, unitPrice: '1100' }],
+    currency: 'JPY',
+    pricesIncludeTax: true,
+    taxRateBps: 1000,
+    taxShipping: true,
+    shippingFlatRate: '0',
+  });
+  assert.equal(jpQuote.taxAmount, '100');
+  assert.equal(jpQuote.total, '1100');
+
+  // 3. Australia 10% GST inclusive + shipping taxed: A$55 item + A$11 ship = A$66 -> A$6.00 GST, total A$66.00
+  const auQuote = calculateStorefrontQuote({
+    lineItems: [{ sku: 'AU-1', name: 'Flat White Beans', quantity: 1, unitPrice: '55.00' }],
+    currency: 'AUD',
+    pricesIncludeTax: true,
+    taxRateBps: 1000,
+    taxShipping: true,
+    shippingFlatRate: '11.00',
+  });
+  assert.equal(auQuote.taxAmount, '6.00');
+  assert.equal(auQuote.total, '66.00');
+
+  // 4. All 12 world regions resolve cleanly (including aliases) and apply cleanly to SQLite store
+  const profiles = listRegionalProfiles();
+  assert.equal(profiles.length, 12);
+  for (const alias of [
+    'us',
+    'brazil',
+    'southeast-asia',
+    'cn',
+    'jp',
+    'south-korea',
+    'in',
+    'middle-east',
+    'europe',
+    'germany',
+    'kenya',
+    'anz',
+  ]) {
+    assert.ok(resolveRegionalProfile(alias), `Alias "${alias}" must resolve to a regional profile`);
+  }
+
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    for (const id of Object.keys(GLOBAL_REGIONAL_PROFILES)) {
+      const applied = applyRegionalProfileToStore(store, id, { actor: 'test' });
+      assert.equal(applied.region.id, id);
+      assert.equal(applied.storefront.currency, GLOBAL_REGIONAL_PROFILES[id].currency);
+      assert.equal(
+        applied.storefront.pricesIncludeTax,
+        GLOBAL_REGIONAL_PROFILES[id].pricesIncludeTax,
+      );
+      assert.ok(applied.taxRulesCount >= 1, `Region ${id} must seed >= 1 tax rule`);
+      assert.ok(applied.shippingZonesCount >= 1, `Region ${id} must seed >= 1 shipping zone`);
+    }
   } finally {
     store.close();
   }

@@ -46,6 +46,7 @@ import {
 import { generatePrincipalToken, normalizeRole } from '../src/server/auth.js';
 import { buildPairingDeepLink, renderTerminalQr } from '../src/server/qr.js';
 import { importCsvIntoCommerce } from '../src/server/csv-import.js';
+import { applyRegionalProfileToStore } from '../src/server/regions.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -91,7 +92,8 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('email')} [show|set|test|recover-carts] Configure transactional email & run abandoned cart recovery
   ${chalk.yellow('shipping')} [ls|add|preset|rm] Manage regional shipping zones, presets & exact-decimal rates
-  ${chalk.yellow('tax')} [ls|add|preset|rm]     Manage regional country/state tax rules & presets (US, EU VAT)
+  ${chalk.yellow('tax')} [ls|add|preset|rm]     Manage regional country/state tax rules & presets (12 global regions)
+  ${chalk.yellow('regions')} [ls|apply <id>]    List or apply 1-command regional launchpad packs (dach, india, japan, latam, sea, mena, africa, china, korea, eu, australia, us)
   ${chalk.yellow('pay-links')} [ls|create|rm]   Manage shareable /pay/:slug checkout & payment links
   ${chalk.yellow('stock-alerts')} [ls]          Inspect customer back-in-stock notification signups
   ${chalk.yellow('import')} <products|customers> <file.csv> Import Shopify or generic CSV (preview-first; pass --apply)
@@ -172,6 +174,8 @@ ${chalk.dim('COMMON OPTIONS:')}
   --accent <#RRGGBB>         Brand accent hex color for \`storefront set\`
   --support-email <addr>     Customer support email for \`storefront set\`
   --tax-bps <0..5000>        Tax rate in integer basis points (e.g. 825 = 8.25%) for \`storefront set\`
+  --prices-include-tax <on|off> Set tax-inclusive (VAT/GST) vs tax-exclusive pricing posture
+  --region <id>              Global regional launchpad pack for \`setup\` (us, latam, sea, china, japan, korea, india, mena, eu, dach, africa, australia)
   --shipping <decimal>       Flat shipping rate (e.g. "5.00") for \`storefront set\`
   --free-shipping <dec|none> Free shipping threshold (e.g. "75.00" or "none") for \`storefront set\`
   --enabled <on|off>         Enable or disable public /shop storefront via \`storefront set\`
@@ -302,6 +306,12 @@ function buildStorefrontPatchFromValues(values) {
   if (values['tax-bps'] !== undefined) {
     patch.taxRateBps = Number.parseInt(values['tax-bps'], 10);
   }
+  if (values['prices-include-tax'] !== undefined) {
+    const norm = String(values['prices-include-tax']).trim().toLowerCase();
+    if (norm === 'on' || norm === 'true' || norm === '1') patch.pricesIncludeTax = true;
+    else if (norm === 'off' || norm === 'false' || norm === '0') patch.pricesIncludeTax = false;
+    else throw new Error('--prices-include-tax must be "on" or "off".');
+  }
   if (values.shipping !== undefined) patch.shippingFlatRate = values.shipping;
   if (values['free-shipping'] !== undefined) {
     patch.freeShippingThreshold =
@@ -364,6 +374,7 @@ async function cmdSetup(values) {
 
   const store = new ServerStateStore({ dbPath: paths.stateDbPath, serverName: values.name });
   let storefront;
+  let regionApplied = null;
   let operatorPolicy = null;
   let pairing;
   let meta;
@@ -377,10 +388,18 @@ async function cmdSetup(values) {
   try {
     meta = store.getServerMeta();
     const sfPatch = buildStorefrontPatchFromValues(values);
-    storefront =
-      Object.keys(sfPatch).length > 0
-        ? store.updateStorefrontConfig(sfPatch, 'cli:setup')
-        : store.getStorefrontConfig();
+    if (values.region) {
+      regionApplied = applyRegionalProfileToStore(store, values.region, {
+        actor: 'cli:setup',
+        storefrontOverrides: sfPatch,
+      });
+      storefront = regionApplied.storefront;
+    } else {
+      storefront =
+        Object.keys(sfPatch).length > 0
+          ? store.updateStorefrontConfig(sfPatch, 'cli:setup')
+          : store.getStorefrontConfig();
+    }
 
     const hasCaps =
       values['max-refund'] !== undefined ||
@@ -441,6 +460,7 @@ async function cmdSetup(values) {
           apply: allowApply,
           onConflict: values['on-conflict'] || 'skip',
           onProductMedia: (sku, media) => store.setProductMedia(sku, media),
+          onProductCategory: (sku, category) => store.setProductCategory(sku, category),
         });
       }
       if (importCustomersFile) {
@@ -476,6 +496,20 @@ async function cmdSetup(values) {
       ...storefront,
       storeName: storefront.storeName || meta.serverName,
     },
+    ...(regionApplied
+      ? {
+          region: {
+            id: regionApplied.region.id,
+            name: regionApplied.region.name,
+            taxPreset: regionApplied.taxPreset,
+            taxRulesCount: regionApplied.taxRulesCount,
+            shippingPreset: regionApplied.shippingPreset,
+            shippingZonesCount: regionApplied.shippingZonesCount,
+            recommendedPaymentRails: regionApplied.region.recommendedPaymentRails,
+            complianceNotes: regionApplied.region.complianceNotes,
+          },
+        }
+      : {}),
     kernel: kernelResult,
     operatorPolicy,
     imports,
@@ -2804,6 +2838,46 @@ async function cmdTax(positionals, values) {
   }
 }
 
+async function cmdRegions(positionals, values) {
+  const sub = (positionals[1] || 'ls').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'apply') {
+    const regionId = positionals[2] || values.region;
+    if (!regionId) {
+      throw new Error(
+        'Usage: stateset-server regions apply <us|latam|sea|china|japan|korea|india|mena|eu|dach|africa|australia>',
+      );
+    }
+    const res = await apiRequest(conn, '/api/server/regions/apply', {
+      method: 'POST',
+      body: { region: regionId },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Applied region "${res.region.name}" (${res.storefront.currency}, ${res.storefront.locale}, ${res.storefront.pricesIncludeTax ? 'tax-inclusive' : 'tax-exclusive'}, ${res.taxRulesCount} tax rules, ${res.shippingZonesCount} shipping zones).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/regions');
+  if (values.json) console.log(JSON.stringify(data, null, 2));
+  else {
+    console.log('');
+    console.log(chalk.bold(`  Global Regional Launchpad Packs (${data.total})`));
+    for (const r of data.regions || []) {
+      console.log(
+        `    ${chalk.cyan(r.id.padEnd(11))}  ${r.currency}  ${r.locale.padEnd(6)}  ${r.pricesIncludeTax ? 'tax-incl' : 'tax-excl'}  ${r.name}`,
+      );
+    }
+    console.log('');
+  }
+}
+
 async function cmdPayLinks(positionals, values) {
   const sub = (positionals[1] || 'ls').toLowerCase();
   const conn = resolveConnection(values);
@@ -3348,6 +3422,7 @@ async function main() {
       accent: { type: 'string' },
       'support-email': { type: 'string' },
       'tax-bps': { type: 'string' },
+      'prices-include-tax': { type: 'string' },
       shipping: { type: 'string' },
       'free-shipping': { type: 'string' },
       enabled: { type: 'string' },
@@ -3516,6 +3591,10 @@ async function main() {
       return;
     case 'tax':
       await cmdTax(positionals, values);
+      return;
+    case 'regions':
+    case 'region':
+      await cmdRegions(positionals, values);
       return;
     case 'pay-links':
     case 'pay-link':

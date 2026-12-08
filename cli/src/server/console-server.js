@@ -756,6 +756,7 @@ export async function createIcommerceServer(options = {}) {
     const quote = calculateStorefrontQuote({
       lineItems: resolvedItems,
       currency: sf.currency,
+      pricesIncludeTax: Boolean(sf.pricesIncludeTax),
       taxRateBps: taxRule.rateBps,
       taxLabel: taxRule.matched !== 'store_default' ? taxRule.label : null,
       taxShipping: Boolean(taxRule.taxShipping),

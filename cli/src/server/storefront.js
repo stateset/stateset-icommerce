@@ -69,6 +69,7 @@ export const DEFAULT_STOREFRONT_CONFIG = Object.freeze({
   accentColor: '#2563eb',
   supportEmail: null,
   paymentMode: 'invoice',
+  pricesIncludeTax: false,
   taxRateBps: 0,
   shippingFlatRate: '0.00',
   freeShippingThreshold: null,
@@ -230,6 +231,12 @@ export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STO
     }
     next.paymentMode = mode;
   }
+  if (patch.pricesIncludeTax !== undefined) {
+    if (typeof patch.pricesIncludeTax !== 'boolean') {
+      throw new Error('pricesIncludeTax must be a boolean.');
+    }
+    next.pricesIncludeTax = patch.pricesIncludeTax;
+  }
   if (patch.taxRateBps !== undefined) {
     const bps = Number.parseInt(String(patch.taxRateBps), 10);
     if (!Number.isInteger(bps) || bps < 0 || bps > 5000) {
@@ -274,6 +281,7 @@ export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STO
 export function calculateStorefrontQuote({
   lineItems = [],
   currency = 'USD',
+  pricesIncludeTax = false,
   taxRateBps = 0,
   taxLabel = null,
   taxShipping = false,
@@ -381,8 +389,16 @@ export function calculateStorefrontQuote({
   const taxableBaseScaled = taxShipping
     ? discountedSubtotalScaled + shippingScaled
     : discountedSubtotalScaled;
-  const taxScaled = bps > 0 ? divRoundHalfUp(taxableBaseScaled * BigInt(bps), 10_000n) : 0n;
-  const totalScaled = discountedSubtotalScaled + shippingScaled + taxScaled;
+  const taxInclusive = Boolean(pricesIncludeTax);
+  const taxScaled =
+    bps > 0
+      ? taxInclusive
+        ? divRoundHalfUp(taxableBaseScaled * BigInt(bps), 10_000n + BigInt(bps))
+        : divRoundHalfUp(taxableBaseScaled * BigInt(bps), 10_000n)
+      : 0n;
+  const totalScaled = taxInclusive
+    ? discountedSubtotalScaled + shippingScaled
+    : discountedSubtotalScaled + shippingScaled + taxScaled;
 
   let giftCardAppliedScaled = 0n;
   let appliedGiftCard = null;
@@ -417,6 +433,7 @@ export function calculateStorefrontQuote({
     shippingAmount: formatScaledDecimal(shippingScaled, decimals),
     taxAmount: formatScaledDecimal(taxScaled, decimals),
     taxRateBps: bps,
+    pricesIncludeTax: taxInclusive,
     ...(taxLabel ? { taxLabel } : {}),
     ...(taxJurisdiction ? { taxJurisdiction } : {}),
     ...(shippingZone ? { shippingZone } : {}),
@@ -488,6 +505,7 @@ export function buildAgentCommerceManifest({
         storefront?.enabled && storefront?.checkoutEnabled && allowApply && !maintenanceMode,
       ),
       paymentMode: storefront?.paymentMode || 'invoice',
+      pricesIncludeTax: Boolean(storefront?.pricesIncludeTax),
       coupons: true,
       giftCards: true,
       idempotentCheckout: true,

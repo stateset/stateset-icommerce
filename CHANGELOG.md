@@ -49,6 +49,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   - **Printable Warehouse Packing Slips**: Authenticated CSP-hardened
     `GET /api/commerce/orders/:id/packing-slip` pick-pack sheets linked from
     every order card in `/dashboard`.
+  - **Global Regional Launchpad (12 World Regions, Tax-Inclusive `BigInt` VAT/GST & 18 Languages)**:
+    Pure-`BigInt` tax-inclusive pricing (`pricesIncludeTax`) extracting VAT/GST
+    across 0/2/3-decimal currencies, 1-command regional bootstrap (`stateset-server
+setup --region <us|latam|sea|china|japan|korea|india|mena|eu|dach|africa|australia>`,
+    `stateset-server regions [ls|apply]`, `/api/server/regions/*`, and Dashboard
+    Region Launchpad), 13 regional tax presets + 11 regional shipping zone presets,
+    and 18-language `/shop` i18n (adding `ko`, `hi`, `id`, `th`, `vi`, `ms`, `zh-tw`,
+    `it`, `nl`, `sw` alongside Arabic RTL).
   - **Merchant Growth Suite (Back-in-Stock Alerts, `/pay/:slug` Links & Categories)**:
     Native sold-out "Notify Me" waitlist (`POST /api/storefront/stock-alerts`)
     with atomic claim and automatic restock email dispatch on positive inventory

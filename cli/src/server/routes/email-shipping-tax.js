@@ -5,6 +5,7 @@
 
 import { recoverAbandonedCarts, renderTestEmail } from '../email-mailer.js';
 import { REGIONAL_TAX_PRESETS, SHIPPING_ZONE_PRESETS } from '../shipping-tax.js';
+import { applyRegionalProfileToStore, listRegionalProfiles } from '../regions.js';
 
 export async function handleEmailShippingTaxRoutes(req, res, pathname, method, ctx) {
   const {
@@ -283,6 +284,52 @@ export async function handleEmailShippingTaxRoutes(req, res, pathname, method, c
       );
       return true;
     }
+  }
+
+  // ------------------------------------------------------------------------
+  // Global Regional Launchpad Profiles (12 world regions)
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/server/regions') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const regions = listRegionalProfiles();
+    sendJson(res, 200, { regions, total: regions.length });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/regions/apply') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const regionId = String(body.region || '').trim();
+    if (!regionId) {
+      sendJson(res, 400, {
+        error: 'region is required (e.g. dach, india, japan, latam, mena, sea).',
+      });
+      return true;
+    }
+    try {
+      const result = applyRegionalProfileToStore(store, regionId, {
+        actor: auth.principal.name,
+        storefrontOverrides:
+          body.storefrontOverrides && typeof body.storefrontOverrides === 'object'
+            ? body.storefrontOverrides
+            : {},
+      });
+      eventBus.publish('server.region.applied', {
+        region: result.region.id,
+        currency: result.storefront.currency,
+        locale: result.storefront.locale,
+        prices_include_tax: result.storefront.pricesIncludeTax,
+        tax_rules_count: result.taxRulesCount,
+        shipping_zones_count: result.shippingZonesCount,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 200, { success: true, ...result });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
   }
 
   // ------------------------------------------------------------------------

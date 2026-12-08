@@ -332,6 +332,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       locale: sf.locale,
       accentColor: sf.accentColor,
       supportEmail: sf.supportEmail,
+      pricesIncludeTax: Boolean(sf.pricesIncludeTax),
       taxRateBps: sf.taxRateBps,
       shippingFlatRate: sf.shippingFlatRate,
       freeShippingThreshold: sf.freeShippingThreshold,

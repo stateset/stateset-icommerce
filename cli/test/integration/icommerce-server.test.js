@@ -5414,3 +5414,152 @@ test('iCommerce Server powers Back-in-Stock restock alerts, /pay/:slug payment l
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Global Regional Launchpad configures all 12 world regions via setup --region, API/CLI, 18 languages, and tax-inclusive checkout', async () => {
+  const setupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-region-setup-'));
+  const srvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-region-srv-'));
+  const adminToken = 'ss_srv_global_region_token_777';
+
+  // 1. One-command `stateset-server setup --region dach` configures EUR, de-DE, tax-inclusive 19% MwSt, DACH tax & shipping zones
+  const setupOut = JSON.parse(
+    (
+      await execFileAsync(process.execPath, [
+        SERVER_BIN,
+        'setup',
+        '--region',
+        'dach',
+        '--name',
+        'Berliner Kaffeerösterei',
+        '--state-dir',
+        setupDir,
+        '--json',
+      ])
+    ).stdout,
+  );
+  assert.equal(setupOut.success, true);
+  assert.equal(setupOut.region.id, 'dach');
+  assert.equal(setupOut.storefront.currency, 'EUR');
+  assert.equal(setupOut.storefront.locale, 'de-DE');
+  assert.equal(setupOut.storefront.pricesIncludeTax, true);
+  assert.equal(setupOut.region.taxRulesCount, 3);
+  assert.equal(setupOut.region.shippingZonesCount, 3);
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    stateDir: srvDir,
+    dbPath: path.join(srvDir, 'store.db'),
+    serverName: 'Global Demo Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 2. CLI `stateset-server regions ls` returns all 12 global regional launchpad packs
+    const listOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'regions',
+          'ls',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(listOut.total, 12);
+
+    // 3. Apply DACH region live via CLI `stateset-server regions apply dach`
+    const applyDach = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'regions',
+          'apply',
+          'dach',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(applyDach.success, true);
+    assert.equal(applyDach.storefront.currency, 'EUR');
+    assert.equal(applyDach.storefront.pricesIncludeTax, true);
+
+    // Create €119.00 product and verify tax-inclusive BigInt quote + checkout for DE (19% MwSt = €19.00 included, total €119.00 with free shipping >= €75)
+    await fetch(`${info.url}/api/commerce/products`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'Espressomühle',
+        sku: 'MUEHLE-01',
+        price: '119.00',
+        initialQuantity: 10,
+        activate: true,
+      }),
+    });
+
+    const quoteRes = await fetch(`${info.url}/api/storefront/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ sku: 'MUEHLE-01', quantity: 1 }],
+        shippingCountry: 'DE',
+      }),
+    }).then((r) => r.json());
+    assert.equal(quoteRes.quote.currency, 'EUR');
+    assert.equal(quoteRes.quote.pricesIncludeTax, true);
+    assert.equal(quoteRes.quote.taxAmount, '19.00');
+    assert.equal(quoteRes.quote.shippingAmount, '0.00');
+    assert.equal(quoteRes.quote.total, '119.00');
+
+    // 4. Verify 18-language storefront rendering across newly added Asian/European/African languages (ko, hi, id, th, vi, zh-tw, sw)
+    const [koHtml, hiHtml, twHtml, swHtml, dashHtml] = await Promise.all([
+      fetch(`${info.url}/shop?lang=ko`).then((r) => r.text()),
+      fetch(`${info.url}/shop?lang=hi`).then((r) => r.text()),
+      fetch(`${info.url}/shop?lang=zh-TW`).then((r) => r.text()),
+      fetch(`${info.url}/shop?lang=sw`).then((r) => r.text()),
+      fetch(`${info.url}/`).then((r) => r.text()),
+    ]);
+    assert.match(koHtml, /lang="ko"/);
+    assert.match(koHtml, /장바구니/);
+    assert.match(hiHtml, /lang="hi"/);
+    assert.match(hiHtml, /चेकआउट/);
+    assert.match(twHtml, /lang="zh-tw"/);
+    assert.match(twHtml, /購物袋/);
+    assert.match(swHtml, /lang="sw"/);
+    assert.match(swHtml, /Kikapu/);
+    assert.match(dashHtml, /id="reg-region-select"/);
+    assert.match(dashHtml, /id="sf-tax-incl"/);
+
+    // 5. Switch region live to Japan (0-decimal JPY, 10% tax-inclusive) and verify config updates
+    const applyJp = await fetch(`${info.url}/api/server/regions/apply`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ region: 'japan' }),
+    }).then((r) => r.json());
+    assert.equal(applyJp.success, true);
+    assert.equal(applyJp.storefront.currency, 'JPY');
+    assert.equal(applyJp.storefront.locale, 'ja-JP');
+    assert.equal(applyJp.storefront.pricesIncludeTax, true);
+  } finally {
+    await server.close();
+    fs.rmSync(setupDir, { recursive: true, force: true });
+    fs.rmSync(srvDir, { recursive: true, force: true });
+  }
+});

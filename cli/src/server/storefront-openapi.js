@@ -160,7 +160,7 @@ export function buildStorefrontOpenApiSpec({
         post: {
           operationId: 'calculateStorefrontQuote',
           summary:
-            'Calculate an exact-decimal BigInt quote with coupons, gift cards, regional tax, and shipping zones',
+            'Calculate an exact-decimal BigInt quote with coupons, gift cards, tax-inclusive/exclusive regional VAT/GST, and shipping zones',
           requestBody: {
             required: true,
             content: {

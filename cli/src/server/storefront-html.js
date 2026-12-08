@@ -773,7 +773,8 @@ export function renderPublicStorefront({
           }
           addTotalRow('Shipping', latestQuote.freeShippingApplied ? 'Free' : fmtMoney(latestQuote.shippingAmount, latestQuote.currency), false);
           if (latestQuote.taxRateBps > 0) {
-            var taxLbl = (latestQuote.taxLabel || 'Tax') + ' (' + (latestQuote.taxRateBps / 100).toFixed(2) + '%)';
+            var taxBaseLbl = (latestQuote.taxLabel || L.tax || 'Tax') + ' (' + (latestQuote.taxRateBps / 100).toFixed(2) + '%)';
+            var taxLbl = latestQuote.pricesIncludeTax ? ('Incl. ' + taxBaseLbl) : taxBaseLbl;
             addTotalRow(taxLbl, fmtMoney(latestQuote.taxAmount, latestQuote.currency), false);
           }
           if (Number(latestQuote.giftCardApplied) > 0) {
