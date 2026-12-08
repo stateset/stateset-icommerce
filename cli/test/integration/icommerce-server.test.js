@@ -3993,6 +3993,9 @@ test('Demo seed populates active subscription plans cleanly and Dashboard serves
     const html = await dashRes.text();
     assert.match(html, /Global Storefront Studio/);
     assert.match(html, /id="sf-save-btn"/);
+    assert.match(html, /id="sf-openapi-btn"/);
+    assert.match(html, /data-tax-preset="eu-vat"/);
+    assert.match(html, /id="ship-preset-global-btn"/);
     assert.match(html, /id="qp-create-btn"/);
     assert.match(html, /id="qc-create-btn"/);
     assert.match(html, /id="import-preview-btn"/);

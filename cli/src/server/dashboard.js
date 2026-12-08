@@ -237,10 +237,18 @@ export function renderOperatorDashboard({
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <input id="sf-banner" type="text" placeholder="Custom announcement banner (optional)" style="flex:1;min-width:200px" />
           </div>
-          <div class="row" style="flex-wrap:wrap">
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <button id="sf-save-btn" type="button" class="primary">Save Storefront</button>
             <button id="sf-ai-btn" type="button">AI Discovery JSON</button>
+            <button id="sf-openapi-btn" type="button">OpenAPI 3.1 JSON</button>
             <button id="sf-sitemap-btn" type="button">Sitemap XML</button>
+          </div>
+          <div class="item-top" style="margin:6px 0"><span>Regional Tax &amp; Shipping Presets</span><span id="reg-status" class="sub"></span></div>
+          <div class="row" style="flex-wrap:wrap">
+            <button type="button" data-tax-preset="us-top-states">US States</button>
+            <button type="button" data-tax-preset="eu-vat">EU VAT</button>
+            <button type="button" data-tax-preset="uk-jp-ca">UK / JP / CA</button>
+            <button id="ship-preset-global-btn" type="button">Global Shipping</button>
           </div>
         </section>
 
@@ -358,8 +366,23 @@ export function renderOperatorDashboard({
           api('/api/server/policy'),
           api('/api/commerce/analytics?period=all_time'),
           api('/api/server/playbooks'),
-          api('/api/server/storefront')
+          api('/api/server/storefront'),
+          api('/api/server/tax-rules'),
+          api('/api/server/shipping-zones'),
+          api('/api/server/email')
         ]);
+
+        if (results[12] && results[12].status === 'fulfilled' && results[13] && results[13].status === 'fulfilled') {
+          var taxCount = Number((results[12].value && results[12].value.total) || 0);
+          var shipCount = Number((results[13].value && results[13].value.total) || 0);
+          var regSt = document.getElementById('reg-status');
+          if (regSt) regSt.textContent = taxCount + ' tax · ' + shipCount + ' zones';
+        }
+        if (results[14] && results[14].status === 'fulfilled') {
+          var emCfg = (results[14].value && results[14].value.email) || {};
+          var emSt = document.getElementById('em-status');
+          if (emSt) emSt.textContent = (emCfg.provider || 'disabled') + (emCfg.configured ? ' (active)' : '');
+        }
 
         if (results[11] && results[11].status === 'fulfilled') {
           var sf = (results[11].value && results[11].value.storefront) || {};
@@ -802,10 +825,40 @@ export function renderOperatorDashboard({
           window.open('/.well-known/agent-commerce.json', '_blank', 'noopener');
         });
       }
+      var sfOpenApiBtn = document.getElementById('sf-openapi-btn');
+      if (sfOpenApiBtn) {
+        sfOpenApiBtn.addEventListener('click', function () {
+          window.open('/api/storefront/openapi.json', '_blank', 'noopener');
+        });
+      }
       var sfSitemapBtn = document.getElementById('sf-sitemap-btn');
       if (sfSitemapBtn) {
         sfSitemapBtn.addEventListener('click', function () {
           window.open('/sitemap.xml', '_blank', 'noopener');
+        });
+      }
+      document.querySelectorAll('[data-tax-preset]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var preset = btn.getAttribute('data-tax-preset');
+          api('/api/server/tax-rules/preset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ preset: preset })
+          })
+            .then(function (r) { showOutput(r); void refreshAll(); })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      });
+      var shipPresetBtn = document.getElementById('ship-preset-global-btn');
+      if (shipPresetBtn) {
+        shipPresetBtn.addEventListener('click', function () {
+          api('/api/server/shipping-zones/preset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ preset: 'global-standard' })
+          })
+            .then(function (r) { showOutput(r); void refreshAll(); })
+            .catch(function (e) { showOutput(e.message); });
         });
       }
       var qpBtn = document.getElementById('qp-create-btn');

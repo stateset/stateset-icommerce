@@ -21,7 +21,8 @@ npx -y -p @stateset/cli stateset-demo
 | Goal | Command |
 | --- | --- |
 | **10-second live proof + benchmark** | `npx -y -p @stateset/cli stateset-demo` |
-| **Start self-hosted iCommerce server (Tailscale HTTPS + Dashboard + iPhone pairing)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed` |
+| **60-second turnkey omnichannel store (`/shop`, `/pos`, Dashboard, iPhone pair)** | `npx -y -p @stateset/cli stateset-server setup --name "My Store" --apply` |
+| **Start self-hosted iCommerce server (Tailscale HTTPS + `/shop` + `/pos` + `/mcp`)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed` |
 | **Auto-install MCP into Cursor, Claude Desktop, VS Code, Windsurf, Codex** | `npx -y -p @stateset/cli stateset-install-mcp --all` *(preview-only; add `--apply` to write)* |
 | **Boot local MCP Streamable HTTP (2026-07-28) + Studio UI** | `npx -y -p @stateset/cli stateset-dev` |
 | **Wire directly into Claude Code** | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db` |
@@ -37,25 +38,32 @@ npx -y -p @stateset/cli stateset-demo
 
 ---
 
-## Self-hosted iCommerce server (`stateset-server`)
+## Self-hosted omnichannel iCommerce server (`stateset-server`)
 
-Run one persistent, always-on commerce server (`stateset-server` / `icommerce-server`) against local SQLite, expose it privately over Tailscale HTTPS, attach AI agents via Streamable HTTP `/mcp`, inspect operations in the built-in browser dashboard (`GET /`), and pair your iPhone with **StateSet Console Mobile**:
+Run one persistent, zero-SaaS commerce server (`stateset-server` / `icommerce-server`) against a single local SQLite database (`store.db`) — serving a global public storefront (`/shop`), offline-first retail POS (`/pos`), built-in Operator Web Dashboard (`/`), machine-readable OpenAPI 3.1.0 (`/api/storefront/openapi.json`), authenticated Streamable HTTP MCP (`/mcp`), and encrypted QR pairing with **StateSet Console Mobile**:
 
 ```bash
-# Start with private Tailscale HTTPS, governed writes, and demo store data
+# 60-second turnkey setup (store branding, strict kernel, Shopify CSV import, QR pairing)
+npx -y -p @stateset/cli stateset-server setup --name "My Store" --currency USD --apply
+
+# Or start directly with private Tailscale HTTPS, governed writes, and demo catalog
 npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed
 
-# Print a one-time QR code + deep link to pair StateSet Console Mobile
-npx -y -p @stateset/cli stateset-server pair
+# Apply 1-command regional tax & shipping zone presets and configure transactional email
+npx -y -p @stateset/cli stateset-server tax preset eu-vat
+npx -y -p @stateset/cli stateset-server shipping preset global-standard
+npx -y -p @stateset/cli stateset-server email set --provider resend --from orders@brand.com --api-key "$RESEND_API_KEY"
+npx -y -p @stateset/cli stateset-server email recover-carts --apply
 
-# Configure operator guardrails, inspect health, take hot backups, or install as a service
+# Pair iPhone, set operator spend caps, run Doctor, take hot backups, or install service
+npx -y -p @stateset/cli stateset-server pair
 npx -y -p @stateset/cli stateset-server policy set --max-refund 250.00
 npx -y -p @stateset/cli stateset-server doctor
 npx -y -p @stateset/cli stateset-server backup
-npx -y -p @stateset/cli stateset-server service install --tailscale --apply
+npx -y -p @stateset/cli stateset-server install --tailscale
 ```
 
-Supports dual SQLite drivers (`node:sqlite` on Node 22+ and `better-sqlite3` on Node 20+), strict kernel policy enforcement on `/mcp`, live SSE `/api/events`, atomic principal token rotation, inbound/outbound HMAC webhooks, Expo push relay, Prometheus `/metrics`, and full `stateset-server store ...` CLI operations. See the [Self-Hosted iCommerce Server Guide](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/icommerce-server.md) for the full API and CLI reference.
+Built-in highlights: 8-language RTL storefront with multi-variant PDP, Schema.org JSON-LD & loyalty rewards; passwordless 6-digit OTP Customer Account & Self-Service Subscriptions Portal; privacy-safe 1-click abandoned cart recovery; first-party magic-byte-verified `/media/*` uploads; offline-resilient `/pos` with Stripe Terminal; pure-`BigInt` regional tax/shipping; dual SQLite drivers (`node:sqlite` on Node 22+ and `better-sqlite3` on Node 20+); strict kernel policy on `/mcp`; Autonomous Ops Playbooks; Prometheus `/metrics`; and zero-trust Docker+Caddy & Fly.io deploy bundles (`deploy/icommerce-server/`). See the [Self-Hosted iCommerce Server Guide](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/icommerce-server.md) for the full API and CLI reference.
 
 ---
 

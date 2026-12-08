@@ -7,19 +7,24 @@ Run `stateset-icommerce` as an always-on, self-hosted **agentic commerce server*
 ```
   iPhone (StateSet Console Mobile) ──┐
   Browser Operator Dashboard (`GET /`)┼──▶  stateset-server (1 port + optional Unix socket)
-  AI Agents (MCP Streamable HTTP)  ──┤       ├── /                    Zero-dep Operator Web Dashboard (CSP nonce)
-  CLI (`stateset-server -S ...`)   ──┘       ├── /api/auth/*          Device pairing, rate-limited auth, tokens, /me
-                                             ├── /api/ai/agent-chat   SSE streaming + Last-Event-ID resume
-                                             ├── /api/chats*          Shared SQLite conversation history
-                                             ├── /api/ai/escalation-* Approvals inbox + live tool gates
-                                             ├── /api/autonomous/*    Loops, schedules, runs
-                                             ├── /api/mobile/*        Attention, search, keyset records
-                                             ├── /api/commerce/*      Live store snapshot + governed mutations
-                                             ├── /api/webhooks/:src   HMAC-SHA256 verified inbound webhooks
-                                             ├── /api/events          Unified server SSE event stream
-                                             └── /mcp                 Streamable HTTP MCP server (strict kernel policy)
-                                                    ▼
-                                             SQLite (`store.db` + `server.db`)
+  Shoppers (`/shop`, `/shop/p/:sku`) ──┤       ├── /                    Zero-dep Operator Web Dashboard (CSP nonce)
+  Retail Cashiers (`GET /pos`)       ──┤       ├── /shop, /shop/p/:sku  Global 8-lang RTL storefront, OTP account, cart recovery
+  AI Agents (MCP / OpenAPI 3.1)      ──┤       ├── /pos                 Offline-resilient retail POS + Stripe Terminal
+  CLI (`stateset-server -S ...`)     ──┘       ├── /media/*             Content-addressed first-party images (magic-byte verified)
+                                               ├── /api/storefront/*    Headless API, OpenAPI 3.1.0, OTP portal, checkout, receipts
+                                               ├── /.well-known/agent-commerce.json  AI & OpenAPI discovery manifest
+                                               ├── /api/auth/*          Device pairing, rate-limited auth, tokens, /me
+                                               ├── /api/ai/agent-chat   SSE streaming + Last-Event-ID resume
+                                               ├── /api/chats*          Shared SQLite conversation history
+                                               ├── /api/ai/escalation-* Approvals inbox + live tool gates
+                                               ├── /api/autonomous/*    Loops, schedules, runs
+                                               ├── /api/mobile/*        Attention, search, keyset records
+                                               ├── /api/commerce/*      Live store snapshot + governed mutations
+                                               ├── /api/webhooks/:src   HMAC-SHA256 verified inbound webhooks
+                                               ├── /api/events          Unified server SSE event stream
+                                               └── /mcp                 Streamable HTTP MCP server (strict kernel policy)
+                                                      ▼
+                                               SQLite (`store.db` + `server.db`) + local `/media` store
 ```
 
 ## Quick Start
@@ -137,6 +142,9 @@ stateset-server webhooks [ls | add <source> [--secret <sec>] [--auto-task "..."]
 stateset-server outbound [ls | add <name> <https-url> [--events commerce.*] | test <id> | replay <dlv-id> | remove <id>]
 stateset-server playbooks [ls | enable <id> [--interval 360] | disable <id> | run <id>]
 stateset-server storefront [show | set --name "Roasters Co" --currency EUR --locale de-DE --tax-bps 1900 --shipping 6.50 --free-shipping 75.00]
+stateset-server email [show | set --provider resend|postmark|webhook|capture --from orders@brand.com --api-key ... | recover-carts [--apply]]
+stateset-server tax [ls | preset us-top-states|eu-vat|uk-jp-ca]
+stateset-server shipping [ls | preset global-standard]
 stateset-server import [products | customers] <file.csv> [--format auto|shopify|generic] [--on-conflict skip|update] [--apply]
 
 # 60-Second Turnkey Global Store Setup (branding + strict kernel + Shopify CSV migration + iPhone pairing)
@@ -156,10 +164,12 @@ stateset-server start --tailscale --apply --strict \
   --kernel-principal ./kernel/examples/strict-principal.json \
   --kernel-store-id store:production
 
-# Docker + Tailscale Sidecar Self-Hosting (VPS / Fly.io / NAS)
+# Production Self-Hosting (Docker + Automatic-TLS Caddy, Tailscale Sidecar, or Fly.io)
 cd deploy/icommerce-server
 cp .env.example .env
-docker compose --profile tailscale up -d --build
+docker compose --profile public up -d --build      # Zero-trust Caddy HTTPS (/shop, /media/*, /api/storefront/* public; admin private)
+docker compose --profile tailscale up -d --build   # Private Tailscale sidecar HTTPS
+fly launch --config deploy/icommerce-server/fly.toml --no-deploy  # 1-command Fly.io volume deploy
 docker compose exec icommerce-server stateset-server pair --label "iPhone Console"
 
 # Tailscale & Remote Hosts
@@ -174,9 +184,12 @@ stateset-server -S studio pair
 ## Security Model
 
 - **No long-lived secrets in QR codes or URLs:** Pairing links carry only a single-use, 10-minute code. Redeeming it atomically mints a hashed per-device token (`ss_srv_...`) that can be revoked immediately via `stateset-server clients revoke <id>`. Unauthenticated auth routes (`/api/auth/pair`, `/api/auth/login`) enforce per-IP sliding-window rate limiting (`429 Too Many Requests` + `Retry-After`).
-- **Built-in Global Public Storefront (`/shop`, `/shop/p/:sku`), SEO & Headless API (`/api/storefront/*`) + AI Discovery (`/.well-known/agent-commerce.json`):** Every server optionally serves a responsive, CSP-nonce-hardened public storefront localized into **8 languages** (`en`, `es`, `fr`, `de`, `ja`, `pt`, `zh`, and `ar` with automatic RTL) with server-rendered **Schema.org JSON-LD** (including `AggregateRating` star rich snippets), OpenGraph cards, `/sitemap.xml`, `/robots.txt`, shareable `/shop/p/:sku` product pages, verified buyer product reviews (`/api/storefront/products/:sku/reviews`), automatic loyalty points earn & privacy-safe balance lookup (`/api/storefront/loyalty`), live catalog search, real-time stock badges, promo/coupon & exact-decimal Gift Card redemption, pure `BigInt` multi-currency tax & shipping (`USD`, `EUR`, `GBP`, `JPY`, `KWD`, etc.), optional zero-dependency Stripe Checkout Sessions (`--payment-mode stripe_checkout` + `STATESET_STRIPE_SECRET_KEY`, auto-reconciled by inbound webhooks), atomic `Idempotency-Key` checkout protection, oversell protection (`409`), privacy-safe email-verified order tracking, printable SHA-256 verifiable receipts, and customer self-service Return Requests (`POST /api/storefront/orders/:ref/return`) that escalate live to iPhone & Dashboard.
-- **Offline-First Retail Point-of-Sale (`GET /pos`, `POST /api/pos/checkout`):** Authenticated cashier register sharing the exact same live SQLite inventory & orders DB as `/shop` and `/mcp` — with USB/Bluetooth barcode/SKU scanning, touch product tiles, pure `BigInt` cash tender & change-due calculation, card/cash/gift-card capture, zero-shipping in-person quotes, and printable SHA-256 receipts (works completely offline at pop-ups, cafes, and boutiques).
-- **Zero-dependency Operator Web Dashboard (`GET /`):** Opening your local or Tailscale HTTPS URL in a browser renders an embedded dark control plane with per-response cryptographic CSP nonces, XSS-safe DOM updates, live `/api/events` streaming, approvals resolution, interactive `--apply`-gated order shipping/cancelling, return approve/complete, promotion toggle, Autonomous Ops Playbooks, built-in preview-first Shopify/CSV catalog & customer migration (`POST /api/commerce/import/csv`), live Global Storefront Studio, Quick Product/Coupon Studio, Server Doctor, Operator Audit Trail, and one-click pairing / MCP minting / backups / `/shop` & `/pos` launch.
+- **Built-in Global Public Storefront (`/shop`, `/shop/p/:sku`), SEO, Headless API (`/api/storefront/*`) & OpenAPI 3.1.0 (`GET /api/storefront/openapi.json`):** Every server optionally serves a responsive, CSP-nonce-hardened public storefront localized into **8 languages** (`en`, `es`, `fr`, `de`, `ja`, `pt`, `zh`, and `ar` with automatic RTL) with grouped multi-variant product pages (`/shop/p/:sku`), catalog sorting & `In Stock Only` filtering, server-rendered **Schema.org JSON-LD** (including `AggregateRating` star rich snippets), OpenGraph cards, `/sitemap.xml`, `/robots.txt`, verified buyer product reviews (`/api/storefront/products/:sku/reviews`), automatic loyalty points earn & privacy-safe balance lookup (`/api/storefront/loyalty`), live catalog search, real-time stock badges, promo/coupon & exact-decimal Gift Card redemption, pure `BigInt` regional tax tables and zone-based shipping presets (`us-top-states`, `eu-vat`, `uk-jp-ca`, `global-standard`) across currencies (`USD`, `EUR`, `GBP`, `JPY`, `KWD`, etc.), optional zero-dependency Stripe Checkout Sessions (`--payment-mode stripe_checkout` + `STATESET_STRIPE_SECRET_KEY`, auto-reconciled by inbound webhooks), atomic `Idempotency-Key` checkout protection, oversell protection (`409`), privacy-safe email-verified order tracking, printable SHA-256 verifiable receipts, machine-readable OpenAPI 3.1.0 + `/.well-known/agent-commerce.json` discovery, and customer self-service Return Requests (`POST /api/storefront/orders/:ref/return`) that escalate live to iPhone & Dashboard.
+- **Passwordless Customer Account & Self-Service Subscriptions Portal (`/api/storefront/auth/*`, `/api/storefront/account/*`):** Customers sign in directly on `/shop` via 6-digit one-time email codes (`timingSafeEqual` verification, 5-attempt lockout, revocable session tokens) to view order & loyalty history and pause or resume their own subscriptions with strict IDOR ownership checks.
+- **Transactional Email & Privacy-Safe 1-Click Abandoned Cart Recovery (`stateset-server email ...`):** Built-in zero-dependency mailer supporting Resend, Postmark, signed HMAC webhooks (with SSRF protection), and SQLite sandbox capture for order confirmations, shipping notices, return updates, OTP sign-in codes, and deduplicated abandoned cart recovery emails. Recovery links hydrate `/shop?recoverCart=<id>` via `GET /api/storefront/carts/:cartId/recover` (active carts only; exposes non-PII line items with zero customer email/PII leakage).
+- **First-Party Binary Media Uploads (`/media/<hash>.<ext>`):** Upload product photos directly from `/dashboard` or `POST /api/commerce/products/:sku/image` (or import Shopify `Image Src` columns via CSV). Every upload verifies raster magic bytes (JPEG, PNG, WebP, GIF), blocks SVG/XSS payloads and path traversal, and serves immutable content-addressed URLs with zero S3/CDN dependencies.
+- **Offline-First Retail Point-of-Sale (`GET /pos`, `POST /api/pos/checkout`, `/api/pos/terminal/*`):** Authenticated cashier register sharing the exact same live SQLite inventory & orders DB as `/shop` and `/mcp` — with USB/Bluetooth barcode/SKU scanning, touch product tiles, pure `BigInt` cash tender & change-due calculation, offline-resilient `Idempotency-Key` replay queue, card-present Stripe Terminal connection-token & payment-intent APIs, zero-shipping in-person quotes, and printable SHA-256 receipts (works completely offline at pop-ups, cafes, and boutiques).
+- **Zero-dependency Operator Web Dashboard (`GET /`):** Opening your local or Tailscale HTTPS URL in a browser renders an embedded dark control plane with per-response cryptographic CSP nonces, XSS-safe DOM updates, live `/api/events` streaming, approvals resolution, interactive `--apply`-gated order shipping/cancelling, return approve/complete, promotion toggle, Autonomous Ops Playbooks, built-in preview-first Shopify/CSV catalog & customer migration (`POST /api/commerce/import/csv`), live Global Storefront Studio with 1-click Regional Tax/Shipping Presets and OpenAPI 3.1 launch, Quick Product/Photo Upload/Coupon Studio, Transactional Email & Cart Recovery controls, Server Doctor, Operator Audit Trail, and one-click pairing / MCP minting / backups / `/shop` & `/pos` launch.
 - **Prometheus Observability & Disk-Safe Auto-Backups:** Scrape `GET /metrics` (or `GET /api/server/metrics` for JSON) with any `viewer`+ token, and enable unattended hot SQLite snapshots with automatic retention pruning (`--backup-interval-hours <n> --backup-retain <n>`, forwarded into `systemd` and `launchd` units).
 - **Role-based principals:** Each paired device/agent carries a role (`viewer < agent < operator < admin`).
 - **Loopback-only Tailscale identity trust:** When `--tailscale-auth` is enabled, `Tailscale-User-Login` headers are accepted _only_ over loopback (`127.0.0.1` / `::1`) where Tailscale Serve proxies authenticated tailnet traffic.
