@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 const execFileAsync = promisify(execFile);
 
 import { createIcommerceServer } from '../../src/server/console-server.js';
+import { ServerStateStore } from '../../src/server/store.js';
 import { loadKernelConfig } from '../../src/kernel-config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -3476,9 +3477,9 @@ test('Shopify CSV migration API/CLI and 60-second stateset-server setup bootstra
   const shopifyCustomersPath = path.join(tmpDir, 'shopify-customers.csv');
 
   const shopifyProductsCsv = [
-    'Handle,Title,Body (HTML),Status,Option1 Value,Variant SKU,Variant Price,Variant Inventory Qty',
-    'uji-matcha,Uji Ceremonial Matcha,<p>Stone-ground ceremonial grade.</p>,active,30g Tin,UJI-30,1800,6',
-    'bamboo-whisk,Chasen Bamboo Whisk,<p>80-prong handcrafted whisk.</p>,active,Default Title,WHISK-80,2400,10',
+    'Handle,Title,Body (HTML),Status,Option1 Value,Variant SKU,Variant Price,Variant Inventory Qty,Image Src,Image Alt Text',
+    'uji-matcha,Uji Ceremonial Matcha,<p>Stone-ground ceremonial grade.</p>,active,30g Tin,UJI-30,1800,6,https://cdn.example.com/uji-matcha.jpg,Uji Ceremonial Matcha Tin',
+    'bamboo-whisk,Chasen Bamboo Whisk,<p>80-prong handcrafted whisk.</p>,active,Default Title,WHISK-80,2400,10,https://cdn.example.com/whisk.jpg,Bamboo Matcha Whisk',
   ].join('\n');
   const shopifyCustomersCsv = [
     'First Name,Last Name,Email,Phone,Accepts Marketing',
@@ -3606,6 +3607,53 @@ test('Shopify CSV migration API/CLI and 60-second stateset-server setup bootstra
     assert.match(setupOut.pairing.deepLink, /^stateset-console:\/\/connect\?/);
     assert.ok(setupOut.endpoints.storefront.endsWith('/shop'));
     assert.ok(setupOut.endpoints.agentDiscovery.endsWith('/.well-known/agent-commerce.json'));
+
+    // 6. Product photography (`Image Src`) from Shopify CSV is persisted during `setup` and updated on offline `import --on-conflict update`
+    const setupStore = new ServerStateStore({ dbPath: path.join(setupStateDir, 'server.db') });
+    try {
+      const setupMedia = setupStore.getProductMedia('UJI-30');
+      assert.equal(setupMedia?.imageUrl, 'https://cdn.example.com/uji-matcha.jpg');
+      assert.equal(setupMedia?.altText, 'Uji Ceremonial Matcha Tin');
+    } finally {
+      setupStore.close();
+    }
+
+    const updatedMediaCsvPath = path.join(tmpDir, 'shopify-products-v2.csv');
+    fs.writeFileSync(
+      updatedMediaCsvPath,
+      shopifyProductsCsv.replace(
+        'https://cdn.example.com/uji-matcha.jpg',
+        'https://cdn.example.com/uji-matcha-v2.jpg',
+      ),
+      'utf8',
+    );
+    const offlineUpdateOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'import',
+          'products',
+          updatedMediaCsvPath,
+          '--db',
+          setupOut.dbPath,
+          '--state-dir',
+          setupStateDir,
+          '--on-conflict',
+          'update',
+          '--apply',
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(offlineUpdateOut.applied, true);
+    assert.equal(offlineUpdateOut.summary.updated, 2);
+    const updatedStore = new ServerStateStore({ dbPath: path.join(setupStateDir, 'server.db') });
+    try {
+      const refreshedMedia = updatedStore.getProductMedia('UJI-30');
+      assert.equal(refreshedMedia?.imageUrl, 'https://cdn.example.com/uji-matcha-v2.jpg');
+    } finally {
+      updatedStore.close();
+    }
   } finally {
     await server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

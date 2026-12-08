@@ -545,9 +545,20 @@ export async function importCsvIntoCommerce(commerce, params) {
           skipped++;
           continue;
         }
-        // onConflict === 'update': synchronize tracked inventory levels for existing SKUs
+        // onConflict === 'update': synchronize tracked inventory levels and product media for existing SKUs
         let syncedAny = false;
         for (const variant of product.variants) {
+          if (onProductMedia && variant.imageUrl) {
+            try {
+              onProductMedia(variant.sku, {
+                imageUrl: variant.imageUrl,
+                altText: variant.imageAlt || variant.name,
+              });
+              syncedAny = true;
+            } catch {
+              // Ignore invalid media URLs during bulk CSV import.
+            }
+          }
           if (variant.stock === null) continue;
           try {
             const current = await commerce.inventory?.getStock?.(variant.sku).catch(() => null);

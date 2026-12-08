@@ -358,6 +358,13 @@ async function cmdSetup(values) {
   let operatorPolicy = null;
   let pairing;
   let meta;
+  const imports = {};
+  const importProductsFile = values['import-products']
+    ? path.resolve(values['import-products'])
+    : null;
+  const importCustomersFile = values['import-customers']
+    ? path.resolve(values['import-customers'])
+    : null;
   try {
     meta = store.getServerMeta();
     const sfPatch = buildStorefrontPatchFromValues(values);
@@ -403,50 +410,43 @@ async function cmdSetup(values) {
         serverId: meta.serverId,
       }),
     };
+
+    if (importProductsFile || importCustomersFile || values.seed) {
+      const { Commerce } = await import('@stateset/embedded');
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      const commerce = new Commerce(dbPath);
+      if (values.seed && allowApply) {
+        const { seedDemoData } = await import('../seeds/demo.js');
+        await seedDemoData(commerce, { quiet: true });
+        imports.seededDemo = true;
+      } else if (values.seed) {
+        imports.seededDemo = false;
+        imports.seedNote = 'Pass --apply to seed demo data into store.db during setup.';
+      }
+      if (importProductsFile) {
+        const csvText = fs.readFileSync(importProductsFile, 'utf8');
+        imports.products = await importCsvIntoCommerce(commerce, {
+          entity: 'products',
+          csv: csvText,
+          format: values.format || 'auto',
+          apply: allowApply,
+          onConflict: values['on-conflict'] || 'skip',
+          onProductMedia: (sku, media) => store.setProductMedia(sku, media),
+        });
+      }
+      if (importCustomersFile) {
+        const csvText = fs.readFileSync(importCustomersFile, 'utf8');
+        imports.customers = await importCsvIntoCommerce(commerce, {
+          entity: 'customers',
+          csv: csvText,
+          format: values.format || 'auto',
+          apply: allowApply,
+          onConflict: values['on-conflict'] || 'skip',
+        });
+      }
+    }
   } finally {
     store.close();
-  }
-
-  const imports = {};
-  const importProductsFile = values['import-products']
-    ? path.resolve(values['import-products'])
-    : null;
-  const importCustomersFile = values['import-customers']
-    ? path.resolve(values['import-customers'])
-    : null;
-
-  if (importProductsFile || importCustomersFile || values.seed) {
-    const { Commerce } = await import('@stateset/embedded');
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const commerce = new Commerce(dbPath);
-    if (values.seed && allowApply) {
-      const { seedDemoData } = await import('../seeds/demo.js');
-      await seedDemoData(commerce, { quiet: true });
-      imports.seededDemo = true;
-    } else if (values.seed) {
-      imports.seededDemo = false;
-      imports.seedNote = 'Pass --apply to seed demo data into store.db during setup.';
-    }
-    if (importProductsFile) {
-      const csvText = fs.readFileSync(importProductsFile, 'utf8');
-      imports.products = await importCsvIntoCommerce(commerce, {
-        entity: 'products',
-        csv: csvText,
-        format: values.format || 'auto',
-        apply: allowApply,
-        onConflict: values['on-conflict'] || 'skip',
-      });
-    }
-    if (importCustomersFile) {
-      const csvText = fs.readFileSync(importCustomersFile, 'utf8');
-      imports.customers = await importCsvIntoCommerce(commerce, {
-        entity: 'customers',
-        csv: csvText,
-        format: values.format || 'auto',
-        apply: allowApply,
-        onConflict: values['on-conflict'] || 'skip',
-      });
-    }
   }
 
   const baseUrl = (values['public-url'] || `http://${host}:${port}`).replace(/\/$/, '');
@@ -546,13 +546,37 @@ async function cmdImport(positionals, values) {
     const dbPath = path.resolve(values.db);
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     const commerce = new Commerce(dbPath);
-    result = await importCsvIntoCommerce(commerce, {
-      entity,
-      csv,
-      format,
-      apply,
-      onConflict,
-    });
+    let mediaStore = null;
+    if (entity === 'products' && apply) {
+      let stateDbPath = null;
+      if (values['state-dir']) {
+        const statePaths = getRuntimePaths(path.resolve(values['state-dir']));
+        fs.mkdirSync(statePaths.stateDir, { recursive: true, mode: 0o700 });
+        stateDbPath = statePaths.stateDbPath;
+      } else {
+        const siblingStateDb = path.join(path.dirname(dbPath), 'server.db');
+        const defaultStateDb = getRuntimePaths(resolveDefaultStateDir()).stateDbPath;
+        if (fs.existsSync(siblingStateDb)) stateDbPath = siblingStateDb;
+        else if (fs.existsSync(defaultStateDb)) stateDbPath = defaultStateDb;
+      }
+      if (stateDbPath) {
+        mediaStore = new ServerStateStore({ dbPath: stateDbPath });
+      }
+    }
+    try {
+      result = await importCsvIntoCommerce(commerce, {
+        entity,
+        csv,
+        format,
+        apply,
+        onConflict,
+        ...(mediaStore
+          ? { onProductMedia: (sku, media) => mediaStore.setProductMedia(sku, media) }
+          : {}),
+      });
+    } finally {
+      mediaStore?.close();
+    }
   } else {
     const conn = resolveConnection(values);
     result = await apiRequest(conn, '/api/commerce/import/csv', {
