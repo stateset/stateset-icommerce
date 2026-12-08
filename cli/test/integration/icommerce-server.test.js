@@ -3952,3 +3952,124 @@ test('Demo seed populates active subscription plans cleanly and Dashboard serves
     await server.close();
   }
 });
+
+test('Storefront awards loyalty points on checkout, verifies buyer reviews, and embeds AggregateRating SEO JSON-LD', async () => {
+  const adminToken = 'ss_srv_wave26_token_6262';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Rewards Coffee Co',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+
+    // 1. Seed active product and 10 pts/$ loyalty program
+    const prod = await server.commerce.products.create({
+      name: 'Single Origin Ethiopia',
+      variants: [{ sku: 'ETH-01', name: 'Single Origin Ethiopia', price: 35.0 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'ETH-01',
+      name: 'Single Origin Ethiopia',
+      initialQuantity: 10,
+    });
+    await server.commerce.loyalty.createProgram({
+      name: 'Roaster Club',
+      pointsPerDollar: 10,
+    });
+
+    // 2. Buyer checks out 2 units ($70.00) -> auto-enrolls & earns 700 loyalty points
+    const checkout = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'maya@roaster.example',
+        firstName: 'Maya',
+        lastName: 'Lin',
+        shippingAddress: '42 Roast Ave',
+        items: [{ sku: 'ETH-01', quantity: 2 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(checkout.success, true);
+    assert.equal(checkout.loyalty.programName, 'Roaster Club');
+    assert.equal(checkout.loyalty.pointsEarned, 700);
+    assert.equal(checkout.loyalty.pointsBalance, 700);
+
+    // 3. Privacy-safe loyalty lookup succeeds for matching email and 404s for wrong email
+    const orderRef = checkout.order.orderNumber;
+    const loyOk = await fetch(
+      `${info.url}/api/storefront/loyalty?orderNumber=${encodeURIComponent(orderRef)}&email=${encodeURIComponent('maya@roaster.example')}`,
+    ).then((r) => r.json());
+    assert.equal(loyOk.enrolled, true);
+    assert.equal(loyOk.pointsBalance, 700);
+
+    const loyBad = await fetch(
+      `${info.url}/api/storefront/loyalty?orderNumber=${encodeURIComponent(orderRef)}&email=other@evil.example`,
+    );
+    assert.equal(loyBad.status, 404);
+
+    // 4. Verified buyer submits a 5-star review; non-buyer submits a 4-star review
+    const rev1Res = await fetch(`${info.url}/api/storefront/products/ETH-01/reviews`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'maya@roaster.example',
+        rating: 5,
+        title: 'Bright floral notes',
+        body: 'Best pour-over I have brewed all year.',
+      }),
+    });
+    assert.equal(rev1Res.status, 201);
+    const rev1 = await rev1Res.json();
+    assert.equal(rev1.review.verifiedPurchase, true);
+    assert.equal(rev1.review.status, 'pending');
+    assert.ok(rev1.escalationId);
+
+    const rev2Res = await fetch(`${info.url}/api/storefront/products/ETH-01/reviews`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'browser@guest.example',
+        rating: 4,
+        title: 'Smells great',
+      }),
+    });
+    assert.equal(rev2Res.status, 201);
+    const rev2 = await rev2Res.json();
+    assert.equal(rev2.review.verifiedPurchase, false);
+
+    // Pending reviews are NOT shown publicly before moderation approval
+    const beforePub = await fetch(`${info.url}/api/storefront/products/ETH-01/reviews`).then((r) =>
+      r.json(),
+    );
+    assert.equal(beforePub.reviews.length, 0);
+
+    // 5. Operator approves buyer review -> immediately live on API, /shop catalog, and /shop/p/ETH-01 AggregateRating JSON-LD
+    await server.commerce.reviews.update(rev1.review.id, { status: 'approved' });
+    const afterPub = await fetch(`${info.url}/api/storefront/products/ETH-01/reviews`).then((r) =>
+      r.json(),
+    );
+    assert.equal(afterPub.reviews.length, 1);
+    assert.equal(afterPub.averageRating, 5);
+    assert.equal(afterPub.reviews[0].verifiedPurchase, true);
+
+    const cat = await fetch(`${info.url}/api/storefront/products`).then((r) => r.json());
+    assert.equal(cat.products[0].averageRating, 5);
+    assert.equal(cat.products[0].reviewCount, 1);
+
+    const prodHtml = await fetch(`${info.url}/shop/p/ETH-01`).then((r) => r.text());
+    assert.match(prodHtml, /AggregateRating/);
+    assert.match(prodHtml, /"ratingValue":"5\.0"/);
+    assert.match(prodHtml, /Verified Buyer/);
+    assert.match(prodHtml, /Bright floral notes/);
+  } finally {
+    await server.close();
+  }
+});

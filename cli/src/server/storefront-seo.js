@@ -77,6 +77,17 @@ export function buildStorefrontCatalogJsonLd(params) {
             name: p.name,
             sku: p.sku,
             ...(p.description ? { description: p.description } : {}),
+            ...(p.reviewCount > 0 && p.averageRating > 0
+              ? {
+                  aggregateRating: {
+                    '@type': 'AggregateRating',
+                    ratingValue: Number(p.averageRating).toFixed(1),
+                    reviewCount: p.reviewCount,
+                    bestRating: 5,
+                    worstRating: 1,
+                  },
+                }
+              : {}),
             offers: {
               '@type': 'Offer',
               priceCurrency: params.currency,
@@ -117,6 +128,17 @@ export function buildProductPageJsonLd(params) {
       '@type': 'Brand',
       name: params.storeName,
     },
+    ...(p.reviewCount > 0 && p.averageRating > 0
+      ? {
+          aggregateRating: {
+            '@type': 'AggregateRating',
+            ratingValue: Number(p.averageRating).toFixed(1),
+            reviewCount: p.reviewCount,
+            bestRating: 5,
+            worstRating: 1,
+          },
+        }
+      : {}),
     offers: {
       '@type': 'Offer',
       priceCurrency: params.currency,
@@ -179,6 +201,21 @@ export function renderProductDetailPage(params) {
     stockText = `${p.availableQty} ${L.onlyLeft}`;
     stockClass = 'stock-low';
   }
+  const approvedReviews = Array.isArray(params.reviews) ? params.reviews : [];
+  const ratingHtml =
+    p.reviewCount > 0 && p.averageRating > 0
+      ? `<div class="rating">&#9733; ${escapeHtml(Number(p.averageRating).toFixed(1))} / 5 (${escapeHtml(p.reviewCount)})</div>`
+      : '';
+  const reviewsListHtml =
+    approvedReviews.length > 0
+      ? approvedReviews
+          .slice(0, 20)
+          .map(
+            (rv) =>
+              `<div class="rev"><div class="rev-top"><strong>${escapeHtml(rv.title || 'Customer Review')}</strong><span>${'&#9733;'.repeat(Math.max(1, Math.min(5, Number(rv.rating) || 5)))}${rv.verifiedPurchase ? ' · Verified Buyer' : ''}</span></div>${rv.body ? `<p class="rev-body">${escapeHtml(rv.body)}</p>` : ''}</div>`,
+          )
+          .join('')
+      : '<p class="sku">No published reviews yet. Be the first to review this item.</p>';
 
   const html = `<!doctype html>
 <html lang="${escapeHtml(i18n.lang)}" dir="${escapeHtml(i18n.dir)}">
@@ -213,6 +250,14 @@ export function renderProductDetailPage(params) {
     .stock-out{color:#dc2626;font-weight:600;font-size:13px}
     .cta{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px;margin-top:8px}
     .cta.disabled{opacity:.5;pointer-events:none}
+    .rating{color:#f59e0b;font-weight:700;font-size:14px;margin:8px 0}
+    .reviews-card{margin-top:20px}
+    .rev{padding:12px 0;border-bottom:1px solid var(--border)}
+    .rev-top{display:flex;justify-content:space-between;gap:8px;font-size:14px}
+    .rev-body{margin:6px 0 0;color:var(--muted);font-size:14px}
+    .rev-form{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+    .rev-form input,.rev-form select,.rev-form textarea{font:inherit;padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--ink)}
+    .rev-form button{align-self:flex-start;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:9px 16px;font-weight:600;cursor:pointer}
     footer{margin-top:24px;color:var(--muted);font-size:12px}
   </style>
 </head>
@@ -223,13 +268,53 @@ export function renderProductDetailPage(params) {
       <div class="brand">${escapeHtml(params.storeName)}</div>
       <h1>${escapeHtml(p.name)}</h1>
       <div class="sku">SKU: ${escapeHtml(p.sku)}</div>
+      ${ratingHtml}
       <div class="price">${escapeHtml(params.currency)} ${escapeHtml(p.price)}</div>
       <div class="${stockClass}">${escapeHtml(stockText)}</div>
       ${p.description ? `<p class="desc">${escapeHtml(p.description)}</p>` : ''}
       <a class="cta${p.inStock === false ? ' disabled' : ''}" href="${escapeHtml(buyUrl)}">${escapeHtml(p.inStock === false ? L.outOfStock : L.addToBag)}</a>
     </main>
+    <section class="card reviews-card">
+      <h2 style="margin:0 0 10px;font-size:18px">Customer Reviews</h2>
+      ${reviewsListHtml}
+      <form id="review-form" class="rev-form">
+        <input id="rv-email" type="email" required placeholder="Your email (verified buyers get a badge)" />
+        <select id="rv-rating"><option value="5">5 Stars</option><option value="4">4 Stars</option><option value="3">3 Stars</option><option value="2">2 Stars</option><option value="1">1 Star</option></select>
+        <input id="rv-title" type="text" required maxlength="120" placeholder="Review headline" />
+        <textarea id="rv-body" rows="3" maxlength="2000" placeholder="Share your experience..."></textarea>
+        <button type="submit">Submit Review</button>
+        <div id="rv-msg" class="sku"></div>
+      </form>
+    </section>
     <footer>${escapeHtml(L.poweredBy)}${params.supportEmail ? ` · ${escapeHtml(params.supportEmail)}` : ''}</footer>
   </div>
+  <script nonce="${nonce}">
+    (function(){
+      var form=document.getElementById('review-form');
+      var msg=document.getElementById('rv-msg');
+      if(!form) return;
+      form.addEventListener('submit',async function(ev){
+        ev.preventDefault();
+        msg.textContent='Submitting…';
+        try{
+          var res=await fetch('/api/storefront/products/${encodeURIComponent(p.sku)}/reviews',{
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({
+              email:document.getElementById('rv-email').value.trim(),
+              rating:Number(document.getElementById('rv-rating').value),
+              title:document.getElementById('rv-title').value.trim(),
+              body:document.getElementById('rv-body').value.trim()
+            })
+          });
+          var data=await res.json().catch(function(){return {};});
+          if(!res.ok) throw new Error(data.error||('HTTP '+res.status));
+          msg.textContent=data.review&&data.review.verifiedPurchase?'Submitted (Verified Buyer) — awaiting store approval.':'Review submitted — awaiting store approval.';
+          form.reset();
+        }catch(e){msg.textContent=e.message;}
+      });
+    })();
+  </script>
 </body>
 </html>`;
 
@@ -237,8 +322,10 @@ export function renderProductDetailPage(params) {
     "default-src 'none'",
     `style-src 'nonce-${nonce}'`,
     `script-src 'nonce-${nonce}'`,
+    "connect-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
+    "form-action 'self'",
   ].join('; ');
 
   return { html, csp };

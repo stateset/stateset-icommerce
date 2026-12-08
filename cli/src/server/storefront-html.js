@@ -374,6 +374,14 @@ export function renderPublicStorefront({
           var price = document.createElement('div');
           price.className = 'price';
           price.textContent = fmtMoney(prod.price, config.currency);
+          if (prod.reviewCount > 0 && prod.averageRating > 0) {
+            var rate = document.createElement('div');
+            rate.className = 'meta';
+            rate.style.color = '#f59e0b';
+            rate.style.fontWeight = '600';
+            rate.textContent = '★ ' + Number(prod.averageRating).toFixed(1) + ' (' + prod.reviewCount + ')';
+            card.appendChild(rate);
+          }
           var stock = document.createElement('div');
           if (!prod.inStock) {
             stock.className = 'stock-out';
@@ -637,7 +645,8 @@ export function renderPublicStorefront({
           var orderRef = res.order.orderNumber || res.order.id;
           clearEl(receiptBox);
           var msgSpan = document.createElement('span');
-          msgSpan.textContent = 'Order confirmed: ' + orderRef + ' (' + fmtMoney(res.quote.total, res.quote.currency) + '). ';
+          var loySuffix = res.loyalty && res.loyalty.pointsEarned > 0 ? (' · +' + res.loyalty.pointsEarned + ' pts') : '';
+          msgSpan.textContent = 'Order confirmed: ' + orderRef + ' (' + fmtMoney(res.quote.total, res.quote.currency) + loySuffix + '). ';
           receiptBox.appendChild(msgSpan);
           if (res.receiptUrl) {
             var rLink = document.createElement('a');
