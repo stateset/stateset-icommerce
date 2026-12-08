@@ -263,6 +263,7 @@ export function renderPublicStorefront({
           <div id="coupon-msg" class="meta"></div>
           <div class="search-row" style="margin-bottom:0">
             <input id="giftcard-input" type="text" placeholder="${escapeHtml(L.giftCardPlaceholder)}" autocomplete="off" />
+            <button id="check-giftcard-btn" class="sm" type="button">Balance</button>
             <button id="apply-giftcard-btn" class="sm" type="button">${escapeHtml(L.redeem)}</button>
           </div>
           <div id="giftcard-msg" class="meta"></div>
@@ -345,7 +346,7 @@ export function renderPublicStorefront({
 
     <footer>
       <span>${escapeHtml(L.poweredBy)}</span>
-      <span>${safeSupport ? `${safeSupport} · ` : ''}AI Discovery: /.well-known/agent-commerce.json</span>
+      <span>${safeSupport ? `${safeSupport} · ` : ''}<a href="/api/storefront/docs" style="color:inherit">API Docs</a> · <a href="/.well-known/agent-commerce.json" style="color:inherit">AI Discovery</a></span>
     </footer>
   </div>
 
@@ -839,6 +840,28 @@ export function renderPublicStorefront({
         activeGiftCard = document.getElementById('giftcard-input').value.trim().toUpperCase();
         void refreshQuoteAndBag();
       });
+      var checkGcBtn = document.getElementById('check-giftcard-btn');
+      if (checkGcBtn) {
+        checkGcBtn.addEventListener('click', async function () {
+          var code = document.getElementById('giftcard-input').value.trim().toUpperCase();
+          if (!code) {
+            giftCardMsg.textContent = 'Enter a gift card code first.';
+            return;
+          }
+          giftCardMsg.textContent = 'Checking balance…';
+          try {
+            var res = await api('/api/storefront/gift-cards/balance', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ code: code })
+            });
+            var gc = res.giftCard || {};
+            giftCardMsg.textContent = 'Balance: ' + fmtMoney(gc.currentBalance || '0.00', gc.currency) + ' (' + (gc.status || 'active') + ')';
+          } catch (err) {
+            giftCardMsg.textContent = err.message;
+          }
+        });
+      }
       var emailField = document.getElementById('email-input');
       if (emailField) {
         emailField.addEventListener('blur', function () { scheduleCartSync(); });

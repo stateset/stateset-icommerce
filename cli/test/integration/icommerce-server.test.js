@@ -5066,6 +5066,8 @@ test('Storefront subscriptions catalog/signup (/api/storefront/plans, /subscript
     const shopHtml = await fetch(`${info.url}/shop`).then((r) => r.text());
     assert.match(shopHtml, /id="plans-section"/);
     assert.match(shopHtml, /Memberships &amp; Subscriptions/);
+    assert.match(shopHtml, /id="check-giftcard-btn"/);
+    assert.match(shopHtml, /href="\/api\/storefront\/docs"/);
 
     // 4. Idempotent POST /api/storefront/subscriptions enrolls shopper cleanly
     const subRes = await fetch(`${info.url}/api/storefront/subscriptions`, {
