@@ -450,6 +450,43 @@ CREATE TABLE IF NOT EXISTS storefront_customer_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sf_cust_sessions_expires ON storefront_customer_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS storefront_stock_alerts (
+  id TEXT PRIMARY KEY,
+  sku TEXT NOT NULL,
+  email TEXT NOT NULL,
+  product_name TEXT,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  notified_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(sku, email)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sf_stock_alerts_sku_status ON storefront_stock_alerts(sku, status);
+
+CREATE TABLE IF NOT EXISTS storefront_payment_links (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  description TEXT,
+  items_json TEXT NOT NULL,
+  coupon_code TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  views_count INTEGER NOT NULL DEFAULT 0,
+  max_uses INTEGER,
+  uses_count INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sf_pay_links_slug ON storefront_payment_links(slug);
+
+CREATE TABLE IF NOT EXISTS storefront_product_categories (
+  sku TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 export class ServerStateStore {
@@ -2864,6 +2901,322 @@ export class ServerStateStore {
       .prepare('DELETE FROM storefront_customer_sessions WHERE token_hash = ?')
       .run(hashSecret(clean));
     return Number(res?.changes || 0) > 0;
+  }
+
+  // --------------------------------------------------------------------------
+  // Back-in-Stock Alerts (Notify Me When Available)
+  // --------------------------------------------------------------------------
+
+  subscribeStockAlert({ sku, email, productName = null }) {
+    const cleanSku = String(sku || '').trim();
+    const cleanEmail = String(email || '')
+      .trim()
+      .toLowerCase();
+    if (!cleanSku) throw new Error('SKU is required.');
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('A valid email address is required.');
+    }
+    const cleanName = productName ? String(productName).trim().slice(0, 160) : null;
+    const id = `stk_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_stock_alerts (id, sku, email, product_name, status, notified_at, created_at)
+         VALUES (?, ?, ?, ?, 'waiting', NULL, ?)
+         ON CONFLICT(sku, email) DO UPDATE SET
+           product_name = COALESCE(excluded.product_name, storefront_stock_alerts.product_name),
+           status = 'waiting',
+           notified_at = NULL`,
+      )
+      .run(id, cleanSku, cleanEmail, cleanName, now);
+    const row = this.db
+      .prepare(
+        `SELECT id, sku, email, product_name, status, notified_at, created_at
+         FROM storefront_stock_alerts WHERE sku = ? AND email = ?`,
+      )
+      .get(cleanSku, cleanEmail);
+    return {
+      id: row.id,
+      sku: row.sku,
+      email: row.email,
+      productName: row.product_name || null,
+      status: row.status,
+      notifiedAt: row.notified_at || null,
+      createdAt: row.created_at,
+    };
+  }
+
+  listStockAlerts({ sku = null, status = null, limit = 100 } = {}) {
+    const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+    const clauses = [];
+    const params = [];
+    if (sku) {
+      clauses.push('sku = ?');
+      params.push(String(sku).trim());
+    }
+    if (status) {
+      clauses.push('status = ?');
+      params.push(String(status).trim().toLowerCase());
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT id, sku, email, product_name, status, notified_at, created_at
+         FROM storefront_stock_alerts ${where}
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...params, safeLimit);
+    return rows.map((row) => ({
+      id: row.id,
+      sku: row.sku,
+      email: row.email,
+      productName: row.product_name || null,
+      status: row.status,
+      notifiedAt: row.notified_at || null,
+      createdAt: row.created_at,
+    }));
+  }
+
+  claimWaitingStockAlertsForSku(sku) {
+    const cleanSku = String(sku || '').trim();
+    if (!cleanSku) return [];
+    const now = new Date().toISOString();
+    const claimed = [];
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id, sku, email, product_name, created_at
+           FROM storefront_stock_alerts
+           WHERE sku = ? AND status = 'waiting'`,
+        )
+        .all(cleanSku);
+      if (rows.length > 0) {
+        this.db
+          .prepare(
+            `UPDATE storefront_stock_alerts
+             SET status = 'notified', notified_at = ?
+             WHERE sku = ? AND status = 'waiting'`,
+          )
+          .run(now, cleanSku);
+        for (const r of rows) {
+          claimed.push({
+            id: r.id,
+            sku: r.sku,
+            email: r.email,
+            productName: r.product_name || null,
+            status: 'notified',
+            notifiedAt: now,
+            createdAt: r.created_at,
+          });
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw err;
+    }
+    return claimed;
+  }
+
+  // --------------------------------------------------------------------------
+  // Shareable Payment / Checkout Links (`/pay/:slug`)
+  // --------------------------------------------------------------------------
+
+  _mapPaymentLinkRow(row) {
+    if (!row) return null;
+    let items = [];
+    try {
+      const parsed = JSON.parse(row.items_json || '[]');
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      items = [];
+    }
+    return {
+      id: row.id,
+      slug: row.slug,
+      title: row.title,
+      description: row.description || null,
+      items,
+      couponCode: row.coupon_code || null,
+      active: Boolean(row.active),
+      viewsCount: Number(row.views_count || 0),
+      maxUses: row.max_uses === null || row.max_uses === undefined ? null : Number(row.max_uses),
+      usesCount: Number(row.uses_count || 0),
+      expiresAt: row.expires_at || null,
+      createdBy: row.created_by || null,
+      createdAt: row.created_at,
+    };
+  }
+
+  createPaymentLink({
+    slug = null,
+    title,
+    description = null,
+    items,
+    couponCode = null,
+    maxUses = null,
+    expiresAt = null,
+    createdBy = 'admin',
+  }) {
+    const cleanTitle = String(title || '')
+      .trim()
+      .slice(0, 140);
+    if (!cleanTitle) throw new Error('Payment link title is required.');
+    if (!Array.isArray(items) || items.length === 0 || items.length > 25) {
+      throw new Error('Payment link requires between 1 and 25 line items.');
+    }
+    const cleanItems = items.map((it) => {
+      const sku = String(it?.sku || '').trim();
+      const qty = Number.parseInt(String(it?.quantity ?? 1), 10);
+      if (!sku) throw new Error('Every payment link item must include a SKU.');
+      if (!Number.isInteger(qty) || qty < 1 || qty > 1000) {
+        throw new Error(`Invalid quantity for SKU ${sku}.`);
+      }
+      return { sku, quantity: qty };
+    });
+    const rawSlug = slug
+      ? String(slug)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+      : `pl-${crypto.randomBytes(4).toString('hex')}`;
+    if (!rawSlug || rawSlug.length < 3 || rawSlug.length > 64) {
+      throw new Error('Payment link slug must be 3 to 64 alphanumeric/hyphen characters.');
+    }
+    const cleanCoupon = couponCode ? String(couponCode).trim().toUpperCase().slice(0, 64) : null;
+    const parsedMaxUses =
+      maxUses === null || maxUses === undefined || maxUses === ''
+        ? null
+        : Number.parseInt(String(maxUses), 10);
+    if (parsedMaxUses !== null && (!Number.isInteger(parsedMaxUses) || parsedMaxUses < 1)) {
+      throw new Error('maxUses must be a positive integer.');
+    }
+    let cleanExpiresAt = null;
+    if (expiresAt) {
+      const ms = Date.parse(String(expiresAt));
+      if (!Number.isFinite(ms)) throw new Error('expiresAt must be a valid ISO-8601 timestamp.');
+      cleanExpiresAt = new Date(ms).toISOString();
+    }
+    const id = `plk_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_payment_links (
+           id, slug, title, description, items_json, coupon_code,
+           active, views_count, max_uses, uses_count, expires_at, created_by, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, 0, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        rawSlug,
+        cleanTitle,
+        description ? String(description).trim().slice(0, 400) : null,
+        JSON.stringify(cleanItems),
+        cleanCoupon,
+        parsedMaxUses,
+        cleanExpiresAt,
+        String(createdBy || 'admin'),
+        now,
+      );
+    return this.getPaymentLinkById(id);
+  }
+
+  listPaymentLinks({ limit = 100 } = {}) {
+    const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM storefront_payment_links
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(safeLimit);
+    return rows.map((r) => this._mapPaymentLinkRow(r));
+  }
+
+  getPaymentLinkById(id) {
+    const row = this.db
+      .prepare('SELECT * FROM storefront_payment_links WHERE id = ?')
+      .get(String(id || '').trim());
+    return this._mapPaymentLinkRow(row);
+  }
+
+  getPaymentLinkBySlug(slug) {
+    const clean = String(slug || '')
+      .trim()
+      .toLowerCase();
+    if (!clean) return null;
+    const row = this.db.prepare('SELECT * FROM storefront_payment_links WHERE slug = ?').get(clean);
+    return this._mapPaymentLinkRow(row);
+  }
+
+  recordPaymentLinkView(slug) {
+    const clean = String(slug || '')
+      .trim()
+      .toLowerCase();
+    if (!clean) return;
+    this.db
+      .prepare('UPDATE storefront_payment_links SET views_count = views_count + 1 WHERE slug = ?')
+      .run(clean);
+  }
+
+  recordPaymentLinkUse(slug) {
+    const clean = String(slug || '')
+      .trim()
+      .toLowerCase();
+    if (!clean) return;
+    this.db
+      .prepare('UPDATE storefront_payment_links SET uses_count = uses_count + 1 WHERE slug = ?')
+      .run(clean);
+  }
+
+  deletePaymentLink(idOrSlug) {
+    const clean = String(idOrSlug || '').trim();
+    if (!clean) return false;
+    const res = this.db
+      .prepare('DELETE FROM storefront_payment_links WHERE id = ? OR slug = ?')
+      .run(clean, clean.toLowerCase());
+    return Number(res?.changes || 0) > 0;
+  }
+
+  // --------------------------------------------------------------------------
+  // Product Categories / Collections Metadata
+  // --------------------------------------------------------------------------
+
+  setProductCategory(sku, category) {
+    const cleanSku = String(sku || '').trim();
+    const cleanCat = String(category || '')
+      .trim()
+      .slice(0, 80);
+    if (!cleanSku) throw new Error('SKU is required.');
+    if (!cleanCat) {
+      this.db.prepare('DELETE FROM storefront_product_categories WHERE sku = ?').run(cleanSku);
+      return null;
+    }
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_product_categories (sku, category, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(sku) DO UPDATE SET
+           category = excluded.category,
+           updated_at = excluded.updated_at`,
+      )
+      .run(cleanSku, cleanCat, now);
+    return { sku: cleanSku, category: cleanCat, updatedAt: now };
+  }
+
+  getProductCategoryMap() {
+    const rows = this.db.prepare('SELECT sku, category FROM storefront_product_categories').all();
+    const map = new Map();
+    for (const r of rows) {
+      map.set(r.sku, r.category);
+    }
+    return map;
   }
 
   backupToFile(destPath) {

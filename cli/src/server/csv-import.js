@@ -257,6 +257,7 @@ export function parseProductsCsv(csvText, opts = {}) {
           handle,
           name: title,
           description: stripHtmlToText(bodyHtml),
+          category: pickCol(data, ['Type', 'Product Category', 'Category', 'category']) || null,
           status,
           imageUrl: pickCol(data, ['Image Src', 'image_src', 'Image URL', 'image_url']) || null,
           imageAlt: pickCol(data, ['Image Alt Text', 'image_alt']) || null,
@@ -395,10 +396,12 @@ export function parseProductsCsv(csvText, opts = {}) {
     const sku = rawSku || deriveFallbackSku(resolvedName, rowNumber - 1);
     const imageUrl = pickCol(data, ['image_url', 'image', 'imageUrl', 'Image Src']) || null;
     const imageAlt = pickCol(data, ['image_alt', 'imageAlt', 'Image Alt Text']) || resolvedName;
+    const category = pickCol(data, ['category', 'Category', 'type', 'Type', 'collection']) || null;
     products.push({
       handle: sku.toLowerCase(),
       name: resolvedName,
       description,
+      category,
       status,
       imageUrl,
       imageAlt,
@@ -491,6 +494,8 @@ export async function importCsvIntoCommerce(commerce, params) {
   const onConflict = params.onConflict === 'update' ? 'update' : 'skip';
   const apply = Boolean(params.apply);
   const onProductMedia = typeof params.onProductMedia === 'function' ? params.onProductMedia : null;
+  const onProductCategory =
+    typeof params.onProductCategory === 'function' ? params.onProductCategory : null;
   const formatOpt =
     params.format === 'shopify' || params.format === 'generic' ? params.format : 'auto';
 
@@ -548,6 +553,14 @@ export async function importCsvIntoCommerce(commerce, params) {
         // onConflict === 'update': synchronize tracked inventory levels and product media for existing SKUs
         let syncedAny = false;
         for (const variant of product.variants) {
+          if (onProductCategory && product.category) {
+            try {
+              onProductCategory(variant.sku, product.category);
+              syncedAny = true;
+            } catch {
+              // Ignore invalid category metadata.
+            }
+          }
           if (onProductMedia && variant.imageUrl) {
             try {
               onProductMedia(variant.sku, {
@@ -616,6 +629,13 @@ export async function importCsvIntoCommerce(commerce, params) {
                   initialQuantity: variant.stock,
                 })
                 .catch(() => undefined);
+            }
+          }
+          if (onProductCategory && product.category) {
+            try {
+              onProductCategory(variant.sku, product.category);
+            } catch {
+              // Ignore invalid category metadata.
             }
           }
           if (onProductMedia && variant.imageUrl) {

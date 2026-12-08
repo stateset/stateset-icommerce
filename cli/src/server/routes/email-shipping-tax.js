@@ -285,5 +285,77 @@ export async function handleEmailShippingTaxRoutes(req, res, pathname, method, c
     }
   }
 
+  // ------------------------------------------------------------------------
+  // Back-in-Stock Alerts Admin Inspection
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/server/stock-alerts') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const alerts = store.listStockAlerts({ limit: 200 });
+    const waitingCount = alerts.filter((a) => a.status === 'waiting').length;
+    sendJson(res, 200, { alerts, total: alerts.length, waitingCount });
+    return true;
+  }
+
+  // ------------------------------------------------------------------------
+  // Shareable Payment Links Admin CRUD
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/server/payment-links') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const origin = getOrigin(req);
+    const links = store.listPaymentLinks({ limit: 200 }).map((l) => ({
+      ...l,
+      url: `${origin}/pay/${encodeURIComponent(l.slug)}`,
+    }));
+    sendJson(res, 200, { paymentLinks: links, total: links.length });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/payment-links') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    try {
+      const link = store.createPaymentLink({
+        slug: body.slug ?? null,
+        title: body.title,
+        description: body.description ?? null,
+        items: body.items,
+        couponCode: body.couponCode ?? body.coupon_code ?? null,
+        maxUses: body.maxUses ?? body.max_uses ?? null,
+        expiresAt: body.expiresAt ?? body.expires_at ?? null,
+        createdBy: auth.principal.name,
+      });
+      const url = `${getOrigin(req)}/pay/${encodeURIComponent(link.slug)}`;
+      eventBus.publish('server.payment_link.created', {
+        link_id: link.id,
+        slug: link.slug,
+        title: link.title,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 201, { success: true, paymentLink: { ...link, url }, url });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  const payLinkAdminMatch = /^\/api\/server\/payment-links\/([^/]+)$/.exec(pathname);
+  if (payLinkAdminMatch && method === 'DELETE') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const idOrSlug = decodeURIComponent(payLinkAdminMatch[1]);
+    const deleted = store.deletePaymentLink(idOrSlug);
+    sendJson(
+      res,
+      deleted ? 200 : 404,
+      deleted
+        ? { success: true, deleted: true, id: idOrSlug }
+        : { error: 'Payment link not found.' },
+    );
+    return true;
+  }
+
   return false;
 }

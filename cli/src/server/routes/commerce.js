@@ -8,7 +8,11 @@
 
 import crypto from 'node:crypto';
 import { MAX_CSV_BYTES, importCsvIntoCommerce } from '../csv-import.js';
-import { renderReturnUpdateEmail, renderShipmentDispatchedEmail } from '../email-mailer.js';
+import {
+  dispatchBackInStockAlertsForSku,
+  renderReturnUpdateEmail,
+  renderShipmentDispatchedEmail,
+} from '../email-mailer.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -725,13 +729,39 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
             altText: typeof body.imageAlt === 'string' ? body.imageAlt.trim() : name,
           });
         }
+        let categoryRecord = null;
+        if (typeof body.category === 'string' && body.category.trim()) {
+          categoryRecord = store.setProductCategory(sku, body.category.trim());
+        }
         eventBus.publish('commerce.product.created', {
           product_id: product.id,
           sku,
           name: product.name,
+          category: categoryRecord?.category || null,
           actor: auth.principal.name,
         });
-        return sendJson(res, 201, { success: true, product, inventoryItem, media });
+        return sendJson(res, 201, {
+          success: true,
+          product,
+          inventoryItem,
+          media,
+          category: categoryRecord?.category || null,
+        });
+      } catch (err) {
+        return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    const prodCatMatch = pathname.match(/^\/api\/commerce\/products\/([^/]+)\/category$/);
+    if (method === 'PUT' && prodCatMatch) {
+      const auth = requireAuth(req, res, 'operator');
+      if (!auth) return;
+      if (!checkCommerceWriteGuards(res)) return;
+      const sku = decodeURIComponent(prodCatMatch[1]);
+      const body = await readJsonBody(req);
+      try {
+        const record = store.setProductCategory(sku, body.category ?? '');
+        return sendJson(res, 200, { success: true, sku, category: record?.category || null });
       } catch (err) {
         return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }
@@ -765,6 +795,7 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
           apply,
           onConflict: /** @type {'skip' | 'update'} */ (onConflict),
           onProductMedia: (sku, media) => store.setProductMedia(sku, media),
+          onProductCategory: (sku, category) => store.setProductCategory(sku, category),
         });
         if (apply) {
           eventBus.publish('commerce.import.completed', {
@@ -1037,13 +1068,32 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
           : 'Manual adjustment via iCommerce Server';
       try {
         const result = await commerce.inventory.adjust(sku, delta, reason);
+        let stockAlerts = null;
+        if (delta > 0) {
+          stockAlerts = await dispatchBackInStockAlertsForSku({
+            store,
+            commerce,
+            emailService,
+            eventBus,
+            meta,
+            sku,
+            origin: getOrigin(req),
+          }).catch(() => null);
+        }
         eventBus.publish('commerce.inventory.adjusted', {
           sku,
           delta,
           reason,
+          stock_alerts_notified: stockAlerts?.notifiedCount || 0,
           actor: auth.principal.name,
         });
-        return sendJson(res, 200, { success: true, sku, delta, result });
+        return sendJson(res, 200, {
+          success: true,
+          sku,
+          delta,
+          result,
+          ...(stockAlerts ? { stockAlerts } : {}),
+        });
       } catch (err) {
         return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }

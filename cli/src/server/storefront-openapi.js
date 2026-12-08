@@ -101,6 +101,10 @@ export function buildStorefrontOpenApiSpec({
             shippingMethod: { type: 'string' },
             couponCode: { type: 'string' },
             giftCardCode: { type: 'string' },
+            paymentLinkSlug: {
+              type: 'string',
+              description: 'Optional /pay/:slug payment link attribution slug',
+            },
             items: {
               type: 'array',
               minItems: 1,
@@ -127,6 +131,12 @@ export function buildStorefrontOpenApiSpec({
             'List active storefront products with exact-decimal prices, stock, media, and ratings',
           parameters: [
             { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Search query' },
+            {
+              name: 'category',
+              in: 'query',
+              schema: { type: 'string' },
+              description: 'Filter products by category/type (case-insensitive)',
+            },
             { name: 'limit', in: 'query', schema: { type: 'integer', default: 100 } },
           ],
           responses: { 200: { description: 'Active product catalog' } },
@@ -374,6 +384,44 @@ export function buildStorefrontOpenApiSpec({
           },
         },
       },
+      '/api/storefront/stock-alerts': {
+        post: {
+          operationId: 'subscribeBackInStockAlert',
+          summary:
+            'Subscribe a shopper email to receive an automatic email notification when a sold-out SKU is restocked',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['sku', 'email'],
+                  properties: {
+                    sku: { type: 'string', example: 'UJI-30' },
+                    email: { type: 'string', format: 'email', example: 'shopper@example.com' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            201: { description: 'Back-in-stock alert registered' },
+            404: { description: 'Product SKU not found' },
+          },
+        },
+      },
+      '/api/storefront/payment-links/{slug}': {
+        get: {
+          operationId: 'resolveStorefrontPaymentLink',
+          summary:
+            'Resolve a shareable /pay/{slug} checkout link into live catalog items, prices, stock status, and optional coupon (zero PII)',
+          parameters: [{ name: 'slug', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            200: { description: 'Resolved payment link items and metadata' },
+            404: { description: 'Payment link not found, expired, or exhausted' },
+          },
+        },
+      },
     },
   };
 }
@@ -445,6 +493,7 @@ export function renderStorefrontApiDocsHtml({
       var sampleBodies = {
         '/api/storefront/quote': JSON.stringify({ items: [{ sku: 'SKU-01', quantity: 1 }], shippingCountry: 'US', shippingRegion: 'CA' }, null, 2),
         '/api/storefront/gift-cards/balance': JSON.stringify({ code: 'GIFT-1234' }, null, 2),
+        '/api/storefront/stock-alerts': JSON.stringify({ sku: 'SKU-01', email: 'buyer@example.com' }, null, 2),
         '/api/storefront/subscriptions': JSON.stringify({ planId: 'plan_id', email: 'buyer@example.com' }, null, 2)
       };
       try {

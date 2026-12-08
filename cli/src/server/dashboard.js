@@ -260,6 +260,7 @@ export function renderOperatorDashboard({
             <input id="qp-sku" type="text" placeholder="SKU" style="width:110px" />
             <input id="qp-price" type="text" placeholder="Price (24.99)" style="width:110px" />
             <input id="qp-qty" type="number" min="0" placeholder="Stock" style="width:85px" />
+            <input id="qp-cat" type="text" placeholder="Category (optional)" style="width:130px" />
             <input id="qp-img" type="url" placeholder="Image HTTPS URL (optional)" style="flex:1;min-width:160px" />
             <button id="qp-create-btn" type="button" class="primary">Add Product</button>
           </div>
@@ -268,7 +269,7 @@ export function renderOperatorDashboard({
             <input id="qp-upload-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" style="flex:1;min-width:170px" />
             <button id="qp-upload-btn" type="button">Upload Photo</button>
           </div>
-          <div class="row" style="flex-wrap:wrap">
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <input id="qc-code" type="text" placeholder="Coupon code (WELCOME20)" style="flex:1;min-width:140px" />
             <select id="qc-type" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
               <option value="percentage_off">% Off</option>
@@ -277,6 +278,13 @@ export function renderOperatorDashboard({
             </select>
             <input id="qc-val" type="text" placeholder="Value (20)" style="width:95px" />
             <button id="qc-create-btn" type="button">Create Coupon</button>
+          </div>
+          <div class="row" style="flex-wrap:wrap">
+            <input id="pl-title" type="text" placeholder="Payment Link title (e.g. Starter Kit)" style="flex:1;min-width:150px" />
+            <input id="pl-sku" type="text" placeholder="SKU" style="width:110px" />
+            <input id="pl-qty" type="number" min="1" value="1" placeholder="Qty" style="width:72px" />
+            <input id="pl-coupon" type="text" placeholder="Coupon (optional)" style="width:130px" />
+            <button id="pl-create-btn" type="button">Create /pay Link</button>
           </div>
         </section>
 
@@ -891,6 +899,7 @@ export function renderOperatorDashboard({
               sku: document.getElementById('qp-sku').value.trim(),
               price: document.getElementById('qp-price').value.trim(),
               initialQuantity: Number.parseInt(document.getElementById('qp-qty').value || '0', 10) || 0,
+              category: (document.getElementById('qp-cat').value || '').trim() || undefined,
               imageUrl: (document.getElementById('qp-img').value || '').trim() || undefined,
               activate: true
             })
@@ -901,6 +910,7 @@ export function renderOperatorDashboard({
               document.getElementById('qp-sku').value = '';
               document.getElementById('qp-price').value = '';
               document.getElementById('qp-qty').value = '';
+              document.getElementById('qp-cat').value = '';
               document.getElementById('qp-img').value = '';
               void refreshAll();
             })
@@ -995,6 +1005,35 @@ export function renderOperatorDashboard({
               document.getElementById('qc-code').value = '';
               document.getElementById('qc-val').value = '';
               void refreshAll();
+            })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var plBtn = document.getElementById('pl-create-btn');
+      if (plBtn) {
+        plBtn.addEventListener('click', function () {
+          var sku = (document.getElementById('pl-sku').value || '').trim();
+          var title = (document.getElementById('pl-title').value || '').trim();
+          var qty = Math.max(1, Number.parseInt(document.getElementById('pl-qty').value || '1', 10) || 1);
+          var coupon = (document.getElementById('pl-coupon').value || '').trim().toUpperCase();
+          if (!sku || !title) {
+            showOutput('Provide both a payment link title and a SKU.');
+            return;
+          }
+          api('/api/server/payment-links', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: title,
+              items: [{ sku: sku, quantity: qty }],
+              couponCode: coupon || undefined
+            })
+          })
+            .then(function (r) {
+              showOutput(r);
+              document.getElementById('pl-title').value = '';
+              document.getElementById('pl-sku').value = '';
+              document.getElementById('pl-coupon').value = '';
             })
             .catch(function (e) { showOutput(e.message); });
         });

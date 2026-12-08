@@ -92,6 +92,8 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('email')} [show|set|test|recover-carts] Configure transactional email & run abandoned cart recovery
   ${chalk.yellow('shipping')} [ls|add|preset|rm] Manage regional shipping zones, presets & exact-decimal rates
   ${chalk.yellow('tax')} [ls|add|preset|rm]     Manage regional country/state tax rules & presets (US, EU VAT)
+  ${chalk.yellow('pay-links')} [ls|create|rm]   Manage shareable /pay/:slug checkout & payment links
+  ${chalk.yellow('stock-alerts')} [ls]          Inspect customer back-in-stock notification signups
   ${chalk.yellow('import')} <products|customers> <file.csv> Import Shopify or generic CSV (preview-first; pass --apply)
 
 ${chalk.dim('REMOTE ACCESS & HOSTS:')}
@@ -135,9 +137,13 @@ ${chalk.dim('COMMON OPTIONS:')}
   --chat <id>                Reuse a specific chat thread ID for \`chat\`
   --reason <text>            Optional note for \`approvals\` or \`store adjust\`
   --tracking <num>           Optional tracking number for \`store ship\` or \`complete-return\`
-  --sku <sku>                SKU for \`store create-product\`
+  --sku <sku>                SKU for \`store create-product\` or \`pay-links create\`
   --price <amount>           Decimal price (e.g. "29.99") for \`store create-product\`
-  --qty <n>                  Initial stock quantity for \`store create-product\`
+  --qty <n>                  Initial stock quantity for \`store create-product\` or \`pay-links create\`
+  --category <name>          Optional storefront category for \`store create-product\`
+  --title <text>             Title for \`pay-links create\`
+  --slug <slug>              Optional custom URL slug for \`pay-links create\` (/pay/<slug>)
+  --max-uses <n>             Optional max checkout uses for \`pay-links create\`
   --email <addr>             Customer email for \`store create-customer\`
   --first <name>             Customer first name for \`store create-customer\`
   --last <name>              Customer last name for \`store create-customer\`
@@ -1717,6 +1723,7 @@ async function cmdStore(positionals, values) {
         sku: values.sku,
         price: values.price,
         initialQuantity: values.qty ? Number.parseInt(values.qty, 10) : 0,
+        ...(values.category ? { category: values.category } : {}),
         activate: true,
       },
     });
@@ -2797,6 +2804,91 @@ async function cmdTax(positionals, values) {
   }
 }
 
+async function cmdPayLinks(positionals, values) {
+  const sub = (positionals[1] || 'ls').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'create' || sub === 'add') {
+    const title = values.title || values.name || positionals[2];
+    const sku = values.sku;
+    const quantity = values.qty ? Math.max(1, Number.parseInt(values.qty, 10) || 1) : 1;
+    if (!title || !sku) {
+      throw new Error(
+        'Usage: stateset-server pay-links create --title "Matcha Kit" --sku UJI-30 [--qty 2] [--slug matcha-kit] [--code SAVE10] [--max-uses 50]',
+      );
+    }
+    const items = String(sku)
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const [itemSku, itemQty] = part.split(':');
+        return {
+          sku: itemSku.trim(),
+          quantity: itemQty ? Math.max(1, Number.parseInt(itemQty, 10) || 1) : quantity,
+        };
+      });
+    const res = await apiRequest(conn, '/api/server/payment-links', {
+      method: 'POST',
+      body: {
+        title,
+        slug: values.slug || undefined,
+        items,
+        couponCode: values.code || undefined,
+        maxUses: values['max-uses'] ? Number.parseInt(values['max-uses'], 10) : undefined,
+      },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(chalk.green(`Created payment link "${res.paymentLink.title}"`));
+      console.log(`  URL: ${chalk.cyan(res.url)}`);
+    }
+    return;
+  }
+
+  if (sub === 'rm' || sub === 'remove' || sub === 'delete') {
+    const idOrSlug = positionals[2];
+    if (!idOrSlug) throw new Error('Usage: stateset-server pay-links rm <id-or-slug>');
+    const res = await apiRequest(
+      conn,
+      `/api/server/payment-links/${encodeURIComponent(idOrSlug)}`,
+      { method: 'DELETE' },
+    );
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Deleted payment link ${idOrSlug}.`));
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/payment-links');
+  if (values.json) console.log(JSON.stringify(data, null, 2));
+  else {
+    console.log('');
+    console.log(chalk.bold(`  Shareable Payment Links (${data.total})`));
+    for (const l of data.paymentLinks || []) {
+      console.log(
+        `    ${chalk.cyan(`/pay/${l.slug}`.padEnd(24))}  ${l.title}  (${l.viewsCount} views · ${l.usesCount} orders)`,
+      );
+    }
+    console.log('');
+  }
+}
+
+async function cmdStockAlerts(positionals, values) {
+  const conn = resolveConnection(values);
+  const data = await apiRequest(conn, '/api/server/stock-alerts');
+  if (values.json) console.log(JSON.stringify(data, null, 2));
+  else {
+    console.log('');
+    console.log(
+      chalk.bold(`  Back-in-Stock Alerts (${data.waitingCount} waiting / ${data.total} total)`),
+    );
+    for (const a of data.alerts || []) {
+      console.log(`    ${chalk.cyan(a.sku.padEnd(16))}  ${a.status.padEnd(9)}  ${a.email}`);
+    }
+    console.log('');
+  }
+}
+
 async function cmdPlaybooks(positionals, values) {
   const sub = (positionals[1] || 'ls').toLowerCase();
   const conn = resolveConnection(values);
@@ -3282,6 +3374,10 @@ async function main() {
       sku: { type: 'string' },
       price: { type: 'string' },
       qty: { type: 'string' },
+      category: { type: 'string' },
+      title: { type: 'string' },
+      slug: { type: 'string' },
+      'max-uses': { type: 'string' },
       email: { type: 'string' },
       first: { type: 'string' },
       last: { type: 'string' },
@@ -3420,6 +3516,15 @@ async function main() {
       return;
     case 'tax':
       await cmdTax(positionals, values);
+      return;
+    case 'pay-links':
+    case 'pay-link':
+    case 'payment-links':
+      await cmdPayLinks(positionals, values);
+      return;
+    case 'stock-alerts':
+    case 'stock-alert':
+      await cmdStockAlerts(positionals, values);
       return;
     case 'backup':
     case 'backups':

@@ -236,6 +236,7 @@ export function renderPublicStorefront({
           <button id="instock-toggle-btn" type="button" class="sm">In Stock Only</button>
           <button id="search-btn" type="button">${escapeHtml(L.search)}</button>
         </div>
+        <div id="category-pills" class="search-row hidden" style="flex-wrap:wrap;gap:6px;margin-bottom:14px"></div>
         <div id="catalog-grid" class="grid"></div>
         <div id="plans-section" class="track-box hidden">
           <h2 style="font-size:1.15rem;margin-bottom:8px">Memberships &amp; Subscriptions</h2>
@@ -386,6 +387,9 @@ export function renderPublicStorefront({
       var activeGiftCard = '';
       var activeShippingMethod = '';
       var activeSort = 'featured';
+      var activeCategory = '';
+      var categories = [];
+      var activePaymentLinkSlug = '';
       var onlyInStock = false;
       var checkoutIdemKey = '';
       var latestQuote = null;
@@ -394,6 +398,7 @@ export function renderPublicStorefront({
         return 'sf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
       }
 
+      var categoryPills = document.getElementById('category-pills');
       var catalogGrid = document.getElementById('catalog-grid');
       var bagItemsEl = document.getElementById('bag-items');
       var totalsBox = document.getElementById('totals-box');
@@ -543,6 +548,53 @@ export function renderPublicStorefront({
           btnRow.appendChild(btn);
           btnRow.appendChild(detailLink);
 
+          var notifyWrap = document.createElement('div');
+          notifyWrap.className = 'section-gap hidden';
+          notifyWrap.style.marginTop = '4px';
+          var notifyRow = document.createElement('div');
+          notifyRow.className = 'search-row';
+          notifyRow.style.marginBottom = '0';
+          notifyRow.style.gap = '6px';
+          var notifyInput = document.createElement('input');
+          notifyInput.type = 'email';
+          notifyInput.placeholder = 'Email for restock alert';
+          notifyInput.style.padding = '6px 8px';
+          notifyInput.style.fontSize = '0.8rem';
+          var notifyBtn = document.createElement('button');
+          notifyBtn.type = 'button';
+          notifyBtn.className = 'sm';
+          notifyBtn.textContent = 'Notify Me';
+          var notifyMsg = document.createElement('div');
+          notifyMsg.className = 'meta';
+          notifyRow.appendChild(notifyInput);
+          notifyRow.appendChild(notifyBtn);
+          notifyWrap.appendChild(notifyRow);
+          notifyWrap.appendChild(notifyMsg);
+
+          notifyBtn.addEventListener('click', async function () {
+            var email = notifyInput.value.trim();
+            if (!email) {
+              notifyMsg.textContent = 'Enter your email address.';
+              notifyInput.focus();
+              return;
+            }
+            notifyBtn.disabled = true;
+            notifyMsg.textContent = 'Saving…';
+            try {
+              await api('/api/storefront/stock-alerts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sku: selected.sku, email: email })
+              });
+              notifyMsg.textContent = 'You are on the restock alert list!';
+              notifyInput.value = '';
+            } catch (err) {
+              notifyMsg.textContent = err.message;
+            } finally {
+              notifyBtn.disabled = false;
+            }
+          });
+
           function syncCard(v) {
             selected = v;
             if (imgEl) {
@@ -554,7 +606,7 @@ export function renderPublicStorefront({
                 imgEl.classList.add('hidden');
               }
             }
-            meta.textContent = v.sku + (v.description ? ' · ' + v.description : '');
+            meta.textContent = (v.category ? v.category + ' · ' : '') + v.sku + (v.description ? ' · ' + v.description : '');
             price.textContent = fmtMoney(v.price, config.currency);
             if (!v.inStock) {
               stock.className = 'stock-out';
@@ -568,6 +620,8 @@ export function renderPublicStorefront({
             }
             btn.textContent = v.inStock ? L.addToBag : L.outOfStock;
             btn.disabled = !v.inStock;
+            notifyWrap.classList.toggle('hidden', Boolean(v.inStock));
+            notifyMsg.textContent = '';
             detailLink.href = '/shop/p/' + encodeURIComponent(v.sku);
           }
 
@@ -586,6 +640,7 @@ export function renderPublicStorefront({
           card.appendChild(price);
           card.appendChild(stock);
           card.appendChild(btnRow);
+          card.appendChild(notifyWrap);
           syncCard(selected);
           catalogGrid.appendChild(card);
         });
@@ -735,10 +790,37 @@ export function renderPublicStorefront({
         }
       }
 
+      function renderCategoryPills() {
+        if (!categoryPills) return;
+        clearEl(categoryPills);
+        if (!Array.isArray(categories) || categories.length === 0) {
+          categoryPills.classList.add('hidden');
+          return;
+        }
+        categoryPills.classList.remove('hidden');
+        [''].concat(categories).forEach(function (cat) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = activeCategory === cat ? 'primary sm' : 'sm';
+          b.textContent = cat || 'All';
+          b.addEventListener('click', function () {
+            activeCategory = cat;
+            renderCategoryPills();
+            void loadProducts(document.getElementById('search-input').value.trim());
+          });
+          categoryPills.appendChild(b);
+        });
+      }
+
       async function loadProducts(query) {
-        var qs = query ? ('?q=' + encodeURIComponent(query)) : '';
+        var sp = new URLSearchParams();
+        if (query) sp.set('q', query);
+        if (activeCategory) sp.set('category', activeCategory);
+        var qs = sp.toString() ? ('?' + sp.toString()) : '';
         var data = await api('/api/storefront/products' + qs);
         products = data.products || [];
+        categories = data.categories || [];
+        renderCategoryPills();
         renderCatalog();
       }
 
@@ -765,6 +847,29 @@ export function renderPublicStorefront({
           }
           await loadProducts('');
           var params = new URLSearchParams(window.location.search);
+          var payLinkSlug = params.get('payLink');
+          if (payLinkSlug) {
+            try {
+              var plRes = await api('/api/storefront/payment-links/' + encodeURIComponent(payLinkSlug));
+              var pl = plRes.paymentLink;
+              if (pl && Array.isArray(pl.items) && pl.items.length > 0) {
+                activePaymentLinkSlug = pl.slug || payLinkSlug;
+                bag = pl.items
+                  .filter(function (it) { return it.inStock !== false; })
+                  .map(function (it) {
+                    return { sku: it.sku, name: it.name || it.sku, unitPrice: it.unitPrice, quantity: it.quantity || 1 };
+                  });
+                if (pl.couponCode) {
+                  activeCoupon = String(pl.couponCode).toUpperCase();
+                  var cInp = document.getElementById('coupon-input');
+                  if (cInp) cInp.value = activeCoupon;
+                }
+                statusBanner.className = 'notice ok';
+                statusBanner.textContent = (pl.title || 'Checkout Link') + (pl.description ? (' — ' + pl.description) : ' — your bag is ready for checkout.');
+                statusBanner.classList.remove('hidden');
+              }
+            } catch (_e) {}
+          }
           var recoverCartId = params.get('recoverCart');
           if (recoverCartId) {
             try {
@@ -828,6 +933,7 @@ export function renderPublicStorefront({
         bag = [];
         activeCoupon = '';
         activeGiftCard = '';
+        activePaymentLinkSlug = '';
         document.getElementById('coupon-input').value = '';
         document.getElementById('giftcard-input').value = '';
         void refreshQuoteAndBag();
@@ -1009,6 +1115,7 @@ export function renderPublicStorefront({
               shippingMethod: activeShippingMethod || undefined,
               couponCode: activeCoupon || undefined,
               giftCardCode: activeGiftCard || undefined,
+              paymentLinkSlug: activePaymentLinkSlug || undefined,
               items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; })
             })
           });
@@ -1036,6 +1143,7 @@ export function renderPublicStorefront({
           bag = [];
           activeCoupon = '';
           activeGiftCard = '';
+          activePaymentLinkSlug = '';
           document.getElementById('coupon-input').value = '';
           document.getElementById('giftcard-input').value = '';
           await loadProducts(document.getElementById('search-input').value.trim());

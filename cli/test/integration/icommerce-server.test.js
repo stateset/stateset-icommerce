@@ -5199,3 +5199,218 @@ test('Storefront subscriptions catalog/signup (/api/storefront/plans, /subscript
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('iCommerce Server powers Back-in-Stock restock alerts, /pay/:slug payment links, and CSV-synced /shop category filters', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-growth-'));
+  const adminToken = 'ss_srv_growth_suite_token_909';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    stateDir: tmpDir,
+    dbPath: path.join(tmpDir, 'store.db'),
+    serverName: 'Kyoto Tea Studio',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Enable SQLite capture email provider so back-in-stock notifications are captured deterministically
+    await fetch(`${info.url}/api/server/email`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ provider: 'capture', fromEmail: 'shop@kyototea.example' }),
+    });
+
+    // 1. Shopify CSV import populates product categories (`Type` column) + stock
+    const shopifyCsv = [
+      'Handle,Title,Body (HTML),Type,Variant SKU,Variant Price,Variant Inventory Qty,Status',
+      'uji-matcha,Uji Ceremonial Matcha,First harvest,Matcha,UJI-30,38.00,15,active',
+      'chawan-bowl,Handcrafted Chawan,Stoneware bowl,Ceramics,CHW-01,64.00,0,active',
+    ].join('\n');
+    const importRes = await fetch(`${info.url}/api/commerce/import/csv`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ entity: 'products', csv: shopifyCsv, apply: true }),
+    });
+    assert.equal(importRes.status, 201);
+    const importData = await importRes.json();
+    assert.equal(importData.applied, true);
+    assert.equal(importData.summary.created, 2);
+
+    // 2. Storefront catalog exposes sorted categories list and filters cleanly by ?category=
+    const allCatalog = await fetch(`${info.url}/api/storefront/products`).then((r) => r.json());
+    assert.deepEqual(allCatalog.categories, ['Ceramics', 'Matcha']);
+    assert.equal(allCatalog.products.length, 2);
+
+    const teaOnly = await fetch(`${info.url}/api/storefront/products?category=matcha`).then((r) =>
+      r.json(),
+    );
+    assert.equal(teaOnly.products.length, 1);
+    assert.equal(teaOnly.products[0].sku, 'UJI-30');
+    assert.equal(teaOnly.products[0].category, 'Matcha');
+    assert.deepEqual(teaOnly.categories, ['Ceramics', 'Matcha']);
+
+    // Operator can also update a SKU category directly via PUT /api/commerce/products/:sku/category
+    const recatRes = await fetch(`${info.url}/api/commerce/products/CHW-01/category`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ category: 'Teaware' }),
+    });
+    assert.equal(recatRes.status, 200);
+    const updatedCats = await fetch(`${info.url}/api/storefront/products`).then((r) => r.json());
+    assert.deepEqual(updatedCats.categories, ['Matcha', 'Teaware']);
+
+    // 3. Back-in-Stock Alert signup on sold-out CHW-01 -> positive inventory adjust dispatches email once
+    const subAlert = await fetch(`${info.url}/api/storefront/stock-alerts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'CHW-01', email: 'collector@kyototea.example' }),
+    });
+    assert.equal(subAlert.status, 201);
+    const subAlertJson = await subAlert.json();
+    assert.equal(subAlertJson.alert.status, 'waiting');
+
+    const alertsCliBefore = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'stock-alerts',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(alertsCliBefore.waitingCount, 1);
+
+    // Restock CHW-01 by +5 -> automatically dispatches back_in_stock email
+    const restockRes = await fetch(`${info.url}/api/commerce/inventory/CHW-01/adjust`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ delta: 5, reason: 'Kiln firing batch #4' }),
+    });
+    assert.equal(restockRes.status, 200);
+    const restockJson = await restockRes.json();
+    assert.equal(restockJson.stockAlerts?.notifiedCount, 1);
+
+    // Second positive adjust sends 0 duplicate notifications
+    const restockAgain = await fetch(`${info.url}/api/commerce/inventory/CHW-01/adjust`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ delta: 3, reason: 'Batch #5' }),
+    }).then((r) => r.json());
+    assert.equal(restockAgain.stockAlerts?.notifiedCount, 0);
+
+    const emailStatus = await fetch(`${info.url}/api/server/email`, { headers: adminHeaders }).then(
+      (r) => r.json(),
+    );
+    const restockEmails = emailStatus.recentDeliveries.filter(
+      (d) => d.template === 'back_in_stock' && d.toEmail === 'collector@kyototea.example',
+    );
+    assert.equal(restockEmails.length, 1);
+
+    // 4. Shareable Payment Link lifecycle via CLI + /pay/:slug redirect + checkout conversion tracking
+    const createdLink = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'pay-links',
+          'create',
+          '--title',
+          'Kyoto Matcha Bundle',
+          '--slug',
+          'kyoto-bundle',
+          '--sku',
+          'UJI-30:2',
+          '--max-uses',
+          '1',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(createdLink.success, true);
+    assert.equal(createdLink.paymentLink.slug, 'kyoto-bundle');
+    assert.ok(createdLink.url.endsWith('/pay/kyoto-bundle'));
+
+    // Public GET /pay/kyoto-bundle returns 302 -> /shop?payLink=kyoto-bundle & increments viewsCount
+    const redirRes = await fetch(`${info.url}/pay/kyoto-bundle`, { redirect: 'manual' });
+    assert.equal(redirRes.status, 302);
+    assert.equal(redirRes.headers.get('location'), '/shop?payLink=kyoto-bundle');
+
+    // Public GET /api/storefront/payment-links/kyoto-bundle resolves live catalog price & stock
+    const linkData = await fetch(`${info.url}/api/storefront/payment-links/kyoto-bundle`).then(
+      (r) => r.json(),
+    );
+    assert.equal(linkData.paymentLink.title, 'Kyoto Matcha Bundle');
+    assert.equal(linkData.paymentLink.items.length, 1);
+    assert.equal(linkData.paymentLink.items[0].sku, 'UJI-30');
+    assert.equal(linkData.paymentLink.items[0].quantity, 2);
+    assert.equal(linkData.paymentLink.items[0].unitPrice, '38.00');
+
+    // Checkout with paymentLinkSlug increments usesCount -> exhausts maxUses=1
+    const checkoutRes = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'pl-checkout-01' },
+      body: JSON.stringify({
+        email: 'vip@kyototea.example',
+        firstName: 'Kenji',
+        lastName: 'Sato',
+        shippingAddress: '123 Tea St, Kyoto',
+        paymentLinkSlug: 'kyoto-bundle',
+        items: [{ sku: 'UJI-30', quantity: 2 }],
+      }),
+    });
+    assert.equal(checkoutRes.status, 201);
+
+    const linksList = await fetch(`${info.url}/api/server/payment-links`, {
+      headers: adminHeaders,
+    }).then((r) => r.json());
+    const tracked = linksList.paymentLinks.find((l) => l.slug === 'kyoto-bundle');
+    assert.equal(tracked.viewsCount, 1);
+    assert.equal(tracked.usesCount, 1);
+
+    // Once maxUses (1) is reached, GET /pay/kyoto-bundle returns 404
+    const exhaustedRes = await fetch(`${info.url}/pay/kyoto-bundle`, { redirect: 'manual' });
+    assert.equal(exhaustedRes.status, 404);
+
+    // 5. OpenAPI 3.1, Agent Discovery, /shop HTML, and /dashboard HTML expose all new surfaces
+    const [openapi, manifest, shopHtml, dashHtml] = await Promise.all([
+      fetch(`${info.url}/api/storefront/openapi.json`).then((r) => r.json()),
+      fetch(`${info.url}/.well-known/agent-commerce.json`).then((r) => r.json()),
+      fetch(`${info.url}/shop`).then((r) => r.text()),
+      fetch(`${info.url}/`).then((r) => r.text()),
+    ]);
+    assert.ok(openapi.paths['/api/storefront/stock-alerts']);
+    assert.ok(openapi.paths['/api/storefront/payment-links/{slug}']);
+    assert.ok(
+      openapi.paths['/api/storefront/products'].get.parameters.some((p) => p.name === 'category'),
+    );
+    assert.ok(manifest.endpoints.stockAlerts.endsWith('/api/storefront/stock-alerts'));
+    assert.ok(manifest.endpoints.paymentLink.endsWith('/pay/{slug}'));
+    assert.equal(manifest.capabilities.backInStockAlerts, true);
+    assert.equal(manifest.capabilities.shareablePaymentLinks, true);
+    assert.match(shopHtml, /id="category-pills"/);
+    assert.match(shopHtml, /\/api\/storefront\/stock-alerts/);
+    assert.match(shopHtml, /\/api\/storefront\/payment-links\//);
+    assert.match(dashHtml, /id="pl-create-btn"/);
+    assert.match(dashHtml, /id="qp-cat"/);
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

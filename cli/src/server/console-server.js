@@ -460,7 +460,7 @@ export async function createIcommerceServer(options = {}) {
     return true;
   }
 
-  async function listPublicStorefrontProducts({ query = '' } = {}) {
+  async function listPublicStorefrontProducts({ query = '', category = '' } = {}) {
     if (!commerce?.products) return [];
     const sf = store.getStorefrontConfig();
     const decimals = currencyMinorDecimals(sf.currency);
@@ -473,7 +473,11 @@ export async function createIcommerceServer(options = {}) {
     const q = String(query || '')
       .trim()
       .toLowerCase();
+    const catFilter = String(category || '')
+      .trim()
+      .toLowerCase();
     const mediaMap = store.getProductMediaMap();
+    const categoryMap = store.getProductCategoryMap();
     const catalog = [];
     for (const prod of activeProducts) {
       let averageRating = null;
@@ -521,6 +525,13 @@ export async function createIcommerceServer(options = {}) {
           }
         }
         const media = mediaMap.get(String(variant.sku)) || null;
+        const resolvedCategory =
+          categoryMap.get(String(variant.sku)) ||
+          (typeof prod.productType === 'string' && prod.productType.trim()
+            ? prod.productType.trim()
+            : typeof prod.category === 'string' && prod.category.trim()
+              ? prod.category.trim()
+              : null);
         const variantLabel =
           variant.name && variant.name !== prod.name ? String(variant.name) : null;
         const entry = {
@@ -532,6 +543,7 @@ export async function createIcommerceServer(options = {}) {
           variantName: variantLabel,
           name: variantLabel ? `${prod.name} — ${variantLabel}` : prod.name,
           description: prod.description || '',
+          category: resolvedCategory,
           imageUrl: media?.imageUrl || null,
           imageAlt: media?.altText || prod.name,
           price,
@@ -541,9 +553,12 @@ export async function createIcommerceServer(options = {}) {
           averageRating,
           reviewCount,
         };
+        if (catFilter && String(entry.category || '').toLowerCase() !== catFilter) {
+          continue;
+        }
         if (q) {
           const hay =
-            `${entry.name} ${entry.sku} ${entry.description} ${entry.slug || ''}`.toLowerCase();
+            `${entry.name} ${entry.sku} ${entry.description} ${entry.category || ''} ${entry.slug || ''}`.toLowerCase();
           if (!hay.includes(q)) continue;
         }
         catalog.push(entry);

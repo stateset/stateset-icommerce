@@ -353,12 +353,146 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       return true;
     }
     const q = url.searchParams.get('q') || '';
+    const category = url.searchParams.get('category') || '';
     const limit = parseIntParam(url.searchParams.get('limit'), 100, { min: 1, max: 250 });
-    const products = await listPublicStorefrontProducts({ query: q });
+    const allForCategories = await listPublicStorefrontProducts({ query: '' });
+    const categories = Array.from(
+      new Set(allForCategories.map((p) => p.category).filter(Boolean)),
+    ).sort((a, b) => a.localeCompare(b));
+    const products =
+      q || category ? await listPublicStorefrontProducts({ query: q, category }) : allForCategories;
     sendJson(res, 200, {
       products: products.slice(0, limit),
       total: products.length,
+      categories,
       currency: sf.currency,
+    });
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Public Back-in-Stock Alert Signup (`POST /api/storefront/stock-alerts`)
+  // --------------------------------------------------------------------------
+  if (method === 'POST' && pathname === '/api/storefront/stock-alerts') {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-stock-alert', 15)) return true;
+    const sf = store.getStorefrontConfig();
+    if (!sf.enabled) {
+      sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const sku = String(body.sku || '').trim();
+    const email = String(body.email || '')
+      .trim()
+      .toLowerCase();
+    if (!sku || !email) {
+      sendJson(res, 400, { error: 'sku and email are required.' });
+      return true;
+    }
+    const catalog = await listPublicStorefrontProducts();
+    const found = catalog.find((p) => p.sku === sku) || null;
+    if (!found) {
+      sendJson(res, 404, { error: 'Product SKU not found.' });
+      return true;
+    }
+    try {
+      const alert = store.subscribeStockAlert({
+        sku,
+        email,
+        productName: found.name,
+      });
+      eventBus.publish('storefront.stock_alert.subscribed', {
+        alert_id: alert.id,
+        sku,
+        email,
+      });
+      sendJson(res, 201, {
+        success: true,
+        alert: {
+          id: alert.id,
+          sku: alert.sku,
+          productName: alert.productName,
+          status: alert.status,
+          createdAt: alert.createdAt,
+        },
+      });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Shareable Payment / Checkout Links (`GET /pay/:slug` & `/api/storefront/payment-links/:slug`)
+  // --------------------------------------------------------------------------
+  const payLinkRedirectMatch = /^\/pay\/([^/]+)$/.exec(pathname);
+  if (method === 'GET' && payLinkRedirectMatch) {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return true;
+    const sf = store.getStorefrontConfig();
+    if (!sf.enabled) {
+      sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+      return true;
+    }
+    const slug = decodeURIComponent(payLinkRedirectMatch[1]).trim().toLowerCase();
+    const link = store.getPaymentLinkBySlug(slug);
+    const expired = link?.expiresAt ? Date.parse(link.expiresAt) <= Date.now() : false;
+    const exhausted =
+      link?.maxUses !== null && link?.maxUses !== undefined && link.usesCount >= link.maxUses;
+    if (!link || !link.active || expired || exhausted) {
+      sendJson(res, 404, { error: 'Payment link not found or no longer active.' });
+      return true;
+    }
+    store.recordPaymentLinkView(link.slug);
+    res.writeHead(302, {
+      Location: `/shop?payLink=${encodeURIComponent(link.slug)}`,
+      'Cache-Control': 'no-store',
+      ...SECURITY_HEADERS,
+    });
+    res.end();
+    return true;
+  }
+
+  const payLinkApiMatch = /^\/api\/storefront\/payment-links\/([^/]+)$/.exec(pathname);
+  if (method === 'GET' && payLinkApiMatch) {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return true;
+    const sf = store.getStorefrontConfig();
+    if (!sf.enabled) {
+      sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+      return true;
+    }
+    const slug = decodeURIComponent(payLinkApiMatch[1]).trim().toLowerCase();
+    const link = store.getPaymentLinkBySlug(slug);
+    const expired = link?.expiresAt ? Date.parse(link.expiresAt) <= Date.now() : false;
+    const exhausted =
+      link?.maxUses !== null && link?.maxUses !== undefined && link.usesCount >= link.maxUses;
+    if (!link || !link.active || expired || exhausted) {
+      sendJson(res, 404, { error: 'Payment link not found or no longer active.' });
+      return true;
+    }
+    const catalog = await listPublicStorefrontProducts();
+    const bySku = new Map(catalog.map((p) => [p.sku, p]));
+    const resolvedItems = link.items
+      .map((it) => {
+        const prod = bySku.get(it.sku);
+        if (!prod) return null;
+        return {
+          sku: prod.sku,
+          name: prod.name,
+          quantity: it.quantity,
+          unitPrice: prod.price,
+          inStock: prod.inStock,
+        };
+      })
+      .filter(Boolean);
+    sendJson(res, 200, {
+      paymentLink: {
+        slug: link.slug,
+        title: link.title,
+        description: link.description,
+        couponCode: link.couponCode,
+        currency: sf.currency,
+        items: resolvedItems,
+      },
     });
     return true;
   }
@@ -1062,6 +1196,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
 
       if (idempotencyKey && requestHash) {
         store.saveStorefrontIdempotency(idempotencyKey, requestHash, 201, responsePayload);
+      }
+
+      const usedPayLink =
+        typeof body.paymentLinkSlug === 'string' ? body.paymentLinkSlug.trim().toLowerCase() : '';
+      if (usedPayLink) {
+        store.recordPaymentLinkUse(usedPayLink);
       }
 
       sendJson(res, 201, responsePayload);

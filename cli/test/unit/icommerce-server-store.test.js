@@ -56,6 +56,7 @@ import {
   TransactionalEmailService,
   escapeEmailHtml,
   normalizeEmailConfigPatch,
+  renderBackInStockEmail,
   renderOrderConfirmationEmail,
 } from '../../src/server/email-mailer.js';
 import {
@@ -1341,6 +1342,7 @@ test('deploy/icommerce-server bundle contracts, preview-first defaults, and bash
   for (const allowed of [
     '/shop',
     '/shop/*',
+    '/pay/*',
     '/media/*',
     '/api/storefront/*',
     '/.well-known/agent-commerce.json',
@@ -1349,4 +1351,80 @@ test('deploy/icommerce-server bundle contracts, preview-first defaults, and bash
     assert.ok(caddyText.includes(allowed), `Caddyfile must allow ${allowed}`);
   }
   assert.match(caddyText, /respond .* 403/);
+});
+
+test('ServerStateStore manages back-in-stock alerts with atomic claim, shareable payment links, and product categories', () => {
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    // 1. Back-in-stock alerts: idempotent subscribe + atomic claim prevents duplicate restock emails
+    const a1 = store.subscribeStockAlert({
+      sku: 'MUG-01',
+      email: 'Shopper@Example.com',
+      productName: 'Ceramic <Mug>',
+    });
+    assert.equal(a1.email, 'shopper@example.com');
+    assert.equal(a1.status, 'waiting');
+    const a1Dup = store.subscribeStockAlert({
+      sku: 'MUG-01',
+      email: 'shopper@example.com',
+      productName: 'Ceramic <Mug>',
+    });
+    assert.equal(a1Dup.id, a1.id);
+    assert.equal(store.listStockAlerts({ sku: 'MUG-01', status: 'waiting' }).length, 1);
+
+    const claimedFirst = store.claimWaitingStockAlertsForSku('MUG-01');
+    assert.equal(claimedFirst.length, 1);
+    assert.equal(claimedFirst[0].status, 'notified');
+    assert.ok(claimedFirst[0].notifiedAt);
+    assert.equal(store.claimWaitingStockAlertsForSku('MUG-01').length, 0);
+
+    const emailDoc = renderBackInStockEmail({
+      storeName: 'Pottery <Lab>',
+      sku: 'MUG-01',
+      productName: 'Ceramic <Mug>',
+      productUrl: 'https://shop.example/shop/p/MUG-01',
+    });
+    assert.match(emailDoc.subject, /Back in Stock/i);
+    assert.doesNotMatch(emailDoc.html, /<Mug>|<Lab>/);
+    assert.match(emailDoc.html, /Ceramic &lt;Mug&gt;/);
+
+    // 2. Shareable payment links: validation, counters, delete
+    assert.throws(
+      () =>
+        store.createPaymentLink({ title: 'Bad', slug: 'ab', items: [{ sku: 'X', quantity: 1 }] }),
+      /slug/i,
+    );
+    const link = store.createPaymentLink({
+      slug: 'Matcha Kit 2026!',
+      title: 'Matcha Starter Kit',
+      description: 'Whisk + ceremonial tin',
+      items: [{ sku: 'UJI-30', quantity: 2 }],
+      couponCode: 'save10',
+      maxUses: 5,
+    });
+    assert.equal(link.slug, 'matcha-kit-2026');
+    assert.equal(link.couponCode, 'SAVE10');
+    assert.equal(link.maxUses, 5);
+    assert.equal(link.viewsCount, 0);
+    assert.equal(link.usesCount, 0);
+
+    store.recordPaymentLinkView('matcha-kit-2026');
+    store.recordPaymentLinkUse('matcha-kit-2026');
+    const fetched = store.getPaymentLinkBySlug('matcha-kit-2026');
+    assert.equal(fetched.viewsCount, 1);
+    assert.equal(fetched.usesCount, 1);
+    assert.equal(store.deletePaymentLink('matcha-kit-2026'), true);
+    assert.equal(store.getPaymentLinkBySlug('matcha-kit-2026'), null);
+
+    // 3. Product categories metadata
+    store.setProductCategory('UJI-30', 'Matcha');
+    store.setProductCategory('MUG-01', 'Ceramics');
+    const catMap = store.getProductCategoryMap();
+    assert.equal(catMap.get('UJI-30'), 'Matcha');
+    assert.equal(catMap.get('MUG-01'), 'Ceramics');
+    store.setProductCategory('MUG-01', '');
+    assert.equal(store.getProductCategoryMap().has('MUG-01'), false);
+  } finally {
+    store.close();
+  }
 });

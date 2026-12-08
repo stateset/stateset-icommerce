@@ -49,6 +49,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   - **Printable Warehouse Packing Slips**: Authenticated CSP-hardened
     `GET /api/commerce/orders/:id/packing-slip` pick-pack sheets linked from
     every order card in `/dashboard`.
+  - **Merchant Growth Suite (Back-in-Stock Alerts, `/pay/:slug` Links & Categories)**:
+    Native sold-out "Notify Me" waitlist (`POST /api/storefront/stock-alerts`)
+    with atomic claim and automatic restock email dispatch on positive inventory
+    adjustments, shareable `/pay/:slug` payment/checkout links (`stateset-server
+pay-links`, Dashboard creator, Caddyfile `/pay/*` public allowlist, live
+    views/order attribution), and Shopify CSV `Type` category import with live
+    `/shop` category filter pills (`GET /api/storefront/products?category=...`).
 - **Offline-First Retail Point-of-Sale (`/pos`) & Card-Present Terminal**:
   - Full-screen retail POS with barcode/SKU scanning, exact `BigInt` cash change
     across USD/JPY/KWD, offline-resilient order queue with `Idempotency-Key`
@@ -129,7 +136,7 @@ This project follows Keep a Changelog and Semantic Versioning.
   `ML-DSA-87` and `ML-KEM-1024`. `SecurityProfile::Cnsa2`, `wrap_dek_cnsa2`,
   `encrypt_payload_cnsa2`, `verify_authorized_agile_signatures(.., true)` and
   the CLI sync `cnsa-2.0` checks follow. NSA's December 2026 advisory
-  *Immediate Actions to Push Toward Post-Quantum* lists EdDSA and elliptic
+  _Immediate Actions to Push Toward Post-Quantum_ lists EdDSA and elliptic
   curves other than P-384 and P-521 among the algorithms to replace. The
   hybrids remain available under the `hybrid` profile. This is a behaviour
   change from 1.41.0, where those checks accepted the hybrids: callers that
@@ -397,8 +404,7 @@ see [docs/src/guides/erp-upgrade.md](docs/src/guides/erp-upgrade.md).
 - Shipment `count` ignored the `tracking_number` filter `list` applies, on
   both backends.
 - Three-decimal currencies (BHD, KWD, JOD, ...) keep their minor unit in
-  carts: Postgres cart money moves to unconstrained `NUMERIC` (migration
-  107) and cart totals round to the currency's minor unit on both backends.
+  carts: Postgres cart money moves to unconstrained `NUMERIC` (migration 107) and cart totals round to the currency's minor unit on both backends.
 - `stateset-http`: `expires_in_hours` on negotiations is bounded (a value
   near `u32::MAX` panicked the request) and each tenant's in-memory
   negotiation store is capped.
@@ -412,11 +418,11 @@ see [docs/src/guides/erp-upgrade.md](docs/src/guides/erp-upgrade.md).
 
 - `stateset-http`: object-level authorization for **customer-scoped
   principals**. `ServerBuilder::add_bearer_auth_for_customer(token, actor,
-  customer_uuid)` issues a token whose actor may only read and mutate records
+customer_uuid)` issues a token whose actor may only read and mutate records
   owned by that customer (customers, orders, carts, payments, returns,
   shipments, subscriptions, reviews, wishlists, store credits, invoices,
   warranties, loyalty accounts). `with_customer_principal(actor,
-  customer_uuid)` does the same for an actor established by a trusted gateway.
+customer_uuid)` does the same for an actor established by a trusted gateway.
   Lists are filtered to the customer before pagination, creates are bound to
   the customer, and another customer's record is reported as `404` (identical
   to a missing id, so no enumeration oracle). Operator principals are

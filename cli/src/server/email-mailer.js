@@ -446,6 +446,129 @@ export function renderSubscriptionWelcomeEmail({
   };
 }
 
+export function renderBackInStockEmail({
+  storeName,
+  accentColor,
+  productName,
+  sku,
+  price = null,
+  currency = 'USD',
+  productUrl,
+}) {
+  const safeProd = escapeEmailHtml(productName || sku || 'Your item');
+  const safeSku = escapeEmailHtml(sku || '');
+  const priceLine = price
+    ? `<div style="margin-top:6px;font-size:18px;font-weight:700;">${escapeEmailHtml(String(currency || 'USD').toUpperCase())} ${escapeEmailHtml(price)}</div>`
+    : '';
+  const ctaHtml = productUrl
+    ? `<p style="margin:20px 0 0;"><a href="${escapeEmailHtml(productUrl)}" style="display:inline-block;padding:12px 20px;border-radius:8px;background:${escapeEmailHtml(accentColor || '#10b981')};color:#ffffff;text-decoration:none;font-weight:700;">Shop Now</a></p>`
+    : '';
+  const bodyHtml = `
+    <p style="margin:0 0 12px;color:#334155;">Good news — an item you asked to be notified about at <strong>${escapeEmailHtml(storeName || 'StateSet Store')}</strong> is back in stock!</p>
+    <div style="padding:14px 16px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;">
+      <div style="font-size:16px;font-weight:700;">${safeProd}</div>
+      <div style="font-size:12px;color:#64748b;margin-top:2px;">SKU: ${safeSku}</div>
+      ${priceLine}
+    </div>
+    ${ctaHtml}
+  `;
+  return {
+    subject: `Back in stock: ${productName || sku || 'Item available'} — ${storeName || 'StateSet Store'}`,
+    html: wrapEmailLayout({
+      storeName,
+      accentColor,
+      title: 'Back in Stock',
+      bodyHtml,
+    }),
+    text: `${productName || sku || 'Your item'} (SKU ${sku || ''}) is back in stock at ${storeName || 'StateSet Store'}!${productUrl ? `\nShop now: ${productUrl}` : ''}`,
+  };
+}
+
+/**
+ * Atomically claim and email all waiting Back-in-Stock subscribers for a restocked SKU.
+ */
+export async function dispatchBackInStockAlertsForSku({
+  store,
+  commerce,
+  emailService,
+  eventBus = null,
+  meta = {},
+  sku,
+  origin = '',
+}) {
+  const cleanSku = String(sku || '').trim();
+  if (!store || !cleanSku) return { sku: cleanSku, notifiedCount: 0, claimedCount: 0 };
+
+  let available = 1;
+  if (typeof commerce?.inventory?.getStock === 'function') {
+    const stock = await commerce.inventory.getStock(cleanSku).catch(() => null);
+    if (stock && stock.totalAvailable !== undefined && stock.totalAvailable !== null) {
+      available = Number.parseInt(String(stock.totalAvailable), 10);
+    }
+  }
+  if (!Number.isFinite(available) || available <= 0) {
+    return { sku: cleanSku, notifiedCount: 0, claimedCount: 0 };
+  }
+
+  const claimed = store.claimWaitingStockAlertsForSku(cleanSku);
+  if (claimed.length === 0) {
+    return { sku: cleanSku, notifiedCount: 0, claimedCount: 0 };
+  }
+
+  const sf = store.getStorefrontConfig();
+  const storeName = sf.storeName || meta.serverName || 'StateSet Store';
+  const cleanOrigin = String(origin || '').replace(/\/+$/, '');
+  const productUrl = cleanOrigin ? `${cleanOrigin}/shop/p/${encodeURIComponent(cleanSku)}` : null;
+
+  let productName = claimed[0]?.productName || cleanSku;
+  let price = null;
+  if (typeof commerce?.products?.getVariantBySku === 'function') {
+    const variant = await commerce.products.getVariantBySku(cleanSku).catch(() => null);
+    if (variant) {
+      if (variant.name) productName = String(variant.name);
+      if (variant.priceExact !== undefined || variant.price !== undefined) {
+        price = String(variant.priceExact ?? variant.price);
+      }
+    }
+  }
+
+  let notifiedCount = 0;
+  for (const alert of claimed) {
+    if (emailService) {
+      const rendered = renderBackInStockEmail({
+        storeName,
+        accentColor: sf.accentColor,
+        productName: alert.productName || productName,
+        sku: cleanSku,
+        price,
+        currency: sf.currency,
+        productUrl,
+      });
+      const res = await emailService
+        .send({
+          to: alert.email,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          template: 'back_in_stock',
+          metadata: { alertId: alert.id, sku: cleanSku },
+        })
+        .catch(() => ({ sent: false }));
+      if (res?.sent) notifiedCount += 1;
+    }
+  }
+
+  if (eventBus) {
+    eventBus.publish('storefront.stock_alert.notified', {
+      sku: cleanSku,
+      claimed_count: claimed.length,
+      notified_count: notifiedCount,
+    });
+  }
+
+  return { sku: cleanSku, claimedCount: claimed.length, notifiedCount };
+}
+
 export class TransactionalEmailService {
   /**
    * @param {{ store: any, eventBus?: any, envDefaults?: Record<string, any>, fetchImpl?: typeof fetch, timeoutMs?: number }} options
