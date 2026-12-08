@@ -18,7 +18,7 @@ use stateset_core::{
     CreatePrintStation, CreateSearchConfig, CreateSupplierSku, CreateUnitClass,
     CreateUnitConversionRule, CreateUnitOfMeasure, CurrencyCode, CustomFieldDefinition,
     CustomFieldType, CustomObjectRepository, EdiDirection, EdiDocumentRepository, EdiStatus,
-    EnqueuePrintJob, EntityType, FieldTransform, IngestLineItem, IngestOrder,
+    EnqueuePrintJob, FieldTransform, IngestLineItem, IngestOrder,
     IntegrationFieldMappingRepository, IntegrationMappingRepository, InventoryRepository,
     IssueCostLayers, MapPurgatoryLine, PriceAdjustmentType, PriceLevelRepository,
     PriceScheduleRepository, PrintPayloadKind, PrintStationRepository, ProductId,
@@ -27,8 +27,9 @@ use stateset_core::{
     TopologySnapshotRepository, UnitOfMeasureRepository, UpdateChannel, UpdateCustomObject,
     UpdateCustomObjectType, UpdateIntegrationFieldMapping, UpdateIntegrationMapping,
     UpdatePriceLevel, UpdatePriceSchedule, UpdateSearchConfig, UpdateSupplierSku, VarianceType,
-    VectorRepository,
 };
+#[cfg(feature = "vector")]
+use stateset_core::{EntityType, VectorRepository};
 use stateset_db::{DatabaseConfig, SqliteDatabase};
 use uuid::Uuid;
 
@@ -651,28 +652,37 @@ fn all_wave_k1_domains_emit_transactional_facts_redact_secrets_and_suppress_noop
         .expect("activity_log record");
 
     // 17. Vector Search
-    let vec_repo = db.vector();
-    vec_repo
-        .store_embedding(EntityType::Product, "prod-1", &[0.1, 0.2, 0.3], "SECRET-TEXT-HASH", "m1")
-        .expect("store_embedding 1");
-    vec_repo
-        .store_embedding(
-            EntityType::Product,
-            "prod-2",
-            &[0.4, 0.5, 0.6],
-            "SECRET-TEXT-HASH-2",
-            "m1",
-        )
-        .expect("store_embedding 2");
-    vec_repo.delete_embedding(EntityType::Product, "prod-1").expect("delete_embedding");
-    let cnt = list_outbox_events(&db).len();
-    vec_repo.delete_embedding(EntityType::Product, "prod-1").expect("delete_embedding noop");
-    assert_eq!(list_outbox_events(&db).len(), cnt, "0-row delete_embedding must not emit");
-    let cleared = vec_repo.clear_embeddings(EntityType::Product).expect("clear_embeddings");
-    assert_eq!(cleared, 1);
-    let cnt = list_outbox_events(&db).len();
-    assert_eq!(vec_repo.clear_embeddings(EntityType::Product).expect("clear noop"), 0);
-    assert_eq!(list_outbox_events(&db).len(), cnt, "0-row clear_embeddings must not emit");
+    #[cfg(feature = "vector")]
+    {
+        let vec_repo = db.vector();
+        vec_repo
+            .store_embedding(
+                EntityType::Product,
+                "prod-1",
+                &[0.1, 0.2, 0.3],
+                "SECRET-TEXT-HASH",
+                "m1",
+            )
+            .expect("store_embedding 1");
+        vec_repo
+            .store_embedding(
+                EntityType::Product,
+                "prod-2",
+                &[0.4, 0.5, 0.6],
+                "SECRET-TEXT-HASH-2",
+                "m1",
+            )
+            .expect("store_embedding 2");
+        vec_repo.delete_embedding(EntityType::Product, "prod-1").expect("delete_embedding");
+        let cnt = list_outbox_events(&db).len();
+        vec_repo.delete_embedding(EntityType::Product, "prod-1").expect("delete_embedding noop");
+        assert_eq!(list_outbox_events(&db).len(), cnt, "0-row delete_embedding must not emit");
+        let cleared = vec_repo.clear_embeddings(EntityType::Product).expect("clear_embeddings");
+        assert_eq!(cleared, 1);
+        let cnt = list_outbox_events(&db).len();
+        assert_eq!(vec_repo.clear_embeddings(EntityType::Product).expect("clear noop"), 0);
+        assert_eq!(list_outbox_events(&db).len(), cnt, "0-row clear_embeddings must not emit");
+    }
 
     // Verify every expected fact type was recorded
     let events = list_outbox_events(&db);
@@ -751,8 +761,11 @@ fn all_wave_k1_domains_emit_transactional_facts_redact_secrets_and_suppress_noop
         "topology_snapshot.captured",
         "topology_snapshot.deleted",
         "activity_log.recorded",
+        #[cfg(feature = "vector")]
         "vector.embedding_stored",
+        #[cfg(feature = "vector")]
         "vector.embedding_deleted",
+        #[cfg(feature = "vector")]
         "vector.embeddings_cleared",
     ] {
         assert!(
@@ -925,16 +938,19 @@ fn outbox_abort_and_silent_ignore_roll_back_mutations_atomically() {
         );
 
         // 6. Vector embedding store must roll back
-        assert!(
-            db.vector()
-                .store_embedding(EntityType::Product, "rb-p", &[1.0, 0.0], "h", "m")
-                .is_err(),
-            "{mode}: vector.store_embedding must fail when outbox insert fails"
-        );
-        assert!(
-            !db.vector().has_embedding(EntityType::Product, "rb-p").expect("has"),
-            "{mode}: vector embedding must roll back"
-        );
+        #[cfg(feature = "vector")]
+        {
+            assert!(
+                db.vector()
+                    .store_embedding(EntityType::Product, "rb-p", &[1.0, 0.0], "h", "m")
+                    .is_err(),
+                "{mode}: vector.store_embedding must fail when outbox insert fails"
+            );
+            assert!(
+                !db.vector().has_embedding(EntityType::Product, "rb-p").expect("has"),
+                "{mode}: vector embedding must roll back"
+            );
+        }
 
         assert_eq!(
             list_outbox_events(&db).len(),
