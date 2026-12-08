@@ -358,14 +358,17 @@ export async function seedDemoData(commerce, options = {}) {
   // 6. Subscription plans
   log('  [6/6] Creating subscription plans...');
   const plans = [
-    { name: 'Basic Monthly', price: 9.99, interval: 'monthly' },
-    { name: 'Pro Monthly', price: 29.99, interval: 'monthly' },
-    { name: 'Enterprise Annual', price: 299.99, interval: 'yearly' },
+    { name: 'Basic Monthly', price: 9.99, billingInterval: 'monthly' },
+    { name: 'Pro Monthly', price: 29.99, billingInterval: 'monthly' },
+    { name: 'Enterprise Annual', price: 299.99, billingInterval: 'annual' },
   ];
   let planCount = 0;
   for (const plan of plans) {
     try {
-      await commerce.subscriptions.createPlan(plan);
+      const createdPlan = await commerce.subscriptions.createPlan(plan);
+      if (createdPlan?.id && typeof commerce.subscriptions.activatePlan === 'function') {
+        await commerce.subscriptions.activatePlan(createdPlan.id);
+      }
       planCount++;
     } catch (err) {
       console.debug('[demo] Subscription plan creation failed:', err.message || err);

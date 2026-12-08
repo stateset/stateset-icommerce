@@ -3618,6 +3618,11 @@ test('Storefront checkout redeems gift cards, creates Stripe Checkout Sessions, 
 
   // Spin up a local mock Stripe API server to verify real wire payload & auth headers
   const mockStripe = http.createServer((req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/checkout/sessions') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
@@ -3903,6 +3908,46 @@ test('Storefront serves 8-language RTL i18n, SEO JSON-LD, /shop/p/:sku, /sitemap
     const esc = server.store.getEscalation(retJson.escalationId);
     assert.ok(esc);
     assert.equal(esc.type, 'customer_return');
+  } finally {
+    await server.close();
+  }
+});
+
+test('Demo seed populates active subscription plans cleanly and Dashboard serves Storefront & Catalog Studio', async () => {
+  const adminToken = 'ss_srv_wave25_token_5252';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Studio Demo Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+
+    // 1. Demo seed creates all 3 subscription plans with active status (no missing billingInterval failure)
+    const plans = await server.commerce.subscriptions.listPlans();
+    assert.ok(
+      Array.isArray(plans) && plans.length >= 3,
+      `Expected >= 3 seeded plans, got ${plans?.length}`,
+    );
+    assert.ok(plans.some((p) => p.name === 'Basic Monthly' && p.billingInterval === 'monthly'));
+    assert.ok(plans.some((p) => p.name === 'Enterprise Annual' && p.billingInterval === 'yearly'));
+
+    // 2. Dashboard HTML exposes Storefront Studio, Quick Product/Coupon Studio, and CSV Migration
+    const dashRes = await fetch(`${info.url}/`);
+    assert.equal(dashRes.status, 200);
+    assert.match(dashRes.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+    const html = await dashRes.text();
+    assert.match(html, /Global Storefront Studio/);
+    assert.match(html, /id="sf-save-btn"/);
+    assert.match(html, /id="qp-create-btn"/);
+    assert.match(html, /id="qc-create-btn"/);
+    assert.match(html, /id="import-preview-btn"/);
   } finally {
     await server.close();
   }

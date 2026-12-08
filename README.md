@@ -190,11 +190,9 @@ npx -y -p @stateset/cli stateset-server doctor      # verify SQLite, kernel, MCP
 
 What ships built in (zero external infrastructure):
 
-- **Global public storefront & headless checkout (`/shop`, `/api/storefront/*`):**
-  responsive zero-dependency storefront with live search, stock badges, promo
-  codes, pure `BigInt` exact-decimal tax & shipping across global ISO-4217
-  currencies (`USD`, `EUR`, `GBP`, `JPY`, `KWD`, etc.), oversell protection,
-  privacy-safe order tracking, and `/.well-known/agent-commerce.json` discovery.
+- **Global public storefront, SEO & headless checkout (`/shop`, `/shop/p/:sku`, `/api/storefront/*`):**
+  responsive zero-dependency storefront in **8 built-in languages** (`en`, `es`, `fr`, `de`, `ja`, `pt`, `zh`, and `ar` with automatic RTL), server-rendered **Schema.org JSON-LD** & OpenGraph cards, `/sitemap.xml` & `/robots.txt`, live search, stock badges, promo codes & exact-decimal **Gift Card redemption**, pure `BigInt` tax & shipping across global ISO-4217 currencies (`USD`, `EUR`, `GBP`, `JPY`, `KWD`, etc.), optional zero-dependency **Stripe Checkout** (`--payment-mode stripe_checkout`), atomic `Idempotency-Key` checkout protection, oversell protection, privacy-safe order tracking, **SHA-256 verifiable printable receipts**, customer **self-service Return Requests**, and `/.well-known/agent-commerce.json` AI discovery.
+- **60-second setup & 1-click Shopify migration:** launch a complete global store with `stateset-server setup` and migrate catalogs & customers directly from Shopify or generic CSV exports (`stateset-server import` / `POST /api/commerce/import/csv`, preview-first).
 - **Governed commerce operations:** orders, shipments, abandoned carts, customers,
   catalog, inventory, returns, payments & exact-decimal refunds, promotions, gift
   cards, store credits, subscriptions, B2B invoices, analytics, reviews, loyalty,

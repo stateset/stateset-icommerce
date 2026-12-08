@@ -200,6 +200,60 @@ export function renderOperatorDashboard({
             <button id="import-apply-btn" type="button" class="primary">Import Now</button>
           </div>
         </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Global Storefront Studio (/shop)</span><span id="sf-status" class="sub"></span></div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <input id="sf-name" type="text" placeholder="Store name" style="flex:1;min-width:140px" />
+            <select id="sf-currency" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option>
+              <option value="JPY">JPY</option><option value="CAD">CAD</option><option value="AUD">AUD</option>
+              <option value="CHF">CHF</option><option value="BRL">BRL</option><option value="INR">INR</option>
+              <option value="KWD">KWD</option>
+            </select>
+            <select id="sf-locale" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="en-US">English (en-US)</option><option value="es-ES">Español (es-ES)</option>
+              <option value="fr-FR">Français (fr-FR)</option><option value="de-DE">Deutsch (de-DE)</option>
+              <option value="ja-JP">日本語 (ja-JP)</option><option value="pt-BR">Português (pt-BR)</option>
+              <option value="zh-CN">中文 (zh-CN)</option><option value="ar-SA">العربية RTL (ar-SA)</option>
+            </select>
+          </div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <input id="sf-tax" type="number" min="0" max="5000" placeholder="Tax bps (e.g. 825)" style="width:130px" />
+            <input id="sf-ship" type="text" placeholder="Shipping (5.00)" style="width:120px" />
+            <input id="sf-free" type="text" placeholder="Free over (75.00)" style="width:130px" />
+            <select id="sf-pay" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="invoice">Invoice / Local</option>
+              <option value="stripe_checkout">Stripe Checkout</option>
+            </select>
+          </div>
+          <div class="row" style="flex-wrap:wrap">
+            <button id="sf-save-btn" type="button" class="primary">Save Storefront</button>
+            <button id="sf-ai-btn" type="button">AI Discovery JSON</button>
+            <button id="sf-sitemap-btn" type="button">Sitemap XML</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Quick Product &amp; Coupon Studio</span><span class="sub">Instant /shop publish</span></div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <input id="qp-name" type="text" placeholder="Product name" style="flex:1;min-width:130px" />
+            <input id="qp-sku" type="text" placeholder="SKU" style="width:110px" />
+            <input id="qp-price" type="text" placeholder="Price (24.99)" style="width:110px" />
+            <input id="qp-qty" type="number" min="0" placeholder="Stock" style="width:85px" />
+            <button id="qp-create-btn" type="button" class="primary">Add Product</button>
+          </div>
+          <div class="row" style="flex-wrap:wrap">
+            <input id="qc-code" type="text" placeholder="Coupon code (WELCOME20)" style="flex:1;min-width:140px" />
+            <select id="qc-type" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="percentage_off">% Off</option>
+              <option value="fixed_amount_off">Fixed Amount Off</option>
+              <option value="free_shipping">Free Shipping</option>
+            </select>
+            <input id="qc-val" type="text" placeholder="Value (20)" style="width:95px" />
+            <button id="qc-create-btn" type="button">Create Coupon</button>
+          </div>
+        </section>
       </div>
     </main>
   </div>
@@ -267,8 +321,29 @@ export function renderOperatorDashboard({
           api('/api/commerce/promotions?limit=10'),
           api('/api/server/policy'),
           api('/api/commerce/analytics?period=all_time'),
-          api('/api/server/playbooks')
+          api('/api/server/playbooks'),
+          api('/api/server/storefront')
         ]);
+
+        if (results[11] && results[11].status === 'fulfilled') {
+          var sf = (results[11].value && results[11].value.storefront) || {};
+          var sfStatus = document.getElementById('sf-status');
+          if (sfStatus) sfStatus.textContent = (sf.enabled ? 'Live' : 'Off') + ' · ' + (sf.currency || 'USD');
+          var sfName = document.getElementById('sf-name');
+          var sfCur = document.getElementById('sf-currency');
+          var sfLoc = document.getElementById('sf-locale');
+          var sfTax = document.getElementById('sf-tax');
+          var sfShip = document.getElementById('sf-ship');
+          var sfFree = document.getElementById('sf-free');
+          var sfPay = document.getElementById('sf-pay');
+          if (sfName && document.activeElement !== sfName) sfName.value = sf.storeName || '';
+          if (sfCur && document.activeElement !== sfCur) sfCur.value = sf.currency || 'USD';
+          if (sfLoc && document.activeElement !== sfLoc) sfLoc.value = sf.locale || 'en-US';
+          if (sfTax && document.activeElement !== sfTax) sfTax.value = String(sf.taxRateBps || 0);
+          if (sfShip && document.activeElement !== sfShip) sfShip.value = sf.shippingFlatRate || '0.00';
+          if (sfFree && document.activeElement !== sfFree) sfFree.value = sf.freeShippingThreshold || '';
+          if (sfPay && document.activeElement !== sfPay) sfPay.value = sf.paymentMode || 'invoice';
+        }
 
         if (results[8] && results[8].status === 'fulfilled') {
           var pol = (results[8].value && results[8].value.policy) || {};
@@ -654,6 +729,89 @@ export function renderOperatorDashboard({
       if (importApplyBtn) {
         if (!allowApply) importApplyBtn.disabled = true;
         importApplyBtn.addEventListener('click', function () { runCsvImport(true); });
+      }
+      var sfSaveBtn = document.getElementById('sf-save-btn');
+      if (sfSaveBtn) {
+        sfSaveBtn.addEventListener('click', function () {
+          var payload = {
+            storeName: document.getElementById('sf-name').value.trim() || null,
+            currency: document.getElementById('sf-currency').value,
+            locale: document.getElementById('sf-locale').value,
+            taxRateBps: Number.parseInt(document.getElementById('sf-tax').value || '0', 10) || 0,
+            shippingFlatRate: document.getElementById('sf-ship').value.trim() || '0.00',
+            freeShippingThreshold: document.getElementById('sf-free').value.trim() || null,
+            paymentMode: document.getElementById('sf-pay').value
+          };
+          api('/api/server/storefront', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          })
+            .then(function (r) { showOutput(r); void refreshAll(); })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var sfAiBtn = document.getElementById('sf-ai-btn');
+      if (sfAiBtn) {
+        sfAiBtn.addEventListener('click', function () {
+          window.open('/.well-known/agent-commerce.json', '_blank', 'noopener');
+        });
+      }
+      var sfSitemapBtn = document.getElementById('sf-sitemap-btn');
+      if (sfSitemapBtn) {
+        sfSitemapBtn.addEventListener('click', function () {
+          window.open('/sitemap.xml', '_blank', 'noopener');
+        });
+      }
+      var qpBtn = document.getElementById('qp-create-btn');
+      if (qpBtn) {
+        if (!allowApply) qpBtn.disabled = true;
+        qpBtn.addEventListener('click', function () {
+          api('/api/commerce/products', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: document.getElementById('qp-name').value.trim(),
+              sku: document.getElementById('qp-sku').value.trim(),
+              price: document.getElementById('qp-price').value.trim(),
+              initialQuantity: Number.parseInt(document.getElementById('qp-qty').value || '0', 10) || 0,
+              activate: true
+            })
+          })
+            .then(function (r) {
+              showOutput(r);
+              document.getElementById('qp-name').value = '';
+              document.getElementById('qp-sku').value = '';
+              document.getElementById('qp-price').value = '';
+              document.getElementById('qp-qty').value = '';
+              void refreshAll();
+            })
+            .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var qcBtn = document.getElementById('qc-create-btn');
+      if (qcBtn) {
+        if (!allowApply) qcBtn.disabled = true;
+        qcBtn.addEventListener('click', function () {
+          var code = document.getElementById('qc-code').value.trim().toUpperCase();
+          api('/api/commerce/promotions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: code || 'Store Promo',
+              code: code || undefined,
+              type: document.getElementById('qc-type').value,
+              value: document.getElementById('qc-val').value.trim() || '0'
+            })
+          })
+            .then(function (r) {
+              showOutput(r);
+              document.getElementById('qc-code').value = '';
+              document.getElementById('qc-val').value = '';
+              void refreshAll();
+            })
+            .catch(function (e) { showOutput(e.message); });
+        });
       }
       document.getElementById('logout-btn').addEventListener('click', function () {
         if (es) es.close();
