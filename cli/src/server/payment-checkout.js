@@ -379,6 +379,12 @@ export function renderPrintableOrderReceiptHtml(params) {
         label: `${params.paymentInstruction.provider || 'Payment'} QR`,
       })
     : null;
+  const pickupQrSvg = params.pickup?.pickupQrPayload
+    ? renderQrSvg(params.pickup.pickupQrPayload, {
+        size: layout === 'thermal' ? 148 : 168,
+        label: 'In-Store Pickup QR',
+      })
+    : null;
 
   const thermalCss =
     layout === 'thermal'
@@ -444,6 +450,7 @@ export function renderPrintableOrderReceiptHtml(params) {
     ${params.compliance?.indiaGstBreakdown ? `<p class="muted">GST Breakdown (${escapeHtml(params.compliance.indiaGstBreakdown.mode)}): ${params.compliance.indiaGstBreakdown.mode === 'intra_state' ? `CGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.cgstAmount)} + SGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.sgstAmount)}` : `IGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.igstAmount)}`}</p>` : ''}
     ${params.compliance?.zatcaQrBase64 ? `<div class="qr-wrap">${zatcaQrSvg || ''}<div class="muted">ZATCA Phase 1 Tax QR</div></div><div class="digest">ZATCA Phase 1 TLV QR (Base64): ${escapeHtml(params.compliance.zatcaQrBase64)}</div>` : ''}
     ${paymentQrSvg ? `<div class="qr-wrap">${paymentQrSvg}<div class="muted">${escapeHtml(params.paymentInstruction.provider || 'Payment')} QR</div></div>` : ''}
+    ${pickupQrSvg ? `<div class="qr-wrap">${pickupQrSvg}<div class="muted"><strong>In-Store Pickup Code: ${escapeHtml(params.pickup.pickupCode)}</strong> (${escapeHtml(String(params.pickup.status || 'ready').toUpperCase())})</div></div>` : ''}
     ${params.supportEmail ? `<p class="muted">Support: ${escapeHtml(params.supportEmail)}</p>` : ''}
     <div class="digest">Receipt SHA-256 Digest: ${escapeHtml(params.digest)}</div>
     <div class="actions"><button id="print-btn" type="button">${layout === 'thermal' ? 'Print 80mm Thermal Receipt' : 'Print / Save PDF'}</button></div>

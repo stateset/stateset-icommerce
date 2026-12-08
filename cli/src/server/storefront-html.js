@@ -336,6 +336,14 @@ export function renderPublicStorefront({
             </div>
           </div>
           <div class="field">
+            <label for="fulfillment-select">Delivery / Pickup</label>
+            <select id="fulfillment-select">
+              <option value="shipping">Standard Delivery</option>
+              <option value="pickup">In-Store Pickup (Click &amp; Collect · Free)</option>
+            </select>
+          </div>
+          <div id="shipping-address-wrap">
+          <div class="field">
             <label for="address-input">${escapeHtml(L.shippingAddress)}</label>
             <input id="address-input" type="text" required placeholder="123 Main St, City, Country" />
           </div>
@@ -348,6 +356,7 @@ export function renderPublicStorefront({
               <label for="region-input">State / Region</label>
               <input id="region-input" type="text" maxlength="12" placeholder="CA" autocomplete="address-level1" />
             </div>
+          </div>
           </div>
           <div id="shipping-method-field" class="field hidden">
             <label for="shipping-method-select">Shipping Method</label>
@@ -773,6 +782,8 @@ export function renderPublicStorefront({
           var shipRegion = regionInput ? regionInput.value.trim().toUpperCase() : '';
           var buyerTaxEl = document.getElementById('buyer-tax-id-input');
           var buyerTaxId = buyerTaxEl ? buyerTaxEl.value.trim().toUpperCase() : '';
+          var fulfillSel = document.getElementById('fulfillment-select');
+          var fulfillmentMethod = fulfillSel ? fulfillSel.value : 'shipping';
           var quoteRes = await api('/api/storefront/quote', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -783,6 +794,7 @@ export function renderPublicStorefront({
               shippingCountry: shipCountry || undefined,
               shippingRegion: shipRegion || undefined,
               shippingMethod: activeShippingMethod || undefined,
+              fulfillmentMethod: fulfillmentMethod,
               buyerTaxId: buyerTaxId || undefined
             })
           });
@@ -1266,6 +1278,18 @@ export function renderPublicStorefront({
         api('/api/storefront/auth/logout', { method: 'POST', credentials: 'same-origin' }).finally(loadCustomerAccount);
       });
 
+      var fulfillSelectEl = document.getElementById('fulfillment-select');
+      if (fulfillSelectEl) {
+        fulfillSelectEl.addEventListener('change', function () {
+          var isPickup = fulfillSelectEl.value === 'pickup';
+          var addrWrap = document.getElementById('shipping-address-wrap');
+          var addrIn = document.getElementById('address-input');
+          if (addrWrap) addrWrap.classList.toggle('hidden', isPickup);
+          if (addrIn) addrIn.required = !isPickup;
+          void refreshQuoteAndBag();
+        });
+      }
+
       checkoutForm.addEventListener('submit', async function (ev) {
         ev.preventDefault();
         checkoutErr.classList.add('hidden');
@@ -1290,6 +1314,7 @@ export function renderPublicStorefront({
               shippingCountry: (document.getElementById('country-input') && document.getElementById('country-input').value.trim().toUpperCase()) || undefined,
               shippingRegion: (document.getElementById('region-input') && document.getElementById('region-input').value.trim().toUpperCase()) || undefined,
               shippingMethod: activeShippingMethod || undefined,
+              fulfillmentMethod: (document.getElementById('fulfillment-select') && document.getElementById('fulfillment-select').value) || 'shipping',
               paymentMethod: (document.getElementById('payment-method-select') && document.getElementById('payment-method-select').value) || undefined,
               buyerTaxId: (document.getElementById('buyer-tax-id-input') && document.getElementById('buyer-tax-id-input').value.trim().toUpperCase()) || undefined,
               couponCode: activeCoupon || undefined,
@@ -1306,7 +1331,8 @@ export function renderPublicStorefront({
           clearEl(receiptBox);
           var msgSpan = document.createElement('span');
           var loySuffix = res.loyalty && res.loyalty.pointsEarned > 0 ? (' · +' + res.loyalty.pointsEarned + ' pts') : '';
-          msgSpan.textContent = 'Order confirmed: ' + orderRef + ' (' + fmtMoney(res.quote.total, res.quote.currency) + loySuffix + '). ';
+          var pickupSuffix = res.pickup && res.pickup.pickupCode ? (' · Pickup Code: ' + res.pickup.pickupCode) : '';
+          msgSpan.textContent = 'Order confirmed: ' + orderRef + ' (' + fmtMoney(res.quote.total, res.quote.currency) + loySuffix + pickupSuffix + '). ';
           receiptBox.appendChild(msgSpan);
           if (res.receiptUrl) {
             var rLink = document.createElement('a');

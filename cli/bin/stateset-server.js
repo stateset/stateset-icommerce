@@ -90,7 +90,8 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
-  ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report] Manage POS cash drawer shifts & 80mm Z-reports
+  ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report|refund|refunds|labels|pickups|pickup-complete]
+                             Manage POS shifts, 80mm Z-reports, refunds, barcode labels & BOPIS pickups
   ${chalk.yellow('email')} [show|set|test|recover-carts] Configure transactional email & run abandoned cart recovery
   ${chalk.yellow('shipping')} [ls|add|preset|rm] Manage regional shipping zones, presets & exact-decimal rates
   ${chalk.yellow('tax')} [ls|add|preset|rm]     Manage regional country/state tax rules & presets (12 global regions)
@@ -195,6 +196,8 @@ ${chalk.dim('COMMON OPTIONS:')}
   --register <id>            POS register ID for \`pos\` commands (default: register-1)
   --opening-float <decimal>  Starting cash drawer float for \`pos open\` (e.g. "200.00")
   --counted-cash <decimal>   Counted drawer cash for \`pos close\` (e.g. "415.50")
+  --skus <a,b>               Comma-separated SKUs for \`pos labels\`
+  --layout <thermal|a4>      Print layout for \`pos labels\` or \`pos z-report\`
   --recent                   Print recent \`events\` history and exit
   --types <a,b>              Filter \`events\` by comma-separated event types
   --json                     Output machine-readable JSON
@@ -3620,6 +3623,119 @@ async function cmdPos(positionals, values) {
     return;
   }
 
+  if (sub === 'refund') {
+    const orderRef = positionals[2];
+    if (!orderRef) {
+      throw new Error(
+        'Usage: stateset-server pos refund <order-ref> [--amount <decimal>] [--method cash|card|store_credit] [--reason <note>]',
+      );
+    }
+    const res = await apiRequest(conn, `/api/pos/orders/${encodeURIComponent(orderRef)}/refund`, {
+      method: 'POST',
+      body: {
+        registerId,
+        refundMethod: values.method || 'cash',
+        amount: values.amount ?? undefined,
+        reason: values.reason ?? undefined,
+        restock: true,
+      },
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Issued POS refund ${res.refund.id} for ${res.refund.orderNumber}: -${res.refund.currency} ${res.refund.amount} (${res.refund.refundMethod}).`,
+      ),
+    );
+    console.log(`  Refund Digest: ${res.refund.refundDigest}`);
+    return;
+  }
+
+  if (sub === 'refunds') {
+    const data = await apiRequest(conn, '/api/pos/refunds');
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  POS Refunds (${data.refunds?.length || 0})`));
+    for (const r of data.refunds || []) {
+      console.log(
+        `  ${r.id}  ${r.orderNumber}  -${r.currency} ${r.amount}  (${r.refundMethod})  restocked=${r.restocked ? 'yes' : 'no'}`,
+      );
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'labels') {
+    const qs = new URLSearchParams();
+    if (values.skus) qs.set('skus', values.skus);
+    if (values.qty) qs.set('qty', values.qty);
+    if (values.layout || values.format) qs.set('layout', values.layout || values.format);
+    const url = `${conn.url}/api/pos/labels${qs.toString() ? `?${qs}` : ''}`;
+    const headers = {};
+    if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+    const res = await fetch(url, { headers });
+    const html = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${html}`);
+    if (values.out) {
+      fs.writeFileSync(path.resolve(values.out), html, 'utf8');
+      console.log(chalk.green(`Wrote barcode labels HTML to ${path.resolve(values.out)}`));
+      return;
+    }
+    console.log(html);
+    return;
+  }
+
+  if (sub === 'pickups') {
+    const qs = new URLSearchParams();
+    if (values.status) qs.set('status', values.status);
+    const data = await apiRequest(conn, `/api/pos/pickups${qs.toString() ? `?${qs}` : ''}`);
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  Click-and-Collect Pickups (${data.pickups?.length || 0})`));
+    for (const p of data.pickups || []) {
+      const badge = p.status === 'ready' ? chalk.yellow('READY') : chalk.green('PICKED UP');
+      console.log(
+        `  ${p.orderNumber}  ${badge}  code=${p.pickupCode}  customer=${p.customerName || p.customerEmail}`,
+      );
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'pickup-complete') {
+    const orderRef = positionals[2];
+    const code = values.code || positionals[3];
+    if (!orderRef || !code) {
+      throw new Error('Usage: stateset-server pos pickup-complete <order-ref> --code <PK-XXXXXX>');
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/pos/pickups/${encodeURIComponent(orderRef)}/complete`,
+      {
+        method: 'POST',
+        body: { pickupCode: code },
+      },
+    );
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Verified and completed pickup for ${res.pickup.orderNumber} (${res.pickup.id}).`,
+      ),
+    );
+    return;
+  }
+
   // Default: current shift summary
   const data = await apiRequest(
     conn,
@@ -3737,6 +3853,8 @@ async function main() {
       register: { type: 'string' },
       'opening-float': { type: 'string' },
       'counted-cash': { type: 'string' },
+      skus: { type: 'string' },
+      layout: { type: 'string' },
       recent: { type: 'boolean', default: false },
       'no-mcp': { type: 'boolean', default: false },
       tailscale: { type: 'boolean', default: false },

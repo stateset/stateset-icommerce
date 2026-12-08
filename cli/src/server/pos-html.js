@@ -274,6 +274,8 @@ export function renderPosRegister({
       <span id="pos-net-badge" class="badge ok">Online</span>
       <span id="pos-shift-badge" class="badge hidden">No Open Shift</span>
       <button id="pos-shift-btn" class="sm hidden" type="button">Cash Drawer / Z-Report</button>
+      <button id="pos-ops-btn" class="sm hidden" type="button">Refund / Pickup</button>
+      <a id="pos-labels-link" href="/api/pos/labels?layout=thermal" target="_blank" rel="noopener" class="badge hidden" style="text-decoration:none;color:var(--ink)">Print Labels</a>
       <button id="pos-sync-queue-btn" class="sm hidden" type="button">Sync Offline Queue (0)</button>
     </div>
     <div class="row">
@@ -410,6 +412,45 @@ export function renderPosRegister({
     </div>
   </div>
 
+  <div id="pos-ops-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="POS Refunds and In-Store Pickups">
+    <div class="modal-card" style="max-width:500px;text-align:left;align-items:stretch">
+      <div class="line">
+        <strong style="font-size:1.05rem">In-Store Refunds &amp; Click-and-Collect Pickups</strong>
+        <button id="pos-ops-close-modal" type="button" class="sm">Close</button>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+        <strong style="font-size:0.9rem">Process POS Refund &amp; Restock</strong>
+        <div class="row">
+          <input id="pos-refund-ref" type="text" placeholder="Order # or ID" style="flex:1" />
+          <input id="pos-refund-amount" type="text" placeholder="Amount (blank = full)" style="flex:1" />
+        </div>
+        <div class="row">
+          <select id="pos-refund-method" style="flex:1">
+            <option value="cash">Cash (deducts from Shift Drawer)</option>
+            <option value="card">Card</option>
+            <option value="store_credit">Store Credit</option>
+          </select>
+          <input id="pos-refund-reason" type="text" placeholder="Reason (optional)" style="flex:1" />
+        </div>
+        <button id="pos-refund-submit-btn" type="button" class="primary">Issue Refund &amp; Restock</button>
+        <div id="pos-refund-msg" class="notice hidden"></div>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+        <div class="line">
+          <strong style="font-size:0.9rem">Click-and-Collect (BOPIS) Pickup Handoff</strong>
+          <button id="pos-pickups-refresh-btn" type="button" class="sm">Refresh</button>
+        </div>
+        <div id="pos-pickups-list" style="font-size:0.84rem;color:var(--muted)">No pending pickups.</div>
+        <div class="row">
+          <input id="pos-pickup-ref" type="text" placeholder="Order # (or scan QR)" style="flex:1" />
+          <input id="pos-pickup-code" type="text" placeholder="Pickup Code (PK-...)" style="flex:1" />
+        </div>
+        <button id="pos-pickup-complete-btn" type="button" class="primary">Verify &amp; Hand Off Order</button>
+        <div id="pos-pickup-msg" class="notice hidden"></div>
+      </div>
+    </div>
+  </div>
+
   <script nonce="${nonce}">
     (function () {
       var authCard = document.getElementById('pos-auth');
@@ -446,6 +487,12 @@ export function renderPosRegister({
       var qrCloseBtn = document.getElementById('pos-qr-close-btn');
       var shiftBadge = document.getElementById('pos-shift-badge');
       var shiftBtn = document.getElementById('pos-shift-btn');
+      var opsBtn = document.getElementById('pos-ops-btn');
+      var labelsLink = document.getElementById('pos-labels-link');
+      var opsModal = document.getElementById('pos-ops-modal');
+      var refundMsg = document.getElementById('pos-refund-msg');
+      var pickupMsg = document.getElementById('pos-pickup-msg');
+      var pickupsList = document.getElementById('pos-pickups-list');
       var shiftModal = document.getElementById('pos-shift-modal');
       var shiftRegisterInput = document.getElementById('pos-register-id');
       var shiftStatusBox = document.getElementById('pos-shift-status-box');
@@ -688,6 +735,8 @@ export function renderPosRegister({
             logoutBtn.classList.remove('hidden');
             shiftBadge.classList.remove('hidden');
             shiftBtn.classList.remove('hidden');
+            opsBtn.classList.remove('hidden');
+            labelsLink.classList.remove('hidden');
             await loadCatalog();
             await refreshTicket();
             await loadCurrentShift();
@@ -700,6 +749,8 @@ export function renderPosRegister({
         logoutBtn.classList.add('hidden');
         shiftBadge.classList.add('hidden');
         shiftBtn.classList.add('hidden');
+        opsBtn.classList.add('hidden');
+        labelsLink.classList.add('hidden');
       }
 
       function currentRegisterId() {
@@ -734,6 +785,117 @@ export function renderPosRegister({
         shiftMsg.classList.add('hidden');
         shiftModal.classList.remove('hidden');
         void loadCurrentShift();
+      });
+
+      async function loadReadyPickups() {
+        try {
+          var data = await api('/api/pos/pickups?status=ready');
+          var list = data.pickups || [];
+          clearEl(pickupsList);
+          if (!list.length) {
+            pickupsList.textContent = 'No pending Click-and-Collect pickups.';
+            return;
+          }
+          list.forEach(function (pk) {
+            var row = document.createElement('div');
+            row.className = 'line';
+            row.style.padding = '3px 0';
+            var lbl = document.createElement('span');
+            lbl.textContent = pk.orderNumber + ' · ' + (pk.customerName || pk.customerEmail);
+            var fillBtn = document.createElement('button');
+            fillBtn.type = 'button';
+            fillBtn.className = 'sm';
+            fillBtn.textContent = 'Select';
+            fillBtn.addEventListener('click', function () {
+              document.getElementById('pos-pickup-ref').value = pk.orderNumber;
+            });
+            row.appendChild(lbl);
+            row.appendChild(fillBtn);
+            pickupsList.appendChild(row);
+          });
+        } catch (_e) {}
+      }
+
+      opsBtn.addEventListener('click', function () {
+        refundMsg.classList.add('hidden');
+        pickupMsg.classList.add('hidden');
+        opsModal.classList.remove('hidden');
+        void loadReadyPickups();
+      });
+      document.getElementById('pos-ops-close-modal').addEventListener('click', function () {
+        opsModal.classList.add('hidden');
+      });
+      document.getElementById('pos-pickups-refresh-btn').addEventListener('click', function () {
+        void loadReadyPickups();
+      });
+      document.getElementById('pos-refund-submit-btn').addEventListener('click', async function () {
+        refundMsg.classList.add('hidden');
+        var ref = document.getElementById('pos-refund-ref').value.trim();
+        if (!ref) return;
+        try {
+          var res = await api('/api/pos/orders/' + encodeURIComponent(ref) + '/refund', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              registerId: currentRegisterId(),
+              refundMethod: document.getElementById('pos-refund-method').value,
+              amount: document.getElementById('pos-refund-amount').value.trim() || undefined,
+              reason: document.getElementById('pos-refund-reason').value.trim() || undefined,
+              restock: true
+            })
+          });
+          clearEl(refundMsg);
+          refundMsg.className = 'notice ok';
+          var sp = document.createElement('span');
+          sp.textContent = 'Refunded ' + res.refund.currency + ' ' + res.refund.amount + ' (' + res.refund.refundMethod + ') · ';
+          refundMsg.appendChild(sp);
+          if (res.thermalReceiptUrl) {
+            var rl = document.createElement('a');
+            rl.href = res.thermalReceiptUrl;
+            rl.target = '_blank';
+            rl.rel = 'noopener';
+            rl.style.color = '#86efac';
+            rl.textContent = 'Print 80mm Refund Receipt';
+            refundMsg.appendChild(rl);
+          }
+          refundMsg.classList.remove('hidden');
+          await loadCatalog();
+          await loadCurrentShift();
+        } catch (err) {
+          refundMsg.className = 'notice danger';
+          refundMsg.textContent = err.message;
+          refundMsg.classList.remove('hidden');
+        }
+      });
+      document.getElementById('pos-pickup-complete-btn').addEventListener('click', async function () {
+        pickupMsg.classList.add('hidden');
+        var ref = document.getElementById('pos-pickup-ref').value.trim();
+        var code = document.getElementById('pos-pickup-code').value.trim();
+        if (ref.indexOf('STATESET-PICKUP:') === 0 && !code) {
+          var parts = ref.split(':');
+          if (parts.length >= 3) {
+            ref = parts[1];
+            code = parts[2];
+          }
+        }
+        if (!ref || !code) return;
+        try {
+          var done = await api('/api/pos/pickups/' + encodeURIComponent(ref) + '/complete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pickupCode: code })
+          });
+          pickupMsg.className = 'notice ok';
+          pickupMsg.textContent = 'Pickup verified & handed off: ' + done.pickup.orderNumber;
+          pickupMsg.classList.remove('hidden');
+          document.getElementById('pos-pickup-ref').value = '';
+          document.getElementById('pos-pickup-code').value = '';
+          await loadReadyPickups();
+        } catch (err) {
+          pickupMsg.className = 'notice danger';
+          pickupMsg.textContent = err.message;
+          pickupMsg.classList.remove('hidden');
+        }
       });
       document.getElementById('pos-shift-close-modal').addEventListener('click', function () {
         shiftModal.classList.add('hidden');

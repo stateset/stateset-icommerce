@@ -6,6 +6,24 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Omnichannel Retail POS Refunds, Barcode Label Printing & Click-and-Collect (BOPIS)**:
+  - Governed in-store POS refunds (`POST /api/pos/orders/:ref/refund`, `GET /api/pos/refunds`, `GET /api/pos/refunds/:id/receipt?layout=thermal|a4`) enforcing `--apply`, operator `maxSingleRefundAmount` spend caps, exact-`BigInt` over-refund protection, automatic SQLite inventory restock, automatic cash-drawer shift deduction (`cashRefundsTotal` in 80mm Z-Reports), and SHA-256 tamper-evident refund credit memos.
+  - Zero-dependency scannable **Code 128B** & **EAN-13** vector SVG barcode encoders (`barcode-labels.js`) and printable **50×30mm thermal sticker** & **A4 3-column** price-tag label sheets (`GET /api/pos/labels`, `/pos` Print Labels button, `stateset-server pos labels`).
+  - **Click-and-Collect (BOPIS)** in-store pickup (`fulfillmentMethod: "pickup"` on `/shop`, `/api/storefront/quote`, and `/api/storefront/checkout` with automatic `$0.00` shipping, `PK-XXXXXX` verification code + scannable Pickup QR SVG on receipts, and constant-time staff handoff via `POST /api/pos/pickups/:ref/complete` and `/pos`).
+- **Offline-First Installable PWA (`/pos` & `/shop`), Cash Drawer Shifts & Daily 80mm Z-Reports**:
+  - Standards-compliant W3C Web App Manifests (`/pos/manifest.webmanifest`, `/shop/manifest.webmanifest`), vector SVG icons, and a strict same-origin offline POS Service Worker (`/pos/sw.js`).
+  - SQLite-persisted per-register cash drawer shifts (`pos_shifts`, `pos_shift_events`), pure-`BigInt` Z-Report reconciliation (`openingFloat`, `cashSalesTotal`, `cashInTotal`, `cashOutTotal`, `cashRefundsTotal`, `expectedCash`, `countedCash`, signed `cashVariance`, immutable SHA-256 `zReportDigest`), CSP-nonce 80mm thermal/A4 HTML Z-Reports, `/pos` shift UI, and `stateset-server pos` CLI.
+- **Wave D Global Business OS**:
+  - Zero-dependency scannable SVG QR (`renderQrSvg`), live POS Customer QR Terminal (`POST /api/pos/qr-preview`), pure-`BigInt` split tender, localized quick-cash denominations, and 80mm thermal receipts with ZATCA SVG QR + India CGST/SGST/IGST breakdown.
+  - 6 balanced, formula-safe GL/tax accounting exports (`accounting-exports.js`): **DATEV EXTF v700 (SKR03/SKR04)**, **India GSTR-1 JSON/CSV**, **Tally Prime XML**, **QuickBooks IIF**, **Xero CSV**, and **EU SAF-T v2.00 XML** via Dashboard, API, and `stateset-server store accounting-export`.
+  - **18-language + Arabic RTL Operator Dashboard** (`dashboard-i18n.js`), 10 localized global landing READMEs (`docs/i18n/`), 1-click Railway/Render/Fly/Docker deploy templates, MCP directory manifests (`server.json`, `glama.json`, `cli/smithery.yaml`), `--demo-global` 12-region sandbox, 4 additional global PSP adapters (**Alipay**, **WeChat Pay**, **Adyen**, **Klarna** — 10 total), and 7 fiscal e-invoicing standards (`ubl`, `xrechnung`, `fatturapa`, `cfdi`, `nfe`, `india-irn`, `zatca-phase2`).
+
+### Fixed
+
+- Gated vector-specific assertions in `stateset-db` audit contract integration tests behind `#[cfg(feature = "vector")]` so `cargo test -p stateset-db` compiles and passes under both default features and `--features vector`.
+
 ## [2.0.0] - 2026-12-08
 
 Major release introducing the self-hosted omnichannel & agentic **StateSet

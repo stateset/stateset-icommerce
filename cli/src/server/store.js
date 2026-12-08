@@ -528,6 +528,43 @@ CREATE TABLE IF NOT EXISTS pos_shift_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pos_shift_events_shift ON pos_shift_events(shift_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS pos_refunds (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  order_number TEXT NOT NULL,
+  shift_id TEXT,
+  register_id TEXT,
+  refund_method TEXT NOT NULL DEFAULT 'cash',
+  currency TEXT NOT NULL DEFAULT 'USD',
+  amount TEXT NOT NULL,
+  restocked INTEGER NOT NULL DEFAULT 1,
+  items_json TEXT NOT NULL DEFAULT '[]',
+  reason TEXT,
+  cashier TEXT,
+  refund_digest TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_refunds_order ON pos_refunds(order_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pos_refunds_shift ON pos_refunds(shift_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS storefront_pickups (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL UNIQUE,
+  order_number TEXT NOT NULL,
+  pickup_code TEXT NOT NULL,
+  customer_email TEXT NOT NULL,
+  customer_name TEXT,
+  location_note TEXT,
+  status TEXT NOT NULL DEFAULT 'ready',
+  ready_at TEXT NOT NULL,
+  picked_up_at TEXT,
+  picked_up_by TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_sf_pickups_status ON storefront_pickups(status, ready_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sf_pickups_order_num ON storefront_pickups(order_number);
 `;
 
 export class ServerStateStore {
@@ -3579,6 +3616,284 @@ export class ServerStateStore {
       );
     const updatedShift = this.getPosShift(shift.id);
     return { shift: updatedShift, events, zReport };
+  }
+
+  // --------------------------------------------------------------------------
+  // POS Refunds Ledger (Exact BigInt + Tamper-Evident SHA-256 Digest)
+  // --------------------------------------------------------------------------
+
+  _rowToPosRefund(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      orderId: row.order_id,
+      orderNumber: row.order_number,
+      shiftId: row.shift_id ?? null,
+      registerId: row.register_id ?? null,
+      refundMethod: row.refund_method,
+      currency: row.currency,
+      amount: row.amount,
+      restocked: Boolean(row.restocked),
+      items: safeJsonParse(row.items_json, []),
+      reason: row.reason ?? null,
+      cashier: row.cashier ?? null,
+      refundDigest: row.refund_digest,
+      createdAt: row.created_at,
+    };
+  }
+
+  recordPosRefund({
+    orderId,
+    orderNumber,
+    shiftId = null,
+    registerId = null,
+    refundMethod = 'cash',
+    currency = 'USD',
+    amount,
+    restocked = true,
+    items = [],
+    reason = null,
+    cashier = 'operator',
+  } = {}) {
+    const cleanCur = String(currency || 'USD')
+      .trim()
+      .toUpperCase();
+    const decimals = currencyMinorDecimals(cleanCur);
+    const amtScaled = parseDecimalToScaled(String(amount ?? ''), 'amount');
+    if (amtScaled <= 0n) {
+      const err = new Error('Refund amount must be a positive exact decimal.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const formattedAmt = formatScaledDecimal(amtScaled, decimals);
+    const id = `posref_${crypto.randomBytes(6).toString('hex')}`;
+    const createdAt = new Date().toISOString();
+    const cleanMethod = String(refundMethod || 'cash')
+      .trim()
+      .toLowerCase();
+    const cleanItems = Array.isArray(items)
+      ? items.map((it) => ({
+          sku: String(it.sku || '').trim(),
+          name: String(it.name || it.sku || '').trim(),
+          quantity: Math.max(1, Number.parseInt(String(it.quantity || 1), 10) || 1),
+        }))
+      : [];
+    const payloadForDigest = {
+      id,
+      orderId: String(orderId),
+      orderNumber: String(orderNumber || orderId),
+      refundMethod: cleanMethod,
+      currency: cleanCur,
+      amount: formattedAmt,
+      restocked: Boolean(restocked),
+      items: cleanItems,
+      createdAt,
+    };
+    const refundDigest = `sha256:${crypto
+      .createHash('sha256')
+      .update(JSON.stringify(payloadForDigest))
+      .digest('hex')}`;
+
+    this.db
+      .prepare(
+        `INSERT INTO pos_refunds (
+           id, order_id, order_number, shift_id, register_id, refund_method,
+           currency, amount, restocked, items_json, reason, cashier, refund_digest, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        String(orderId),
+        String(orderNumber || orderId),
+        shiftId ? String(shiftId) : null,
+        registerId ? String(registerId) : null,
+        cleanMethod,
+        cleanCur,
+        formattedAmt,
+        restocked ? 1 : 0,
+        JSON.stringify(cleanItems),
+        reason ? String(reason).trim().slice(0, 300) : null,
+        cashier ? String(cashier).trim().slice(0, 80) : null,
+        refundDigest,
+        createdAt,
+      );
+    return this.getPosRefund(id);
+  }
+
+  getPosRefund(id) {
+    const clean = String(id || '').trim();
+    if (!clean) return null;
+    const row = this.db.prepare('SELECT * FROM pos_refunds WHERE id = ?').get(clean);
+    return this._rowToPosRefund(row);
+  }
+
+  listPosRefunds({ orderId = null, shiftId = null, limit = 50 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (orderId) {
+      clauses.push('(order_id = ? OR order_number = ?)');
+      params.push(String(orderId).trim(), String(orderId).trim());
+    }
+    if (shiftId) {
+      clauses.push('shift_id = ?');
+      params.push(String(shiftId).trim());
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(String(limit || 50), 10) || 50));
+    params.push(safeLimit);
+    const rows = this.db
+      .prepare(`SELECT * FROM pos_refunds ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => this._rowToPosRefund(r));
+  }
+
+  sumPosRefundsForOrderScaled(orderId) {
+    const rows = this.db
+      .prepare('SELECT amount FROM pos_refunds WHERE order_id = ?')
+      .all(String(orderId || '').trim());
+    let total = 0n;
+    for (const r of rows) {
+      total += parseDecimalToScaled(String(r.amount || '0'), 'refundAmount');
+    }
+    return total;
+  }
+
+  // --------------------------------------------------------------------------
+  // Omnichannel Click-and-Collect (BOPIS) In-Store Pickups
+  // --------------------------------------------------------------------------
+
+  _rowToStorefrontPickup(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      orderId: row.order_id,
+      orderNumber: row.order_number,
+      pickupCode: row.pickup_code,
+      pickupQrPayload: `STATESET-PICKUP:${row.order_number}:${row.pickup_code}`,
+      customerEmail: row.customer_email,
+      customerName: row.customer_name ?? null,
+      locationNote: row.location_note ?? null,
+      status: row.status,
+      readyAt: row.ready_at,
+      pickedUpAt: row.picked_up_at ?? null,
+      pickedUpBy: row.picked_up_by ?? null,
+    };
+  }
+
+  createStorefrontPickup({
+    orderId,
+    orderNumber,
+    customerEmail,
+    customerName = null,
+    locationNote = null,
+  } = {}) {
+    const cleanOrderId = String(orderId || '').trim();
+    const cleanOrderNum = String(orderNumber || cleanOrderId).trim();
+    const cleanEmail = String(customerEmail || '')
+      .trim()
+      .toLowerCase();
+    if (!cleanOrderId || !cleanEmail) {
+      throw new Error('orderId and customerEmail are required to create a pickup record.');
+    }
+    const id = `pk_${crypto.randomBytes(6).toString('hex')}`;
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.randomBytes(6);
+    let codeChars = '';
+    for (let i = 0; i < 6; i++) {
+      codeChars += alphabet[bytes[i] % alphabet.length];
+    }
+    const pickupCode = `PK-${codeChars}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO storefront_pickups (
+           id, order_id, order_number, pickup_code, customer_email,
+           customer_name, location_note, status, ready_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?)`,
+      )
+      .run(
+        id,
+        cleanOrderId,
+        cleanOrderNum,
+        pickupCode,
+        cleanEmail,
+        customerName ? String(customerName).trim().slice(0, 120) : null,
+        locationNote ? String(locationNote).trim().slice(0, 200) : null,
+        now,
+      );
+    return this.getStorefrontPickupByOrder(cleanOrderId);
+  }
+
+  getStorefrontPickupByOrder(idOrOrderRef) {
+    const clean = String(idOrOrderRef || '').trim();
+    if (!clean) return null;
+    const row = this.db
+      .prepare(
+        'SELECT * FROM storefront_pickups WHERE id = ? OR order_id = ? OR order_number = ? LIMIT 1',
+      )
+      .get(clean, clean, clean);
+    return this._rowToStorefrontPickup(row);
+  }
+
+  listStorefrontPickups({ status = null, limit = 50 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (status && String(status).trim()) {
+      clauses.push('status = ?');
+      params.push(String(status).trim().toLowerCase());
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(String(limit || 50), 10) || 50));
+    params.push(safeLimit);
+    const rows = this.db
+      .prepare(`SELECT * FROM storefront_pickups ${whereSql} ORDER BY ready_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => this._rowToStorefrontPickup(r));
+  }
+
+  completeStorefrontPickup(idOrOrderRef, { pickupCode, actor = 'operator' } = {}) {
+    const pickup = this.getStorefrontPickupByOrder(idOrOrderRef);
+    if (!pickup) {
+      const err = new Error(`In-store pickup not found for: ${idOrOrderRef}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (pickup.status !== 'ready') {
+      const err = new Error(`Pickup for ${pickup.orderNumber} is already ${pickup.status}.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    // Accept either raw pickup code ("PK-XXXXXX") or scanned QR payload ("STATESET-PICKUP:<orderRef>:<code")
+    let supplied = String(pickupCode || '')
+      .trim()
+      .toUpperCase();
+    if (supplied.startsWith('STATESET-PICKUP:')) {
+      const parts = supplied.split(':');
+      supplied = parts[parts.length - 1] || '';
+    }
+    const expected = String(pickup.pickupCode || '').toUpperCase();
+    const bufA = Buffer.from(supplied, 'utf8');
+    const bufB = Buffer.from(expected, 'utf8');
+    if (bufA.length === 0 || bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+      const err = new Error('Invalid pickup verification code.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE storefront_pickups
+         SET status = 'picked_up', picked_up_at = ?, picked_up_by = ?
+         WHERE id = ?`,
+      )
+      .run(
+        now,
+        String(actor || 'operator')
+          .trim()
+          .slice(0, 80),
+        pickup.id,
+      );
+    return this.getStorefrontPickupByOrder(pickup.id);
   }
 
   backupToFile(destPath) {

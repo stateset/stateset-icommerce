@@ -38,6 +38,7 @@ import {
   resolveRegionalProfile,
 } from '../regions.js';
 import { buildPwaManifest, renderPwaIconSvg } from '../pos-shifts.js';
+import { renderQrSvg } from '../qr.js';
 
 export async function handleStorefrontRoutes(req, res, pathname, method, url, ctx) {
   const {
@@ -986,6 +987,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       return true;
     }
     const body = await readJsonBody(req);
+    const fulfillmentMethod =
+      String(body.fulfillmentMethod ?? body.fulfillment_method ?? 'shipping')
+        .trim()
+        .toLowerCase() === 'pickup'
+        ? 'pickup'
+        : 'shipping';
     try {
       const resolved = await resolveStorefrontQuote({
         items: body.items,
@@ -995,9 +1002,10 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         shippingRegion: body.shippingRegion ?? body.shipping_region ?? null,
         shippingMethod: body.shippingMethod ?? body.shipping_method ?? null,
         buyerTaxId: body.buyerTaxId ?? body.buyer_tax_id ?? null,
-        inPerson: Boolean(body.inPerson),
+        inPerson: Boolean(body.inPerson) || fulfillmentMethod === 'pickup',
       });
       sendJson(res, 200, {
+        fulfillmentMethod,
         quote: resolved.quote,
         outOfStock: resolved.outOfStock,
         couponWarning: resolved.couponWarning,
@@ -1050,6 +1058,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
     const shippingCountry = body.shippingCountry ?? body.shipping_country ?? null;
     const shippingRegion = body.shippingRegion ?? body.shipping_region ?? null;
     const shippingMethod = body.shippingMethod ?? body.shipping_method ?? null;
+    const fulfillmentMethod =
+      String(body.fulfillmentMethod ?? body.fulfillment_method ?? 'shipping')
+        .trim()
+        .toLowerCase() === 'pickup'
+        ? 'pickup'
+        : 'shipping';
     const couponCodeInput = body.couponCode ?? body.coupon_code ?? null;
     const giftCardCodeInput = body.giftCardCode ?? body.gift_card_code ?? null;
     const buyerTaxIdInput =
@@ -1099,6 +1113,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
               shippingCountry,
               shippingRegion,
               shippingMethod,
+              fulfillmentMethod,
               couponCode: couponCodeInput,
               giftCardCode: giftCardCodeInput,
               paymentMethod: selectedPaymentMethod,
@@ -1134,6 +1149,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         shippingRegion,
         shippingMethod,
         buyerTaxId: buyerTaxIdInput,
+        inPerson: fulfillmentMethod === 'pickup',
       });
       if (resolved.outOfStock.length > 0) {
         sendJson(res, 409, {
@@ -1334,6 +1350,24 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       const trackingUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}?email=${encodeURIComponent(email)}`;
       const receiptUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}/receipt?email=${encodeURIComponent(email)}`;
 
+      let pickupInfo = null;
+      if (fulfillmentMethod === 'pickup') {
+        const createdPickup = store.createStorefrontPickup({
+          orderId: order.id,
+          orderNumber: orderRef,
+          customerEmail: email,
+          customerName: `${firstName} ${lastName}`.trim(),
+          locationNote: typeof body.pickupNote === 'string' ? body.pickupNote : null,
+        });
+        pickupInfo = {
+          ...createdPickup,
+          qrSvg: renderQrSvg(createdPickup.pickupQrPayload, {
+            size: 180,
+            label: 'In-Store Pickup Verification QR',
+          }),
+        };
+      }
+
       // Automatic transactional Order Confirmation email
       if (emailService) {
         const emailCfg = emailService.getResolvedConfig();
@@ -1377,6 +1411,8 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         payment_provider: payment.provider,
         currency: resolved.quote.currency,
         coupon_code: resolved.quote.appliedPromotion?.code || null,
+        fulfillment_method: fulfillmentMethod,
+        pickup_code: pickupInfo?.pickupCode || null,
         shipping_address: shippingAddress || null,
         receipt_digest: receiptDigest,
         actor: `storefront:${email}`,
@@ -1423,6 +1459,8 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
           createdAt,
         },
         quote: resolved.quote,
+        fulfillmentMethod,
+        pickup: pickupInfo,
         giftCard: giftCardRedemption,
         loyalty: loyaltyAward,
         payment,
@@ -1701,8 +1739,14 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
               : null,
         }
       : null;
+    const pickup = store.getStorefrontPickupByOrder(order.id);
     if (url.searchParams.get('format') === 'json') {
-      sendJson(res, 200, { receipt, receiptDigest: digest, compliance: receiptCompliance });
+      sendJson(res, 200, {
+        receipt,
+        receiptDigest: digest,
+        compliance: receiptCompliance,
+        pickup,
+      });
       return true;
     }
     const layout = url.searchParams.get('layout') === 'thermal' ? 'thermal' : 'a4';
@@ -1713,6 +1757,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       receipt,
       digest,
       layout,
+      pickup,
       taxSummary:
         taxBps > 0
           ? {

@@ -86,6 +86,14 @@ export {
   renderPwaIconSvg,
   renderPosServiceWorkerJs,
 } from './pos-shifts.js';
+export {
+  encodeCode128B,
+  renderCode128Svg,
+  computeEan13CheckDigit,
+  renderEan13Svg,
+  renderBarcodeLabelSheetHtml,
+  renderPosRefundReceiptHtml,
+} from './barcode-labels.js';
 export { SUPPORTED_STOREFRONT_LANGS, resolveStorefrontLanguage } from './storefront-i18n.js';
 export {
   GLOBAL_REGIONAL_PROFILES,

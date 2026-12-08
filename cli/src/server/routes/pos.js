@@ -32,6 +32,7 @@ import {
   renderPosZReportHtml,
   renderPwaIconSvg,
 } from '../pos-shifts.js';
+import { renderBarcodeLabelSheetHtml, renderPosRefundReceiptHtml } from '../barcode-labels.js';
 
 export async function handlePosRoutes(req, res, pathname, method, ctx) {
   const {
@@ -45,6 +46,8 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
     stripeApiBaseUrl,
     requireAuth,
     checkCommerceWriteGuards,
+    checkSpendCap,
+    listPublicStorefrontProducts,
     readJsonBody,
     sendJson,
     safeCommerceList,
@@ -287,6 +290,321 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       ...SECURITY_HEADERS,
     });
     res.end(html);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/pos/labels') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const sf = store.getStorefrontConfig();
+    const layout = reqUrl.searchParams.get('layout') === 'a4' ? 'a4' : 'thermal';
+    const qty = Math.max(
+      1,
+      Math.min(50, Number.parseInt(String(reqUrl.searchParams.get('qty') || '1'), 10) || 1),
+    );
+    const skuParam = String(reqUrl.searchParams.get('skus') || '').trim();
+    const skuFilter = skuParam
+      ? new Set(
+          skuParam
+            .split(',')
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean),
+        )
+      : null;
+    const products = listPublicStorefrontProducts ? await listPublicStorefrontProducts() : [];
+    const selected = skuFilter
+      ? products.filter((p) => skuFilter.has(String(p.sku || '').toLowerCase()))
+      : products;
+    const items = selected.map((p) => ({
+      sku: p.sku,
+      name: p.name,
+      price: p.price,
+      currency: p.currency || sf.currency,
+      quantity: qty,
+    }));
+    const { html, csp } = renderBarcodeLabelSheetHtml({
+      storeName: sf.storeName || meta.serverName,
+      currency: sf.currency,
+      pricesIncludeTax: Boolean(sf.pricesIncludeTax),
+      items,
+      layout,
+      accentColor: sf.accentColor,
+    });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': csp,
+      ...SECURITY_HEADERS,
+    });
+    res.end(html);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/pos/refunds') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const refunds = store.listPosRefunds({
+      orderId: reqUrl.searchParams.get('orderId') || null,
+      shiftId: reqUrl.searchParams.get('shiftId') || null,
+      limit: reqUrl.searchParams.get('limit') || 50,
+    });
+    sendJson(res, 200, { refunds });
+    return true;
+  }
+
+  const posRefundReceiptMatch = pathname.match(/^\/api\/pos\/refunds\/([^/]+)\/receipt$/);
+  if (method === 'GET' && posRefundReceiptMatch) {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const refundId = decodeURIComponent(posRefundReceiptMatch[1]).trim();
+    const refund = store.getPosRefund(refundId);
+    if (!refund) {
+      sendJson(res, 404, { error: `POS refund not found: ${refundId}` });
+      return true;
+    }
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    if (reqUrl.searchParams.get('format') === 'json') {
+      sendJson(res, 200, { refund });
+      return true;
+    }
+    const sf = store.getStorefrontConfig();
+    const layout = reqUrl.searchParams.get('layout') === 'a4' ? 'a4' : 'thermal';
+    const { html, csp } = renderPosRefundReceiptHtml({
+      storeName: sf.storeName || meta.serverName,
+      refund,
+      layout,
+      accentColor: sf.accentColor,
+    });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': csp,
+      ...SECURITY_HEADERS,
+    });
+    res.end(html);
+    return true;
+  }
+
+  const posOrderRefundMatch = pathname.match(/^\/api\/pos\/orders\/([^/]+)\/refund$/);
+  if (method === 'POST' && posOrderRefundMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!checkCommerceWriteGuards(res)) return true;
+    if (!commerce?.orders) {
+      sendJson(res, 503, { error: 'Commerce store unavailable.' });
+      return true;
+    }
+    const ref = decodeURIComponent(posOrderRefundMatch[1]).trim();
+    const body = await readJsonBody(req);
+    let order = await commerce.orders.get(ref).catch(() => null);
+    if (!order && typeof commerce.orders.getByNumber === 'function') {
+      order = await commerce.orders.getByNumber(ref).catch(() => null);
+    }
+    if (!order) {
+      const allOrders = await safeCommerceList(() => commerce.orders.list());
+      order =
+        allOrders.find(
+          (o) => String(o?.orderNumber || '').trim() === ref || String(o?.id || '').trim() === ref,
+        ) || null;
+    }
+    if (!order) {
+      sendJson(res, 404, { error: `Order not found: ${ref}` });
+      return true;
+    }
+
+    const sf = store.getStorefrontConfig();
+    const orderRef = order.orderNumber || order.id;
+    const currency = String(order.currency || sf.currency || 'USD').toUpperCase();
+    const decimals = currencyMinorDecimals(currency);
+    const refundMethod = String(body.refundMethod || 'cash')
+      .trim()
+      .toLowerCase();
+    if (!['cash', 'card', 'store_credit', 'other'].includes(refundMethod)) {
+      sendJson(res, 400, {
+        error: 'refundMethod must be one of: cash, card, store_credit, other.',
+      });
+      return true;
+    }
+
+    try {
+      const orderTotalScaled = parseDecimalToScaled(
+        String(order.totalAmountExact ?? order.totalAmount ?? '0'),
+        'orderTotal',
+      );
+      const priorRefundedScaled = store.sumPosRefundsForOrderScaled(order.id);
+      const remainingScaled =
+        orderTotalScaled > priorRefundedScaled ? orderTotalScaled - priorRefundedScaled : 0n;
+      const requestedScaled =
+        body.amount !== undefined && body.amount !== null && String(body.amount).trim() !== ''
+          ? parseDecimalToScaled(String(body.amount), 'amount')
+          : remainingScaled;
+      if (requestedScaled <= 0n) {
+        sendJson(res, 400, {
+          error: 'Refund amount must be positive (order may already be fully refunded).',
+        });
+        return true;
+      }
+      if (requestedScaled > remainingScaled) {
+        sendJson(res, 409, {
+          error: `Refund amount ${formatScaledDecimal(requestedScaled, decimals)} ${currency} exceeds remaining refundable balance (${formatScaledDecimal(remainingScaled, decimals)} ${currency}).`,
+        });
+        return true;
+      }
+      const refundAmountStr = formatScaledDecimal(requestedScaled, decimals);
+      if (
+        checkSpendCap &&
+        !checkSpendCap(
+          res,
+          refundAmountStr,
+          store.getOperatorPolicy().maxSingleRefundAmount,
+          'POS refund',
+        )
+      ) {
+        return true;
+      }
+
+      const restock = body.restock !== false;
+      const refundItems =
+        Array.isArray(body.items) && body.items.length > 0
+          ? body.items.map((it) => ({
+              sku: String(it.sku || '').trim(),
+              name: String(it.name || it.sku || '').trim(),
+              quantity: Math.max(1, Number.parseInt(String(it.quantity || 1), 10) || 1),
+            }))
+          : (Array.isArray(order.items) ? order.items : []).map((it) => ({
+              sku: String(it.sku || '').trim(),
+              name: String(it.name || it.sku || '').trim(),
+              quantity: Math.max(1, Number.parseInt(String(it.quantity || 1), 10) || 1),
+            }));
+
+      const restockedItems = [];
+      if (restock && typeof commerce.inventory?.adjust === 'function') {
+        for (const it of refundItems) {
+          if (!it.sku || it.quantity <= 0) continue;
+          try {
+            await commerce.inventory.adjust(it.sku, it.quantity, `POS refund ${orderRef}`);
+            restockedItems.push({ sku: it.sku, quantity: it.quantity });
+          } catch {
+            // Non-blocking if SKU has no tracked inventory record.
+          }
+        }
+      }
+
+      const registerId =
+        String(body.registerId || 'register-1')
+          .trim()
+          .slice(0, 64) || 'register-1';
+      let attachedShiftId = null;
+      let shiftZReport = null;
+      if (refundMethod === 'cash') {
+        const openShift = store.getOpenPosShift(registerId);
+        if (openShift && openShift.currency === currency) {
+          const ev = store.recordPosShiftEvent({
+            shiftId: openShift.id,
+            type: 'refund',
+            orderId: order.id,
+            orderNumber: orderRef,
+            paymentMethod: 'cash',
+            amount: refundAmountStr,
+            cashDelta: `-${refundAmountStr}`,
+            note: body.reason
+              ? String(body.reason).trim().slice(0, 200)
+              : `POS cash refund ${orderRef}`,
+            actor: auth.principal.name,
+          });
+          attachedShiftId = openShift.id;
+          shiftZReport = ev.zReport;
+        }
+      }
+
+      const refund = store.recordPosRefund({
+        orderId: order.id,
+        orderNumber: orderRef,
+        shiftId: attachedShiftId,
+        registerId,
+        refundMethod,
+        currency,
+        amount: refundAmountStr,
+        restocked: restockedItems.length > 0,
+        items: refundItems,
+        reason: body.reason ?? null,
+        cashier: auth.principal.name,
+      });
+
+      eventBus.publish('commerce.pos.refund_completed', {
+        refund_id: refund.id,
+        order_id: order.id,
+        order_number: orderRef,
+        register_id: registerId,
+        shift_id: attachedShiftId,
+        refund_method: refundMethod,
+        amount: refundAmountStr,
+        currency,
+        restocked_count: restockedItems.length,
+        refund_digest: refund.refundDigest,
+        cashier: auth.principal.name,
+      });
+
+      sendJson(res, 201, {
+        success: true,
+        refund,
+        restockedItems,
+        shiftId: attachedShiftId,
+        zReport: shiftZReport,
+        thermalReceiptUrl: `/api/pos/refunds/${encodeURIComponent(refund.id)}/receipt?layout=thermal`,
+        a4ReceiptUrl: `/api/pos/refunds/${encodeURIComponent(refund.id)}/receipt?layout=a4`,
+      });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/pos/pickups') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const pickups = store.listStorefrontPickups({
+      status: reqUrl.searchParams.get('status') || null,
+      limit: reqUrl.searchParams.get('limit') || 50,
+    });
+    sendJson(res, 200, { pickups });
+    return true;
+  }
+
+  const posPickupCompleteMatch = pathname.match(/^\/api\/pos\/pickups\/([^/]+)\/complete$/);
+  if (method === 'POST' && posPickupCompleteMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!checkCommerceWriteGuards(res)) return true;
+    const ref = decodeURIComponent(posPickupCompleteMatch[1]).trim();
+    const body = await readJsonBody(req);
+    const pickupCode = body.pickupCode ?? body.code ?? '';
+    try {
+      const pickup = store.completeStorefrontPickup(ref, {
+        pickupCode,
+        actor: auth.principal.name,
+      });
+      if (typeof commerce?.orders?.updateStatus === 'function') {
+        await commerce.orders.updateStatus(pickup.orderId, 'delivered').catch(() => undefined);
+      }
+      eventBus.publish('commerce.pos.pickup_completed', {
+        pickup_id: pickup.id,
+        order_id: pickup.orderId,
+        order_number: pickup.orderNumber,
+        customer_email: pickup.customerEmail,
+        picked_up_by: auth.principal.name,
+      });
+      sendJson(res, 200, { success: true, pickup });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return true;
   }
 
