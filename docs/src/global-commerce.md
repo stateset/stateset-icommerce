@@ -137,7 +137,7 @@ CLI (`stateset-server store accounting-export --format <fmt>`), or HTTP
 
 ## 9. 18-Language + RTL Merchant Dashboard & 1-Click Cloud Deploy
 
-- **Localized Merchant Operations Dashboard (`GET /?lang=<code>`)**: Full 18-language translation + Arabic `dir="rtl"` layout mirroring with an instant header language switcher.
+- **Localized Merchant Operations Dashboard (`GET /?lang=<code>`)**: Full 18-language translation + Arabic `dir="rtl"` layout mirroring with an instant header language switcher, 7-format regional e-invoice downloads per order, and live Omnichannel Control Tower cards for POS Shifts/Z-Reports, BOPIS Pickups, Multi-Location Stock Transfers, and B2B Wholesale Quotes.
 - **12-Region Interactive Global Sandbox**: Launch `stateset-server run --demo-global --apply` to start a pre-seeded multi-region showcase with an instant 12-region switcher bar on `/shop`.
 - **1-Click Cloud & MCP Directories**: Ready-to-deploy templates under `deploy/icommerce-server/` for **Docker Compose**, **Fly.io** (`fly.toml`), **Railway** (`railway.json`), and **Render** (`render.yaml`) supporting `STATESET_REGION` and `STATESET_DEMO_GLOBAL`, alongside official **MCP Registry** (`server.json`), **Smithery** (`cli/smithery.yaml`), and **Glama** (`glama.json`) manifests.
 

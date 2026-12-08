@@ -155,6 +155,9 @@ export function renderOperatorDashboard({
             <button id="maintenance-btn" type="button">${escapeHtml(L.maintenanceOff)}</button>
             <button id="storefront-btn" type="button">${escapeHtml(L.openStorefront)}</button>
             <button id="pos-btn" type="button">${escapeHtml(L.openPos)}</button>
+            <button id="wholesale-btn" type="button">Wholesale B2B</button>
+            <button id="labels-btn" type="button">Barcode Labels</button>
+            <button id="apidocs-btn" type="button">API Docs</button>
             <button id="logout-btn" type="button">${escapeHtml(L.signOut)}</button>
           </div>
         </div>
@@ -168,7 +171,21 @@ export function renderOperatorDashboard({
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.recentOrders)}</span><span id="orders-count" class="sub">0</span></div>
+          <div class="item-top" style="margin-bottom:10px">
+            <span>${escapeHtml(L.recentOrders)}</span>
+            <div class="row">
+              <select id="order-einvoice-fmt" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:3px 8px;font-size:12px">
+                <option value="ubl">UBL 2.1 XML</option>
+                <option value="xrechnung">XRechnung (DE)</option>
+                <option value="fatturapa">FatturaPA (IT)</option>
+                <option value="cfdi">CFDI 4.0 (MX)</option>
+                <option value="nfe">NF-e 4.00 (BR)</option>
+                <option value="india-irn">India IRN JSON</option>
+                <option value="zatca-phase2">ZATCA Phase 2 (SA)</option>
+              </select>
+              <span id="orders-count" class="sub">0</span>
+            </div>
+          </div>
           <div id="orders-list" class="list"></div>
         </section>
 
@@ -371,6 +388,33 @@ export function renderOperatorDashboard({
             <button type="button" data-acct-fmt="saft-xml">EU SAF-T XML</button>
           </div>
         </section>
+
+        <section id="pos-control-card" class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>POS Shifts, 80mm Z-Reports &amp; BOPIS Pickups</span><span id="pos-shifts-count" class="sub">0</span></div>
+          <div id="pos-shifts-list" class="list"></div>
+          <div id="pos-pickups-dash-list" class="list" style="margin-top:8px"></div>
+        </section>
+
+        <section id="locations-card" class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Multi-Location Stores &amp; Stock Transfers</span><span id="locations-count" class="sub">0</span></div>
+          <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+            <input id="loc-code" type="text" placeholder="Code (berlin-mitte)" style="width:140px" />
+            <input id="loc-name" type="text" placeholder="Location Name" style="flex:1;min-width:140px" />
+            <select id="loc-type" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="retail">Retail (BOPIS)</option>
+              <option value="warehouse">Warehouse</option>
+              <option value="popup">Pop-Up</option>
+            </select>
+            <button id="loc-add-btn" type="button" class="primary">Add Location</button>
+          </div>
+          <div id="locations-list" class="list"></div>
+          <div id="transfers-list" class="list" style="margin-top:8px"></div>
+        </section>
+
+        <section id="wholesale-card" class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>B2B Wholesale Quotes &amp; Net-Terms POs</span><span id="wholesale-count" class="sub">0</span></div>
+          <div id="wholesale-quotes-list" class="list"></div>
+        </section>
       </div>
     </main>
   </div>
@@ -442,7 +486,12 @@ export function renderOperatorDashboard({
           api('/api/server/storefront'),
           api('/api/server/tax-rules'),
           api('/api/server/shipping-zones'),
-          api('/api/server/email')
+          api('/api/server/email'),
+          api('/api/pos/shifts?limit=8'),
+          api('/api/pos/pickups?status=ready&limit=8'),
+          api('/api/commerce/locations'),
+          api('/api/commerce/transfers?limit=8'),
+          api('/api/wholesale/quotes?limit=10')
         ]);
 
         if (results[12] && results[12].status === 'fulfilled' && results[13] && results[13].status === 'fulfilled') {
@@ -595,15 +644,28 @@ export function renderOperatorDashboard({
               btns.appendChild(slipBtn);
               var einvBtn = document.createElement('button');
               einvBtn.type = 'button';
-              einvBtn.textContent = 'E-Invoice XML';
+              einvBtn.textContent = 'E-Invoice XML/JSON';
               einvBtn.addEventListener('click', function () {
+                var fmtSel = document.getElementById('order-einvoice-fmt');
+                var fmt = fmtSel ? fmtSel.value : 'ubl';
                 window.open(
-                  '/api/commerce/orders/' + encodeURIComponent(o.id) + '/e-invoice',
+                  '/api/commerce/orders/' + encodeURIComponent(o.id) + '/e-invoice?format=' + encodeURIComponent(fmt),
                   '_blank',
                   'noopener'
                 );
               });
               btns.appendChild(einvBtn);
+              var thermBtn = document.createElement('button');
+              thermBtn.type = 'button';
+              thermBtn.textContent = '80mm Receipt';
+              thermBtn.addEventListener('click', function () {
+                window.open(
+                  '/api/pos/orders/' + encodeURIComponent(o.orderNumber || o.id) + '/receipt?layout=thermal',
+                  '_blank',
+                  'noopener'
+                );
+              });
+              btns.appendChild(thermBtn);
               if (allowApply && (st === 'pending' || st === 'confirmed' || st === 'processing')) {
                 var shipBtn = document.createElement('button');
                 shipBtn.type = 'button';
@@ -766,6 +828,156 @@ export function renderOperatorDashboard({
             pbList.appendChild(item);
           });
         }
+
+        var shiftsList = document.getElementById('pos-shifts-list');
+        var pickupsDashList = document.getElementById('pos-pickups-dash-list');
+        if (shiftsList && results[15] && results[15].status === 'fulfilled') {
+          var shifts = (results[15].value && results[15].value.shifts) || [];
+          var readyPickups = (results[16] && results[16].status === 'fulfilled' && results[16].value && results[16].value.pickups) || [];
+          document.getElementById('pos-shifts-count').textContent = shifts.length + ' shifts · ' + readyPickups.length + ' pickups';
+          clearEl(shiftsList);
+          if (!shifts.length) {
+            shiftsList.appendChild(makeItem('No POS cash drawer shifts yet', 'Open /pos to start a shift', ''));
+          } else {
+            shifts.forEach(function (s) {
+              var sRow = makeItem(
+                s.registerId + ' · ' + s.id,
+                String(s.status || 'open').toUpperCase(),
+                'Float ' + s.openingFloat + ' ' + s.currency + ' · Expected ' + (s.expectedCash || s.openingFloat) + (s.cashVariance ? (' · Var ' + s.cashVariance) : '')
+              );
+              var sBtns = document.createElement('div');
+              sBtns.className = 'row';
+              sBtns.style.marginTop = '6px';
+              var z80 = document.createElement('button');
+              z80.type = 'button';
+              z80.textContent = '80mm Z-Report';
+              z80.addEventListener('click', function () {
+                window.open('/api/pos/shifts/' + encodeURIComponent(s.id) + '/z-report?layout=thermal', '_blank', 'noopener');
+              });
+              var zA4 = document.createElement('button');
+              zA4.type = 'button';
+              zA4.textContent = 'A4 Z-Report';
+              zA4.addEventListener('click', function () {
+                window.open('/api/pos/shifts/' + encodeURIComponent(s.id) + '/z-report?layout=a4', '_blank', 'noopener');
+              });
+              sBtns.appendChild(z80);
+              sBtns.appendChild(zA4);
+              sRow.appendChild(sBtns);
+              shiftsList.appendChild(sRow);
+            });
+          }
+          if (pickupsDashList) {
+            clearEl(pickupsDashList);
+            readyPickups.forEach(function (pk) {
+              pickupsDashList.appendChild(
+                makeItem('BOPIS Pickup: ' + pk.orderNumber, 'READY · ' + pk.pickupCode, pk.customerName || pk.customerEmail)
+              );
+            });
+          }
+        }
+
+        var locsList = document.getElementById('locations-list');
+        var xfrList = document.getElementById('transfers-list');
+        if (locsList && results[17] && results[17].status === 'fulfilled') {
+          var locs = (results[17].value && results[17].value.locations) || [];
+          var xfrs = (results[18] && results[18].status === 'fulfilled' && results[18].value && results[18].value.transfers) || [];
+          document.getElementById('locations-count').textContent = locs.length + ' stores · ' + xfrs.length + ' transfers';
+          clearEl(locsList);
+          if (!locs.length) {
+            locsList.appendChild(makeItem('No store locations registered', 'Add retail branches or warehouses above', ''));
+          } else {
+            locs.forEach(function (loc) {
+              locsList.appendChild(
+                makeItem(loc.name + ' (' + loc.code + ')', loc.type.toUpperCase() + (loc.pickupEnabled ? ' · BOPIS' : ''), (loc.address || '') + (loc.countryCode ? (' · ' + loc.countryCode) : ''))
+              );
+            });
+          }
+          if (xfrList) {
+            clearEl(xfrList);
+            xfrs.forEach(function (t) {
+              var tRow = makeItem('Transfer ' + t.id, String(t.status || '').toUpperCase(), t.fromLocationId + ' -> ' + t.toLocationId + ' (' + (t.items ? t.items.length : 0) + ' SKU)');
+              if (allowApply && t.status === 'in_transit') {
+                var tBtns = document.createElement('div');
+                tBtns.className = 'row';
+                tBtns.style.marginTop = '6px';
+                var recBtn = document.createElement('button');
+                recBtn.type = 'button';
+                recBtn.className = 'primary';
+                recBtn.textContent = 'Receive Stock';
+                recBtn.addEventListener('click', function () {
+                  api('/api/commerce/transfers/' + encodeURIComponent(t.id) + '/receive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                    .then(function (r) { showOutput(r); void refreshAll(); })
+                    .catch(function (e) { showOutput(e.message); });
+                });
+                var canBtn = document.createElement('button');
+                canBtn.type = 'button';
+                canBtn.textContent = 'Cancel';
+                canBtn.addEventListener('click', function () {
+                  api('/api/commerce/transfers/' + encodeURIComponent(t.id) + '/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                    .then(function (r) { showOutput(r); void refreshAll(); })
+                    .catch(function (e) { showOutput(e.message); });
+                });
+                tBtns.appendChild(recBtn);
+                tBtns.appendChild(canBtn);
+                tRow.appendChild(tBtns);
+              }
+              xfrList.appendChild(tRow);
+            });
+          }
+        }
+
+        var wsList = document.getElementById('wholesale-quotes-list');
+        if (wsList && results[19] && results[19].status === 'fulfilled') {
+          var quotes = (results[19].value && results[19].value.quotes) || [];
+          document.getElementById('wholesale-count').textContent = String(quotes.length);
+          clearEl(wsList);
+          if (!quotes.length) {
+            wsList.appendChild(makeItem('No B2B wholesale quotes yet', 'Share /wholesale for Net-Terms POs', ''));
+          } else {
+            quotes.forEach(function (q) {
+              var qRow = makeItem(
+                q.quoteNumber + ' · ' + q.companyName,
+                String(q.status || '').toUpperCase(),
+                q.currency + ' ' + q.total + ' · ' + String(q.paymentTerms || '').toUpperCase() + (q.reverseChargeApplied ? ' · EU Reverse Charge 0%' : '')
+              );
+              var qBtns = document.createElement('div');
+              qBtns.className = 'row';
+              qBtns.style.marginTop = '6px';
+              var docBtn = document.createElement('button');
+              docBtn.type = 'button';
+              docBtn.textContent = 'Pro-Forma PDF';
+              docBtn.addEventListener('click', function () {
+                window.open('/api/wholesale/quotes/' + encodeURIComponent(q.quoteNumber) + '/document', '_blank', 'noopener');
+              });
+              qBtns.appendChild(docBtn);
+              if (allowApply && q.status === 'pending') {
+                var appBtn = document.createElement('button');
+                appBtn.type = 'button';
+                appBtn.textContent = 'Approve';
+                appBtn.addEventListener('click', function () {
+                  api('/api/wholesale/quotes/' + encodeURIComponent(q.quoteNumber) + '/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                    .then(function (r) { showOutput(r); void refreshAll(); })
+                    .catch(function (e) { showOutput(e.message); });
+                });
+                qBtns.appendChild(appBtn);
+              }
+              if (allowApply && (q.status === 'pending' || q.status === 'approved')) {
+                var convBtn = document.createElement('button');
+                convBtn.type = 'button';
+                convBtn.className = 'primary';
+                convBtn.textContent = 'Convert -> Order';
+                convBtn.addEventListener('click', function () {
+                  api('/api/wholesale/quotes/' + encodeURIComponent(q.quoteNumber) + '/convert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                    .then(function (r) { showOutput(r); void refreshAll(); })
+                    .catch(function (e) { showOutput(e.message); });
+                });
+                qBtns.appendChild(convBtn);
+              }
+              qRow.appendChild(qBtns);
+              wsList.appendChild(qRow);
+            });
+          }
+        }
       }
 
       function startEvents() {
@@ -854,6 +1066,32 @@ export function renderOperatorDashboard({
       document.getElementById('pos-btn').addEventListener('click', function () {
         window.open('/pos', '_blank', 'noopener');
       });
+      var wsBtn = document.getElementById('wholesale-btn');
+      if (wsBtn) wsBtn.addEventListener('click', function () { window.open('/wholesale', '_blank', 'noopener'); });
+      var lblBtn = document.getElementById('labels-btn');
+      if (lblBtn) lblBtn.addEventListener('click', function () { window.open('/api/pos/labels?layout=thermal', '_blank', 'noopener'); });
+      var apiDocsBtn = document.getElementById('apidocs-btn');
+      if (apiDocsBtn) apiDocsBtn.addEventListener('click', function () { window.open('/api/storefront/docs', '_blank', 'noopener'); });
+      var locAddBtn = document.getElementById('loc-add-btn');
+      if (locAddBtn) {
+        if (!allowApply) locAddBtn.disabled = true;
+        locAddBtn.addEventListener('click', function () {
+          var code = document.getElementById('loc-code').value.trim();
+          var name = document.getElementById('loc-name').value.trim();
+          var locType = document.getElementById('loc-type').value;
+          if (!code || !name) { showOutput('Enter location code and name.'); return; }
+          api('/api/commerce/locations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: code, name: name, type: locType, pickupEnabled: locType !== 'warehouse' })
+          }).then(function (r) {
+            showOutput(r);
+            document.getElementById('loc-code').value = '';
+            document.getElementById('loc-name').value = '';
+            void refreshAll();
+          }).catch(function (e) { showOutput(e.message); });
+        });
+      }
       var importFileInput = document.getElementById('import-file');
       var importCsvBox = document.getElementById('import-csv');
       var importEntitySel = document.getElementById('import-entity');

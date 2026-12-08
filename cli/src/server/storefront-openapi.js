@@ -88,6 +88,12 @@ export function buildStorefrontOpenApiSpec({
               type: 'string',
               description: 'Optional B2B VAT ID (enables EU Reverse Charge) / CPF / GSTIN',
             },
+            fulfillmentMethod: {
+              type: 'string',
+              enum: ['shipping', 'pickup'],
+              default: 'shipping',
+              description: 'Set "pickup" for Click-and-Collect (BOPIS) with $0.00 shipping',
+            },
             inPerson: { type: 'boolean', default: false },
           },
         },
@@ -103,6 +109,13 @@ export function buildStorefrontOpenApiSpec({
             shippingCountry: { type: 'string' },
             shippingRegion: { type: 'string' },
             shippingMethod: { type: 'string' },
+            fulfillmentMethod: {
+              type: 'string',
+              enum: ['shipping', 'pickup'],
+              default: 'shipping',
+              description:
+                'Set "pickup" for Click-and-Collect (BOPIS) generating a PK-XXXXXX code & Pickup QR',
+            },
             paymentMethod: {
               type: 'string',
               description:
@@ -442,6 +455,67 @@ export function buildStorefrontOpenApiSpec({
           },
         },
       },
+      '/api/storefront/locations': {
+        get: {
+          operationId: 'listStorefrontPickupLocations',
+          summary: 'List active retail store branches enabled for Click-and-Collect (BOPIS) pickup',
+          responses: { 200: { description: 'Pickup-eligible retail locations' } },
+        },
+      },
+      '/api/wholesale/tiers': {
+        get: {
+          operationId: 'listWholesaleVolumeTiers',
+          summary: 'List B2B wholesale quantity discount tiers (store-wide and SKU-specific)',
+          responses: { 200: { description: 'Configured or default B2B volume price tiers' } },
+        },
+      },
+      '/api/wholesale/quote-preview': {
+        post: {
+          operationId: 'previewWholesaleQuote',
+          summary:
+            'Calculate an exact-BigInt B2B volume-tiered wholesale quote with automatic EU Reverse Charge (0% VAT) and Net-Terms due date',
+          responses: { 200: { description: 'Exact-decimal wholesale quote preview' } },
+        },
+      },
+      '/api/wholesale/quotes': {
+        post: {
+          operationId: 'submitWholesaleQuote',
+          summary: 'Submit a B2B Net-Terms Purchase Order / Pro-Forma Quote request',
+          responses: {
+            201: { description: 'Quote created with SHA-256 digest and printable Pro-Forma URL' },
+            403: { description: 'Preview-only mode or checkout disabled' },
+          },
+        },
+      },
+      '/api/wholesale/quotes/{ref}/document': {
+        get: {
+          operationId: 'getWholesaleQuoteDocument',
+          summary: 'Render a printable CSP-nonce B2B Pro-Forma Quote / PO sheet (or ?format=json)',
+          parameters: [
+            { name: 'ref', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'email', in: 'query', schema: { type: 'string', format: 'email' } },
+            { name: 'format', in: 'query', schema: { type: 'string', enum: ['html', 'json'] } },
+          ],
+          responses: {
+            200: { description: 'Pro-Forma Quote HTML or JSON' },
+            404: { description: 'Quote not found or email mismatch' },
+          },
+        },
+      },
+      '/shop/manifest.webmanifest': {
+        get: {
+          operationId: 'getStorefrontPwaManifest',
+          summary: 'W3C Web App Manifest for installable /shop storefront PWA',
+          responses: { 200: { description: 'Web App Manifest JSON' } },
+        },
+      },
+      '/pos/manifest.webmanifest': {
+        get: {
+          operationId: 'getPosPwaManifest',
+          summary: 'W3C Web App Manifest for offline-first installable /pos register PWA',
+          responses: { 200: { description: 'Web App Manifest JSON' } },
+        },
+      },
     },
   };
 }
@@ -501,6 +575,8 @@ export function renderStorefrontApiDocsHtml({
       </div>
       <div class="links">
         <a class="pill" href="/shop">Open /shop</a>
+        <a class="pill" href="/wholesale">Open /wholesale</a>
+        <a class="pill" href="/pos">Open /pos</a>
         <a class="pill" href="/api/storefront/openapi.json" target="_blank" rel="noopener">Raw OpenAPI JSON</a>
         <a class="pill" href="/.well-known/agent-commerce.json" target="_blank" rel="noopener">Agent Discovery</a>
       </div>
@@ -511,7 +587,8 @@ export function renderStorefrontApiDocsHtml({
     (async function () {
       var container = document.getElementById('endpoints');
       var sampleBodies = {
-        '/api/storefront/quote': JSON.stringify({ items: [{ sku: 'SKU-01', quantity: 1 }], shippingCountry: 'US', shippingRegion: 'CA' }, null, 2),
+        '/api/storefront/quote': JSON.stringify({ items: [{ sku: 'SKU-01', quantity: 1 }], fulfillmentMethod: 'pickup', shippingCountry: 'US', shippingRegion: 'CA' }, null, 2),
+        '/api/wholesale/quote-preview': JSON.stringify({ items: [{ sku: 'SKU-01', quantity: 25 }], buyerCountry: 'FR', buyerTaxId: 'FR12345678901', paymentTerms: 'net_30' }, null, 2),
         '/api/storefront/gift-cards/balance': JSON.stringify({ code: 'GIFT-1234' }, null, 2),
         '/api/storefront/stock-alerts': JSON.stringify({ sku: 'SKU-01', email: 'buyer@example.com' }, null, 2),
         '/api/storefront/subscriptions': JSON.stringify({ planId: 'plan_id', email: 'buyer@example.com' }, null, 2)
