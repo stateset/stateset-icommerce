@@ -18,6 +18,20 @@
   <a href="https://stateset.github.io/stateset-icommerce/atlas/"><img src="https://img.shields.io/badge/3D%20Atlas-WebGL2%20PBR-6366f1?style=for-the-badge" alt="3D Architecture Atlas" /></a>
 </p>
 
+<p align="center">
+  <b>English</b> ·
+  <a href="docs/i18n/README.zh-CN.md">简体中文</a> ·
+  <a href="docs/i18n/README.ja.md">日本語</a> ·
+  <a href="docs/i18n/README.ko.md">한국어</a> ·
+  <a href="docs/i18n/README.de.md">Deutsch</a> ·
+  <a href="docs/i18n/README.es.md">Español</a> ·
+  <a href="docs/i18n/README.pt-BR.md">Português</a> ·
+  <a href="docs/i18n/README.fr.md">Français</a> ·
+  <a href="docs/i18n/README.ar.md">العربية</a> ·
+  <a href="docs/i18n/README.hi.md">हिन्दी</a> ·
+  <a href="docs/i18n/README.id.md">Bahasa Indonesia</a>
+</p>
+
 **The SQLite of commerce.** A complete commerce & ERP runtime — orders, inventory,
 checkout, payments, refunds, returns, subscriptions, warehouse operations, and
 double-entry finance — that runs **inside your process against one database file**.
@@ -46,20 +60,21 @@ npx -y -p @stateset/cli stateset-demo
 
 Or pick your 60-second path:
 
-| Goal                                                                      | One command (zero API keys)                                                                              |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| **10-second live proof + laptop benchmark**                               | `npx -y -p @stateset/cli stateset-demo`                                                                  |
-| **Run a self-hosted store server (Tailscale HTTPS + Dashboard + iPhone)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed`                               |
-| **Auto-install MCP (Cursor, Claude Desktop, VS Code, Windsurf, Codex)**   | `npx -y -p @stateset/cli stateset-install-mcp --all` _(preview-only; add `--apply` to write)_            |
-| **Boot MCP Streamable HTTP + Studio UI**                                  | `npx -y -p @stateset/cli stateset-dev`                                                                   |
-| **Wire into Claude Code**                                                 | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db`                        |
-| **Scaffold a Next.js storefront**                                         | `npm create stateset-app@latest my-store`                                                                |
-| **Migrate a Shopify CSV export → 1 SQLite file**                          | `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db`                       |
-| **Verify an audit bundle offline (zero deps)**                            | `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json`                                   |
-| **Audit any store for Meta Muse & Instinct (Poppy v1.0)**                 | `npx -y -p @stateset/cli stateset-poppy-check https://yourstore.com`                                     |
-| **Run the Red-Team Trust Kernel CTF challenge**                           | `npm run challenge:redteam` _(try breaking 6 hard invariants)_                                           |
-| **Launch Interactive Red-Team Playground**                                | `npm run playground` _(or open the [hosted playground](https://stateset.github.io/stateset-icommerce/))_ |
-| **Launch 3D WebGL2 Architecture Atlas**                                   | `npm run viz:3d` _(or open the [hosted 3D atlas](https://stateset.github.io/stateset-icommerce/atlas/))_ |
+| Goal                                                                      | One command (zero API keys)                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **10-second live proof + laptop benchmark**                               | `npx -y -p @stateset/cli stateset-demo`                                                                                                                                                                                            |
+| **60-second regional store setup (12 global regions)**                    | `npx -y -p @stateset/cli stateset-server setup --region dach` _(`us`, `latam`, `sea`, `china`, `japan`, `korea`, `india`, `mena`, `eu`, `dach`, `africa`, `australia` — see [Global Commerce Guide](docs/src/global-commerce.md))_ |
+| **Run a self-hosted store server (Tailscale HTTPS + Dashboard + iPhone)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed`                                                                                                                                                         |
+| **Auto-install MCP (Cursor, Claude Desktop, VS Code, Windsurf, Codex)**   | `npx -y -p @stateset/cli stateset-install-mcp --all` _(preview-only; add `--apply` to write)_                                                                                                                                      |
+| **Boot MCP Streamable HTTP + Studio UI**                                  | `npx -y -p @stateset/cli stateset-dev`                                                                                                                                                                                             |
+| **Wire into Claude Code**                                                 | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db`                                                                                                                                                  |
+| **Scaffold a Next.js storefront**                                         | `npm create stateset-app@latest my-store`                                                                                                                                                                                          |
+| **Migrate a Shopify CSV export → 1 SQLite file**                          | `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db`                                                                                                                                                 |
+| **Verify an audit bundle offline (zero deps)**                            | `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json`                                                                                                                                                             |
+| **Audit any store for Meta Muse & Instinct (Poppy v1.0)**                 | `npx -y -p @stateset/cli stateset-poppy-check https://yourstore.com`                                                                                                                                                               |
+| **Run the Red-Team Trust Kernel CTF challenge**                           | `npm run challenge:redteam` _(try breaking 6 hard invariants)_                                                                                                                                                                     |
+| **Launch Interactive Red-Team Playground**                                | `npm run playground` _(or open the [hosted playground](https://stateset.github.io/stateset-icommerce/))_                                                                                                                           |
+| **Launch 3D WebGL2 Architecture Atlas**                                   | `npm run viz:3d` _(or open the [hosted 3D atlas](https://stateset.github.io/stateset-icommerce/atlas/))_                                                                                                                           |
 
 ---
 
@@ -248,9 +263,9 @@ Details: [`examples/offline-agent/`](examples/offline-agent/README.md) ·
 | Channel               | Command                                  |
 | --------------------- | ---------------------------------------- |
 | **crates.io**         | `cargo add stateset-sdk --features full` |
-| **npm**               | `npm install @stateset/embedded@2.0.0`  |
-| **PyPI**              | `pip install stateset-embedded==2.0.0`  |
-| **CLI + MCP servers** | `npm install -g @stateset/cli@2.0.0`    |
+| **npm**               | `npm install @stateset/embedded@2.0.0`   |
+| **PyPI**              | `pip install stateset-embedded==2.0.0`   |
+| **CLI + MCP servers** | `npm install -g @stateset/cli@2.0.0`     |
 
 The Ruby and WASM bindings have published packages that are not kept current:
 RubyGems `stateset_embedded` is at 0.1.9 and npm `@stateset/embedded-wasm` at
