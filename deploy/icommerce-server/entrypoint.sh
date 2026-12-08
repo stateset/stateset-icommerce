@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STATE_DIR="${STATESET_SERVER_STATE_DIR:-/data/state}"
+is_truthy() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    1 | true | yes | on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+STATE_DIR="${STATESET_SERVER_STATE_DIR:-${STATESET_STATE_DIR:-/data/state}}"
 DB_PATH="${STATESET_DB_PATH:-/data/store.db}"
-HOST="${STATESET_HOST:-0.0.0.0}"
-PORT="${STATESET_PORT:-3847}"
+HOST="${STATESET_HOST:-${STATESET_SERVER_HOST:-0.0.0.0}}"
+PORT="${STATESET_PORT:-${STATESET_SERVER_PORT:-3847}}"
 
 mkdir -p "${STATE_DIR}"
 
-if [ "${STATESET_STRICT:-true}" = "true" ] && [ -z "${STATESET_KERNEL_POLICY:-}" ]; then
+if is_truthy "${STATESET_STRICT:-true}" && [ -z "${STATESET_KERNEL_POLICY:-}" ]; then
   if [ ! -f "${STATE_DIR}/kernel/kernel-policy.json" ]; then
     INIT_ARGS=(init --strict --state-dir "${STATE_DIR}")
     [ -n "${STATESET_TENANT_ID:-}" ] && INIT_ARGS+=(--tenant-id "${STATESET_TENANT_ID}")
@@ -38,16 +45,16 @@ ARGS=(
 [ -n "${STATESET_BACKUP_INTERVAL_HOURS:-}" ] && ARGS+=(--backup-interval-hours "${STATESET_BACKUP_INTERVAL_HOURS}")
 [ -n "${STATESET_BACKUP_RETAIN:-}" ] && ARGS+=(--backup-retain "${STATESET_BACKUP_RETAIN}")
 
-if [ "${STATESET_APPLY:-false}" = "true" ]; then
+if is_truthy "${STATESET_APPLY:-false}"; then
   ARGS+=(--apply)
 fi
-if [ "${STATESET_STRICT:-true}" = "true" ]; then
+if is_truthy "${STATESET_STRICT:-true}"; then
   ARGS+=(--strict)
 fi
-if [ "${STATESET_SEED:-false}" = "true" ]; then
+if is_truthy "${STATESET_SEED:-false}"; then
   ARGS+=(--seed)
 fi
-if [ "${STATESET_TAILSCALE_AUTH:-false}" = "true" ]; then
+if is_truthy "${STATESET_TAILSCALE_AUTH:-false}"; then
   ARGS+=(--tailscale-auth)
 fi
 

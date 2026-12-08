@@ -167,7 +167,7 @@ stateset-server start --tailscale --apply --strict \
 # Production Self-Hosting (Docker + Automatic-TLS Caddy, Tailscale Sidecar, or Fly.io)
 cd deploy/icommerce-server
 cp .env.example .env
-docker compose --profile public up -d --build      # Zero-trust Caddy HTTPS (/shop, /media/*, /api/storefront/* public; admin private)
+docker compose --profile public-https up -d --build  # Zero-trust Caddy HTTPS (/shop, /media/*, /api/storefront/* public; admin private)
 docker compose --profile tailscale up -d --build   # Private Tailscale sidecar HTTPS
 fly launch --config deploy/icommerce-server/fly.toml --no-deploy  # 1-command Fly.io volume deploy
 docker compose exec icommerce-server stateset-server pair --label "iPhone Console"

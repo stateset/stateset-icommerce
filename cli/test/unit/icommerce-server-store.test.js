@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   ServerStateStore,
@@ -1301,4 +1303,50 @@ test('ServerStateStore customer OTP enforces 6-digit one-time verification, 5-at
   } finally {
     store.close();
   }
+});
+
+test('deploy/icommerce-server bundle contracts, preview-first defaults, and bash syntax are valid', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+  const deployDir = path.join(repoRoot, 'deploy', 'icommerce-server');
+  const entrypoint = path.join(deployDir, 'entrypoint.sh');
+  const installSh = path.join(deployDir, 'install.sh');
+
+  // 1. Both shell scripts pass bash -n
+  for (const scriptPath of [entrypoint, installSh]) {
+    const res = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' });
+    assert.equal(res.status, 0, `${path.basename(scriptPath)} failed bash -n: ${res.stderr}`);
+  }
+
+  // 2. Entrypoint supports both true and 1 boolean env vars and canonical state/host/port vars
+  const entryText = fs.readFileSync(entrypoint, 'utf8');
+  assert.match(entryText, /is_truthy\(\)/);
+  assert.match(entryText, /1 \| true \| yes \| on/);
+
+  // 3. fly.toml references the local Dockerfile and canonical preview-first env vars
+  const flyText = fs.readFileSync(path.join(deployDir, 'fly.toml'), 'utf8');
+  assert.match(flyText, /dockerfile\s*=\s*"Dockerfile"/);
+  assert.ok(fs.existsSync(path.join(deployDir, 'Dockerfile')));
+  assert.match(flyText, /STATESET_SERVER_STATE_DIR\s*=\s*"\/data\/state"/);
+  assert.match(flyText, /STATESET_APPLY\s*=\s*"false"/);
+  assert.match(flyText, /STATESET_STRICT\s*=\s*"true"/);
+
+  // 4. install.sh copies bundle assets into INSTALL_DIR and defaults STATESET_APPLY=false
+  const installText = fs.readFileSync(installSh, 'utf8');
+  assert.match(installText, /STATESET_APPLY="\$\{STATESET_APPLY:-false\}"/);
+  assert.match(installText, /STATESET_STRICT=true/);
+  assert.match(installText, /docker compose --profile public-https up -d --build/);
+
+  // 5. Caddyfile enforces strict public allowlist and 403s admin/POS/MCP routes
+  const caddyText = fs.readFileSync(path.join(deployDir, 'Caddyfile'), 'utf8');
+  for (const allowed of [
+    '/shop',
+    '/shop/*',
+    '/media/*',
+    '/api/storefront/*',
+    '/.well-known/agent-commerce.json',
+    '/health',
+  ]) {
+    assert.ok(caddyText.includes(allowed), `Caddyfile must allow ${allowed}`);
+  }
+  assert.match(caddyText, /respond .* 403/);
 });
