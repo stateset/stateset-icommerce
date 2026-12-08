@@ -225,8 +225,15 @@ export function renderPublicStorefront({
 
     <div class="layout">
       <section>
-        <div class="search-row">
-          <input id="search-input" type="search" placeholder="${escapeHtml(L.searchPlaceholder)}" autocomplete="off" />
+        <div class="search-row" style="flex-wrap:wrap">
+          <input id="search-input" type="search" placeholder="${escapeHtml(L.searchPlaceholder)}" autocomplete="off" style="flex:1;min-width:180px" />
+          <select id="sort-select" class="pill" aria-label="Sort products">
+            <option value="featured">Featured</option>
+            <option value="price-asc">Price: Low to High</option>
+            <option value="price-desc">Price: High to Low</option>
+            <option value="rating">Top Rated</option>
+          </select>
+          <button id="instock-toggle-btn" type="button" class="sm">In Stock Only</button>
           <button id="search-btn" type="button">${escapeHtml(L.search)}</button>
         </div>
         <div id="catalog-grid" class="grid"></div>
@@ -368,6 +375,8 @@ export function renderPublicStorefront({
       var activeCoupon = '';
       var activeGiftCard = '';
       var activeShippingMethod = '';
+      var activeSort = 'featured';
+      var onlyInStock = false;
       var checkoutIdemKey = '';
       var latestQuote = null;
 
@@ -448,6 +457,7 @@ export function renderPublicStorefront({
         var groupOrder = [];
         var groupsByKey = Object.create(null);
         products.forEach(function (prod) {
+          if (onlyInStock && !prod.inStock) return;
           var key = prod.productId || prod.sku;
           if (!groupsByKey[key]) {
             groupsByKey[key] = [];
@@ -455,6 +465,20 @@ export function renderPublicStorefront({
           }
           groupsByKey[key].push(prod);
         });
+        if (groupOrder.length === 0) {
+          var noMatch = document.createElement('div');
+          noMatch.className = 'card';
+          noMatch.textContent = 'No matching in-stock products found.';
+          catalogGrid.appendChild(noMatch);
+          return;
+        }
+        if (activeSort === 'price-asc') {
+          groupOrder.sort(function (a, b) { return Number(groupsByKey[a][0].price) - Number(groupsByKey[b][0].price); });
+        } else if (activeSort === 'price-desc') {
+          groupOrder.sort(function (a, b) { return Number(groupsByKey[b][0].price) - Number(groupsByKey[a][0].price); });
+        } else if (activeSort === 'rating') {
+          groupOrder.sort(function (a, b) { return Number(groupsByKey[b][0].averageRating || 0) - Number(groupsByKey[a][0].averageRating || 0); });
+        }
         groupOrder.forEach(function (key) {
           var variants = groupsByKey[key];
           var selected = variants.find(function (v) { return v.inStock; }) || variants[0];
@@ -731,6 +755,20 @@ export function renderPublicStorefront({
           }
           await loadProducts('');
           var params = new URLSearchParams(window.location.search);
+          var recoverCartId = params.get('recoverCart');
+          if (recoverCartId) {
+            try {
+              var recovered = await api('/api/storefront/carts/' + encodeURIComponent(recoverCartId) + '/recover');
+              if (Array.isArray(recovered.items) && recovered.items.length > 0) {
+                bag = recovered.items.map(function (it) {
+                  return { sku: it.sku, name: it.name || it.sku, unitPrice: it.unitPrice, quantity: it.quantity || 1 };
+                });
+                statusBanner.className = 'notice ok';
+                statusBanner.textContent = 'Restored ' + bag.length + ' item(s) from your saved bag.';
+                statusBanner.classList.remove('hidden');
+              }
+            } catch (_e) {}
+          }
           var preAddSku = params.get('add');
           if (preAddSku) {
             var found = products.find(function (p) { return p.sku === preAddSku && p.inStock; });
@@ -755,6 +793,21 @@ export function renderPublicStorefront({
       document.getElementById('search-btn').addEventListener('click', function () {
         void loadProducts(document.getElementById('search-input').value.trim());
       });
+      var sortSel = document.getElementById('sort-select');
+      if (sortSel) {
+        sortSel.addEventListener('change', function () {
+          activeSort = sortSel.value || 'featured';
+          renderCatalog();
+        });
+      }
+      var inStockBtn = document.getElementById('instock-toggle-btn');
+      if (inStockBtn) {
+        inStockBtn.addEventListener('click', function () {
+          onlyInStock = !onlyInStock;
+          inStockBtn.className = onlyInStock ? 'primary sm' : 'sm';
+          renderCatalog();
+        });
+      }
       document.getElementById('search-input').addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter') {
           ev.preventDefault();

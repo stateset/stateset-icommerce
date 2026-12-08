@@ -297,3 +297,170 @@ export function resolveZoneShippingOptions({
     availableMethods: evaluated.map(({ amountScaled: _ignored, ...pub }) => pub),
   };
 }
+
+export const REGIONAL_TAX_PRESETS = Object.freeze({
+  'us-top-states': Object.freeze([
+    {
+      countryCode: 'US',
+      regionCode: 'CA',
+      rateBps: 825,
+      label: 'California Sales Tax',
+      taxShipping: false,
+    },
+    {
+      countryCode: 'US',
+      regionCode: 'NY',
+      rateBps: 888,
+      label: 'New York Sales Tax',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'US',
+      regionCode: 'TX',
+      rateBps: 825,
+      label: 'Texas Sales Tax',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'US',
+      regionCode: 'FL',
+      rateBps: 600,
+      label: 'Florida Sales Tax',
+      taxShipping: false,
+    },
+    {
+      countryCode: 'US',
+      regionCode: 'WA',
+      rateBps: 650,
+      label: 'Washington Sales Tax',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'US',
+      regionCode: 'OR',
+      rateBps: 0,
+      label: 'Oregon (No Sales Tax)',
+      taxShipping: false,
+    },
+  ]),
+  'eu-vat': Object.freeze([
+    {
+      countryCode: 'DE',
+      regionCode: null,
+      rateBps: 1900,
+      label: 'Germany MwSt (VAT)',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'FR',
+      regionCode: null,
+      rateBps: 2000,
+      label: 'France TVA (VAT)',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'NL',
+      regionCode: null,
+      rateBps: 2100,
+      label: 'Netherlands BTW (VAT)',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'ES',
+      regionCode: null,
+      rateBps: 2100,
+      label: 'Spain IVA (VAT)',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'IT',
+      regionCode: null,
+      rateBps: 2200,
+      label: 'Italy IVA (VAT)',
+      taxShipping: true,
+    },
+    {
+      countryCode: 'SE',
+      regionCode: null,
+      rateBps: 2500,
+      label: 'Sweden Moms (VAT)',
+      taxShipping: true,
+    },
+  ]),
+  'uk-jp-ca': Object.freeze([
+    { countryCode: 'GB', regionCode: null, rateBps: 2000, label: 'UK VAT', taxShipping: true },
+    {
+      countryCode: 'JP',
+      regionCode: null,
+      rateBps: 1000,
+      label: 'Japan Consumption Tax',
+      taxShipping: true,
+    },
+    { countryCode: 'CA', regionCode: 'ON', rateBps: 1300, label: 'Ontario HST', taxShipping: true },
+    {
+      countryCode: 'AU',
+      regionCode: null,
+      rateBps: 1000,
+      label: 'Australia GST',
+      taxShipping: true,
+    },
+  ]),
+});
+
+export const SHIPPING_ZONE_PRESETS = Object.freeze({
+  'global-standard': Object.freeze([
+    {
+      id: 'north-america',
+      name: 'North America',
+      countries: ['US', 'CA'],
+      methods: [
+        {
+          id: 'standard',
+          name: 'Standard Ground',
+          flatRate: '5.99',
+          perItemRate: '0.00',
+          freeShippingThreshold: '75.00',
+          estimatedDays: '3-5 business days',
+        },
+        {
+          id: 'express',
+          name: 'Express 2-Day',
+          flatRate: '15.99',
+          perItemRate: '0.00',
+          freeShippingThreshold: null,
+          estimatedDays: '2 business days',
+        },
+      ],
+    },
+    {
+      id: 'europe',
+      name: 'Europe & UK',
+      countries: ['GB', 'DE', 'FR', 'NL', 'ES', 'IT', 'SE'],
+      methods: [
+        {
+          id: 'eu-standard',
+          name: 'Tracked European Delivery',
+          flatRate: '9.99',
+          perItemRate: '0.00',
+          freeShippingThreshold: '100.00',
+          estimatedDays: '4-7 business days',
+        },
+      ],
+    },
+    {
+      id: 'rest-of-world',
+      name: 'International Worldwide',
+      countries: ['*'],
+      methods: [
+        {
+          id: 'dhl-global',
+          name: 'DHL Express Worldwide',
+          flatRate: '19.99',
+          perItemRate: '2.00',
+          freeShippingThreshold: null,
+          estimatedDays: '5-10 business days',
+        },
+      ],
+    },
+  ]),
+});

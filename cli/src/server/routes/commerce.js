@@ -2024,5 +2024,5 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
   }
 
   await dispatch();
-  return Boolean(res.writableEnded);
+  return Boolean(res.writableEnded || res.headersSent);
 }

@@ -462,6 +462,7 @@ export function buildAgentCommerceManifest({
       storefront: storefront?.enabled ? `${origin}/shop` : null,
       productPage: storefront?.enabled ? `${origin}/shop/p/{sku}` : null,
       sitemap: `${origin}/sitemap.xml`,
+      openapi: `${origin}/api/storefront/openapi.json`,
       storefrontConfig: `${origin}/api/storefront/config`,
       catalog: `${origin}/api/storefront/products`,
       quote: `${origin}/api/storefront/quote`,

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { buildAgentCommerceManifest, parseDecimalToScaled } from '../storefront.js';
 import { renderPublicStorefront } from '../storefront-html.js';
 import { buildRobotsTxt, buildSitemapXml, renderProductDetailPage } from '../storefront-seo.js';
+import { buildStorefrontOpenApiSpec } from '../storefront-openapi.js';
 import {
   computeOrderReceiptDigest,
   createStripeCheckoutSession,
@@ -177,6 +178,62 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         productCount: products.length,
       }),
     );
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/storefront/openapi.json') {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return true;
+    const sf = store.getStorefrontConfig();
+    sendJson(
+      res,
+      200,
+      buildStorefrontOpenApiSpec({
+        storeName: sf.storeName || meta.serverName,
+        tagline: sf.tagline,
+        origin: getOrigin(req),
+        currency: sf.currency,
+      }),
+    );
+    return true;
+  }
+
+  const cartRecoverMatch = /^\/api\/storefront\/carts\/([^/]+)\/recover$/.exec(pathname);
+  if (method === 'GET' && cartRecoverMatch) {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 60)) return true;
+    const sf = store.getStorefrontConfig();
+    if (!sf.enabled) {
+      sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+      return true;
+    }
+    if (!commerce?.carts) {
+      sendJson(res, 503, { error: 'Commerce carts unavailable.' });
+      return true;
+    }
+    const cartId = decodeURIComponent(cartRecoverMatch[1]).trim();
+    const cart =
+      typeof commerce.carts.get === 'function'
+        ? await commerce.carts.get(cartId).catch(() => null)
+        : null;
+    if (!cart || String(cart.status || '').toLowerCase() !== 'active') {
+      sendJson(res, 404, { error: 'Saved cart not found or no longer active.' });
+      return true;
+    }
+    let items = Array.isArray(cart.items) ? cart.items : [];
+    if (items.length === 0 && typeof commerce.carts.getItems === 'function') {
+      const fetched = await commerce.carts.getItems(cart.id).catch(() => []);
+      if (Array.isArray(fetched)) items = fetched;
+    }
+    // Privacy-safe response: return ONLY line items (never expose customer email or PII)
+    sendJson(res, 200, {
+      cartId: cart.id,
+      currency: cart.currency || sf.currency,
+      items: items.map((it) => ({
+        sku: String(it.sku || ''),
+        name: String(it.name || it.sku || ''),
+        quantity: Math.max(1, Number.parseInt(String(it.quantity || 1), 10) || 1),
+        unitPrice: String(it.unitPriceExact ?? it.unitPrice ?? it.price ?? '0.00'),
+      })),
+    });
     return true;
   }
 

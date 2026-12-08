@@ -90,8 +90,8 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('email')} [show|set|test|recover-carts] Configure transactional email & run abandoned cart recovery
-  ${chalk.yellow('shipping')} [ls|add|rm]       Manage regional shipping zones & multi-method exact-decimal rates
-  ${chalk.yellow('tax')} [ls|add|rm]            Manage regional country/state tax rules (US sales tax, EU/UK VAT)
+  ${chalk.yellow('shipping')} [ls|add|preset|rm] Manage regional shipping zones, presets & exact-decimal rates
+  ${chalk.yellow('tax')} [ls|add|preset|rm]     Manage regional country/state tax rules & presets (US, EU VAT)
   ${chalk.yellow('import')} <products|customers> <file.csv> Import Shopify or generic CSV (preview-first; pass --apply)
 
 ${chalk.dim('REMOTE ACCESS & HOSTS:')}
@@ -2689,6 +2689,20 @@ async function cmdShipping(positionals, values) {
     return;
   }
 
+  if (sub === 'preset') {
+    const preset = positionals[2] || 'global-standard';
+    const res = await apiRequest(conn, '/api/server/shipping-zones/preset', {
+      method: 'POST',
+      body: { preset },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(
+        chalk.green(`Applied shipping zone preset "${res.preset}" (${res.count} zones).`),
+      );
+    return;
+  }
+
   if (sub === 'rm' || sub === 'remove' || sub === 'delete') {
     const id = positionals[2];
     if (!id) throw new Error('Usage: stateset-server shipping rm <zone-id>');
@@ -2743,6 +2757,18 @@ async function cmdTax(positionals, values) {
         ),
       );
     }
+    return;
+  }
+
+  if (sub === 'preset') {
+    const preset = positionals[2] || 'us-top-states';
+    const res = await apiRequest(conn, '/api/server/tax-rules/preset', {
+      method: 'POST',
+      body: { preset },
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else
+      console.log(chalk.green(`Applied tax preset "${res.preset}" (${res.count} regional rules).`));
     return;
   }
 

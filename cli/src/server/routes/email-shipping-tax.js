@@ -4,6 +4,7 @@
  */
 
 import { recoverAbandonedCarts, renderTestEmail } from '../email-mailer.js';
+import { REGIONAL_TAX_PRESETS, SHIPPING_ZONE_PRESETS } from '../shipping-tax.js';
 
 export async function handleEmailShippingTaxRoutes(req, res, pathname, method, ctx) {
   const {
@@ -159,6 +160,30 @@ export async function handleEmailShippingTaxRoutes(req, res, pathname, method, c
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/server/shipping-zones/preset') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const presetName = String(body.preset || 'global-standard')
+      .trim()
+      .toLowerCase();
+    const defs = SHIPPING_ZONE_PRESETS[presetName];
+    if (!defs) {
+      sendJson(res, 400, {
+        error: `Unknown shipping preset "${presetName}". Available: ${Object.keys(SHIPPING_ZONE_PRESETS).join(', ')}.`,
+      });
+      return true;
+    }
+    const zones = defs.map((z) => store.upsertShippingZone(z));
+    eventBus.publish('server.shipping_zone.preset_applied', {
+      preset: presetName,
+      count: zones.length,
+      actor: auth.principal.name,
+    });
+    sendJson(res, 200, { success: true, preset: presetName, zones, count: zones.length });
+    return true;
+  }
+
   const shipZoneMatch = /^\/api\/server\/shipping-zones\/([^/]+)$/.exec(pathname);
   if (shipZoneMatch) {
     const zoneId = decodeURIComponent(shipZoneMatch[1]);
@@ -217,6 +242,30 @@ export async function handleEmailShippingTaxRoutes(req, res, pathname, method, c
     } catch (err) {
       sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
     }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/server/tax-rules/preset') {
+    const auth = requireAuth(req, res, 'admin');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const presetName = String(body.preset || 'us-top-states')
+      .trim()
+      .toLowerCase();
+    const defs = REGIONAL_TAX_PRESETS[presetName];
+    if (!defs) {
+      sendJson(res, 400, {
+        error: `Unknown tax preset "${presetName}". Available: ${Object.keys(REGIONAL_TAX_PRESETS).join(', ')}.`,
+      });
+      return true;
+    }
+    const rules = defs.map((r) => store.upsertTaxRule(r));
+    eventBus.publish('server.tax_rule.preset_applied', {
+      preset: presetName,
+      count: rules.length,
+      actor: auth.principal.name,
+    });
+    sendJson(res, 200, { success: true, preset: presetName, rules, count: rules.length });
     return true;
   }
 

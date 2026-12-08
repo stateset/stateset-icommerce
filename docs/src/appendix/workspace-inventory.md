@@ -94,7 +94,7 @@ workspace membership because they require host runtimes or headers.
 | `commands` | 90 |
 | `a2a` | 78 |
 | `mcp` | 39 |
-| `server` | 37 |
+| `server` | 39 |
 | `channels` | 29 |
 | `sync` | 26 |
 | `adapters` | 23 |

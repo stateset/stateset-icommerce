@@ -4873,6 +4873,85 @@ test('Passwordless Customer Account Portal (/api/storefront/auth/* & /account) s
     await fetch(`${info.url}/api/storefront/auth/logout`, { method: 'POST', headers: custHeaders });
     const afterLogout = await fetch(`${info.url}/api/storefront/account`, { headers: custHeaders });
     assert.equal(afterLogout.status, 401);
+
+    // 7. Storefront OpenAPI 3.1 spec, 1-click privacy-safe cart recovery, and regional tax/shipping presets
+    const openapi = await fetch(`${info.url}/api/storefront/openapi.json`).then((r) => r.json());
+    assert.equal(openapi.openapi, '3.1.0');
+    assert.ok(openapi.paths['/api/storefront/checkout']);
+    assert.ok(openapi.paths['/api/storefront/account']);
+    const manifest = await fetch(`${info.url}/.well-known/agent-commerce.json`).then((r) =>
+      r.json(),
+    );
+    assert.ok(manifest.endpoints.openapi.endsWith('/api/storefront/openapi.json'));
+
+    // Sync a cart then recover it via GET /api/storefront/carts/:id/recover (must NOT expose customer email PII!)
+    const synced = await fetch(`${info.url}/api/storefront/carts/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'private-buyer@roasters.example',
+        items: [{ sku: 'ESP-1', quantity: 2 }],
+      }),
+    }).then((r) => r.json());
+    const recovered = await fetch(
+      `${info.url}/api/storefront/carts/${encodeURIComponent(synced.cartId)}/recover`,
+    ).then((r) => r.json());
+    assert.equal(recovered.items.length, 1);
+    assert.equal(recovered.items[0].sku, 'ESP-1');
+    assert.equal(recovered.items[0].quantity, 2);
+    assert.equal(recovered.email, undefined);
+    assert.equal(recovered.customerEmail, undefined);
+
+    // Apply built-in EU VAT tax preset + Global Standard shipping preset via CLI
+    const taxPreset = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'tax',
+          'preset',
+          'eu-vat',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(taxPreset.success, true);
+    assert.ok(taxPreset.count >= 6);
+
+    const shipPreset = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'shipping',
+          'preset',
+          'global-standard',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(shipPreset.success, true);
+    assert.equal(shipPreset.count, 3);
+
+    // Quote to Germany (DE) automatically applies EU shipping ($9.99) + 19% MwSt on goods + shipping!
+    const deQuote = await fetch(`${info.url}/api/storefront/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ sku: 'ESP-1', quantity: 2 }],
+        shippingCountry: 'DE',
+      }),
+    }).then((r) => r.json());
+    assert.equal(deQuote.quote.shippingAmount, '9.99');
+    assert.equal(deQuote.quote.taxRateBps, 1900);
+    assert.equal(deQuote.quote.taxAmount, '9.50'); // ($40.00 + $9.99) * 19% = $9.4981 -> $9.50
+    assert.equal(deQuote.quote.total, '59.49');
   } finally {
     await server.close();
   }
