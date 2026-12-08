@@ -98,7 +98,7 @@ workspace membership because they require host runtimes or headers.
 | `sync` | 26 |
 | `adapters` | 23 |
 | `simulation` | 22 |
-| `server` | 17 |
+| `server` | 18 |
 | `utils` | 17 |
 | `harness` | 14 |
 | `chains` | 10 |

@@ -150,6 +150,7 @@ ${chalk.dim('COMMON OPTIONS:')}
   --period <window>          Analytics period: today, last7days, last30days, this_month, all_time
   --status <state>           Review moderation status: approved, rejected, flagged, pending
   --auto-task <prompt>       Autonomous agent task triggered by \`webhooks add\`
+  --reconcile                Enable governed payment/refund reconciliation on \`webhooks add\`
   --recent                   Print recent \`events\` history and exit
   --types <a,b>              Filter \`events\` by comma-separated event types
   --json                     Output machine-readable JSON
@@ -2034,7 +2035,7 @@ async function cmdWebhooks(positionals, values) {
     const source = positionals[2];
     if (!source) {
       throw new Error(
-        'Usage: stateset-server webhooks add <source> [--secret <secret>] [--auto-task "<prompt>"]',
+        'Usage: stateset-server webhooks add <source> [--secret <secret>] [--auto-task "<prompt>"] [--reconcile]',
       );
     }
     const created = await apiRequest(conn, '/api/server/webhooks', {
@@ -2044,6 +2045,7 @@ async function cmdWebhooks(positionals, values) {
         secret: values.secret || null,
         description: values.label || null,
         autoTask: values['auto-task'] || null,
+        reconcile: Boolean(values.reconcile),
       },
     });
     if (values.json) console.log(JSON.stringify(created, null, 2));
@@ -2053,6 +2055,11 @@ async function cmdWebhooks(positionals, values) {
         `  ${chalk.dim('Endpoint:')}  ${conn.publicUrl || conn.url}/api/webhooks/${created.webhook.source}`,
       );
       console.log(`  ${chalk.dim('Secret:')}    ${chalk.yellow(created.webhook.secret)}`);
+      if (created.webhook.reconcile) {
+        console.log(
+          `  ${chalk.dim('Reconcile:')} ${chalk.green('enabled (--apply + spend caps)')}`,
+        );
+      }
       if (created.webhook.autoTask) {
         console.log(`  ${chalk.dim('Auto-Task:')} ${created.webhook.autoTask}`);
       }
@@ -2079,13 +2086,21 @@ async function cmdWebhooks(positionals, values) {
   console.log('');
   console.log(chalk.bold(`  Webhook Sources (${(data.sources || []).length})`));
   for (const s of data.sources || []) {
+    const reconcileInfo = s.reconcile ? `  ${chalk.green('reconcile=true')}` : '';
     const autoInfo = s.autoTask ? `  ${chalk.dim(`auto-task="${s.autoTask}"`)}` : '';
-    console.log(`    ${chalk.cyan(s.source.padEnd(16))} enabled=${s.enabled}${autoInfo}`);
+    console.log(
+      `    ${chalk.cyan(s.source.padEnd(16))} enabled=${s.enabled}${reconcileInfo}${autoInfo}`,
+    );
   }
   console.log('');
   console.log(chalk.bold(`  Recent Events (${(data.recentEvents || []).length})`));
   for (const ev of (data.recentEvents || []).slice(0, 10)) {
-    console.log(`    ${chalk.dim(ev.received_at)}  ${chalk.yellow(ev.source)}  ${ev.event_type}`);
+    const recInfo = ev.reconciliation?.status
+      ? `  ${chalk.dim(`[${ev.reconciliation.status}]`)}`
+      : '';
+    console.log(
+      `    ${chalk.dim(ev.received_at)}  ${chalk.yellow(ev.source)}  ${ev.event_type}${recInfo}`,
+    );
   }
   console.log('');
 }
@@ -2475,6 +2490,7 @@ async function main() {
       'kernel-store-id': { type: 'string' },
       secret: { type: 'string' },
       'auto-task': { type: 'string' },
+      reconcile: { type: 'boolean', default: false },
       tracking: { type: 'string' },
       sku: { type: 'string' },
       price: { type: 'string' },

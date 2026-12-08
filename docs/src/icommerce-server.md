@@ -131,7 +131,7 @@ stateset-server store adjust <sku> <delta> [--reason "Cycle count"]
 stateset-server store activate-product <product-id>
 stateset-server store archive-product <product-id>
 stateset-server events [--recent] [--types commerce,escalation]
-stateset-server webhooks [ls | add <source> [--secret <sec>] [--auto-task "..."] | remove <source>]
+stateset-server webhooks [ls | add <source> [--secret <sec>] [--auto-task "..."] [--reconcile] | remove <source>]
 stateset-server outbound [ls | add <name> <https-url> [--events commerce.*] | test <id> | replay <dlv-id> | remove <id>]
 
 # Governed Strict Mode (Kernel Policy on /mcp)
@@ -170,5 +170,5 @@ stateset-server -S studio pair
 - **Loopback-only Tailscale identity trust:** When `--tailscale-auth` is enabled, `Tailscale-User-Login` headers are accepted *only* over loopback (`127.0.0.1` / `::1`) where Tailscale Serve proxies authenticated tailnet traffic.
 - **Mobile TLS pinning preserved:** Production mobile builds keep certificate pinning enforced for StateSet Cloud hosts while allowing HTTPS requests to explicitly user-paired server origins.
 - **Optional stateless push relay:** Pass `--push-relay-url <url>` (or `STATESET_PUSH_RELAY_URL`) to forward approval-escalation wake notifications to your push relay when the iPhone is locked.
-- **Verified inbound webhooks:** Register webhook sources (`stateset-server webhooks add shopify`) and point external platforms at `POST /api/webhooks/<source>`. Payloads are verified with constant-time HMAC-SHA256 (`X-StateSet-Signature-256`, `X-Hub-Signature-256`, `X-Shopify-Hmac-Sha256`, or `Stripe-Signature`), recorded in SQLite, and broadcast over `/api/events` so connected iPhones refresh automatically.
+- **Verified inbound webhooks with replay protection & governed payment reconciliation:** Register webhook sources (`stateset-server webhooks add stripe --reconcile`) and point external platforms at `POST /api/webhooks/<source>`. Payloads are verified with constant-time HMAC-SHA256 (`X-StateSet-Signature-256`, `X-Hub-Signature-256`, `X-Shopify-Hmac-Sha256`, `Cko-Signature`, or `Stripe-Signature` with a ±300s timestamp replay window), deduplicated atomically by external delivery/event ID, recorded in SQLite, and broadcast over `/api/events`. When `--reconcile` is opted in alongside `--apply`, Stripe/Checkout.com/generic payment captures and refunds reconcile into the embedded store using exact BigInt minor-unit decimal math while honoring maintenance mode and exact-decimal spend caps (blocking and escalating over-cap refunds or payment failures to iPhone).
 - **Preview-first governed writes & operator guardrails:** Commerce mutation endpoints require both `operator` role and `--apply`, respect runtime maintenance mode (`PUT /api/server/policy` returns `503` when paused), and enforce exact non-float decimal spend caps on refunds, store credits, and gift cards (`403 policyBlocked`). Strict kernel policy files (`--kernel-policy`, `--kernel-principal`, `--kernel-store-id`) govern MCP tool execution without accepting policy or identity from model arguments.

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -32,6 +33,12 @@ import {
 import { PushNotificationDispatcher } from '../../src/server/push-relay.js';
 import { formatTailscaleServeError } from '../../src/server/tailscale.js';
 import { initStrictKernelFiles, resolveStrictKernelConfig } from '../../src/server/kernel-init.js';
+import {
+  extractInboundWebhookEventId,
+  minorUnitsToDecimal,
+  parseReconcilablePaymentEvent,
+  verifyInboundWebhookSignature,
+} from '../../src/server/inbound-webhooks.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -583,5 +590,110 @@ test('initStrictKernelFiles generates mode-0600 strict kernel files and fails cl
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test('inbound webhook verifier enforces Stripe timestamp skew, exact BigInt decimals, and atomic deduplication', () => {
+  // 1. Exact BigInt minor-unit decimal conversion
+  assert.equal(minorUnitsToDecimal(4999, 'usd'), '49.99');
+  assert.equal(minorUnitsToDecimal(5, 'USD'), '0.05');
+  assert.equal(minorUnitsToDecimal(1500, 'JPY'), '1500');
+  assert.equal(minorUnitsToDecimal(12345, 'KWD'), '12.345');
+  assert.equal(minorUnitsToDecimal(0, 'USD'), null);
+  assert.equal(minorUnitsToDecimal(-100, 'USD'), null);
+  assert.equal(minorUnitsToDecimal(12.34, 'USD'), null);
+
+  // 2. Stripe signature freshness + multi-v1 key rotation
+  const secret = 'whsec_unit_test_secret';
+  const body = Buffer.from(JSON.stringify({ id: 'evt_1', type: 'payment_intent.succeeded' }));
+  const nowMs = 1_700_000_000_000;
+  const freshTs = Math.floor(nowMs / 1000) - 30;
+  const staleTs = Math.floor(nowMs / 1000) - 600;
+  const freshSig = crypto
+    .createHmac('sha256', secret)
+    .update(`${freshTs}.${body.toString('utf8')}`)
+    .digest('hex');
+  const staleSig = crypto
+    .createHmac('sha256', secret)
+    .update(`${staleTs}.${body.toString('utf8')}`)
+    .digest('hex');
+
+  assert.deepEqual(
+    verifyInboundWebhookSignature(
+      body,
+      { 'stripe-signature': `t=${freshTs},v1=0000dead,v1=${freshSig}` },
+      secret,
+      { nowMs },
+    ),
+    { ok: true, scheme: 'stripe' },
+  );
+  assert.deepEqual(
+    verifyInboundWebhookSignature(
+      body,
+      { 'stripe-signature': `t=${staleTs},v1=${staleSig}` },
+      secret,
+      {
+        nowMs,
+      },
+    ),
+    { ok: false, reason: 'timestamp_expired' },
+  );
+
+  // 3. Checkout.com Cko-Signature verification
+  const ckoSig = crypto.createHmac('sha256', secret).update(body).digest('hex');
+  assert.deepEqual(verifyInboundWebhookSignature(body, { 'cko-signature': ckoSig }, secret), {
+    ok: true,
+    scheme: 'checkout-com',
+  });
+
+  // 4. Event ID extraction & Stripe normalization
+  assert.equal(
+    extractInboundWebhookEventId({ 'x-shopify-webhook-id': 'sh_wh_42' }, { id: 'fallback' }),
+    'sh_wh_42',
+  );
+  assert.equal(extractInboundWebhookEventId({}, { id: 'evt_stripe_99' }), 'evt_stripe_99');
+
+  const parsed = parseReconcilablePaymentEvent({
+    eventType: 'payment_intent.succeeded',
+    payload: {
+      id: 'evt_stripe_99',
+      type: 'payment_intent.succeeded',
+      data: {
+        object: {
+          id: 'pi_123',
+          amount_received: 7525,
+          currency: 'usd',
+          metadata: { order_id: 'ord_abc' },
+        },
+      },
+    },
+  });
+  assert.equal(parsed.kind, 'payment_completed');
+  assert.equal(parsed.orderId, 'ord_abc');
+  assert.equal(parsed.amount, '75.25');
+  assert.equal(parsed.currency, 'USD');
+
+  // 5. Atomic deduplication in ServerStateStore
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    const first = store.recordWebhookEvent({
+      source: 'stripe',
+      eventType: 'payment_intent.succeeded',
+      externalEventId: 'evt_dedup_1',
+      payload: { id: 'evt_dedup_1' },
+    });
+    assert.equal(first.duplicate, false);
+
+    const second = store.recordWebhookEvent({
+      source: 'stripe',
+      eventType: 'payment_intent.succeeded',
+      externalEventId: 'evt_dedup_1',
+      payload: { id: 'evt_dedup_1' },
+    });
+    assert.equal(second.duplicate, true);
+    assert.equal(second.id, first.id);
+    assert.equal(store.listWebhookEvents({ source: 'stripe' }).length, 1);
+  } finally {
+    store.close();
   }
 });

@@ -315,6 +315,7 @@ CREATE TABLE IF NOT EXISTS webhook_sources (
   secret TEXT NOT NULL,
   description TEXT,
   auto_task TEXT,
+  reconcile INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -324,12 +325,17 @@ CREATE TABLE IF NOT EXISTS webhook_events (
   id TEXT PRIMARY KEY,
   source TEXT NOT NULL,
   event_type TEXT NOT NULL,
+  external_event_id TEXT,
   verified INTEGER NOT NULL DEFAULT 1,
   payload_json TEXT NOT NULL,
+  reconciliation_json TEXT,
   received_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_webhook_events_received ON webhook_events(received_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_source_ext_id
+  ON webhook_events(source, external_event_id)
+  WHERE external_event_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS outbound_webhooks (
   id TEXT PRIMARY KEY,
@@ -374,6 +380,21 @@ export class ServerStateStore {
     if (!cols.some((c) => c.name === 'auto_task')) {
       this.db.exec('ALTER TABLE webhook_sources ADD COLUMN auto_task TEXT');
     }
+    if (cols.length > 0 && !cols.some((c) => c.name === 'reconcile')) {
+      this.db.exec('ALTER TABLE webhook_sources ADD COLUMN reconcile INTEGER NOT NULL DEFAULT 0');
+    }
+    const whevCols = this.db.prepare('PRAGMA table_info(webhook_events)').all();
+    if (whevCols.length > 0 && !whevCols.some((c) => c.name === 'external_event_id')) {
+      this.db.exec('ALTER TABLE webhook_events ADD COLUMN external_event_id TEXT');
+    }
+    if (whevCols.length > 0 && !whevCols.some((c) => c.name === 'reconciliation_json')) {
+      this.db.exec('ALTER TABLE webhook_events ADD COLUMN reconciliation_json TEXT');
+    }
+    this.db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_source_ext_id
+       ON webhook_events(source, external_event_id)
+       WHERE external_event_id IS NOT NULL`,
+    );
     const dlvCols = this.db.prepare('PRAGMA table_info(outbound_webhook_deliveries)').all();
     if (dlvCols.length > 0 && !dlvCols.some((c) => c.name === 'payload_json')) {
       this.db.exec('ALTER TABLE outbound_webhook_deliveries ADD COLUMN payload_json TEXT');
@@ -1797,6 +1818,7 @@ export class ServerStateStore {
     secret = null,
     description = null,
     autoTask = null,
+    reconcile = null,
     enabled = true,
   }) {
     const cleanSource = String(source || '')
@@ -1814,15 +1836,18 @@ export class ServerStateStore {
         : existing?.secret || `whsec_${crypto.randomBytes(24).toString('base64url')}`;
     const resolvedAutoTask =
       autoTask !== null ? String(autoTask).trim() || null : (existing?.auto_task ?? null);
+    const resolvedReconcile =
+      reconcile !== null ? Boolean(reconcile) : Boolean(existing?.reconcile);
 
     this.db
       .prepare(
-        `INSERT INTO webhook_sources (source, secret, description, auto_task, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO webhook_sources (source, secret, description, auto_task, reconcile, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(source) DO UPDATE SET
            secret = excluded.secret,
            description = excluded.description,
            auto_task = excluded.auto_task,
+           reconcile = excluded.reconcile,
            enabled = excluded.enabled,
            updated_at = excluded.updated_at`,
       )
@@ -1831,6 +1856,7 @@ export class ServerStateStore {
         resolvedSecret,
         description !== null ? String(description) : (existing?.description ?? null),
         resolvedAutoTask,
+        resolvedReconcile ? 1 : 0,
         enabled ? 1 : 0,
         existing?.created_at || now,
         now,
@@ -1841,6 +1867,7 @@ export class ServerStateStore {
       secret: resolvedSecret,
       description: description !== null ? String(description) : (existing?.description ?? null),
       autoTask: resolvedAutoTask,
+      reconcile: resolvedReconcile,
       enabled: Boolean(enabled),
       createdAt: existing?.created_at || now,
       updatedAt: now,
@@ -1858,6 +1885,7 @@ export class ServerStateStore {
       secret: row.secret,
       description: row.description,
       autoTask: row.auto_task || null,
+      reconcile: Boolean(row.reconcile),
       enabled: Boolean(row.enabled),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -1870,6 +1898,7 @@ export class ServerStateStore {
       source: row.source,
       description: row.description,
       autoTask: row.auto_task || null,
+      reconcile: Boolean(row.reconcile),
       enabled: Boolean(row.enabled),
       hasSecret: Boolean(row.secret),
       createdAt: row.created_at,
@@ -1885,30 +1914,110 @@ export class ServerStateStore {
     return res.changes > 0;
   }
 
-  recordWebhookEvent({ source, eventType, verified = true, payload = {} }) {
+  recordWebhookEvent({
+    source,
+    eventType,
+    externalEventId = null,
+    verified = true,
+    payload = {},
+    reconciliation = null,
+  }) {
+    const cleanSource = String(source).toLowerCase();
+    const cleanExtId =
+      externalEventId !== null && externalEventId !== undefined && String(externalEventId).trim()
+        ? String(externalEventId).trim()
+        : null;
+
+    if (cleanExtId) {
+      const existing = this.db
+        .prepare('SELECT * FROM webhook_events WHERE source = ? AND external_event_id = ?')
+        .get(cleanSource, cleanExtId);
+      if (existing) {
+        return {
+          id: existing.id,
+          source: existing.source,
+          event_type: existing.event_type,
+          external_event_id: existing.external_event_id || null,
+          verified: Boolean(existing.verified),
+          payload: safeJsonParse(existing.payload_json, {}),
+          reconciliation: existing.reconciliation_json
+            ? safeJsonParse(existing.reconciliation_json, null)
+            : null,
+          received_at: existing.received_at,
+          duplicate: true,
+        };
+      }
+    }
+
     const id = `whev_${crypto.randomUUID().slice(0, 12)}`;
     const receivedAt = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO webhook_events (id, source, event_type, verified, payload_json, received_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        String(source),
-        String(eventType || 'event'),
-        verified ? 1 : 0,
-        JSON.stringify(payload),
-        receivedAt,
-      );
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO webhook_events (id, source, event_type, external_event_id, verified, payload_json, reconciliation_json, received_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          cleanSource,
+          String(eventType || 'event'),
+          cleanExtId,
+          verified ? 1 : 0,
+          JSON.stringify(payload),
+          reconciliation ? JSON.stringify(reconciliation) : null,
+          receivedAt,
+        );
+    } catch (err) {
+      if (cleanExtId && /unique/i.test(String(err?.message || ''))) {
+        const existing = this.db
+          .prepare('SELECT * FROM webhook_events WHERE source = ? AND external_event_id = ?')
+          .get(cleanSource, cleanExtId);
+        if (existing) {
+          return {
+            id: existing.id,
+            source: existing.source,
+            event_type: existing.event_type,
+            external_event_id: existing.external_event_id || null,
+            verified: Boolean(existing.verified),
+            payload: safeJsonParse(existing.payload_json, {}),
+            reconciliation: existing.reconciliation_json
+              ? safeJsonParse(existing.reconciliation_json, null)
+              : null,
+            received_at: existing.received_at,
+            duplicate: true,
+          };
+        }
+      }
+      throw err;
+    }
+
     return {
       id,
-      source,
+      source: cleanSource,
       event_type: eventType,
+      external_event_id: cleanExtId,
       verified: Boolean(verified),
       payload,
+      reconciliation,
       received_at: receivedAt,
+      duplicate: false,
     };
+  }
+
+  updateWebhookEventReconciliation(id, reconciliation) {
+    this.db
+      .prepare('UPDATE webhook_events SET reconciliation_json = ? WHERE id = ?')
+      .run(reconciliation ? JSON.stringify(reconciliation) : null, String(id));
+  }
+
+  countReconciledWebhooks() {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM webhook_events
+         WHERE reconciliation_json LIKE '%"status":"reconciled"%'`,
+      )
+      .get();
+    return Number(row?.count || 0);
   }
 
   listWebhookEvents({ source = null, limit = 50 } = {}) {
@@ -1926,8 +2035,10 @@ export class ServerStateStore {
       id: row.id,
       source: row.source,
       event_type: row.event_type,
+      external_event_id: row.external_event_id || null,
       verified: Boolean(row.verified),
       payload: safeJsonParse(row.payload_json, {}),
+      reconciliation: row.reconciliation_json ? safeJsonParse(row.reconciliation_json, null) : null,
       received_at: row.received_at,
     }));
   }

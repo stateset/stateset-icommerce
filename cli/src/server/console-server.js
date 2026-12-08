@@ -29,7 +29,6 @@ import {
   buildAuthProfile,
   buildClearSessionCookies,
   buildSessionCookie,
-  constantTimeEquals,
   extractPresentedToken,
   extractTailscaleIdentity,
   hasRole,
@@ -40,6 +39,11 @@ import { buildPairingDeepLink } from './qr.js';
 import { renderOperatorDashboard } from './dashboard.js';
 import { OutboundWebhookDispatcher, validateOutboundWebhookUrl } from './outbound-webhooks.js';
 import { PushNotificationDispatcher } from './push-relay.js';
+import {
+  extractInboundWebhookEventId,
+  reconcileInboundWebhookEvent,
+  verifyInboundWebhookSignature,
+} from './inbound-webhooks.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -78,45 +82,6 @@ async function readRawBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
     chunks.push(buf);
   }
   return Buffer.concat(chunks);
-}
-
-function verifyWebhookSignature(rawBodyBuf, headers, secret) {
-  if (!secret) return false;
-  const sig256 =
-    headers['x-stateset-signature-256'] ||
-    headers['x-hub-signature-256'] ||
-    headers['x-signature-256'];
-  if (typeof sig256 === 'string' && sig256.trim()) {
-    const provided = sig256
-      .trim()
-      .replace(/^sha256=/i, '')
-      .toLowerCase();
-    const expected = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('hex');
-    return constantTimeEquals(provided, expected);
-  }
-
-  const shopifyHmac = headers['x-shopify-hmac-sha256'];
-  if (typeof shopifyHmac === 'string' && shopifyHmac.trim()) {
-    const expectedB64 = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('base64');
-    return constantTimeEquals(shopifyHmac.trim(), expectedB64);
-  }
-
-  const stripeSig = headers['stripe-signature'];
-  if (typeof stripeSig === 'string' && stripeSig.trim()) {
-    const parts = Object.fromEntries(
-      stripeSig.split(',').map((entry) => {
-        const idx = entry.indexOf('=');
-        return idx > 0 ? [entry.slice(0, idx).trim(), entry.slice(idx + 1).trim()] : ['', ''];
-      }),
-    );
-    if (parts.t && parts.v1) {
-      const signedPayload = `${parts.t}.${rawBodyBuf.toString('utf8')}`;
-      const expected = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
-      return constantTimeEquals(parts.v1.toLowerCase(), expected);
-    }
-  }
-
-  return false;
 }
 
 async function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
@@ -502,6 +467,8 @@ export async function createIcommerceServer(options = {}) {
     }
   }
 
+  let duplicateWebhooksCount = 0;
+
   const turnManager = new AgentTurnManager({
     store,
     eventBus,
@@ -670,6 +637,8 @@ export async function createIcommerceServer(options = {}) {
       liveStreams: eventBus.listConnectedClients().length,
       pendingEscalations,
       webhookSources: store.listWebhookSources().length,
+      webhooksReconciled: store.countReconciledWebhooks(),
+      webhooksDuplicates: duplicateWebhooksCount,
       outboundWebhooks: store.listOutboundWebhooks().length,
       failedOutboundDeliveries: store.countFailedOutboundDeliveries(),
       pushTokensRegistered: pushDispatcher.getStatus().registeredTokens,
@@ -710,6 +679,12 @@ export async function createIcommerceServer(options = {}) {
       '# HELP stateset_server_webhook_sources Configured HMAC webhook sources',
       '# TYPE stateset_server_webhook_sources gauge',
       `stateset_server_webhook_sources ${m.webhookSources}`,
+      '# HELP stateset_server_webhooks_reconciled_total Inbound webhooks reconciled into embedded commerce state',
+      '# TYPE stateset_server_webhooks_reconciled_total gauge',
+      `stateset_server_webhooks_reconciled_total ${m.webhooksReconciled}`,
+      '# HELP stateset_server_webhooks_duplicates_total Duplicate inbound webhook deliveries skipped via idempotency',
+      '# TYPE stateset_server_webhooks_duplicates_total counter',
+      `stateset_server_webhooks_duplicates_total ${m.webhooksDuplicates}`,
       '# HELP stateset_server_outbound_webhooks_total Registered signed outbound webhook targets',
       '# TYPE stateset_server_outbound_webhooks_total gauge',
       `stateset_server_outbound_webhooks_total ${m.outboundWebhooks}`,
@@ -1371,8 +1346,15 @@ export async function createIcommerceServer(options = {}) {
           return sendJson(res, 404, { error: `Unknown or disabled webhook source: ${sourceName}` });
         }
         const rawBuf = await readRawBody(req);
-        if (!verifyWebhookSignature(rawBuf, req.headers, sourceCfg.secret)) {
-          return sendJson(res, 401, { error: 'Invalid webhook signature.' });
+        const sigResult = verifyInboundWebhookSignature(rawBuf, req.headers, sourceCfg.secret);
+        if (!sigResult.ok) {
+          return sendJson(res, 401, {
+            error:
+              sigResult.reason === 'timestamp_expired'
+                ? 'Webhook signature timestamp expired.'
+                : 'Invalid webhook signature.',
+            reason: sigResult.reason,
+          });
         }
         let payload = {};
         try {
@@ -1387,12 +1369,42 @@ export async function createIcommerceServer(options = {}) {
             payload?.event ||
             'webhook',
         );
+        const externalEventId = extractInboundWebhookEventId(req.headers, payload);
         const recorded = store.recordWebhookEvent({
           source: sourceName,
           eventType,
+          externalEventId,
           verified: true,
           payload,
         });
+
+        if (recorded.duplicate) {
+          duplicateWebhooksCount += 1;
+          return sendJson(res, 200, {
+            success: true,
+            duplicate: true,
+            id: recorded.id,
+            source: sourceName,
+            event_type: recorded.event_type,
+            external_event_id: recorded.external_event_id,
+            reconciliation: recorded.reconciliation,
+          });
+        }
+
+        let reconciliation = null;
+        if (sourceCfg.reconcile) {
+          reconciliation = await reconcileInboundWebhookEvent({
+            source: sourceName,
+            eventType,
+            webhookEventId: recorded.id,
+            payload,
+            commerce,
+            store,
+            eventBus,
+            allowApply,
+          });
+          store.updateWebhookEventReconciliation(recorded.id, reconciliation);
+        }
 
         let triggeredLoopId = null;
         if (sourceCfg.autoTask) {
@@ -1422,16 +1434,21 @@ export async function createIcommerceServer(options = {}) {
 
         eventBus.publish(`commerce.webhook.${sourceName}`, {
           webhook_event_id: recorded.id,
+          external_event_id: recorded.external_event_id,
           source: sourceName,
           event_type: eventType,
           triggered_loop_id: triggeredLoopId,
+          reconciliation,
         });
         return sendJson(res, 200, {
           success: true,
+          duplicate: false,
           id: recorded.id,
           source: sourceName,
           event_type: eventType,
+          external_event_id: recorded.external_event_id,
           triggered_loop_id: triggeredLoopId,
+          reconciliation,
         });
       }
 
@@ -1459,6 +1476,7 @@ export async function createIcommerceServer(options = {}) {
                 : typeof body.auto_task === 'string'
                   ? body.auto_task
                   : null,
+            reconcile: body.reconcile !== undefined ? Boolean(body.reconcile) : null,
             enabled: body.enabled !== false,
           });
           return sendJson(res, 201, { success: true, webhook: created });

@@ -816,7 +816,7 @@ test('iCommerce Server verifies inbound HMAC webhooks, persists history, and bro
 
     // 4. Verified Stripe timestamped signature delivery (`t=...,v1=...`)
     const stripeBody = JSON.stringify({ id: 'evt_1', type: 'payment_intent.succeeded' });
-    const ts = '1735689600';
+    const ts = String(Math.floor(Date.now() / 1000));
     const stripeSig = crypto
       .createHmac('sha256', 'whsec_test_secret_456')
       .update(`${ts}.${stripeBody}`)
@@ -2963,5 +2963,209 @@ test('stateset-server init --strict bootstraps kernel governance and passes Doct
     }
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test('iCommerce Server enforces webhook replay protection and governed Stripe payment/refund reconciliation', async () => {
+  const adminToken = 'ss_srv_wh_reconcile_token_808';
+  const stripeSecret = 'whsec_live_reconcile_secret';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Webhook Reconcile Store',
+    seedDemo: true,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  const signStripe = (payloadObj, tsSec = Math.floor(Date.now() / 1000)) => {
+    const raw = JSON.stringify(payloadObj);
+    const v1 = crypto.createHmac('sha256', stripeSecret).update(`${tsSec}.${raw}`).digest('hex');
+    return { raw, header: `t=${tsSec},v1=${v1}` };
+  };
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Set single-refund spend cap to $30.00
+    server.store.updateOperatorPolicy({ maxSingleRefundAmount: '30.00' }, 'test');
+
+    // Create a fresh order to reconcile payments against
+    const cust = await server.commerce.customers.create({
+      email: 'stripe-reconcile@example.com',
+      firstName: 'Stripe',
+      lastName: 'Buyer',
+    });
+    const prod = await server.commerce.products.create({
+      name: 'Pour-Over Kettle',
+      variants: [{ sku: 'KTL-100', name: 'Pour-Over Kettle', price: 54.99 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    const order = await server.commerce.orders.create({
+      customerId: cust.id,
+      items: [{ sku: 'KTL-100', name: 'Pour-Over Kettle', quantity: 1, unitPrice: 54.99 }],
+      currency: 'USD',
+    });
+
+    // Register Stripe webhook with --reconcile via CLI
+    const regOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'webhooks',
+          'add',
+          'stripe',
+          '--secret',
+          stripeSecret,
+          '--reconcile',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(regOut.success, true);
+    assert.equal(regOut.webhook.reconcile, true);
+
+    const initialPayments = (await server.commerce.payments.list()).length;
+
+    // 1. Stale Stripe timestamp (600s old) is rejected with 401 timestamp_expired
+    const payEvent = {
+      id: 'evt_stripe_pay_001',
+      type: 'payment_intent.succeeded',
+      data: {
+        object: {
+          id: 'pi_reconcile_001',
+          amount_received: 5499,
+          currency: 'usd',
+          metadata: { order_id: order.id },
+        },
+      },
+    };
+    const stale = signStripe(payEvent, Math.floor(Date.now() / 1000) - 600);
+    const staleRes = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': stale.header },
+      body: stale.raw,
+    });
+    assert.equal(staleRes.status, 401);
+    assert.equal((await staleRes.json()).reason, 'timestamp_expired');
+
+    // 2. Fresh payment_intent.succeeded reconciles payment in exact decimal ("54.99")
+    const freshPay = signStripe(payEvent);
+    const payRes = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': freshPay.header },
+      body: freshPay.raw,
+    });
+    assert.equal(payRes.status, 200);
+    const payJson = await payRes.json();
+    assert.equal(payJson.duplicate, false);
+    assert.equal(payJson.reconciliation.status, 'reconciled');
+    assert.equal(payJson.reconciliation.kind, 'payment_completed');
+    assert.equal(payJson.reconciliation.amount, '54.99');
+    assert.ok(payJson.reconciliation.paymentId);
+    assert.equal((await server.commerce.payments.list()).length, initialPayments + 1);
+
+    // 3. Replaying the exact same event ID is deduplicated without double-recording payment
+    const replayRes = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': freshPay.header },
+      body: freshPay.raw,
+    });
+    assert.equal(replayRes.status, 200);
+    const replayJson = await replayRes.json();
+    assert.equal(replayJson.duplicate, true);
+    assert.equal(replayJson.id, payJson.id);
+    assert.equal((await server.commerce.payments.list()).length, initialPayments + 1);
+
+    // 4. Refund exceeding spend cap ($45.00 > $30.00) is policy_blocked and creates an escalation
+    const overCapRefund = signStripe({
+      id: 'evt_stripe_ref_over',
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_001',
+          amount_refunded: 4500,
+          currency: 'usd',
+          metadata: { payment_id: payJson.reconciliation.paymentId },
+        },
+      },
+    });
+    const overRes = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': overCapRefund.header },
+      body: overCapRefund.raw,
+    });
+    assert.equal(overRes.status, 200);
+    const overJson = await overRes.json();
+    assert.equal(overJson.reconciliation.status, 'policy_blocked');
+    assert.equal(overJson.reconciliation.reason, 'max_single_refund_exceeded');
+    assert.ok(overJson.reconciliation.escalationId);
+
+    // 5. Refund within spend cap ($15.00 <= $30.00) reconciles cleanly
+    const okRefund = signStripe({
+      id: 'evt_stripe_ref_ok',
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_002',
+          amount_refunded: 1500,
+          currency: 'usd',
+          metadata: { payment_id: payJson.reconciliation.paymentId },
+        },
+      },
+    });
+    const okRefRes = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': okRefund.header },
+      body: okRefund.raw,
+    });
+    assert.equal(okRefRes.status, 200);
+    const okRefJson = await okRefRes.json();
+    assert.equal(okRefJson.reconciliation.status, 'reconciled');
+    assert.equal(okRefJson.reconciliation.kind, 'payment_refunded');
+    assert.equal(okRefJson.reconciliation.amount, '15.00');
+
+    // 6. Payment failure escalates cleanly for operator review
+    const failPay = signStripe({
+      id: 'evt_stripe_fail_001',
+      type: 'payment_intent.payment_failed',
+      data: {
+        object: {
+          id: 'pi_fail_001',
+          amount: 5499,
+          currency: 'usd',
+          last_payment_error: { message: 'Card declined: insufficient funds' },
+          metadata: { order_id: order.id },
+        },
+      },
+    });
+    const failRes = await fetch(`${info.url}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': failPay.header },
+      body: failPay.raw,
+    });
+    assert.equal(failRes.status, 200);
+    const failJson = await failRes.json();
+    assert.equal(failJson.reconciliation.status, 'escalated');
+    assert.ok(failJson.reconciliation.escalationId);
+
+    // 7. Prometheus /metrics reports reconciled & duplicate webhook counters
+    const promText = await fetch(`${info.url}/metrics`, { headers: adminHeaders }).then((r) =>
+      r.text(),
+    );
+    assert.match(promText, /stateset_server_webhooks_reconciled_total 2/);
+    assert.match(promText, /stateset_server_webhooks_duplicates_total 1/);
+  } finally {
+    await server.close();
   }
 });
