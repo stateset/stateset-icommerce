@@ -58,6 +58,7 @@ import {
   parseDecimalToScaled,
 } from './storefront.js';
 import { renderPublicStorefront } from './storefront-html.js';
+import { calculateCashChange, renderPosRegister } from './pos-html.js';
 import { buildRobotsTxt, buildSitemapXml, renderProductDetailPage } from './storefront-seo.js';
 import { MAX_CSV_BYTES, importCsvIntoCommerce } from './csv-import.js';
 import {
@@ -606,7 +607,12 @@ export async function createIcommerceServer(options = {}) {
     return catalog;
   }
 
-  async function resolveStorefrontQuote({ items, couponCode = null, giftCardCode = null } = {}) {
+  async function resolveStorefrontQuote({
+    items,
+    couponCode = null,
+    giftCardCode = null,
+    inPerson = false,
+  } = {}) {
     if (!commerce?.products) {
       const err = new Error('Commerce store unavailable.');
       err.statusCode = 503;
@@ -750,8 +756,8 @@ export async function createIcommerceServer(options = {}) {
       lineItems: resolvedItems,
       currency: sf.currency,
       taxRateBps: sf.taxRateBps,
-      shippingFlatRate: sf.shippingFlatRate,
-      freeShippingThreshold: sf.freeShippingThreshold,
+      shippingFlatRate: inPerson ? '0.00' : sf.shippingFlatRate,
+      freeShippingThreshold: inPerson ? null : sf.freeShippingThreshold,
       promotion,
       couponCode: cleanCode,
       giftCard,
@@ -1440,6 +1446,239 @@ export async function createIcommerceServer(options = {}) {
       }
 
       // ------------------------------------------------------------------------
+      // Offline-First Retail Point-of-Sale (`GET /pos`, `POST /api/pos/checkout`)
+      // ------------------------------------------------------------------------
+      if (method === 'GET' && (pathname === '/pos' || pathname === '/pos/')) {
+        const sf = store.getStorefrontConfig();
+        const { html, csp } = renderPosRegister({
+          serverName: sf.storeName || meta.serverName,
+          currency: sf.currency,
+          locale: sf.locale,
+          accentColor: sf.accentColor,
+          allowApply,
+        });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': csp,
+          ...SECURITY_HEADERS,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/pos/checkout') {
+        const auth = requireAuth(req, res, 'operator');
+        if (!auth) return;
+        if (!checkCommerceWriteGuards(res)) return;
+        if (!commerce?.orders) {
+          return sendJson(res, 503, { error: 'Commerce store unavailable.' });
+        }
+        const body = await readJsonBody(req);
+        const paymentMethodRaw = String(body.paymentMethod || 'cash')
+          .trim()
+          .toLowerCase();
+        if (!['cash', 'card', 'gift_card', 'other'].includes(paymentMethodRaw)) {
+          return sendJson(res, 400, {
+            error: 'paymentMethod must be one of: cash, card, gift_card, other.',
+          });
+        }
+        const customerEmail =
+          typeof body.customerEmail === 'string' && body.customerEmail.trim()
+            ? body.customerEmail.trim().toLowerCase()
+            : 'pos-walkin@store.local';
+
+        try {
+          const resolved = await resolveStorefrontQuote({
+            items: body.items,
+            couponCode: body.couponCode ?? null,
+            giftCardCode: body.giftCardCode ?? null,
+            inPerson: true,
+          });
+          if (resolved.outOfStock.length > 0) {
+            return sendJson(res, 409, {
+              error: 'Insufficient inventory for one or more scanned items.',
+              outOfStock: resolved.outOfStock,
+            });
+          }
+
+          let cash = null;
+          const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
+          if (paymentMethodRaw === 'cash' && dueScaled > 0n) {
+            const tenderedStr =
+              body.tenderedAmount !== undefined && body.tenderedAmount !== null
+                ? String(body.tenderedAmount)
+                : resolved.quote.amountDue;
+            cash = calculateCashChange(
+              resolved.quote.amountDue,
+              tenderedStr,
+              resolved.quote.currency,
+            );
+            if (!cash.sufficient) {
+              return sendJson(res, 400, {
+                error: `Insufficient cash tendered (short by ${cash.shortfall} ${cash.currency}).`,
+                cash,
+              });
+            }
+          }
+
+          let customer = null;
+          if (typeof commerce.customers?.getByEmail === 'function') {
+            customer = await commerce.customers.getByEmail(customerEmail).catch(() => null);
+          }
+          if (!customer) {
+            const allCust = await safeCommerceList(() => commerce.customers?.list?.());
+            customer =
+              allCust.find(
+                (c) =>
+                  String(c?.email || '')
+                    .trim()
+                    .toLowerCase() === customerEmail,
+              ) || null;
+          }
+          if (!customer) {
+            customer = await commerce.customers.create({
+              email: customerEmail,
+              firstName: customerEmail === 'pos-walkin@store.local' ? 'Walk-In' : 'POS',
+              lastName: 'Customer',
+            });
+          }
+
+          const orderItems = resolved.quote.items.map((it) => ({
+            sku: it.sku,
+            name: it.name,
+            quantity: it.quantity,
+            unitPrice: it.unitPrice,
+          }));
+          const order =
+            typeof commerce.orders.createExact === 'function'
+              ? await commerce.orders.createExact({
+                  customerId: customer.id,
+                  items: orderItems,
+                  currency: resolved.quote.currency,
+                })
+              : await commerce.orders.create({
+                  customerId: customer.id,
+                  items: orderItems.map((it) => ({ ...it, unitPrice: Number(it.unitPrice) })),
+                  currency: resolved.quote.currency,
+                });
+          const orderRef = order.orderNumber || order.id;
+
+          let giftCardRedemption = null;
+          if (
+            resolved.giftCard &&
+            resolved.quote.appliedGiftCard &&
+            parseDecimalToScaled(resolved.quote.appliedGiftCard.appliedAmount, 'giftCard') > 0n &&
+            typeof commerce.giftCards?.charge === 'function'
+          ) {
+            const tx = await commerce.giftCards.charge(
+              resolved.giftCard.id,
+              resolved.quote.appliedGiftCard.appliedAmount,
+              order.id,
+              `POS sale ${orderRef}`,
+            );
+            giftCardRedemption = {
+              code: resolved.giftCard.code,
+              amountApplied: resolved.quote.appliedGiftCard.appliedAmount,
+              balanceAfter: String(
+                tx?.balanceAfter ?? resolved.quote.appliedGiftCard.remainingBalance,
+              ),
+            };
+          }
+
+          // Record settled payment in the commerce ledger (capped to order ledger total so tax never overflows invariant)
+          let paymentRecord = null;
+          if (dueScaled > 0n && commerce.payments) {
+            const orderTotalScaled = parseDecimalToScaled(
+              String(order.totalAmountExact ?? order.totalAmount ?? resolved.quote.amountDue),
+              'orderTotal',
+            );
+            const recordScaled = dueScaled <= orderTotalScaled ? dueScaled : orderTotalScaled;
+            if (recordScaled > 0n) {
+              const decimals = currencyMinorDecimals(resolved.quote.currency);
+              const recordAmt = formatScaledDecimal(recordScaled, decimals);
+              const ledgerMethod = paymentMethodRaw === 'card' ? 'credit_card' : 'other';
+              let pay =
+                typeof commerce.payments.createExact === 'function'
+                  ? await commerce.payments.createExact({
+                      orderId: order.id,
+                      amount: recordAmt,
+                      currency: resolved.quote.currency,
+                      paymentMethod: ledgerMethod,
+                    })
+                  : await commerce.payments.create({
+                      orderId: order.id,
+                      amount: Number(recordAmt),
+                      currency: resolved.quote.currency,
+                      method: ledgerMethod,
+                    });
+              if (pay?.id && typeof commerce.payments.markCompleted === 'function') {
+                pay = await commerce.payments.markCompleted(pay.id).catch(() => pay);
+              }
+              paymentRecord = pay;
+            }
+          }
+
+          const createdAt = order.createdAt || new Date().toISOString();
+          const receiptDigest = computeOrderReceiptDigest({
+            orderId: order.id,
+            orderNumber: orderRef,
+            currency: resolved.quote.currency,
+            totalAmount: resolved.quote.total,
+            amountDue: resolved.quote.amountDue,
+            giftCardApplied: resolved.quote.giftCardApplied,
+            items: resolved.quote.items,
+            createdAt,
+          });
+          const receiptUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}/receipt?email=${encodeURIComponent(customerEmail)}`;
+
+          eventBus.publish('commerce.pos.sale_completed', {
+            order_id: order.id,
+            order_number: orderRef,
+            payment_method: paymentMethodRaw,
+            total: resolved.quote.total,
+            currency: resolved.quote.currency,
+            change_due: cash?.changeDue || '0.00',
+            cashier: auth.principal.name,
+            receipt_digest: receiptDigest,
+          });
+          eventBus.publish('commerce.order.created', {
+            order_id: order.id,
+            order_number: orderRef,
+            source: 'pos',
+            total: resolved.quote.total,
+            currency: resolved.quote.currency,
+            actor: auth.principal.name,
+          });
+
+          return sendJson(res, 201, {
+            success: true,
+            order: {
+              id: order.id,
+              orderNumber: orderRef,
+              status: order.status || 'pending',
+              currency: resolved.quote.currency,
+              totalAmount: resolved.quote.total,
+              amountDue: resolved.quote.amountDue,
+              items: resolved.quote.items,
+              createdAt,
+            },
+            quote: resolved.quote,
+            paymentMethod: paymentMethodRaw,
+            paymentRecord,
+            cash,
+            giftCard: giftCardRedemption,
+            receiptDigest,
+            receiptUrl,
+          });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // ------------------------------------------------------------------------
       // Public Storefront Web App (`GET /shop`, `/shop/p/:sku`), SEO, & API
       // ------------------------------------------------------------------------
       if (method === 'GET' && pathname === '/robots.txt') {
@@ -1949,6 +2188,7 @@ export async function createIcommerceServer(options = {}) {
             items: body.items,
             couponCode: body.couponCode ?? body.coupon_code ?? null,
             giftCardCode: body.giftCardCode ?? body.gift_card_code ?? null,
+            inPerson: Boolean(body.inPerson),
           });
           return sendJson(res, 200, {
             quote: resolved.quote,
@@ -2608,6 +2848,7 @@ export async function createIcommerceServer(options = {}) {
             pairing: true,
             webhooks: true,
             storefront: Boolean(store.getStorefrontConfig().enabled),
+            pos: true,
             mcp: Boolean(mcpNodeHandler),
             tailscaleAuth: Boolean(trustTailscaleHeaders),
           },

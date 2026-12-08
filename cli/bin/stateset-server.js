@@ -474,6 +474,7 @@ async function cmdSetup(values) {
     endpoints: {
       dashboard: `${baseUrl}/`,
       storefront: `${baseUrl}/shop`,
+      pos: `${baseUrl}/pos`,
       storefrontApi: `${baseUrl}/api/storefront/products`,
       agentDiscovery: `${baseUrl}/.well-known/agent-commerce.json`,
       mcp: `${baseUrl}/mcp`,

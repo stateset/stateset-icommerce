@@ -597,12 +597,12 @@
         "count": 29
       },
       {
-        "name": "sync",
+        "name": "server",
         "count": 26
       },
       {
-        "name": "server",
-        "count": 25
+        "name": "sync",
+        "count": 26
       },
       {
         "name": "adapters",

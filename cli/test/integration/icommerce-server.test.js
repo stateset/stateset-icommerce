@@ -4162,3 +4162,94 @@ test('Storefront imports Shopify Image Src media, applies visual themes/banners,
     await server.close();
   }
 });
+
+test('Offline-first Retail POS (/pos) enforces auth, computes exact cash change, captures payment, and syncs live storefront stock', async () => {
+  const adminToken = 'ss_srv_wave28_pos_token_8282';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Pop-Up Coffee Bar',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Barista', role: 'operator', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    server.store.updateStorefrontConfig(
+      { currency: 'USD', taxRateBps: 1000, shippingFlatRate: '9.99' },
+      'test',
+    );
+
+    const prod = await server.commerce.products.create({
+      name: 'Cold Brew Bottle',
+      variants: [{ sku: 'CB-01', name: 'Cold Brew Bottle', price: 6.0 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'CB-01',
+      name: 'Cold Brew Bottle',
+      initialQuantity: 3,
+    });
+
+    // 1. GET /pos serves CSP-nonce-hardened register UI
+    const posPage = await fetch(`${info.url}/pos`);
+    assert.equal(posPage.status, 200);
+    assert.match(posPage.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+    assert.match(await posPage.text(), /POS Register/);
+
+    // 2. Unauthenticated POS checkout is rejected with 401
+    const unauth = await fetch(`${info.url}/api/pos/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ sku: 'CB-01', quantity: 1 }], paymentMethod: 'cash' }),
+    });
+    assert.equal(unauth.status, 401);
+
+    // 3. Insufficient cash tender fails cleanly with 400 + exact shortfall (3 * $6 = $18 + 10% tax = $19.80, zero shipping!)
+    const shortRes = await fetch(`${info.url}/api/pos/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        items: [{ sku: 'CB-01', quantity: 3 }],
+        paymentMethod: 'cash',
+        tenderedAmount: '15.00',
+      }),
+    });
+    assert.equal(shortRes.status, 400);
+    const shortJson = await shortRes.json();
+    assert.equal(shortJson.cash.shortfall, '4.80');
+
+    // 4. Complete in-person sale of all 3 bottles with $25 cash -> $5.20 change due, zero shipping, payment completed, /shop shows Sold Out!
+    const saleRes = await fetch(`${info.url}/api/pos/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        items: [{ sku: 'CB-01', quantity: 3 }],
+        paymentMethod: 'cash',
+        tenderedAmount: '25.00',
+      }),
+    });
+    assert.equal(saleRes.status, 201);
+    const sale = await saleRes.json();
+    assert.equal(sale.success, true);
+    assert.equal(sale.quote.shippingAmount, '0.00');
+    assert.equal(sale.quote.total, '19.80');
+    assert.equal(sale.cash.changeDue, '5.20');
+    assert.equal(sale.paymentRecord.status, 'completed');
+    assert.match(sale.receiptDigest, /^sha256:[0-9a-f]{64}$/);
+
+    // Cross-channel live stock check: /api/storefront/products immediately reflects 0 available (inStock: false)!
+    const sfCat = await fetch(`${info.url}/api/storefront/products`).then((r) => r.json());
+    assert.equal(sfCat.products[0].availableQty, 0);
+    assert.equal(sfCat.products[0].inStock, false);
+
+    // Receipt URL works for the POS sale
+    const rcpt = await fetch(`${info.url}${sale.receiptUrl}`);
+    assert.equal(rcpt.status, 200);
+  } finally {
+    await server.close();
+  }
+});

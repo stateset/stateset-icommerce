@@ -71,6 +71,7 @@ import {
   buildStorefrontCatalogJsonLd,
   serializeSafeJsonLd,
 } from '../../src/server/storefront-seo.js';
+import { calculateCashChange } from '../../src/server/pos-html.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -1036,4 +1037,23 @@ test('Storefront i18n (8 languages + Arabic RTL) and SEO JSON-LD/sitemap/robots 
   assert.match(robots, /Allow: \/shop/);
   assert.match(robots, /Disallow: \/api\/server\//);
   assert.match(robots, /Sitemap: https:\/\/shop\.example\/sitemap\.xml/);
+});
+
+test('POS cash tender calculator computes exact BigInt change due across USD, JPY, and KWD', () => {
+  const usd = calculateCashChange('17.35', '20.00', 'USD');
+  assert.equal(usd.sufficient, true);
+  assert.equal(usd.changeDue, '2.65');
+  assert.equal(usd.shortfall, '0.00');
+
+  const short = calculateCashChange('17.35', '15.00', 'USD');
+  assert.equal(short.sufficient, false);
+  assert.equal(short.shortfall, '2.35');
+
+  const jpy = calculateCashChange('1850', '2000', 'JPY');
+  assert.equal(jpy.sufficient, true);
+  assert.equal(jpy.changeDue, '150');
+
+  const kwd = calculateCashChange('4.125', '5.000', 'KWD');
+  assert.equal(kwd.sufficient, true);
+  assert.equal(kwd.changeDue, '0.875');
 });

@@ -143,6 +143,7 @@ export function renderOperatorDashboard({
             <button id="backup-btn" type="button">Hot Backup</button>
             <button id="maintenance-btn" type="button">Maintenance: Off</button>
             <button id="storefront-btn" type="button">Open Storefront (/shop)</button>
+            <button id="pos-btn" type="button">Open POS (/pos)</button>
             <button id="logout-btn" type="button">Sign Out</button>
           </div>
         </div>
@@ -704,6 +705,9 @@ export function renderOperatorDashboard({
       }
       document.getElementById('storefront-btn').addEventListener('click', function () {
         window.open('/shop', '_blank', 'noopener');
+      });
+      document.getElementById('pos-btn').addEventListener('click', function () {
+        window.open('/pos', '_blank', 'noopener');
       });
       var importFileInput = document.getElementById('import-file');
       var importCsvBox = document.getElementById('import-csv');

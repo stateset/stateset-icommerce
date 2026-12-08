@@ -69,6 +69,7 @@ export {
   buildAgentCommerceManifest,
 } from './storefront.js';
 export { renderPublicStorefront } from './storefront-html.js';
+export { calculateCashChange, renderPosRegister } from './pos-html.js';
 export { SUPPORTED_STOREFRONT_LANGS, resolveStorefrontLanguage } from './storefront-i18n.js';
 export {
   serializeSafeJsonLd,
