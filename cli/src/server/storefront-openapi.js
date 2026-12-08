@@ -150,6 +150,13 @@ export function buildStorefrontOpenApiSpec({
               schema: { type: 'string' },
               description: 'Filter products by category/type (case-insensitive)',
             },
+            {
+              name: 'currency',
+              in: 'query',
+              schema: { type: 'string' },
+              description:
+                'Optional configured display FX ISO-4217 currency code (exact BigInt conversion)',
+            },
             { name: 'limit', in: 'query', schema: { type: 'integer', default: 100 } },
           ],
           responses: { 200: { description: 'Active product catalog' } },

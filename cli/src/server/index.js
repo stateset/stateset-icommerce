@@ -64,6 +64,7 @@ export {
   parseDecimalToScaled,
   formatScaledDecimal,
   normalizeNonNegativeDecimal,
+  convertCurrencyAmountExact,
   normalizeStorefrontConfigPatch,
   calculateStorefrontQuote,
   buildAgentCommerceManifest,
@@ -108,6 +109,16 @@ export {
   computeOrderReceiptDigest,
   renderPrintableOrderReceiptHtml,
 } from './payment-checkout.js';
+export {
+  REGIONAL_PAYMENT_ADAPTERS,
+  listRegionalPaymentAdapters,
+  createMercadoPagoPreference,
+  createRazorpayPaymentLink,
+  createPaystackTransaction,
+  initiateMpesaStkPush,
+  confirmTossPayment,
+  createTapCharge,
+} from './payment-adapters.js';
 export {
   MAX_CSV_BYTES,
   MAX_CSV_ROWS,

@@ -49,6 +49,17 @@ This project follows Keep a Changelog and Semantic Versioning.
   - **Printable Warehouse Packing Slips**: Authenticated CSP-hardened
     `GET /api/commerce/orders/:id/packing-slip` pick-pack sheets linked from
     every order card in `/dashboard`.
+  - **Regional PSP Adapters, Multi-Currency Display FX, Messaging Commerce & Global CSV Importers**:
+    Zero-dependency regional checkout adapters (`payment-adapters.js`) and
+    cryptographic inbound webhook reconciliation (`inbound-webhooks.js`) for
+    **Mercado Pago** (LATAM), **Razorpay** (India), **Paystack** & **M-Pesa
+    Daraja** (Africa), **Toss Payments** (South Korea), and **Tap Payments**
+    (Middle East/GCC); pure-`BigInt` multi-currency display FX (`displayCurrencies`
+    - `GET /api/storefront/products?currency=` + `/shop` switcher); 1-tap
+      **WhatsApp / LINE / Telegram** messaging commerce & phone-first landmark
+      checkout; auto-detected **WooCommerce**, **Shopee/Lazada**, **Cafe24**, and
+      **Nuvemshop/Tiendanube** CSV product importers (including European comma
+      decimals); and the 12-region guide (`docs/src/global-commerce.md`).
   - **Zero-SaaS Global Payment Rails & Statutory Compliance Engine**:
     Multi-method storefront checkout supporting Cash on Delivery (`cod` with
     exact-decimal `codMaxAmount` cap), DACH/B2B Open Invoice (`net_invoice` /

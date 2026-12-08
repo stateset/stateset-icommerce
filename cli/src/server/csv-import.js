@@ -134,13 +134,21 @@ export function normalizePriceString(raw) {
   if (raw === null || raw === undefined) return null;
   let cleaned = String(raw).trim();
   if (!cleaned) return null;
-  // Remove leading/trailing currency symbols or ISO codes like USD / EUR
+  // Remove leading/trailing currency symbols or ISO codes like USD / EUR / R$ / ¥ / ₩
   cleaned = cleaned
-    .replace(/^[$€£¥₹₩CHF\s]+/i, '')
-    .replace(/\s*(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|KWD)$/i, '')
+    .replace(/^(?:R\$|S\$|A\$|HK\$|NT\$|[$€£¥₹₩CHF\s])+/i, '')
+    .replace(
+      /\s*(?:USD|EUR|GBP|JPY|KRW|CNY|SGD|INR|BRL|MXN|SAR|AED|ZAR|NGN|KES|CAD|AUD|NZD|CHF|KWD)$/i,
+      '',
+    )
     .trim();
-  // Remove thousands separators (e.g. 1,299.99 -> 1299.99)
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(cleaned)) {
+  // European / LATAM comma decimal format (e.g. "1.299,99" or "19,99" -> "1299.99" / "19.99")
+  if (/^\d{1,3}(?:\.\d{3})+,\d{1,4}$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d+,\d{1,4}$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(cleaned)) {
+    // US/UK/Asia thousands separators (e.g. 1,299.99 -> 1299.99)
     cleaned = cleaned.replace(/,/g, '');
   }
   if (!/^\d+(?:\.\d{1,6})?$/.test(cleaned)) {
@@ -190,11 +198,12 @@ function pickCol(data, names) {
 }
 
 /**
- * Detect whether a CSV is a Shopify export or generic spreadsheet.
+ * Detect whether a CSV is a Shopify, WooCommerce, Shopee, Cafe24, Nuvemshop/Tiendanube,
+ * or generic spreadsheet export.
  *
  * @param {string[]} headers
  * @param {'products' | 'customers'} entity
- * @returns {'shopify' | 'generic'}
+ * @returns {'shopify' | 'woocommerce' | 'shopee' | 'cafe24' | 'nuvemshop' | 'generic'}
  */
 export function detectCsvFormat(headers, entity) {
   const set = new Set(headers.map((h) => h.toLowerCase()));
@@ -204,6 +213,21 @@ export function detectCsvFormat(headers, entity) {
       (set.has('variant price') || set.has('variant sku') || set.has('body (html)'))
     ) {
       return 'shopify';
+    }
+    if (set.has('regular price') && (set.has('sku') || set.has('name') || set.has('in stock?'))) {
+      return 'woocommerce';
+    }
+    if (set.has('상품명') && (set.has('판매가') || set.has('자체 상품코드'))) {
+      return 'cafe24';
+    }
+    if (
+      (set.has('identificador de url') || set.has('identificador de url')) &&
+      (set.has('preço') || set.has('precio') || set.has('nome') || set.has('nombre'))
+    ) {
+      return 'nuvemshop';
+    }
+    if (set.has('product name') && (set.has('parent sku') || set.has('variation name'))) {
+      return 'shopee';
     }
     return 'generic';
   }
@@ -346,17 +370,72 @@ export function parseProductsCsv(csvText, opts = {}) {
     return { format, products, errors, totalRows: rows.length };
   }
 
-  // Generic flat CSV (one product/SKU per row)
+  // Global platform flat/single-row CSVs: WooCommerce, Shopee, Cafe24, Nuvemshop/Tiendanube, and Generic
   const products = [];
   for (const { rowNumber, data } of rows) {
-    const name = pickCol(data, ['name', 'title', 'product', 'product_name', 'Product Name']);
-    const rawSku = pickCol(data, ['sku', 'SKU', 'variant_sku', 'code']);
-    const rawPrice = pickCol(data, ['price', 'unit_price', 'amount', 'Price']);
+    const name = pickCol(data, [
+      'name',
+      'Name',
+      'title',
+      'Title',
+      'product',
+      'product_name',
+      'Product Name',
+      '상품명',
+      'Nome',
+      'Nombre',
+    ]);
+    const rawSku = pickCol(data, [
+      'sku',
+      'SKU',
+      'variant_sku',
+      'Variant SKU',
+      'Parent SKU',
+      '자체 상품코드',
+      'Código (SKU)',
+      'Código',
+      'code',
+    ]);
+    const rawPrice = pickCol(data, [
+      'Sale price',
+      'Regular price',
+      'price',
+      'unit_price',
+      'amount',
+      'Price',
+      '판매가',
+      'Preço',
+      'Precio',
+    ]);
     const description = stripHtmlToText(
-      pickCol(data, ['description', 'desc', 'body', 'Description']),
+      pickCol(data, [
+        'Short description',
+        'description',
+        'desc',
+        'body',
+        'Description',
+        '상품요약설명',
+        'Descrição',
+        'Descripción',
+      ]),
     );
-    const rawStock = pickCol(data, ['stock', 'quantity', 'qty', 'inventory', 'initial_quantity']);
-    const rawStatus = pickCol(data, ['status', 'active']).toLowerCase();
+    const rawStock = pickCol(data, [
+      'Stock',
+      'stock',
+      'quantity',
+      'qty',
+      'inventory',
+      'initial_quantity',
+      '재고수량',
+      'Estoque',
+    ]);
+    const rawStatus = pickCol(data, [
+      'status',
+      'Status',
+      'Published',
+      'active',
+      'Exibir na loja',
+    ]).toLowerCase();
 
     if (!name && !rawSku) {
       errors.push({ row: rowNumber, field: 'name', message: 'Row requires at least name or sku.' });
@@ -389,14 +468,35 @@ export function parseProductsCsv(csvText, opts = {}) {
 
     /** @type {'active' | 'draft' | 'archived'} */
     let status = 'active';
-    if (rawStatus === 'draft' || rawStatus === 'false' || rawStatus === '0') status = 'draft';
-    else if (rawStatus === 'archived') status = 'archived';
+    if (
+      rawStatus === 'draft' ||
+      rawStatus === 'false' ||
+      rawStatus === '0' ||
+      rawStatus === 'não' ||
+      rawStatus === 'no'
+    ) {
+      status = 'draft';
+    } else if (rawStatus === 'archived') {
+      status = 'archived';
+    }
 
     const resolvedName = name || rawSku;
     const sku = rawSku || deriveFallbackSku(resolvedName, rowNumber - 1);
-    const imageUrl = pickCol(data, ['image_url', 'image', 'imageUrl', 'Image Src']) || null;
+    const rawImages = pickCol(data, ['Images', 'image_url', 'image', 'imageUrl', 'Image Src']);
+    const imageUrl = rawImages ? rawImages.split(',')[0].trim() : null;
     const imageAlt = pickCol(data, ['image_alt', 'imageAlt', 'Image Alt Text']) || resolvedName;
-    const category = pickCol(data, ['category', 'Category', 'type', 'Type', 'collection']) || null;
+    const rawCategory = pickCol(data, [
+      'Categories',
+      'category',
+      'Category',
+      'type',
+      'Type',
+      'collection',
+      '상품분류',
+      'Categorias',
+      'Categorías',
+    ]);
+    const category = rawCategory ? rawCategory.split(/[,>]/)[0].trim() || null : null;
     products.push({
       handle: sku.toLowerCase(),
       name: resolvedName,

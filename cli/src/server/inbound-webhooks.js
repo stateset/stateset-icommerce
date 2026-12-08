@@ -80,6 +80,50 @@ function normalizePositiveDecimalString(value) {
   return s;
 }
 
+function normalizeCommercePaymentMethod(raw) {
+  const m = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!m || m === 'card' || m === 'credit_card' || m === 'mada') return 'credit_card';
+  if (m === 'debit_card' || m === 'debit') return 'debit_card';
+  if (
+    m === 'bank' ||
+    m === 'bank_transfer' ||
+    m === 'ach' ||
+    m === 'sepa' ||
+    m === 'sepa_debit' ||
+    m === 'pix' ||
+    m === 'upi' ||
+    m === 'netbanking' ||
+    m === 'ideal' ||
+    m === 'paynow' ||
+    m === 'promptpay' ||
+    m === 'qris' ||
+    m === 'vietqr' ||
+    m === 'fpx'
+  ) {
+    return 'bank_transfer';
+  }
+  if (m === 'apple_pay') return 'apple_pay';
+  if (m === 'google_pay') return 'google_pay';
+  if (m === 'paypal') return 'paypal';
+  if (
+    m === 'cash' ||
+    m === 'cod' ||
+    m === 'konbini' ||
+    m === 'oxxo' ||
+    m === 'boleto' ||
+    m === 'fawry'
+  ) {
+    return 'cash';
+  }
+  if (m === 'crypto' || m === 'cryptocurrency') return 'crypto';
+  if (m === 'stablecoin' || m === 'usdc' || m === 'usdt' || m === 'ssusd') return 'stablecoin';
+  if (m === 'store_credit') return 'store_credit';
+  if (m === 'gift_card') return 'gift_card';
+  return 'other';
+}
+
 /**
  * Verify an inbound webhook signature across supported provider header formats.
  * Returns `{ ok: true, scheme }` or `{ ok: false, reason }`.
@@ -112,6 +156,66 @@ export function verifyInboundWebhookSignature(
     const expected = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('hex');
     return constantTimeEquals(ckoSig.trim().toLowerCase(), expected)
       ? { ok: true, scheme: 'checkout-com' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Razorpay India: `X-Razorpay-Signature` HMAC-SHA256 hex of raw payload
+  const razorpaySig = headers['x-razorpay-signature'];
+  if (typeof razorpaySig === 'string' && razorpaySig.trim()) {
+    const expected = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('hex');
+    return constantTimeEquals(razorpaySig.trim().toLowerCase(), expected)
+      ? { ok: true, scheme: 'razorpay' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Paystack Africa: `x-paystack-signature` HMAC-SHA512 hex of raw payload
+  const paystackSig = headers['x-paystack-signature'];
+  if (typeof paystackSig === 'string' && paystackSig.trim()) {
+    const expected = crypto.createHmac('sha512', secret).update(rawBodyBuf).digest('hex');
+    return constantTimeEquals(paystackSig.trim().toLowerCase(), expected)
+      ? { ok: true, scheme: 'paystack' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Tap Payments MENA: `x-tap-signature` HMAC-SHA256 hex of raw payload
+  const tapSig = headers['x-tap-signature'];
+  if (typeof tapSig === 'string' && tapSig.trim()) {
+    const expected = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('hex');
+    return constantTimeEquals(tapSig.trim().toLowerCase(), expected)
+      ? { ok: true, scheme: 'tap-payments' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Toss Payments Korea: `tosspayments-webhook-signature` HMAC-SHA256 hex or base64
+  const tossSig = headers['tosspayments-webhook-signature'];
+  if (typeof tossSig === 'string' && tossSig.trim()) {
+    const provided = tossSig.trim();
+    const expectedHex = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('hex');
+    const expectedB64 = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('base64');
+    return constantTimeEquals(provided.toLowerCase(), expectedHex) ||
+      constantTimeEquals(provided, expectedB64)
+      ? { ok: true, scheme: 'toss-payments' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Mercado Pago LATAM: `x-signature` formatted as `ts=<unix>,v1=<hmac_sha256_hex>`
+  const mpSig = headers['x-signature'];
+  if (typeof mpSig === 'string' && mpSig.includes('v1=')) {
+    let mpTs = null;
+    let mpV1 = null;
+    for (const part of mpSig.split(',')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k === 'ts') mpTs = v;
+      else if (k === 'v1') mpV1 = v.toLowerCase();
+    }
+    if (!mpTs || !mpV1) return { ok: false, reason: 'malformed_mercadopago_signature' };
+    const signedRaw = `${mpTs}.${rawBodyBuf.toString('utf8')}`;
+    const expected = crypto.createHmac('sha256', secret).update(signedRaw).digest('hex');
+    return constantTimeEquals(mpV1, expected)
+      ? { ok: true, scheme: 'mercadopago' }
       : { ok: false, reason: 'invalid_signature' };
   }
 
@@ -222,10 +326,11 @@ export function parseReconcilablePaymentEvent({ eventType = '', payload = {} } =
       '',
   ).trim();
 
-  // Stripe payment_intent.succeeded / charge.succeeded
+  // Stripe payment_intent.succeeded / charge.succeeded / Paystack charge.success / Checkout.com payment_captured
   if (
     normalizedType === 'payment_intent.succeeded' ||
     normalizedType === 'charge.succeeded' ||
+    normalizedType === 'charge.success' ||
     normalizedType === 'payment_captured'
   ) {
     const amountMinor = dataObj?.amount_received ?? dataObj?.amount;
@@ -238,7 +343,53 @@ export function parseReconcilablePaymentEvent({ eventType = '', payload = {} } =
       orderId,
       amount,
       currency,
-      paymentMethod: String(dataObj?.payment_method_types?.[0] || 'credit_card'),
+      paymentMethod: String(
+        dataObj?.channel || dataObj?.payment_method_types?.[0] || 'credit_card',
+      ),
+      externalPaymentId: dataObj?.id ? String(dataObj.id) : null,
+    };
+  }
+
+  // Razorpay India: `payment.captured` / `payment_link.paid`
+  if (normalizedType === 'payment.captured' || normalizedType === 'payment_link.paid') {
+    const entity = payload?.payload?.payment?.entity || dataObj;
+    const rzpCur = String(entity?.currency || currency || 'INR')
+      .trim()
+      .toUpperCase();
+    const rzpOrderId = String(
+      entity?.notes?.order_id || entity?.notes?.orderId || orderId || '',
+    ).trim();
+    const amount = minorUnitsToDecimal(entity?.amount, rzpCur);
+    if (!rzpOrderId || !amount) return null;
+    return {
+      kind: 'payment_completed',
+      orderId: rzpOrderId,
+      amount,
+      currency: rzpCur,
+      paymentMethod: String(entity?.method || 'upi'),
+      externalPaymentId: entity?.id ? String(entity.id) : null,
+    };
+  }
+
+  // Tap Payments MENA (`charge.captured` or `status: 'CAPTURED'`) / Mercado Pago (`payment.approved`)
+  if (
+    normalizedType === 'charge.captured' ||
+    normalizedType === 'payment.approved' ||
+    (String(dataObj?.status || '').toUpperCase() === 'CAPTURED' && orderId)
+  ) {
+    const tapOrderId = String(orderId || dataObj?.reference?.order || '').trim();
+    const amount =
+      normalizePositiveDecimalString(dataObj?.amount ?? payload?.amount) ||
+      minorUnitsToDecimal(dataObj?.amount_minor, currency);
+    if (!tapOrderId || !amount) return null;
+    return {
+      kind: 'payment_completed',
+      orderId: tapOrderId,
+      amount,
+      currency,
+      paymentMethod: String(
+        dataObj?.source?.payment_method || dataObj?.payment_method_id || 'local_psp',
+      ),
       externalPaymentId: dataObj?.id ? String(dataObj.id) : null,
     };
   }
@@ -404,19 +555,20 @@ export async function reconcileInboundWebhookEvent({
           reason: `Order not found: ${parsed.orderId}`,
         };
       }
+      const canonicalMethod = normalizeCommercePaymentMethod(parsed.paymentMethod);
       let payment =
         typeof commerce.payments.createExact === 'function'
           ? await commerce.payments.createExact({
               orderId: parsed.orderId,
               amount: parsed.amount,
               currency: parsed.currency,
-              paymentMethod: parsed.paymentMethod,
+              paymentMethod: canonicalMethod,
             })
           : await commerce.payments.create({
               orderId: parsed.orderId,
               amount: Number(parsed.amount),
               currency: parsed.currency,
-              method: parsed.paymentMethod,
+              method: canonicalMethod,
             });
       if (payment?.id && typeof commerce.payments.markCompleted === 'function') {
         payment = await commerce.payments.markCompleted(payment.id);

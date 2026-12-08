@@ -214,8 +214,10 @@ export function renderPublicStorefront({
       </div>
       <div class="nav">
         <select id="lang-select" class="pill" aria-label="Language">${langOptionsHtml}</select>
+        <select id="currency-select" class="pill hidden" aria-label="Display currency"></select>
         <span id="currency-pill" class="pill">${escapeHtml(currency)}</span>
         <span id="bag-pill" class="pill">${escapeHtml(L.bag)} (0)</span>
+        <span id="messaging-links" class="nav"></span>
         <button id="account-toggle-btn" class="sm" type="button">My Account</button>
         <button id="track-toggle-btn" class="sm" type="button">${escapeHtml(L.trackOrder)}</button>
       </div>
@@ -278,6 +280,10 @@ export function renderPublicStorefront({
             <label for="email-input">${escapeHtml(L.email)}</label>
             <input id="email-input" type="email" required placeholder="you@example.com" />
           </div>
+          <div id="phone-field" class="field hidden">
+            <label for="phone-input">Phone / WhatsApp</label>
+            <input id="phone-input" type="tel" placeholder="+971 50 123 4567" />
+          </div>
           <div class="search-row" style="margin-bottom:0">
             <div class="field" style="flex:1">
               <label for="first-input">${escapeHtml(L.firstName)}</label>
@@ -316,6 +322,7 @@ export function renderPublicStorefront({
           </div>
           <div id="checkout-error" class="notice danger hidden" style="margin-bottom:0"></div>
           <button id="checkout-btn" class="primary" type="submit">${escapeHtml(L.placeOrder)}</button>
+          <button id="whatsapp-order-btn" class="sm hidden" type="button">Order via WhatsApp</button>
         </form>
 
         <div id="receipt-box" class="notice ok hidden" style="margin-bottom:0"></div>
@@ -398,6 +405,7 @@ export function renderPublicStorefront({
       var activeCategory = '';
       var categories = [];
       var activePaymentLinkSlug = '';
+      var activeDisplayCurrency = '';
       var onlyInStock = false;
       var checkoutIdemKey = '';
       var latestQuote = null;
@@ -615,7 +623,9 @@ export function renderPublicStorefront({
               }
             }
             meta.textContent = (v.category ? v.category + ' · ' : '') + v.sku + (v.description ? ' · ' + v.description : '');
-            price.textContent = fmtMoney(v.price, config.currency);
+            price.textContent = v.displayPrice && v.displayCurrency
+              ? fmtMoney(v.displayPrice, v.displayCurrency)
+              : fmtMoney(v.price, config.currency);
             if (!v.inStock) {
               stock.className = 'stock-out';
               stock.textContent = 'Sold out';
@@ -828,6 +838,9 @@ export function renderPublicStorefront({
         var sp = new URLSearchParams();
         if (query) sp.set('q', query);
         if (activeCategory) sp.set('category', activeCategory);
+        if (activeDisplayCurrency && activeDisplayCurrency !== config.currency) {
+          sp.set('currency', activeDisplayCurrency);
+        }
         var qs = sp.toString() ? ('?' + sp.toString()) : '';
         var data = await api('/api/storefront/products' + qs);
         products = data.products || [];
@@ -843,6 +856,67 @@ export function renderPublicStorefront({
           document.getElementById('store-title').textContent = cfg.storeName || '${safeName}';
           document.getElementById('store-tagline').textContent = cfg.tagline || '${safeTagline}';
           currencyPill.textContent = cfg.currency || 'USD';
+          var curSel = document.getElementById('currency-select');
+          if (curSel && cfg.displayCurrencies && Object.keys(cfg.displayCurrencies).length > 0) {
+            clearEl(curSel);
+            [cfg.currency || 'USD'].concat(Object.keys(cfg.displayCurrencies).filter(function (c) { return c !== (cfg.currency || 'USD'); })).forEach(function (code) {
+              var opt = document.createElement('option');
+              opt.value = code;
+              opt.textContent = code;
+              curSel.appendChild(opt);
+            });
+            curSel.classList.remove('hidden');
+            currencyPill.classList.add('hidden');
+            curSel.addEventListener('change', function () {
+              activeDisplayCurrency = curSel.value;
+              void loadProducts(document.getElementById('search-input').value.trim());
+            });
+          }
+          var msgLinks = document.getElementById('messaging-links');
+          if (msgLinks && cfg.messaging) {
+            clearEl(msgLinks);
+            if (cfg.messaging.lineId) {
+              var lineA = document.createElement('a');
+              lineA.className = 'pill';
+              lineA.style.textDecoration = 'none';
+              lineA.style.color = 'inherit';
+              lineA.href = 'https://line.me/R/ti/p/' + encodeURIComponent(cfg.messaging.lineId);
+              lineA.target = '_blank';
+              lineA.rel = 'noopener';
+              lineA.textContent = 'LINE';
+              msgLinks.appendChild(lineA);
+            }
+            if (cfg.messaging.telegramHandle) {
+              var tgA = document.createElement('a');
+              tgA.className = 'pill';
+              tgA.style.textDecoration = 'none';
+              tgA.style.color = 'inherit';
+              tgA.href = 'https://t.me/' + encodeURIComponent(cfg.messaging.telegramHandle);
+              tgA.target = '_blank';
+              tgA.rel = 'noopener';
+              tgA.textContent = 'Telegram';
+              msgLinks.appendChild(tgA);
+            }
+          }
+          var phoneField = document.getElementById('phone-field');
+          var addrInput = document.getElementById('address-input');
+          if (cfg.messaging && cfg.messaging.phoneFirstCheckout) {
+            if (phoneField) phoneField.classList.remove('hidden');
+            if (addrInput) {
+              addrInput.required = false;
+              addrInput.placeholder = 'Delivery landmark / street / building (optional)';
+            }
+          }
+          var waBtn = document.getElementById('whatsapp-order-btn');
+          if (waBtn && cfg.messaging && cfg.messaging.whatsappNumber) {
+            waBtn.classList.remove('hidden');
+            waBtn.addEventListener('click', function () {
+              var summary = bag.map(function (it) { return it.quantity + 'x ' + it.name + ' (' + it.sku + ')'; }).join(', ');
+              var tot = latestQuote ? (latestQuote.currency + ' ' + latestQuote.total) : '';
+              var text = 'Hi! I would like to order from ' + (cfg.storeName || 'your store') + ': ' + summary + (tot ? (' — Total: ' + tot) : '');
+              window.open('https://wa.me/' + encodeURIComponent(cfg.messaging.whatsappNumber) + '?text=' + encodeURIComponent(text), '_blank', 'noopener');
+            });
+          }
           if (cfg.announcementText) {
             promoBanner.textContent = cfg.announcementText;
             promoBanner.classList.remove('hidden');
@@ -1170,6 +1244,7 @@ export function renderPublicStorefront({
               email: email,
               firstName: document.getElementById('first-input').value.trim(),
               lastName: document.getElementById('last-input').value.trim(),
+              phone: (document.getElementById('phone-input') && document.getElementById('phone-input').value.trim()) || undefined,
               shippingAddress: document.getElementById('address-input').value.trim(),
               shippingCountry: (document.getElementById('country-input') && document.getElementById('country-input').value.trim().toUpperCase()) || undefined,
               shippingRegion: (document.getElementById('region-input') && document.getElementById('region-input').value.trim().toUpperCase()) || undefined,

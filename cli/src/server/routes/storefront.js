@@ -5,7 +5,12 @@
  */
 
 import crypto from 'node:crypto';
-import { buildAgentCommerceManifest, parseDecimalToScaled } from '../storefront.js';
+import {
+  buildAgentCommerceManifest,
+  convertCurrencyAmountExact,
+  parseDecimalToScaled,
+} from '../storefront.js';
+import { listRegionalPaymentAdapters } from '../payment-adapters.js';
 import { renderPublicStorefront } from '../storefront-html.js';
 import { buildRobotsTxt, buildSitemapXml, renderProductDetailPage } from '../storefront-seo.js';
 import { buildStorefrontOpenApiSpec, renderStorefrontApiDocsHtml } from '../storefront-openapi.js';
@@ -351,6 +356,14 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       codMaxAmount: sf.codMaxAmount || null,
       invoiceTermsDays: sf.invoiceTermsDays || 14,
       compliance: sf.compliance || null,
+      displayCurrencies: sf.displayCurrencies || null,
+      messaging: sf.messaging || null,
+      regionalPaymentAdapters: listRegionalPaymentAdapters().map((a) => ({
+        id: a.id,
+        name: a.name,
+        regions: a.regions,
+        currencies: a.currencies,
+      })),
       stripeCheckoutReady: Boolean(
         (sf.paymentMode === 'stripe_checkout' ||
           (Array.isArray(sf.paymentMethods) && sf.paymentMethods.includes('stripe_checkout'))) &&
@@ -371,18 +384,41 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
     }
     const q = url.searchParams.get('q') || '';
     const category = url.searchParams.get('category') || '';
+    const requestedCurrency = String(url.searchParams.get('currency') || '')
+      .trim()
+      .toUpperCase();
     const limit = parseIntParam(url.searchParams.get('limit'), 100, { min: 1, max: 250 });
     const allForCategories = await listPublicStorefrontProducts({ query: '' });
     const categories = Array.from(
       new Set(allForCategories.map((p) => p.category).filter(Boolean)),
     ).sort((a, b) => a.localeCompare(b));
-    const products =
+    const rawProducts =
       q || category ? await listPublicStorefrontProducts({ query: q, category }) : allForCategories;
+    const fxRate =
+      requestedCurrency &&
+      requestedCurrency !== sf.currency &&
+      sf.displayCurrencies &&
+      sf.displayCurrencies[requestedCurrency]
+        ? sf.displayCurrencies[requestedCurrency]
+        : null;
+    const displayCurrency = fxRate ? requestedCurrency : sf.currency;
+    const products = rawProducts.slice(0, limit).map((p) =>
+      fxRate
+        ? {
+            ...p,
+            baseCurrency: sf.currency,
+            displayCurrency,
+            displayPrice: convertCurrencyAmountExact(p.price, fxRate, displayCurrency),
+          }
+        : p,
+    );
     sendJson(res, 200, {
-      products: products.slice(0, limit),
-      total: products.length,
+      products,
+      total: rawProducts.length,
       categories,
       currency: sf.currency,
+      displayCurrency,
+      ...(fxRate ? { fxRate } : {}),
     });
     return true;
   }

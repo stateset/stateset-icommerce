@@ -49,9 +49,19 @@ import {
 } from '../../src/server/playbooks.js';
 import {
   calculateStorefrontQuote,
+  convertCurrencyAmountExact,
   normalizeStorefrontConfigPatch,
   parseDecimalToScaled,
 } from '../../src/server/storefront.js';
+import {
+  confirmTossPayment,
+  createMercadoPagoPreference,
+  createPaystackTransaction,
+  createRazorpayPaymentLink,
+  createTapCharge,
+  initiateMpesaStkPush,
+  listRegionalPaymentAdapters,
+} from '../../src/server/payment-adapters.js';
 import {
   TransactionalEmailService,
   escapeEmailHtml,
@@ -1679,4 +1689,230 @@ test('Zero-SaaS local QR payment rails (Pix, UPI, SEPA, PromptPay, PayNow) & sta
   assert.match(xml, /<cbc:TaxAmount currencyID="EUR">19\.00<\/cbc:TaxAmount>/);
   assert.match(xml, /<cbc:TaxExclusiveAmount currencyID="EUR">100\.00<\/cbc:TaxExclusiveAmount>/);
   assert.match(xml, /<cbc:PayableAmount currencyID="EUR">119\.00<\/cbc:PayableAmount>/);
+});
+
+test('Regional PSP adapters, cryptographic webhooks (Razorpay/Paystack/MercadoPago/Tap/Toss), BigInt FX, and Global CSV importers work cleanly', async () => {
+  assert.equal(listRegionalPaymentAdapters().length, 6);
+
+  // 1. Mock fetch verifying exact minor units & payloads across all 6 regional PSP adapters
+  const captured = [];
+  const mockFetch = async (url, init) => {
+    const bodyObj = JSON.parse(init.body);
+    captured.push({ url, headers: init.headers, body: bodyObj });
+    if (url.includes('/checkout/preferences')) {
+      return new Response(
+        JSON.stringify({ id: 'mp_pref_1', init_point: 'https://mp.example/pay/1' }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/v1/payment_links')) {
+      return new Response(JSON.stringify({ id: 'plink_1', short_url: 'https://rzp.io/i/abc' }), {
+        status: 200,
+      });
+    }
+    if (url.includes('/transaction/initialize')) {
+      return new Response(
+        JSON.stringify({
+          status: true,
+          data: { reference: 'ps_ref_1', authorization_url: 'https://checkout.paystack.com/1' },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/mpesa/stkpush')) {
+      return new Response(JSON.stringify({ CheckoutRequestID: 'ws_CO_123' }), { status: 200 });
+    }
+    if (url.includes('/v1/payments/confirm')) {
+      return new Response(
+        JSON.stringify({ paymentKey: 'pk_kr', orderId: 'ORD-KR-1', status: 'DONE' }),
+        {
+          status: 200,
+        },
+      );
+    }
+    if (url.includes('/v2/charges')) {
+      return new Response(
+        JSON.stringify({ id: 'chg_tap_1', transaction: { url: 'https://tap.company/pay/1' } }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const mp = await createMercadoPagoPreference({
+    accessToken: 'mp_tok',
+    order: { id: 'o1', orderNumber: 'ORD-BR-1' },
+    quote: { currency: 'BRL', amountDue: '149.90' },
+    customerEmail: 'ana@br.example',
+    successUrl: 'https://shop.example/ok',
+    cancelUrl: 'https://shop.example/cancel',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(mp.provider, 'mercadopago');
+  assert.equal(mp.amountMinor, 14990);
+
+  const rzp = await createRazorpayPaymentLink({
+    keyId: 'rzp_test',
+    keySecret: 'rzp_sec',
+    order: { id: 'o2', orderNumber: 'ORD-IN-1' },
+    quote: { currency: 'INR', amountDue: '499.50' },
+    customerEmail: 'dev@in.example',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(rzp.provider, 'razorpay');
+  assert.equal(rzp.amountMinor, 49950);
+
+  const ps = await createPaystackTransaction({
+    secretKey: 'sk_test_ps',
+    order: { id: 'o3', orderNumber: 'ORD-NG-1' },
+    quote: { currency: 'NGN', amountDue: '25000.00' },
+    customerEmail: 'ada@ng.example',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(ps.provider, 'paystack');
+  assert.equal(ps.amountMinor, 2500000);
+
+  const mpesa = await initiateMpesaStkPush({
+    accessToken: 'mpesa_tok',
+    shortCode: '174379',
+    passkey: 'pk_test',
+    phone: '+254 712 345 678',
+    order: { id: 'o4', orderNumber: 'ORD-KE-1' },
+    quote: { currency: 'KES', amountDue: '1200.00' },
+    callbackUrl: 'https://shop.example/api/webhooks/mpesa',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(mpesa.provider, 'mpesa');
+  assert.equal(mpesa.sessionId, 'ws_CO_123');
+
+  const toss = await confirmTossPayment({
+    secretKey: 'test_sk_toss',
+    paymentKey: 'pk_kr',
+    orderId: 'ORD-KR-1',
+    amount: '35000',
+    currency: 'KRW',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(toss.totalAmount, 35000);
+
+  const tap = await createTapCharge({
+    secretKey: 'sk_test_tap',
+    order: { id: 'o6', orderNumber: 'ORD-SA-1' },
+    quote: { currency: 'KWD', amountDue: '12.345' },
+    customerEmail: 'salma@kw.example',
+    redirectUrl: 'https://shop.example/ok',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(tap.provider, 'tap_payments');
+  assert.equal(tap.amountMinor, 12345);
+  assert.equal(captured.length, 6);
+
+  // 2. Cryptographic inbound webhook signatures & parsing (Razorpay, Paystack HMAC-SHA512, MercadoPago, Tap, Toss)
+  const rzpPayload = JSON.stringify({
+    event: 'payment.captured',
+    payload: {
+      payment: {
+        entity: {
+          id: 'pay_rzp_1',
+          amount: 49950,
+          currency: 'INR',
+          method: 'upi',
+          notes: { order_id: 'ord_in_1' },
+        },
+      },
+    },
+  });
+  const rzpSig = crypto.createHmac('sha256', 'rzp_wh').update(rzpPayload).digest('hex');
+  assert.deepEqual(
+    verifyInboundWebhookSignature(
+      Buffer.from(rzpPayload),
+      { 'x-razorpay-signature': rzpSig },
+      'rzp_wh',
+    ),
+    { ok: true, scheme: 'razorpay' },
+  );
+  const parsedRzp = parseReconcilablePaymentEvent({ payload: JSON.parse(rzpPayload) });
+  assert.equal(parsedRzp.kind, 'payment_completed');
+  assert.equal(parsedRzp.amount, '499.50');
+  assert.equal(parsedRzp.orderId, 'ord_in_1');
+
+  const psPayload = JSON.stringify({
+    event: 'charge.success',
+    data: {
+      id: 99,
+      amount: 2500000,
+      currency: 'NGN',
+      channel: 'bank',
+      metadata: { order_id: 'ord_ng_1' },
+    },
+  });
+  const psSig = crypto.createHmac('sha512', 'ps_wh').update(psPayload).digest('hex');
+  assert.deepEqual(
+    verifyInboundWebhookSignature(
+      Buffer.from(psPayload),
+      { 'x-paystack-signature': psSig },
+      'ps_wh',
+    ),
+    { ok: true, scheme: 'paystack' },
+  );
+  const parsedPs = parseReconcilablePaymentEvent({ payload: JSON.parse(psPayload) });
+  assert.equal(parsedPs.amount, '25000.00');
+  assert.equal(parsedPs.orderId, 'ord_ng_1');
+
+  const mpBody = Buffer.from(
+    JSON.stringify({
+      type: 'payment.approved',
+      data: { id: 'mp1', amount: '149.90', currency: 'BRL', metadata: { order_id: 'ord_br_1' } },
+    }),
+  );
+  const mpV1 = crypto
+    .createHmac('sha256', 'mp_wh')
+    .update(`1700000000.${mpBody.toString('utf8')}`)
+    .digest('hex');
+  assert.deepEqual(
+    verifyInboundWebhookSignature(mpBody, { 'x-signature': `ts=1700000000,v1=${mpV1}` }, 'mp_wh'),
+    { ok: true, scheme: 'mercadopago' },
+  );
+
+  // 3. Exact BigInt Multi-Currency FX Conversion (0, 2, and 3 decimal targets)
+  assert.equal(convertCurrencyAmountExact('100.00', '150.5', 'JPY'), '15050');
+  assert.equal(convertCurrencyAmountExact('100.00', '0.9234', 'EUR'), '92.34');
+  assert.equal(convertCurrencyAmountExact('100.00', '0.307', 'KWD'), '30.700');
+
+  // 4. Global platform CSV auto-detection: WooCommerce, Shopee, Cafe24, Nuvemshop (with comma decimals!)
+  const woo = parseProductsCsv(
+    [
+      'SKU,Name,Regular price,Sale price,Stock,Categories,Images,Published',
+      'WOO-1,Berlin Espresso,"24,90","19,99",12,"Coffee > Espresso",https://cdn.example/1.jpg,1',
+    ].join('\n'),
+  );
+  assert.equal(woo.format, 'woocommerce');
+  assert.equal(woo.products[0].variants[0].price, '19.99');
+  assert.equal(woo.products[0].category, 'Coffee');
+
+  const shopee = parseProductsCsv(
+    [
+      'Parent SKU,Product Name,Variation Name,Price,Stock,Category',
+      'SHP-1,Matcha Whisk,80-Prong,S$28.50,30,Tea',
+    ].join('\n'),
+  );
+  assert.equal(shopee.format, 'shopee');
+  assert.equal(shopee.products[0].variants[0].price, '28.50');
+
+  const cafe24 = parseProductsCsv(
+    ['자체 상품코드,상품명,판매가,재고수량,상품분류', 'KR-01,제주 말차 라떼,₩18000,50,차'].join(
+      '\n',
+    ),
+  );
+  assert.equal(cafe24.format, 'cafe24');
+  assert.equal(cafe24.products[0].variants[0].price, '18000');
+
+  const nuvem = parseProductsCsv(
+    [
+      'Identificador de URL,Nome,Código (SKU),Preço,Estoque,Categorias',
+      'cafe-mg,Café Mineiro,BR-01,"R$ 1.299,90",8,Café',
+    ].join('\n'),
+  );
+  assert.equal(nuvem.format, 'nuvemshop');
+  assert.equal(nuvem.products[0].variants[0].price, '1299.90');
 });

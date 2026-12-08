@@ -5787,3 +5787,175 @@ test('Zero-SaaS local payment rails (SEPA QR, COD cap, Pix, UPI) & regional comp
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Multi-currency BigInt FX display, WhatsApp/LINE messaging commerce, WooCommerce CSV import, and Paystack/Razorpay webhook reconciliation work end-to-end', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-wavec-'));
+  const adminToken = 'ss_srv_wavec_global_token_555';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    stateDir: tmpDir,
+    dbPath: path.join(tmpDir, 'store.db'),
+    serverName: 'Omnichannel World Market',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+    const adminHeaders = {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Configure Multi-Currency FX Display + WhatsApp/LINE/Telegram Messaging Commerce + Phone-First Checkout
+    await fetch(`${info.url}/api/server/storefront`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        currency: 'USD',
+        displayCurrencies: { EUR: '0.92', JPY: '150', INR: '84.00' },
+        messaging: {
+          whatsappNumber: '+55 11 99999-8888',
+          lineId: '@worldmarket',
+          telegramHandle: '@worldmarketbot',
+          phoneFirstCheckout: true,
+        },
+      }),
+    });
+
+    // 2. Import catalog directly from WooCommerce CSV (with European comma decimals!)
+    const wooCsv = [
+      'SKU,Name,Regular price,Stock,Categories,Published',
+      'WOO-TEA,Oolong Reserve,"19,99",25,"Tea > Oolong",1',
+    ].join('\n');
+    const imp = await fetch(`${info.url}/api/commerce/import/csv`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ entity: 'products', csv: wooCsv, apply: true }),
+    }).then((r) => r.json());
+    assert.equal(imp.format, 'woocommerce');
+    assert.equal(imp.summary.created, 1);
+
+    // 3. Query /api/storefront/products?currency=JPY and verify pure-BigInt 0-decimal FX conversion (19.99 * 150 = 2998.5 -> 2999 JPY)
+    const jpyCatalog = await fetch(`${info.url}/api/storefront/products?currency=JPY`).then((r) =>
+      r.json(),
+    );
+    assert.equal(jpyCatalog.currency, 'USD');
+    assert.equal(jpyCatalog.displayCurrency, 'JPY');
+    assert.equal(jpyCatalog.products[0].price, '19.99');
+    assert.equal(jpyCatalog.products[0].displayPrice, '2999');
+    assert.equal(jpyCatalog.products[0].category, 'Tea');
+
+    // 4. Register Paystack (HMAC-SHA512) & Razorpay (HMAC-SHA256) inbound webhooks with --reconcile
+    await fetch(`${info.url}/api/server/webhooks`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ source: 'paystack', secret: 'ps_live_sec', reconcile: true }),
+    });
+    await fetch(`${info.url}/api/server/webhooks`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ source: 'razorpay', secret: 'rzp_live_sec', reconcile: true }),
+    });
+
+    // Create a checkout order via storefront
+    const orderRes = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'wc-ord-1' },
+      body: JSON.stringify({
+        email: 'lagos@africa.example',
+        firstName: 'Chidi',
+        lastName: 'Okafor',
+        phone: '+2348012345678',
+        shippingAddress: 'Near Victoria Island Roundabout',
+        items: [{ sku: 'WOO-TEA', quantity: 1 }],
+      }),
+    }).then((r) => r.json());
+    assert.equal(orderRes.success, true);
+
+    // Send signed Paystack charge.success webhook -> reconciles payment in SQLite
+    const psRaw = JSON.stringify({
+      id: 'evt_ps_001',
+      event: 'charge.success',
+      data: {
+        id: 'ps_tx_1',
+        amount: 1999,
+        currency: 'USD',
+        channel: 'mobile_money',
+        metadata: { order_id: orderRes.order.id },
+      },
+    });
+    const psSig = crypto.createHmac('sha512', 'ps_live_sec').update(psRaw).digest('hex');
+    const psWh = await fetch(`${info.url}/api/webhooks/paystack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': psSig },
+      body: psRaw,
+    });
+    assert.equal(psWh.status, 200);
+    const psWhJson = await psWh.json();
+    assert.equal(psWhJson.reconciliation.status, 'reconciled');
+    assert.equal(psWhJson.reconciliation.amount, '19.99');
+
+    // Send signed Razorpay payment.captured webhook on a second order
+    const orderRes2 = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'wc-ord-2' },
+      body: JSON.stringify({
+        email: 'mumbai@india.example',
+        firstName: 'Priya',
+        lastName: 'Nair',
+        items: [{ sku: 'WOO-TEA', quantity: 2 }],
+      }),
+    }).then((r) => r.json());
+    const rzpRaw = JSON.stringify({
+      id: 'evt_rzp_002',
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: 'pay_rzp_002',
+            amount: 3998,
+            currency: 'USD',
+            method: 'upi',
+            notes: { order_id: orderRes2.order.id },
+          },
+        },
+      },
+    });
+    const rzpSig = crypto.createHmac('sha256', 'rzp_live_sec').update(rzpRaw).digest('hex');
+    const rzpWh = await fetch(`${info.url}/api/webhooks/razorpay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-razorpay-signature': rzpSig },
+      body: rzpRaw,
+    });
+    assert.equal(rzpWh.status, 200);
+    const rzpWhJson = await rzpWh.json();
+    assert.equal(rzpWhJson.reconciliation.status, 'reconciled');
+    assert.equal(rzpWhJson.reconciliation.amount, '39.98');
+
+    // 5. Verify /shop HTML, /api/storefront/config, OpenAPI 3.1, and Agent Discovery expose FX + Messaging + Adapters
+    const [cfg, manifest, openapi, shopHtml] = await Promise.all([
+      fetch(`${info.url}/api/storefront/config`).then((r) => r.json()),
+      fetch(`${info.url}/.well-known/agent-commerce.json`).then((r) => r.json()),
+      fetch(`${info.url}/api/storefront/openapi.json`).then((r) => r.json()),
+      fetch(`${info.url}/shop`).then((r) => r.text()),
+    ]);
+    assert.equal(cfg.regionalPaymentAdapters.length, 6);
+    assert.equal(cfg.messaging.whatsappNumber, '5511999998888');
+    assert.equal(manifest.capabilities.multiCurrencyDisplay, true);
+    assert.equal(manifest.capabilities.messagingCommerce, true);
+    assert.ok(
+      openapi.paths['/api/storefront/products'].get.parameters.some((p) => p.name === 'currency'),
+    );
+    assert.match(shopHtml, /id="currency-select"/);
+    assert.match(shopHtml, /id="whatsapp-order-btn"/);
+    assert.match(shopHtml, /id="phone-input"/);
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

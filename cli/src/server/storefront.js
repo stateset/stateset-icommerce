@@ -74,6 +74,8 @@ export const DEFAULT_STOREFRONT_CONFIG = Object.freeze({
   invoiceTermsDays: 14,
   bankPaymentConfig: null,
   compliance: null,
+  displayCurrencies: null,
+  messaging: null,
   pricesIncludeTax: false,
   taxRateBps: 0,
   shippingFlatRate: '0.00',
@@ -143,6 +145,21 @@ export function normalizeNonNegativeDecimal(
   }
   const scaled = parseDecimalToScaled(value, fieldName);
   return formatScaledDecimal(scaled, decimals);
+}
+
+/**
+ * Pure-BigInt currency conversion for multi-currency display FX.
+ * Multiplies `amountStr` by positive decimal `rateStr` and half-up rounds to
+ * `currencyMinorDecimals(targetCurrency)` (0 for JPY/KRW/VND, 2 for USD/EUR/BRL/INR, 3 for KWD/BHD).
+ */
+export function convertCurrencyAmountExact(amountStr, rateStr, targetCurrency = 'USD') {
+  const amountScaled = parseDecimalToScaled(amountStr, 'amount');
+  const rateScaled = parseDecimalToScaled(rateStr, 'fxRate');
+  if (rateScaled <= 0n) {
+    throw new Error('fxRate must be greater than zero.');
+  }
+  const convertedScaled = divRoundHalfUp(amountScaled * rateScaled, INTERNAL_FACTOR);
+  return formatScaledDecimal(convertedScaled, currencyMinorDecimals(targetCurrency));
 }
 
 export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STOREFRONT_CONFIG) {
@@ -359,6 +376,61 @@ export function normalizeStorefrontConfigPatch(patch = {}, current = DEFAULT_STO
       throw new Error('pricesIncludeTax must be a boolean.');
     }
     next.pricesIncludeTax = patch.pricesIncludeTax;
+  }
+  if (patch.displayCurrencies !== undefined) {
+    if (patch.displayCurrencies === null) {
+      next.displayCurrencies = null;
+    } else if (
+      typeof patch.displayCurrencies === 'object' &&
+      !Array.isArray(patch.displayCurrencies)
+    ) {
+      const cleanedFx = {};
+      for (const [rawCode, rawRate] of Object.entries(patch.displayCurrencies)) {
+        const curCode = String(rawCode || '')
+          .trim()
+          .toUpperCase();
+        if (!/^[A-Z]{3}$/.test(curCode)) {
+          throw new Error(`Invalid display currency code: "${rawCode}".`);
+        }
+        const rateScaled = parseDecimalToScaled(rawRate, `displayCurrencies.${curCode}`);
+        if (rateScaled <= 0n) {
+          throw new Error(`FX rate for ${curCode} must be greater than zero.`);
+        }
+        cleanedFx[curCode] = String(rawRate).trim();
+      }
+      next.displayCurrencies = Object.keys(cleanedFx).length > 0 ? cleanedFx : null;
+    } else {
+      throw new Error(
+        'displayCurrencies must be an object mapping ISO-4217 codes to decimal FX rates.',
+      );
+    }
+  }
+  if (patch.messaging !== undefined) {
+    if (patch.messaging === null) {
+      next.messaging = null;
+    } else if (typeof patch.messaging === 'object' && !Array.isArray(patch.messaging)) {
+      const prev = next.messaging && typeof next.messaging === 'object' ? next.messaging : {};
+      const merged = { ...prev };
+      if (patch.messaging.whatsappNumber !== undefined) {
+        const digits = String(patch.messaging.whatsappNumber || '').replace(/[^0-9]/g, '');
+        merged.whatsappNumber = digits ? digits.slice(0, 20) : null;
+      }
+      for (const strKey of ['lineId', 'telegramHandle', 'wechatId']) {
+        if (patch.messaging[strKey] !== undefined) {
+          const v = patch.messaging[strKey];
+          merged[strKey] =
+            v === null || String(v).trim() === ''
+              ? null
+              : String(v).trim().replace(/^@+/, '').slice(0, 64);
+        }
+      }
+      if (patch.messaging.phoneFirstCheckout !== undefined) {
+        merged.phoneFirstCheckout = Boolean(patch.messaging.phoneFirstCheckout);
+      }
+      next.messaging = merged;
+    } else {
+      throw new Error('messaging must be an object or null.');
+    }
   }
   if (patch.taxRateBps !== undefined) {
     const bps = Number.parseInt(String(patch.taxRateBps), 10);
@@ -644,6 +716,14 @@ export function buildAgentCommerceManifest({
         : [storefront?.paymentMode || 'invoice'],
       pricesIncludeTax: Boolean(storefront?.pricesIncludeTax),
       zeroSaasLocalQrPayments: true,
+      multiCurrencyDisplay: Boolean(
+        storefront?.displayCurrencies && Object.keys(storefront.displayCurrencies).length > 0,
+      ),
+      messagingCommerce: Boolean(
+        storefront?.messaging?.whatsappNumber ||
+        storefront?.messaging?.lineId ||
+        storefront?.messaging?.telegramHandle,
+      ),
       euReverseCharge: Boolean(storefront?.compliance?.enableEuReverseCharge),
       zatcaQrReceipts: Boolean(storefront?.compliance?.enableZatcaQr),
       ubl21EInvoicing: true,
