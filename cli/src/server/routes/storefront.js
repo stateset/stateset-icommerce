@@ -8,13 +8,17 @@ import crypto from 'node:crypto';
 import { buildAgentCommerceManifest, parseDecimalToScaled } from '../storefront.js';
 import { renderPublicStorefront } from '../storefront-html.js';
 import { buildRobotsTxt, buildSitemapXml, renderProductDetailPage } from '../storefront-seo.js';
-import { buildStorefrontOpenApiSpec } from '../storefront-openapi.js';
+import { buildStorefrontOpenApiSpec, renderStorefrontApiDocsHtml } from '../storefront-openapi.js';
 import {
   computeOrderReceiptDigest,
   createStripeCheckoutSession,
   renderPrintableOrderReceiptHtml,
 } from '../payment-checkout.js';
-import { renderOrderConfirmationEmail, renderReturnUpdateEmail } from '../email-mailer.js';
+import {
+  renderOrderConfirmationEmail,
+  renderReturnUpdateEmail,
+  renderSubscriptionWelcomeEmail,
+} from '../email-mailer.js';
 
 export async function handleStorefrontRoutes(req, res, pathname, method, url, ctx) {
   const {
@@ -194,6 +198,76 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         currency: sf.currency,
       }),
     );
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/storefront/docs') {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-read', 120)) return true;
+    const sf = store.getStorefrontConfig();
+    const { html, csp } = renderStorefrontApiDocsHtml({
+      storeName: sf.storeName || meta.serverName,
+      tagline: sf.tagline,
+      origin: getOrigin(req),
+      currency: sf.currency,
+    });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': csp,
+      ...SECURITY_HEADERS,
+    });
+    res.end(html);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/storefront/gift-cards/balance') {
+    if (!checkPublicStorefrontRateLimit(req, res, 'sf-gc-check', 15)) return true;
+    const sf = store.getStorefrontConfig();
+    if (!sf.enabled) {
+      sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
+      return true;
+    }
+    const gcApi =
+      typeof commerce?.giftCards === 'function' ? commerce.giftCards() : commerce?.giftCards;
+    if (!gcApi) {
+      sendJson(res, 503, { error: 'Gift cards are unavailable on this server.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const code = String(body.code || '')
+      .trim()
+      .toUpperCase();
+    if (!code || code.length > 64) {
+      sendJson(res, 400, { error: 'A valid gift card code is required.' });
+      return true;
+    }
+    const cards =
+      typeof gcApi.list === 'function' ? await safeCommerceList(() => gcApi.list()) : [];
+    const targetBuf = Buffer.from(code, 'utf8');
+    let matched = null;
+    for (const c of cards) {
+      const candidate = String(c?.code || '')
+        .trim()
+        .toUpperCase();
+      const candBuf = Buffer.from(candidate, 'utf8');
+      if (candBuf.length === targetBuf.length && crypto.timingSafeEqual(candBuf, targetBuf)) {
+        matched = c;
+      }
+    }
+    if (!matched) {
+      sendJson(res, 404, { error: 'Gift card not found.' });
+      return true;
+    }
+    // Privacy-safe response: return balance/status only (never expose customer PII)
+    sendJson(res, 200, {
+      giftCard: {
+        code: matched.code,
+        status: String(matched.status || 'active').toLowerCase(),
+        currency: String(matched.currency || sf.currency || 'USD').toUpperCase(),
+        currentBalance: String(matched.currentBalanceExact ?? matched.currentBalance ?? '0.00'),
+        expiresAt: matched.expiresAt || null,
+      },
+    });
     return true;
   }
 
@@ -1446,6 +1520,34 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         customerId: customer.id,
         planId: targetPlan.id,
       });
+      const planPrice = String(targetPlan.priceExact ?? targetPlan.price ?? '0.00');
+      const planCurrency = String(targetPlan.currency || sf.currency || 'USD').toUpperCase();
+      const planInterval = String(targetPlan.billingInterval || 'monthly').toLowerCase();
+
+      if (emailService && emailService.getResolvedConfig().autoOrderConfirm) {
+        const rendered = renderSubscriptionWelcomeEmail({
+          storeName: sf.storeName || meta.serverName,
+          accentColor: sf.accentColor,
+          customerName: `${firstName} ${lastName}`.trim(),
+          planName: targetPlan.name,
+          price: planPrice,
+          currency: planCurrency,
+          billingInterval: planInterval,
+          subscriptionId: subscription.id,
+          accountUrl: `${getOrigin(req)}/shop`,
+        });
+        await emailService
+          .send({
+            to: email,
+            subject: rendered.subject,
+            html: rendered.html,
+            text: rendered.text,
+            template: 'subscription_welcome',
+            metadata: { subscriptionId: subscription.id, planId: targetPlan.id },
+          })
+          .catch(() => undefined);
+      }
+
       eventBus.publish('storefront.subscription.created', {
         subscription_id: subscription.id,
         plan_id: targetPlan.id,
@@ -1459,9 +1561,9 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         plan: {
           id: targetPlan.id,
           name: targetPlan.name,
-          price: String(targetPlan.priceExact ?? targetPlan.price ?? '0.00'),
-          currency: String(targetPlan.currency || sf.currency || 'USD').toUpperCase(),
-          billingInterval: String(targetPlan.billingInterval || 'monthly').toLowerCase(),
+          price: planPrice,
+          currency: planCurrency,
+          billingInterval: planInterval,
         },
         customer: {
           id: customer.id,

@@ -38,8 +38,17 @@ This project follows Keep a Changelog and Semantic Versioning.
     login with 5-attempt lockout and constant-time comparison, order & loyalty
     history, and IDOR-safe subscription pause/resume.
   - **AI & Developer Discovery**: Machine-readable **OpenAPI 3.1.0** spec
-    (`GET /api/storefront/openapi.json`), `/.well-known/agent-commerce.json`,
+    (`GET /api/storefront/openapi.json`), zero-CDN Interactive Storefront API
+    Explorer (`GET /api/storefront/docs`), `/.well-known/agent-commerce.json`,
     and live authenticated Streamable HTTP MCP endpoint (`/mcp`).
+  - **Self-Service Subscriptions & Gift Card Balance Lookup**: Public active
+    plans catalog (`GET /api/storefront/plans`), idempotent recurring signup
+    (`POST /api/storefront/subscriptions`) with automatic welcome emails and
+    `/shop` Memberships UI, plus rate-limited constant-time gift card balance
+    lookup (`POST /api/storefront/gift-cards/balance`).
+  - **Printable Warehouse Packing Slips**: Authenticated CSP-hardened
+    `GET /api/commerce/orders/:id/packing-slip` pick-pack sheets linked from
+    every order card in `/dashboard`.
 - **Offline-First Retail Point-of-Sale (`/pos`) & Card-Present Terminal**:
   - Full-screen retail POS with barcode/SKU scanning, exact `BigInt` cash change
     across USD/JPY/KWD, offline-resilient order queue with `Idempotency-Key`
@@ -66,6 +75,13 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 - Resolved all remaining npm advisories across `@stateset/cli` and
   `stateset-admin` (`0 vulnerabilities` across all six workspace npm lockfiles).
+- Patched semver-compatible RustSec advisories across all four Cargo lockfiles:
+  `serde_json` `1.0.157` (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`,
+  `RUSTSEC-2026-0659`, now fully audited in `cargo vet`), `url` `2.5.9`
+  (`RUSTSEC-2026-0592`), and `rustix` `1.1.6` (`RUSTSEC-2026-0486`).
+- Hardened `deploy/icommerce-server/` (`entrypoint.sh` boolean/alias parsing,
+  `fly.toml` Dockerfile and preview-first defaults, `install.sh` asset copy,
+  and Node 22 LTS `Dockerfile`) with automated deploy contract tests.
 
 ### Fixed
 

@@ -241,6 +241,7 @@ export function renderOperatorDashboard({
             <button id="sf-save-btn" type="button" class="primary">Save Storefront</button>
             <button id="sf-ai-btn" type="button">AI Discovery JSON</button>
             <button id="sf-openapi-btn" type="button">OpenAPI 3.1 JSON</button>
+            <button id="sf-docs-btn" type="button">API Docs</button>
             <button id="sf-sitemap-btn" type="button">Sitemap XML</button>
           </div>
           <div class="item-top" style="margin:6px 0"><span>Regional Tax &amp; Shipping Presets</span><span id="reg-status" class="sub"></span></div>
@@ -840,6 +841,12 @@ export function renderOperatorDashboard({
       if (sfOpenApiBtn) {
         sfOpenApiBtn.addEventListener('click', function () {
           window.open('/api/storefront/openapi.json', '_blank', 'noopener');
+        });
+      }
+      var sfDocsBtn = document.getElementById('sf-docs-btn');
+      if (sfDocsBtn) {
+        sfDocsBtn.addEventListener('click', function () {
+          window.open('/api/storefront/docs', '_blank', 'noopener');
         });
       }
       var sfSitemapBtn = document.getElementById('sf-sitemap-btn');

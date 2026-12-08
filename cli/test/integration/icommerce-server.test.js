@@ -4980,6 +4980,13 @@ test('Storefront subscriptions catalog/signup (/api/storefront/plans, /subscript
     const info = await server.start();
     const adminHeaders = { Authorization: `Bearer ${adminToken}` };
 
+    // Enable SQLite capture mailer to verify automatic subscription welcome emails
+    await fetch(`${info.url}/api/server/email`, {
+      method: 'PUT',
+      headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'capture', fromEmail: 'club@roasters.example' }),
+    });
+
     // 1. Create active & draft plans and a physical order
     const activePlan = await server.commerce.subscriptions.createPlan({
       name: 'Single-Origin Monthly',
@@ -5037,10 +5044,25 @@ test('Storefront subscriptions catalog/signup (/api/storefront/plans, /subscript
     );
     assert.equal(plansRes.checkoutAvailable, true);
 
-    // 3. OpenAPI 3.1 advertises /plans & /subscriptions and /shop renders Memberships section
+    // 3. OpenAPI 3.1 + Interactive API Docs (/api/storefront/docs) + Agent Discovery + /shop UI
     const openapi = await fetch(`${info.url}/api/storefront/openapi.json`).then((r) => r.json());
     assert.ok(openapi.paths['/api/storefront/plans']);
     assert.ok(openapi.paths['/api/storefront/subscriptions']);
+    assert.ok(openapi.paths['/api/storefront/gift-cards/balance']);
+
+    const docsRes = await fetch(`${info.url}/api/storefront/docs`);
+    assert.equal(docsRes.status, 200);
+    assert.match(docsRes.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+    const docsHtml = await docsRes.text();
+    assert.match(docsHtml, /Storefront API/);
+    assert.match(docsHtml, /\/api\/storefront\/openapi\.json/);
+
+    const manifest = await fetch(`${info.url}/.well-known/agent-commerce.json`).then((r) =>
+      r.json(),
+    );
+    assert.ok(manifest.endpoints.apiDocs.endsWith('/api/storefront/docs'));
+    assert.ok(manifest.endpoints.giftCardBalance.endsWith('/api/storefront/gift-cards/balance'));
+
     const shopHtml = await fetch(`${info.url}/shop`).then((r) => r.text());
     assert.match(shopHtml, /id="plans-section"/);
     assert.match(shopHtml, /Memberships &amp; Subscriptions/);
@@ -5104,6 +5126,47 @@ test('Storefront subscriptions catalog/signup (/api/storefront/plans, /subscript
     });
     assert.equal(missingPlan.status, 404);
 
+    // Subscription welcome email captured automatically
+    const emailStatus = await fetch(`${info.url}/api/server/email`, { headers: adminHeaders }).then(
+      (r) => r.json(),
+    );
+    assert.ok(
+      emailStatus.recentDeliveries.some(
+        (d) => d.template === 'subscription_welcome' && d.toEmail === 'member@roasters.example',
+      ),
+    );
+
+    // 4b. Public Gift Card balance lookup (constant-time, privacy-safe, 404 on unknown)
+    const issuedGc = await fetch(`${info.url}/api/commerce/gift-cards`, {
+      method: 'POST',
+      headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        initialBalance: '75.00',
+        currency: 'USD',
+        recipientEmail: 'secret-owner@roasters.example',
+      }),
+    }).then((r) => r.json());
+    const gcCode = issuedGc.giftCard?.code || issuedGc.code;
+    assert.ok(gcCode);
+
+    const gcCheck = await fetch(`${info.url}/api/storefront/gift-cards/balance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: gcCode.toLowerCase() }),
+    });
+    assert.equal(gcCheck.status, 200);
+    const gcBody = await gcCheck.json();
+    assert.equal(gcBody.giftCard.currentBalance, '75.00');
+    assert.equal(gcBody.giftCard.currency, 'USD');
+    assert.equal(gcBody.giftCard.recipientEmail, undefined);
+
+    const gcMiss = await fetch(`${info.url}/api/storefront/gift-cards/balance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'NONEXISTENT-CODE-999' }),
+    });
+    assert.equal(gcMiss.status, 404);
+
     // 5. Printable Packing Slip enforces auth and escapes HTML safely
     const unauthSlip = await fetch(
       `${info.url}/api/commerce/orders/${encodeURIComponent(order.id)}/packing-slip`,
@@ -5125,9 +5188,10 @@ test('Storefront subscriptions catalog/signup (/api/storefront/plans, /subscript
     assert.match(slipHtml, /Linus Packer/);
     assert.match(slipHtml, /Print Packing Slip/);
 
-    // Dashboard exposes Packing Slip button
+    // Dashboard exposes Packing Slip & API Docs buttons
     const dashHtml = await fetch(`${info.url}/`).then((r) => r.text());
     assert.match(dashHtml, /Packing Slip/);
+    assert.match(dashHtml, /id="sf-docs-btn"/);
   } finally {
     await server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

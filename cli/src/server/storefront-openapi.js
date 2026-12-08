@@ -7,6 +7,17 @@
  * every public commerce endpoint automatically.
  */
 
+import crypto from 'node:crypto';
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function buildStorefrontOpenApiSpec({
   storeName = 'StateSet Store',
   tagline = 'Headless & agentic commerce powered by StateSet iCommerce',
@@ -338,6 +349,189 @@ export function buildStorefrontOpenApiSpec({
           },
         },
       },
+      '/api/storefront/gift-cards/balance': {
+        post: {
+          operationId: 'checkGiftCardBalance',
+          summary:
+            'Rate-limited, constant-time gift card balance lookup (returns currency, balance, and status without PII)',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['code'],
+                  properties: {
+                    code: { type: 'string', example: 'GIFT-1234-ABCD' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: { description: 'Gift card balance details' },
+            404: { description: 'Gift card not found' },
+          },
+        },
+      },
     },
   };
+}
+
+/**
+ * Render a zero-dependency, CSP-nonce-hardened Interactive Storefront API Explorer
+ * (`GET /api/storefront/docs`) backed live by `/api/storefront/openapi.json`.
+ */
+export function renderStorefrontApiDocsHtml({
+  storeName = 'StateSet Store',
+  tagline = 'Headless & agentic commerce powered by StateSet iCommerce',
+  origin = 'http://127.0.0.1:3847',
+  currency = 'USD',
+  version = '1.0.0',
+} = {}) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const safeName = escapeHtml(storeName);
+  const safeTagline = escapeHtml(tagline);
+  const safeOrigin = escapeHtml(String(origin || '').replace(/\/+$/, ''));
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeName} — Storefront API Docs (OpenAPI 3.1.0)</title>
+  <style nonce="${nonce}">
+    :root { --bg:#0b1120; --surface:#111827; --border:#1f2937; --text:#f8fafc; --muted:#94a3b8; --get:#10b981; --post:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:980px; margin:0 auto; padding:28px 20px 64px; }
+    header { display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:14px; border-bottom:1px solid var(--border); padding-bottom:18px; margin-bottom:24px; }
+    h1 { margin:0 0 6px; font-size:1.5rem; }
+    .sub { color:var(--muted); font-size:0.9rem; }
+    .links { display:flex; gap:8px; flex-wrap:wrap; }
+    a.pill, button { display:inline-flex; align-items:center; gap:6px; padding:7px 12px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--text); text-decoration:none; font-size:0.84rem; font-weight:600; cursor:pointer; }
+    a.pill:hover, button:hover { border-color:#475569; }
+    .ep { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:14px; }
+    .ep-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .ep-left { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .meth { padding:3px 9px; border-radius:6px; font-size:0.75rem; font-weight:800; letter-spacing:0.06em; color:#0b1120; }
+    .meth-get { background:var(--get); }
+    .meth-post { background:var(--post); }
+    .path { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.95rem; font-weight:700; }
+    .desc { color:var(--muted); font-size:0.88rem; margin-top:8px; }
+    textarea { width:100%; min-height:84px; margin-top:10px; padding:10px; border-radius:8px; border:1px solid var(--border); background:#020617; color:#e2e8f0; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.82rem; }
+    pre { margin:10px 0 0; padding:12px; border-radius:8px; background:#020617; border:1px solid var(--border); color:#a7f3d0; font-size:0.8rem; overflow:auto; max-height:280px; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>${safeName} — Storefront API</h1>
+        <div class="sub">${safeTagline} · OpenAPI 3.1.0 · Exact-decimal ${escapeHtml(currency)} · v${escapeHtml(version)}</div>
+        <div class="sub" style="margin-top:4px">Base URL: <code>${safeOrigin}</code></div>
+      </div>
+      <div class="links">
+        <a class="pill" href="/shop">Open /shop</a>
+        <a class="pill" href="/api/storefront/openapi.json" target="_blank" rel="noopener">Raw OpenAPI JSON</a>
+        <a class="pill" href="/.well-known/agent-commerce.json" target="_blank" rel="noopener">Agent Discovery</a>
+      </div>
+    </header>
+    <div id="endpoints">Loading live OpenAPI 3.1.0 specification…</div>
+  </div>
+  <script nonce="${nonce}">
+    (async function () {
+      var container = document.getElementById('endpoints');
+      var sampleBodies = {
+        '/api/storefront/quote': JSON.stringify({ items: [{ sku: 'SKU-01', quantity: 1 }], shippingCountry: 'US', shippingRegion: 'CA' }, null, 2),
+        '/api/storefront/gift-cards/balance': JSON.stringify({ code: 'GIFT-1234' }, null, 2),
+        '/api/storefront/subscriptions': JSON.stringify({ planId: 'plan_id', email: 'buyer@example.com' }, null, 2)
+      };
+      try {
+        var spec = await fetch('/api/storefront/openapi.json').then(function (r) { return r.json(); });
+        container.textContent = '';
+        Object.keys(spec.paths || {}).forEach(function (pathKey) {
+          var ops = spec.paths[pathKey] || {};
+          Object.keys(ops).forEach(function (method) {
+            var op = ops[method] || {};
+            var mUp = method.toUpperCase();
+            var card = document.createElement('section');
+            card.className = 'ep';
+            var head = document.createElement('div');
+            head.className = 'ep-head';
+            var left = document.createElement('div');
+            left.className = 'ep-left';
+            var badge = document.createElement('span');
+            badge.className = 'meth ' + (mUp === 'GET' ? 'meth-get' : 'meth-post');
+            badge.textContent = mUp;
+            var pathEl = document.createElement('span');
+            pathEl.className = 'path';
+            pathEl.textContent = pathKey;
+            left.appendChild(badge);
+            left.appendChild(pathEl);
+            head.appendChild(left);
+
+            var out = document.createElement('pre');
+            out.className = 'hidden';
+
+            var hasParam = pathKey.indexOf('{') !== -1;
+            var bodyEl = null;
+            if (!hasParam) {
+              var tryBtn = document.createElement('button');
+              tryBtn.type = 'button';
+              tryBtn.textContent = mUp === 'GET' ? 'Try GET' : 'Run POST';
+              if (mUp === 'POST') {
+                bodyEl = document.createElement('textarea');
+                bodyEl.value = sampleBodies[pathKey] || '{}';
+              }
+              tryBtn.addEventListener('click', async function () {
+                out.classList.remove('hidden');
+                out.textContent = 'Sending ' + mUp + ' ' + pathKey + '…';
+                try {
+                  var opts = { method: mUp };
+                  if (mUp === 'POST' && bodyEl) {
+                    opts.headers = { 'Content-Type': 'application/json' };
+                    opts.body = bodyEl.value;
+                  }
+                  var res = await fetch(pathKey, opts);
+                  var text = await res.text();
+                  var formatted = text;
+                  try { formatted = JSON.stringify(JSON.parse(text), null, 2); } catch (_e) {}
+                  out.textContent = 'HTTP ' + res.status + '\\n' + formatted;
+                } catch (err) {
+                  out.textContent = 'Error: ' + err.message;
+                }
+              });
+              head.appendChild(tryBtn);
+            }
+
+            var desc = document.createElement('div');
+            desc.className = 'desc';
+            desc.textContent = op.summary || op.operationId || '';
+
+            card.appendChild(head);
+            card.appendChild(desc);
+            if (bodyEl) card.appendChild(bodyEl);
+            card.appendChild(out);
+            container.appendChild(card);
+          });
+        });
+      } catch (err) {
+        container.textContent = 'Unable to load /api/storefront/openapi.json: ' + err.message;
+      }
+    })();
+  </script>
+</body>
+</html>`;
+
+  const csp = [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}'`,
+    `style-src 'nonce-${nonce}'`,
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+  ].join('; ');
+
+  return { html, csp };
 }

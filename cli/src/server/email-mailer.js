@@ -405,6 +405,47 @@ export function renderCustomerOtpEmail({ storeName, accentColor, code, expiresMi
   };
 }
 
+export function renderSubscriptionWelcomeEmail({
+  storeName,
+  accentColor,
+  customerName,
+  planName,
+  price,
+  currency = 'USD',
+  billingInterval = 'monthly',
+  subscriptionId,
+  accountUrl,
+}) {
+  const safePlan = escapeEmailHtml(planName || 'Membership');
+  const safeCurrency = escapeEmailHtml(String(currency || 'USD').toUpperCase());
+  const safePrice = escapeEmailHtml(String(price || '0.00'));
+  const safeInterval = escapeEmailHtml(String(billingInterval || 'monthly'));
+  const safeSubId = escapeEmailHtml(subscriptionId || '');
+  const ctaHtml = accountUrl
+    ? `<p style="margin:20px 0 0;"><a href="${escapeEmailHtml(accountUrl)}" style="display:inline-block;padding:11px 18px;border-radius:8px;background:${escapeEmailHtml(accentColor || '#10b981')};color:#ffffff;text-decoration:none;font-weight:700;">Manage Subscription</a></p>`
+    : '';
+  const bodyHtml = `
+    <p style="margin:0 0 12px;">Hi ${escapeEmailHtml(customerName || 'there')},</p>
+    <p style="margin:0 0 16px;color:#334155;">Welcome to <strong>${safePlan}</strong> at <strong>${escapeEmailHtml(storeName || 'StateSet Store')}</strong>! Your recurring subscription is now active.</p>
+    <div style="padding:14px 16px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;">
+      <div><strong>Plan:</strong> ${safePlan}</div>
+      <div><strong>Rate:</strong> ${safeCurrency} ${safePrice} / ${safeInterval}</div>
+      ${safeSubId ? `<div style="margin-top:4px;font-size:12px;color:#64748b;">Subscription ID: ${safeSubId}</div>` : ''}
+    </div>
+    ${ctaHtml}
+  `;
+  return {
+    subject: `Welcome to ${planName || 'your subscription'} — ${storeName || 'StateSet Store'}`,
+    html: wrapEmailLayout({
+      storeName,
+      accentColor,
+      title: 'Subscription Active',
+      bodyHtml,
+    }),
+    text: `Welcome to ${planName || 'your subscription'} (${String(currency || 'USD').toUpperCase()} ${price || '0.00'} / ${billingInterval || 'monthly'}) at ${storeName || 'StateSet Store'}.${accountUrl ? `\nManage anytime: ${accountUrl}` : ''}`,
+  };
+}
+
 export class TransactionalEmailService {
   /**
    * @param {{ store: any, eventBus?: any, envDefaults?: Record<string, any>, fetchImpl?: typeof fetch, timeoutMs?: number }} options
