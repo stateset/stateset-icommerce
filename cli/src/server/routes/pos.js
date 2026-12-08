@@ -5,14 +5,27 @@
  */
 
 import crypto from 'node:crypto';
-import { calculateCashChange, renderPosRegister } from '../pos-html.js';
+import {
+  POS_PAYMENT_METHODS,
+  POS_QR_PAYMENT_METHODS,
+  calculateCashChange,
+  calculateSplitTender,
+  renderPosRegister,
+} from '../pos-html.js';
 import {
   computeOrderReceiptDigest,
   createStripeTerminalConnectionToken,
   createStripeTerminalPaymentIntent,
+  renderPrintableOrderReceiptHtml,
 } from '../payment-checkout.js';
 import { currencyMinorDecimals, formatScaledDecimal, parseDecimalToScaled } from '../storefront.js';
 import { renderOrderConfirmationEmail } from '../email-mailer.js';
+import {
+  buildZatcaPhase1TlvBase64,
+  buildZeroSaasPaymentInstruction,
+  computeIndiaGstBreakdown,
+} from '../regional-compliance.js';
+import { renderQrSvg } from '../qr.js';
 
 export async function handlePosRoutes(req, res, pathname, method, ctx) {
   const {
@@ -42,7 +55,175 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       locale: sf.locale,
       accentColor: sf.accentColor,
       allowApply,
+      pricesIncludeTax: Boolean(sf.pricesIncludeTax),
       stripeTerminalEnabled: Boolean(stripeSecretKey),
+      bankPaymentConfig: sf.bankPaymentConfig || {},
+    });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': csp,
+      ...SECURITY_HEADERS,
+    });
+    res.end(html);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/pos/qr-preview') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const body = await readJsonBody(req);
+    const qrMethod = String(body.paymentMethod || '')
+      .trim()
+      .toLowerCase();
+    if (!POS_QR_PAYMENT_METHODS.includes(qrMethod)) {
+      sendJson(res, 400, {
+        error: `paymentMethod must be one of: ${POS_QR_PAYMENT_METHODS.join(', ')}.`,
+      });
+      return true;
+    }
+    try {
+      const resolved = await resolveStorefrontQuote({
+        items: body.items,
+        couponCode: body.couponCode ?? null,
+        giftCardCode: body.giftCardCode ?? null,
+        inPerson: true,
+      });
+      const sf = resolved.storefront;
+      const previewRef = String(body.reference || `POS-${Date.now().toString(36).toUpperCase()}`);
+      const instruction = buildZeroSaasPaymentInstruction({
+        paymentMethod: qrMethod,
+        storeName: sf.storeName || meta.serverName,
+        orderRef: previewRef,
+        amountDue: resolved.quote.amountDue,
+        currency: resolved.quote.currency,
+        bankPaymentConfig: sf.bankPaymentConfig || {},
+      });
+      const qrSvg = instruction.qrPayload
+        ? renderQrSvg(instruction.qrPayload, {
+            size: 240,
+            label: `${qrMethod} payment QR`,
+          })
+        : null;
+      sendJson(res, 200, {
+        success: true,
+        quote: resolved.quote,
+        instruction,
+        qrSvg,
+      });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
+  }
+
+  const posReceiptMatch = pathname.match(/^\/api\/pos\/orders\/([^/]+)\/receipt$/);
+  if (method === 'GET' && posReceiptMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!commerce?.orders) {
+      sendJson(res, 503, { error: 'Commerce store unavailable.' });
+      return true;
+    }
+    const ref = decodeURIComponent(posReceiptMatch[1]).trim();
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    let order = await commerce.orders.get(ref).catch(() => null);
+    if (!order && typeof commerce.orders.getByNumber === 'function') {
+      order = await commerce.orders.getByNumber(ref).catch(() => null);
+    }
+    if (!order) {
+      const allOrders = await safeCommerceList(() => commerce.orders.list());
+      order =
+        allOrders.find(
+          (o) => String(o?.orderNumber || '').trim() === ref || String(o?.id || '').trim() === ref,
+        ) || null;
+    }
+    if (!order) {
+      sendJson(res, 404, { error: 'Order not found.' });
+      return true;
+    }
+    const sf = store.getStorefrontConfig();
+    const receipt = {
+      orderId: order.id,
+      orderNumber: order.orderNumber || order.id,
+      status: order.status || 'pending',
+      currency: order.currency || sf.currency,
+      totalAmount: String(order.totalAmountExact ?? order.totalAmount ?? '0.00'),
+      items: Array.isArray(order.items)
+        ? order.items.map((it) => ({
+            sku: it.sku,
+            name: it.name,
+            quantity: it.quantity,
+            unitPrice: String(it.unitPriceExact ?? it.unitPrice ?? '0.00'),
+          }))
+        : [],
+      createdAt: order.createdAt || null,
+    };
+    const digest = computeOrderReceiptDigest(receipt);
+    const totalScaled = parseDecimalToScaled(receipt.totalAmount, 'receiptTotal');
+    const taxBps = Math.max(
+      0,
+      Math.min(5000, Number.parseInt(String(sf.taxRateBps || 0), 10) || 0),
+    );
+    const taxScaled =
+      taxBps > 0
+        ? sf.pricesIncludeTax
+          ? (totalScaled * BigInt(taxBps) + (10_000n + BigInt(taxBps)) / 2n) /
+            (10_000n + BigInt(taxBps))
+          : (totalScaled * BigInt(taxBps) + 5_000n) / 10_000n
+        : 0n;
+    const taxAmountStr = formatScaledDecimal(taxScaled, currencyMinorDecimals(receipt.currency));
+    const compliance = sf.compliance
+      ? {
+          taxIdNumber: sf.compliance.taxIdNumber || null,
+          taxIdLabel: sf.compliance.taxIdLabel || 'Tax ID',
+          buyerTaxId: reqUrl.searchParams.get('buyerTaxId') || null,
+          indiaGstBreakdown:
+            sf.compliance.sellerCountry === 'IN' && taxScaled > 0n
+              ? computeIndiaGstBreakdown({
+                  taxAmount: taxAmountStr,
+                  sellerState: sf.compliance.sellerState || 'MH',
+                  buyerState:
+                    reqUrl.searchParams.get('buyerState') || sf.compliance.sellerState || 'MH',
+                  currency: receipt.currency,
+                })
+              : null,
+          zatcaQrBase64:
+            sf.compliance.enableZatcaQr || sf.compliance.sellerCountry === 'SA'
+              ? buildZatcaPhase1TlvBase64({
+                  sellerName: sf.storeName || meta.serverName,
+                  vatNumber: sf.compliance.taxIdNumber || '',
+                  timestampIso: receipt.createdAt || new Date().toISOString(),
+                  totalWithVat: receipt.totalAmount,
+                  vatTotal: taxAmountStr,
+                })
+              : null,
+        }
+      : null;
+    if (reqUrl.searchParams.get('format') === 'json') {
+      sendJson(res, 200, { receipt, receiptDigest: digest, compliance });
+      return true;
+    }
+    const layout = reqUrl.searchParams.get('layout') === 'a4' ? 'a4' : 'thermal';
+    const { html, csp } = renderPrintableOrderReceiptHtml({
+      storeName: sf.storeName || meta.serverName,
+      accentColor: sf.accentColor,
+      supportEmail: sf.supportEmail,
+      receipt,
+      digest,
+      layout,
+      taxSummary:
+        taxBps > 0
+          ? {
+              label: sf.pricesIncludeTax
+                ? `Includes Tax (${(taxBps / 100).toFixed(2)}%)`
+                : `Tax (${(taxBps / 100).toFixed(2)}%)`,
+              amount: taxAmountStr,
+            }
+          : null,
+      compliance,
     });
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
@@ -154,9 +335,9 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
     const paymentMethodRaw = String(body.paymentMethod || 'cash')
       .trim()
       .toLowerCase();
-    if (!['cash', 'card', 'card_present', 'gift_card', 'other'].includes(paymentMethodRaw)) {
+    if (!POS_PAYMENT_METHODS.includes(paymentMethodRaw)) {
       sendJson(res, 400, {
-        error: 'paymentMethod must be one of: cash, card, card_present, gift_card, other.',
+        error: `paymentMethod must be one of: ${POS_PAYMENT_METHODS.join(', ')}.`,
       });
       return true;
     }
@@ -181,8 +362,22 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       }
 
       let cash = null;
+      let splitTender = null;
       const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
-      if (paymentMethodRaw === 'cash' && dueScaled > 0n) {
+      if (paymentMethodRaw === 'split' && dueScaled > 0n) {
+        splitTender = calculateSplitTender(
+          resolved.quote.amountDue,
+          body.splitPayments,
+          resolved.quote.currency,
+        );
+        if (!splitTender.sufficient) {
+          sendJson(res, 400, {
+            error: `Insufficient split tender (short by ${splitTender.shortfall} ${splitTender.currency}).`,
+            splitTender,
+          });
+          return true;
+        }
+      } else if (paymentMethodRaw === 'cash' && dueScaled > 0n) {
         const tenderedStr =
           body.tenderedAmount !== undefined && body.tenderedAmount !== null
             ? String(body.tenderedAmount)
@@ -195,6 +390,21 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
           });
           return true;
         }
+      }
+
+      // Validate QR payment rail configuration BEFORE creating order so errors fail cleanly without partial state.
+      const isQrRail = POS_QR_PAYMENT_METHODS.includes(paymentMethodRaw);
+      let paymentInstruction = null;
+      let paymentQrSvg = null;
+      if (isQrRail && dueScaled > 0n) {
+        buildZeroSaasPaymentInstruction({
+          paymentMethod: paymentMethodRaw,
+          storeName: resolved.storefront.storeName || meta.serverName,
+          orderRef: 'POS-CHECK',
+          amountDue: resolved.quote.amountDue,
+          currency: resolved.quote.currency,
+          bankPaymentConfig: resolved.storefront.bankPaymentConfig || {},
+        });
       }
 
       let customer = null;
@@ -273,7 +483,9 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
           const ledgerMethod =
             paymentMethodRaw === 'card' || paymentMethodRaw === 'card_present'
               ? 'credit_card'
-              : 'other';
+              : isQrRail
+                ? 'bank_transfer'
+                : 'other';
           let pay =
             typeof commerce.payments.createExact === 'function'
               ? await commerce.payments.createExact({
@@ -296,6 +508,22 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       }
 
       const createdAt = order.createdAt || new Date().toISOString();
+      if (isQrRail && dueScaled > 0n) {
+        paymentInstruction = buildZeroSaasPaymentInstruction({
+          paymentMethod: paymentMethodRaw,
+          storeName: resolved.storefront.storeName || meta.serverName,
+          orderRef,
+          amountDue: resolved.quote.amountDue,
+          currency: resolved.quote.currency,
+          bankPaymentConfig: resolved.storefront.bankPaymentConfig || {},
+        });
+        paymentQrSvg = paymentInstruction.qrPayload
+          ? renderQrSvg(paymentInstruction.qrPayload, {
+              size: 220,
+              label: `${paymentMethodRaw} QR`,
+            })
+          : null;
+      }
       const receiptDigest = computeOrderReceiptDigest({
         orderId: order.id,
         orderNumber: orderRef,
@@ -307,6 +535,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
         createdAt,
       });
       const receiptUrl = `/api/storefront/orders/${encodeURIComponent(orderRef)}/receipt?email=${encodeURIComponent(customerEmail)}`;
+      const thermalReceiptUrl = `/api/pos/orders/${encodeURIComponent(orderRef)}/receipt?layout=thermal`;
 
       // Send digital POS receipt email when a real shopper email is provided and autoOrderConfirm is enabled
       if (customerEmail !== 'pos-walkin@store.local' && emailService) {
@@ -375,10 +604,14 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
         quote: resolved.quote,
         paymentMethod: paymentMethodRaw,
         paymentRecord,
+        paymentInstruction,
+        paymentQrSvg,
         cash,
+        splitTender,
         giftCard: giftCardRedemption,
         receiptDigest,
         receiptUrl,
+        thermalReceiptUrl,
       };
       if (posIdemKey) {
         store.saveStorefrontIdempotency(posIdemKey, reqHash, 201, responsePayload);

@@ -23,6 +23,10 @@ services:
       STATESET_DB_PATH: /data/store.db
       STATESET_HOST: 0.0.0.0
       STATESET_PORT: ${STATESET_PORT:-3847}
+      # Optional 1-command global region pack: us, dach, eu, latam, sea, china, japan, korea, india, mena, africa, australia
+      STATESET_REGION: ${STATESET_REGION:-}
+      # Set STATESET_DEMO_GLOBAL=true to launch the 12-region interactive sandbox showcase
+      STATESET_DEMO_GLOBAL: ${STATESET_DEMO_GLOBAL:-false}
       # Preview-only by default; set STATESET_APPLY=true in .env to enable writes.
       STATESET_APPLY: ${STATESET_APPLY:-false}
       STATESET_STRICT: ${STATESET_STRICT:-true}

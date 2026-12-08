@@ -48,6 +48,11 @@ import { TransactionalEmailService } from './email-mailer.js';
 import { ProductMediaStorage } from './media-storage.js';
 import { resolveRegionalTaxRule, resolveZoneShippingOptions } from './shipping-tax.js';
 import { isEuReverseChargeEligible } from './regional-compliance.js';
+import {
+  applyRegionalProfileToStore,
+  getGlobalDemoStorefrontOverrides,
+  resolveRegionalProfile,
+} from './regions.js';
 import { handleCommerceRoutes } from './routes/commerce.js';
 import { handleCustomerAccountRoutes } from './routes/customer-account.js';
 import { handleEmailShippingTaxRoutes } from './routes/email-shipping-tax.js';
@@ -235,6 +240,8 @@ export async function createIcommerceServer(options = {}) {
     serverName = null,
     allowApply = false,
     seedDemo = false,
+    region = null,
+    demoGlobal = false,
     enableMcp = true,
     toolProfile = 'core',
     toolDomains = [],
@@ -296,6 +303,21 @@ export async function createIcommerceServer(options = {}) {
     }
   }
 
+  const effectiveSeedDemo = Boolean(seedDemo || demoGlobal);
+  let activeDemoRegion = null;
+  if (region || demoGlobal) {
+    const initialRegion = resolveRegionalProfile(region || 'us');
+    if (region && !initialRegion) {
+      throw new Error(`Unknown region "${region}".`);
+    }
+    const targetRegion = initialRegion ? initialRegion.id : 'us';
+    applyRegionalProfileToStore(store, targetRegion, {
+      actor: demoGlobal ? 'demo_global' : 'server_boot',
+      storefrontOverrides: demoGlobal ? getGlobalDemoStorefrontOverrides(targetRegion) : {},
+    });
+    activeDemoRegion = targetRegion;
+  }
+
   // Open or reuse the @stateset/embedded Commerce store.
   let commerce = providedCommerce;
   let ephemeralDir = null;
@@ -305,7 +327,7 @@ export async function createIcommerceServer(options = {}) {
     try {
       const [{ Commerce }, demoMod] = await Promise.all([
         import('@stateset/embedded'),
-        seedDemo ? import('../seeds/demo.js') : Promise.resolve(null),
+        effectiveSeedDemo ? import('../seeds/demo.js') : Promise.resolve(null),
       ]);
       if (dbPath === ':memory:') {
         ephemeralDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-icommerce-server-'));
@@ -314,7 +336,7 @@ export async function createIcommerceServer(options = {}) {
         fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
       }
       commerce = new Commerce(resolvedDbPath);
-      if (seedDemo && demoMod?.seedDemoData) {
+      if (effectiveSeedDemo && demoMod?.seedDemoData) {
         await demoMod.seedDemoData(commerce, { quiet: true });
         // Ensure seeded demo products are active and starter orders exist for live inspection.
         try {
@@ -1488,12 +1510,15 @@ export async function createIcommerceServer(options = {}) {
       // Operator Web Dashboard (`GET /`, `GET /dashboard`)
       // ------------------------------------------------------------------------
       if (method === 'GET' && (pathname === '/' || pathname === '/dashboard')) {
+        const sf = store.getStorefrontConfig();
         const { html, csp } = renderOperatorDashboard({
           serverName: meta.serverName,
           serverId: meta.serverId,
           version: CLI_VERSION,
           allowApply,
           kernelEnabled: Boolean(kernel),
+          lang: url.searchParams.get('lang') || null,
+          locale: sf.locale || 'en-US',
         });
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -1529,6 +1554,11 @@ export async function createIcommerceServer(options = {}) {
         port,
         publicUrl,
         allowApply,
+        demoGlobal: Boolean(demoGlobal),
+        getActiveDemoRegion: () => activeDemoRegion,
+        setActiveDemoRegion: (nextRegionId) => {
+          activeDemoRegion = nextRegionId;
+        },
         kernel,
         mcpNodeHandler,
         toolProfile,
@@ -1607,6 +1637,7 @@ export async function createIcommerceServer(options = {}) {
             webhooks: true,
             storefront: Boolean(store.getStorefrontConfig().enabled),
             pos: true,
+            demoGlobal: Boolean(demoGlobal),
             mcp: Boolean(mcpNodeHandler),
             tailscaleAuth: Boolean(trustTailscaleHeaders),
           },
@@ -1957,6 +1988,8 @@ export async function createIcommerceServer(options = {}) {
         socketPath: socketPath || null,
         dbPath: resolvedDbPath,
         allowApply,
+        region: activeDemoRegion,
+        demoGlobal: Boolean(demoGlobal),
         mcpEnabled: Boolean(mcpNodeHandler),
       };
     },

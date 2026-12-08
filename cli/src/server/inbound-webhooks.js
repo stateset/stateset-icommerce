@@ -107,15 +107,17 @@ function normalizeCommercePaymentMethod(raw) {
   if (m === 'apple_pay') return 'apple_pay';
   if (m === 'google_pay') return 'google_pay';
   if (m === 'paypal') return 'paypal';
+  if (m === 'alipay' || m === 'wechat' || m === 'wechat_pay' || m === 'klarna') return 'other';
   if (
     m === 'cash' ||
     m === 'cod' ||
+    m === 'cash_on_delivery' ||
     m === 'konbini' ||
     m === 'oxxo' ||
     m === 'boleto' ||
     m === 'fawry'
   ) {
-    return 'cash';
+    return 'cash_on_delivery';
   }
   if (m === 'crypto' || m === 'cryptocurrency') return 'crypto';
   if (m === 'stablecoin' || m === 'usdc' || m === 'usdt' || m === 'ssusd') return 'stablecoin';
@@ -195,6 +197,67 @@ export function verifyInboundWebhookSignature(
     return constantTimeEquals(provided.toLowerCase(), expectedHex) ||
       constantTimeEquals(provided, expectedB64)
       ? { ok: true, scheme: 'toss-payments' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Adyen Checkout: `x-adyen-hmac-signature` header OR `additionalData.hmacSignature` over canonical string
+  const adyenHeaderSig = headers['x-adyen-hmac-signature'];
+  if (typeof adyenHeaderSig === 'string' && adyenHeaderSig.trim()) {
+    const provided = adyenHeaderSig.trim();
+    const keyBuf =
+      /^[0-9a-fA-F]{32,}$/.test(secret) && secret.length % 2 === 0
+        ? Buffer.from(secret, 'hex')
+        : Buffer.from(secret, 'utf8');
+    const expectedB64 = crypto.createHmac('sha256', keyBuf).update(rawBodyBuf).digest('base64');
+    return constantTimeEquals(provided, expectedB64)
+      ? { ok: true, scheme: 'adyen-header' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Alipay Global: `x-alipay-signature` HMAC-SHA256 hex or base64
+  const alipaySig = headers['x-alipay-signature'];
+  if (typeof alipaySig === 'string' && alipaySig.trim()) {
+    const provided = alipaySig.trim();
+    const reqTime =
+      typeof headers['request-time'] === 'string' ? headers['request-time'].trim() : '';
+    const payloadToSign = reqTime ? `${reqTime}.${rawBodyBuf.toString('utf8')}` : rawBodyBuf;
+    const expectedHex = crypto.createHmac('sha256', secret).update(payloadToSign).digest('hex');
+    const expectedB64 = crypto.createHmac('sha256', secret).update(payloadToSign).digest('base64');
+    return constantTimeEquals(provided.toLowerCase(), expectedHex) ||
+      constantTimeEquals(provided, expectedB64)
+      ? { ok: true, scheme: 'alipay' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // WeChat Pay v3: `wechatpay-signature` over `${timestamp}\n${nonce}\n${body}\n`
+  const wechatSig = headers['wechatpay-signature'];
+  if (typeof wechatSig === 'string' && wechatSig.trim()) {
+    const ts =
+      typeof headers['wechatpay-timestamp'] === 'string'
+        ? headers['wechatpay-timestamp'].trim()
+        : '';
+    const wxNonce =
+      typeof headers['wechatpay-nonce'] === 'string' ? headers['wechatpay-nonce'].trim() : '';
+    const message =
+      ts && wxNonce ? `${ts}\n${wxNonce}\n${rawBodyBuf.toString('utf8')}\n` : rawBodyBuf;
+    const provided = wechatSig.trim();
+    const expectedB64 = crypto.createHmac('sha256', secret).update(message).digest('base64');
+    const expectedHex = crypto.createHmac('sha256', secret).update(message).digest('hex');
+    return constantTimeEquals(provided, expectedB64) ||
+      constantTimeEquals(provided.toLowerCase(), expectedHex)
+      ? { ok: true, scheme: 'wechat-pay' }
+      : { ok: false, reason: 'invalid_signature' };
+  }
+
+  // Klarna Payments: `klarna-signature` / `x-klarna-signature` HMAC-SHA256 hex or base64
+  const klarnaSig = headers['klarna-signature'] || headers['x-klarna-signature'];
+  if (typeof klarnaSig === 'string' && klarnaSig.trim()) {
+    const provided = klarnaSig.trim();
+    const expectedHex = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('hex');
+    const expectedB64 = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('base64');
+    return constantTimeEquals(provided.toLowerCase(), expectedHex) ||
+      constantTimeEquals(provided, expectedB64)
+      ? { ok: true, scheme: 'klarna' }
       : { ok: false, reason: 'invalid_signature' };
   }
 
@@ -325,6 +388,120 @@ export function parseReconcilablePaymentEvent({ eventType = '', payload = {} } =
       payload?.paymentId ||
       '',
   ).trim();
+
+  const adyenItem = Array.isArray(payload?.notificationItems)
+    ? payload.notificationItems[0]?.NotificationRequestItem
+    : null;
+  if (adyenItem && typeof adyenItem === 'object') {
+    const adyenCode = String(adyenItem.eventCode || '').toUpperCase();
+    const adyenSuccess = String(adyenItem.success || '').toLowerCase() === 'true';
+    const adyenCur = String(adyenItem.amount?.currency || currency || 'EUR').toUpperCase();
+    const adyenOrderId = String(adyenItem.merchantReference || orderId || '').trim();
+    const adyenAmount = minorUnitsToDecimal(adyenItem.amount?.value, adyenCur);
+    if (adyenCode === 'AUTHORISATION' && adyenSuccess && adyenOrderId && adyenAmount) {
+      return {
+        kind: 'payment_completed',
+        orderId: adyenOrderId,
+        amount: adyenAmount,
+        currency: adyenCur,
+        paymentMethod: String(adyenItem.paymentMethod || 'credit_card'),
+        externalPaymentId: adyenItem.pspReference ? String(adyenItem.pspReference) : null,
+      };
+    }
+    if (adyenCode === 'REFUND' && adyenSuccess && adyenOrderId && adyenAmount) {
+      return {
+        kind: 'payment_refunded',
+        paymentId: null,
+        orderId: adyenOrderId,
+        amount: adyenAmount,
+        currency: adyenCur,
+        reason: String(adyenItem.reason || 'Adyen refund'),
+        externalRefundId: adyenItem.pspReference ? String(adyenItem.pspReference) : null,
+      };
+    }
+    if (!adyenSuccess && adyenOrderId) {
+      return {
+        kind: 'payment_failed',
+        orderId: adyenOrderId,
+        amount: adyenAmount || null,
+        currency: adyenCur,
+        reason: String(adyenItem.reason || 'Adyen authorisation declined'),
+        externalPaymentId: adyenItem.pspReference ? String(adyenItem.pspReference) : null,
+      };
+    }
+  }
+
+  // WeChat Pay v3: `TRANSACTION.SUCCESS` / `REFUND.SUCCESS`
+  if (normalizedType === 'transaction.success') {
+    const resource = payload?.resource || dataObj;
+    const wxCur = String(resource?.amount?.currency || currency || 'CNY').toUpperCase();
+    let wxOrderId = String(orderId || resource?.out_trade_no || '').trim();
+    if (typeof resource?.attach === 'string' && resource.attach.startsWith('{')) {
+      try {
+        const parsedAttach = JSON.parse(resource.attach);
+        if (parsedAttach?.order_id) wxOrderId = String(parsedAttach.order_id);
+      } catch {
+        // fallback to out_trade_no
+      }
+    }
+    const wxAmount = minorUnitsToDecimal(
+      resource?.amount?.total ?? resource?.amount?.payer_total,
+      wxCur,
+    );
+    if (wxOrderId && wxAmount) {
+      return {
+        kind: 'payment_completed',
+        orderId: wxOrderId,
+        amount: wxAmount,
+        currency: wxCur,
+        paymentMethod: 'wechat_pay',
+        externalPaymentId: resource?.transaction_id ? String(resource.transaction_id) : null,
+      };
+    }
+  }
+
+  // Alipay Global: `payment.result` / `alipay.trade.success`
+  if (
+    normalizedType === 'alipay.trade.success' ||
+    (normalizedType === 'payment.result' &&
+      String(payload?.result?.resultStatus || '').toUpperCase() === 'S')
+  ) {
+    const aliCur = String(payload?.paymentAmount?.currency || currency || 'CNY').toUpperCase();
+    const aliOrderId = String(payload?.order?.referenceOrderId || orderId || '').trim();
+    const aliAmount =
+      minorUnitsToDecimal(payload?.paymentAmount?.value, aliCur) ||
+      normalizePositiveDecimalString(payload?.total_amount ?? payload?.amount);
+    if (aliOrderId && aliAmount) {
+      return {
+        kind: 'payment_completed',
+        orderId: aliOrderId,
+        amount: aliAmount,
+        currency: aliCur,
+        paymentMethod: 'alipay',
+        externalPaymentId: payload?.paymentId ? String(payload.paymentId) : null,
+      };
+    }
+  }
+
+  // Klarna: `klarna.order.captured` / `klarna.payment.authorized`
+  if (
+    normalizedType === 'klarna.order.captured' ||
+    normalizedType === 'klarna.payment.authorized'
+  ) {
+    const klCur = String(dataObj?.purchase_currency || currency || 'EUR').toUpperCase();
+    const klOrderId = String(dataObj?.merchant_reference1 || orderId || '').trim();
+    const klAmount = minorUnitsToDecimal(dataObj?.captured_amount ?? dataObj?.order_amount, klCur);
+    if (klOrderId && klAmount) {
+      return {
+        kind: 'payment_completed',
+        orderId: klOrderId,
+        amount: klAmount,
+        currency: klCur,
+        paymentMethod: 'klarna',
+        externalPaymentId: dataObj?.order_id ? String(dataObj.order_id) : null,
+      };
+    }
+  }
 
   // Stripe payment_intent.succeeded / charge.succeeded / Paystack charge.success / Checkout.com payment_captured
   if (

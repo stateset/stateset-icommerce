@@ -39,13 +39,15 @@ Caddy (`Caddyfile`) enforces a strict public allowlist: only `/shop`, `/shop/p/*
 
 ### 1-Click Cloud / VPS Launch
 
-- **Fly.io**:
+- **Fly.io** (set `STATESET_REGION=dach|india|latam|japan|mena|...` or `STATESET_DEMO_GLOBAL=true`):
   ```bash
   fly launch --config deploy/icommerce-server/fly.toml --no-deploy
   fly volumes create icommerce_data --size 5 --region iad
   fly secrets set STATESET_SERVER_TOKEN="$(openssl rand -hex 24)"
   fly deploy --config deploy/icommerce-server/fly.toml
   ```
+- **Railway**: Point Railway at this repository — `deploy/icommerce-server/railway.json` configures the Dockerfile build and `/health` check automatically. Attach a volume mounted at `/data` and set `STATESET_REGION` (e.g. `latam`, `india`, `dach`, `japan`, `mena`).
+- **Render**: Import `deploy/icommerce-server/render.yaml` as a Blueprint (includes a 5 GB persistent `/data` disk, `/health` check, `STATESET_REGION`, and auto-generated `STATESET_SERVER_TOKEN`).
 - **Linux VPS bootstrapper** (Docker + Caddy Let's Encrypt):
   ```bash
   STORE_NAME="My Store" STOREFRONT_DOMAIN="shop.yourbrand.com" bash deploy/icommerce-server/install.sh

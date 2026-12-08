@@ -12,6 +12,7 @@
  */
 
 import crypto from 'node:crypto';
+import { SUPPORTED_DASHBOARD_LANGS, resolveDashboardLanguage } from './dashboard-i18n.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -28,18 +29,27 @@ export function renderOperatorDashboard({
   version,
   allowApply,
   kernelEnabled,
+  lang = null,
+  locale = 'en-US',
 }) {
   const nonce = crypto.randomBytes(16).toString('base64');
+  const i18n = resolveDashboardLanguage({ lang, locale });
+  const L = i18n.labels;
   const title = escapeHtml(serverName || 'StateSet iCommerce Server');
   const safeId = escapeHtml(serverId || '');
-  const safeVersion = escapeHtml(version || '1.0.0');
+  const safeVersion = escapeHtml(version || '2.0.0');
+  const langOptionsHtml = SUPPORTED_DASHBOARD_LANGS.map((code) => {
+    const label = resolveDashboardLanguage({ lang: code }).labels.langName;
+    const selected = code === i18n.lang ? ' selected' : '';
+    return `<option value="${code}"${selected}>${escapeHtml(label)}</option>`;
+  }).join('');
 
   const html = `<!doctype html>
-<html lang="en">
+<html lang="${escapeHtml(i18n.lang)}" dir="${escapeHtml(i18n.dir)}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${title} — iCommerce Control Plane</title>
+  <title>${title} — ${escapeHtml(L.controlPlane)}</title>
   <style nonce="${nonce}">
     :root {
       color-scheme: dark;
@@ -115,17 +125,18 @@ export function renderOperatorDashboard({
         <div class="sub mono">server_id=${safeId} · v${safeVersion} · /mcp ready</div>
       </div>
       <div class="badges">
-        <span id="sse-badge" class="badge">Connecting…</span>
-        <span id="maintenance-badge" class="badge danger hidden">Maintenance Mode</span>
-        <span class="badge ${allowApply ? 'warn' : ''}">${allowApply ? 'Read-Write (--apply)' : 'Preview / Read-Only'}</span>
-        ${kernelEnabled ? '<span class="badge ok">Kernel Strict Policy</span>' : ''}
+        <select id="dash-lang-select" class="badge" aria-label="Dashboard language" style="color:var(--text);cursor:pointer">${langOptionsHtml}</select>
+        <span id="sse-badge" class="badge">${escapeHtml(L.connecting)}</span>
+        <span id="maintenance-badge" class="badge danger hidden">${escapeHtml(L.maintenanceMode)}</span>
+        <span class="badge ${allowApply ? 'warn' : ''}">${escapeHtml(allowApply ? L.readWrite : L.previewOnly)}</span>
+        ${kernelEnabled ? `<span class="badge ok">${escapeHtml(L.kernelStrict)}</span>` : ''}
       </div>
     </header>
 
     <section id="auth-card" class="card">
       <div class="row">
-        <input id="token-input" type="password" placeholder="Paste paired token (ss_srv_...) or use Tailscale auth" autocomplete="off" />
-        <button id="login-btn" class="primary" type="button">Connect</button>
+        <input id="token-input" type="password" placeholder="${escapeHtml(L.tokenPlaceholder)}" autocomplete="off" />
+        <button id="login-btn" class="primary" type="button">${escapeHtml(L.connect)}</button>
       </div>
       <div id="auth-msg" class="sub" style="margin-top:8px"></div>
     </section>
@@ -135,16 +146,16 @@ export function renderOperatorDashboard({
 
       <section class="card">
         <div class="row" style="justify-content:space-between">
-          <strong>Operator Actions</strong>
+          <strong>${escapeHtml(L.operatorActions)}</strong>
           <div class="row">
-            <button id="refresh-btn" type="button">Refresh</button>
-            <button id="pair-btn" type="button">Pair iPhone</button>
-            <button id="mcp-btn" type="button">Mint MCP Agent</button>
-            <button id="backup-btn" type="button">Hot Backup</button>
-            <button id="maintenance-btn" type="button">Maintenance: Off</button>
-            <button id="storefront-btn" type="button">Open Storefront (/shop)</button>
-            <button id="pos-btn" type="button">Open POS (/pos)</button>
-            <button id="logout-btn" type="button">Sign Out</button>
+            <button id="refresh-btn" type="button">${escapeHtml(L.refresh)}</button>
+            <button id="pair-btn" type="button">${escapeHtml(L.pairIphone)}</button>
+            <button id="mcp-btn" type="button">${escapeHtml(L.mintMcp)}</button>
+            <button id="backup-btn" type="button">${escapeHtml(L.hotBackup)}</button>
+            <button id="maintenance-btn" type="button">${escapeHtml(L.maintenanceOff)}</button>
+            <button id="storefront-btn" type="button">${escapeHtml(L.openStorefront)}</button>
+            <button id="pos-btn" type="button">${escapeHtml(L.openPos)}</button>
+            <button id="logout-btn" type="button">${escapeHtml(L.signOut)}</button>
           </div>
         </div>
         <pre id="action-output" class="hidden"></pre>
@@ -152,42 +163,42 @@ export function renderOperatorDashboard({
 
       <div class="cols">
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Pending Approvals</span><span id="approvals-count" class="sub">0</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.pendingApprovals)}</span><span id="approvals-count" class="sub">0</span></div>
           <div id="approvals-list" class="list"></div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Recent Orders</span><span id="orders-count" class="sub">0</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.recentOrders)}</span><span id="orders-count" class="sub">0</span></div>
           <div id="orders-list" class="list"></div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Returns &amp; Promotions</span><span id="retpromo-count" class="sub">0</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.returnsPromotions)}</span><span id="retpromo-count" class="sub">0</span></div>
           <div id="retpromo-list" class="list"></div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Server Doctor</span><span id="doctor-status" class="sub"></span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.serverDoctor)}</span><span id="doctor-status" class="sub"></span></div>
           <div id="doctor-list" class="list"></div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Live Event Stream (/api/events)</span><span class="sub">SSE</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.liveEvents)}</span><span class="sub">SSE</span></div>
           <div id="events-list" class="list"></div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Autonomous Ops Playbooks</span><span id="playbooks-count" class="sub">0</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.opsPlaybooks)}</span><span id="playbooks-count" class="sub">0</span></div>
           <div id="playbooks-list" class="list"></div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Operator Audit Trail (/api/server/audit)</span><span id="audit-count" class="sub">0</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.auditTrail)}</span><span id="audit-count" class="sub">0</span></div>
           <div id="audit-list" class="list"></div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Shopify / CSV Migration</span><span class="sub">Preview-first</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.csvMigration)}</span><span class="sub">Preview-first</span></div>
           <div class="row" style="margin-bottom:8px">
             <select id="import-entity" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
               <option value="products">Products &amp; Inventory (Shopify or Generic CSV)</option>
@@ -197,13 +208,13 @@ export function renderOperatorDashboard({
           </div>
           <textarea id="import-csv" rows="4" placeholder="Paste Shopify products_export.csv or generic sku,name,price,stock CSV..." style="width:100%;background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:8px;font-family:ui-monospace,monospace;font-size:12px;margin-bottom:8px"></textarea>
           <div class="row">
-            <button id="import-preview-btn" type="button">Preview CSV</button>
-            <button id="import-apply-btn" type="button" class="primary">Import Now</button>
+            <button id="import-preview-btn" type="button">${escapeHtml(L.previewCsv)}</button>
+            <button id="import-apply-btn" type="button" class="primary">${escapeHtml(L.importNow)}</button>
           </div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Global Storefront Studio (/shop)</span><span id="sf-status" class="sub"></span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.storefrontStudio)}</span><span id="sf-status" class="sub"></span></div>
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <input id="sf-name" type="text" placeholder="Store name" style="flex:1;min-width:140px" />
             <select id="sf-currency" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
@@ -259,13 +270,13 @@ export function renderOperatorDashboard({
             <input id="sf-banner" type="text" placeholder="Custom announcement banner (optional)" style="flex:1;min-width:200px" />
           </div>
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
-            <button id="sf-save-btn" type="button" class="primary">Save Storefront</button>
+            <button id="sf-save-btn" type="button" class="primary">${escapeHtml(L.saveStorefront)}</button>
             <button id="sf-ai-btn" type="button">AI Discovery JSON</button>
             <button id="sf-openapi-btn" type="button">OpenAPI 3.1 JSON</button>
             <button id="sf-docs-btn" type="button">API Docs</button>
             <button id="sf-sitemap-btn" type="button">Sitemap XML</button>
           </div>
-          <div class="item-top" style="margin:6px 0"><span>Global Region Launchpad &amp; Presets</span><span id="reg-status" class="sub"></span></div>
+          <div class="item-top" style="margin:6px 0"><span>${escapeHtml(L.regionLaunchpad)}</span><span id="reg-status" class="sub"></span></div>
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <select id="reg-region-select" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px;flex:1;min-width:190px">
               <option value="us">United States (USD · Tax-Excl)</option>
@@ -281,7 +292,7 @@ export function renderOperatorDashboard({
               <option value="africa">Africa (ZAR · VAT Incl)</option>
               <option value="australia">Australia &amp; NZ (AUD · 10% GST Incl)</option>
             </select>
-            <button id="reg-apply-btn" type="button" class="primary">Apply Region</button>
+            <button id="reg-apply-btn" type="button" class="primary">${escapeHtml(L.applyRegion)}</button>
           </div>
           <div class="row" style="flex-wrap:wrap">
             <button type="button" data-tax-preset="us-top-states">US States</button>
@@ -293,7 +304,7 @@ export function renderOperatorDashboard({
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Quick Product &amp; Coupon Studio</span><span class="sub">Instant /shop publish</span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.quickStudio)}</span><span class="sub">Instant /shop publish</span></div>
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <input id="qp-name" type="text" placeholder="Product name" style="flex:1;min-width:130px" />
             <input id="qp-sku" type="text" placeholder="SKU" style="width:110px" />
@@ -301,7 +312,7 @@ export function renderOperatorDashboard({
             <input id="qp-qty" type="number" min="0" placeholder="Stock" style="width:85px" />
             <input id="qp-cat" type="text" placeholder="Category (optional)" style="width:130px" />
             <input id="qp-img" type="url" placeholder="Image HTTPS URL (optional)" style="flex:1;min-width:160px" />
-            <button id="qp-create-btn" type="button" class="primary">Add Product</button>
+            <button id="qp-create-btn" type="button" class="primary">${escapeHtml(L.addProduct)}</button>
           </div>
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <input id="qp-upload-sku" type="text" placeholder="SKU for photo upload" style="width:160px" />
@@ -316,19 +327,19 @@ export function renderOperatorDashboard({
               <option value="free_shipping">Free Shipping</option>
             </select>
             <input id="qc-val" type="text" placeholder="Value (20)" style="width:95px" />
-            <button id="qc-create-btn" type="button">Create Coupon</button>
+            <button id="qc-create-btn" type="button">${escapeHtml(L.createCoupon)}</button>
           </div>
           <div class="row" style="flex-wrap:wrap">
             <input id="pl-title" type="text" placeholder="Payment Link title (e.g. Starter Kit)" style="flex:1;min-width:150px" />
             <input id="pl-sku" type="text" placeholder="SKU" style="width:110px" />
             <input id="pl-qty" type="number" min="1" value="1" placeholder="Qty" style="width:72px" />
             <input id="pl-coupon" type="text" placeholder="Coupon (optional)" style="width:130px" />
-            <button id="pl-create-btn" type="button">Create /pay Link</button>
+            <button id="pl-create-btn" type="button">${escapeHtml(L.createPayLink)}</button>
           </div>
         </section>
 
         <section class="card">
-          <div class="item-top" style="margin-bottom:10px"><span>Transactional Email &amp; Cart Recovery</span><span id="em-status" class="sub"></span></div>
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.emailRecovery)}</span><span id="em-status" class="sub"></span></div>
           <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
             <select id="em-provider" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
               <option value="disabled">Disabled</option>
@@ -344,6 +355,20 @@ export function renderOperatorDashboard({
           <div class="row" style="flex-wrap:wrap">
             <button id="em-recover-preview-btn" type="button">Preview Cart Recovery</button>
             <button id="em-recover-send-btn" type="button">Send Cart Recovery Emails</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>${escapeHtml(L.accountingExports)}</span><span class="sub">${escapeHtml(L.accountingSubtitle)}</span></div>
+          <div id="accounting-export-bar" class="row" style="flex-wrap:wrap">
+            <button type="button" data-acct-fmt="datev&chart=skr03">DATEV (SKR03)</button>
+            <button type="button" data-acct-fmt="datev&chart=skr04">DATEV (SKR04)</button>
+            <button type="button" data-acct-fmt="gstr1-json">India GSTR-1 JSON</button>
+            <button type="button" data-acct-fmt="gstr1-csv">India GSTR-1 CSV</button>
+            <button type="button" data-acct-fmt="tally-xml">Tally Prime XML</button>
+            <button type="button" data-acct-fmt="quickbooks-iif">QuickBooks IIF</button>
+            <button type="button" data-acct-fmt="xero-csv">Xero CSV</button>
+            <button type="button" data-acct-fmt="saft-xml">EU SAF-T XML</button>
           </div>
         </section>
       </div>
@@ -1103,6 +1128,26 @@ export function renderOperatorDashboard({
               document.getElementById('pl-coupon').value = '';
             })
             .catch(function (e) { showOutput(e.message); });
+        });
+      }
+      var dashLangSel = document.getElementById('dash-lang-select');
+      if (dashLangSel) {
+        dashLangSel.addEventListener('change', function () {
+          var nextLang = dashLangSel.value;
+          try { window.localStorage.setItem('stateset_dashboard_lang', nextLang); } catch (_e) {}
+          var u = new URL(window.location.href);
+          u.searchParams.set('lang', nextLang);
+          window.location.href = u.toString();
+        });
+      }
+      var acctBar = document.getElementById('accounting-export-bar');
+      if (acctBar) {
+        acctBar.addEventListener('click', function (ev) {
+          var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-acct-fmt]') : null;
+          if (!btn) return;
+          var fmtQuery = btn.getAttribute('data-acct-fmt');
+          if (!fmtQuery) return;
+          window.open('/api/commerce/accounting/export?format=' + fmtQuery, '_blank', 'noopener');
         });
       }
       document.getElementById('logout-btn').addEventListener('click', function () {

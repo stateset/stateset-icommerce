@@ -3,14 +3,15 @@
 
 name: stateset-commerce
 description: >
-  The SQLite of Commerce — an embedded commerce engine serving 900+ MCP
+  The SQLite of Commerce — an embedded commerce engine serving 1,009 MCP
   tools across 89 domains: orders, inventory, customers, products, carts
   and checkout, payments and refunds, returns/RMA, subscriptions,
   promotions, analytics and forecasting, a full finance suite (GL,
-  month-end close, AP/AR, fixed assets, revenue recognition), warehouse
-  management, traceability, EDI, and agent-to-agent commerce (x402,
-  agent cards, escrow). Local-first: no API keys, no rate limits — the
-  engine and its database run inside the server process.
+  month-end close, AP/AR, fixed assets, revenue recognition), 12-region
+  global commerce (local QR rails, e-invoicing, accounting exports, POS),
+  warehouse management, traceability, EDI, and agent-to-agent commerce
+  (x402, agent cards, escrow). Local-first: no API keys, no rate limits —
+  the engine and its database run inside the server process.
 
 version: 2.0.0
 license: MIT OR Apache-2.0
@@ -24,11 +25,29 @@ startCommand:
         type: string
         description: Path to SQLite database file
         default: ./store.db
+      PROFILE:
+        type: string
+        description: Tool profile (core, finance, operations, agents, all)
+        default: core
+      APPLY:
+        type: boolean
+        description: Enable write mutations (preview-only when false)
+        default: false
     required: []
   commandFunction: |-
     (config) => ({
       command: 'npx',
-      args: ['-y', '-p', '@stateset/cli@latest', 'stateset-mcp', '--db', config.DB_PATH || './store.db', '--profile', 'core'],
+      args: [
+        '-y',
+        '-p',
+        '@stateset/cli@2.0.0',
+        'stateset-mcp',
+        '--db',
+        config.DB_PATH || './store.db',
+        '--profile',
+        config.PROFILE || 'core',
+        ...(config.APPLY ? ['--apply'] : []),
+      ],
       env: {}
     })
 

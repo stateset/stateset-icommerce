@@ -14,7 +14,8 @@ import {
   renderShipmentDispatchedEmail,
 } from '../email-mailer.js';
 import { computeOrderReceiptDigest } from '../payment-checkout.js';
-import { renderUbl21EInvoiceXml } from '../regional-compliance.js';
+import { listEInvoiceFormats, renderRegionalEInvoice } from '../e-invoicing.js';
+import { listAccountingExportFormats, renderAccountingExport } from '../accounting-exports.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -438,25 +439,34 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
           : [],
         createdAt: order.createdAt || null,
       });
-      const xml = renderUbl21EInvoiceXml({
-        storeName: sf.storeName || meta.serverName,
-        sellerTaxId: sf.compliance?.taxIdNumber || null,
-        sellerCountry: sf.compliance?.sellerCountry || 'DE',
-        order,
-        customer,
-        buyerTaxId: url.searchParams.get('buyerTaxId') || null,
-        taxRateBps: sf.taxRateBps || 0,
-        pricesIncludeTax: Boolean(sf.pricesIncludeTax),
-        receiptDigest,
-      });
-      const safeFile = String(orderRef).replace(/[^A-Za-z0-9._-]/g, '_');
-      res.writeHead(200, {
-        'Content-Type': 'application/xml; charset=utf-8',
-        'Content-Disposition': `attachment; filename="e-invoice-${safeFile}.xml"`,
-        'Cache-Control': 'no-store',
-        ...ctx.SECURITY_HEADERS,
-      });
-      res.end(xml);
+      const format = (url.searchParams.get('format') || 'ubl').trim().toLowerCase();
+      try {
+        const doc = renderRegionalEInvoice(format, {
+          storeName: sf.storeName || meta.serverName,
+          sellerTaxId: sf.compliance?.taxIdNumber || null,
+          sellerCountry: sf.compliance?.sellerCountry || 'DE',
+          sellerState: sf.compliance?.sellerState || 'MH',
+          buyerState: url.searchParams.get('buyerState') || null,
+          order,
+          customer,
+          buyerTaxId: url.searchParams.get('buyerTaxId') || null,
+          taxRateBps: sf.taxRateBps || 0,
+          pricesIncludeTax: Boolean(sf.pricesIncludeTax),
+          receiptDigest,
+        });
+        res.writeHead(200, {
+          'Content-Type': doc.contentType,
+          'Content-Disposition': `attachment; filename="${doc.filename}"`,
+          'Cache-Control': 'no-store',
+          ...ctx.SECURITY_HEADERS,
+        });
+        res.end(doc.body);
+      } catch (err) {
+        return sendJson(res, 400, {
+          error: err instanceof Error ? err.message : String(err),
+          availableFormats: listEInvoiceFormats().map((f) => f.id),
+        });
+      }
       return;
     }
 
@@ -1031,6 +1041,69 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
         'Content-Disposition': `attachment; filename="stateset-${exportType}.csv"`,
       });
       res.end(csv);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/commerce/accounting/formats') {
+      const auth = requireAuth(req, res, 'viewer');
+      if (!auth) return;
+      return sendJson(res, 200, {
+        formats: listAccountingExportFormats(),
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/commerce/accounting/export') {
+      const auth = requireAuth(req, res, 'viewer');
+      if (!auth) return;
+      if (!commerce) return sendJson(res, 503, { error: 'Commerce store unavailable' });
+      const format = (url.searchParams.get('format') || 'datev').trim().toLowerCase();
+      const sf = store.getStorefrontConfig();
+      const [orders, customers] = await Promise.all([
+        safeCommerceList(() => commerce.orders?.list?.()),
+        safeCommerceList(() => commerce.customers?.list?.()),
+      ]);
+      const customerMap = new Map(customers.map((c) => [c.id, c]));
+      const enrichedOrders = orders.map((ord) => {
+        const cust = ord.customerId ? customerMap.get(ord.customerId) : null;
+        return {
+          ...ord,
+          customerEmail: cust?.email || ord.customerEmail || '',
+          customerName: cust
+            ? `${cust.firstName || ''} ${cust.lastName || ''}`.trim() || cust.email || ''
+            : ord.customerName || '',
+        };
+      });
+      try {
+        const exported = renderAccountingExport(format, enrichedOrders, {
+          storeName: sf.storeName || meta.serverName,
+          currency: url.searchParams.get('currency') || sf.currency || 'USD',
+          taxRateBps:
+            url.searchParams.get('taxRateBps') !== null
+              ? Number.parseInt(url.searchParams.get('taxRateBps'), 10)
+              : sf.taxRateBps || 0,
+          pricesIncludeTax: Boolean(sf.pricesIncludeTax),
+          chart: url.searchParams.get('chart') || 'skr03',
+          from: url.searchParams.get('from') || null,
+          to: url.searchParams.get('to') || null,
+          sellerTaxId: url.searchParams.get('gstin') || sf.compliance?.taxIdNumber || null,
+          gstin: url.searchParams.get('gstin') || sf.compliance?.taxIdNumber || null,
+          sellerCountry:
+            url.searchParams.get('sellerCountry') || sf.compliance?.sellerCountry || 'DE',
+          sellerState: url.searchParams.get('sellerState') || sf.compliance?.sellerState || 'MH',
+        });
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': exported.contentType,
+          'Content-Disposition': `attachment; filename="${exported.filename}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(exported.body);
+      } catch (err) {
+        return sendJson(res, 400, {
+          error: err instanceof Error ? err.message : String(err),
+          availableFormats: listAccountingExportFormats().map((f) => f.id),
+        });
+      }
       return;
     }
 

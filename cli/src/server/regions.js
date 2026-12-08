@@ -343,3 +343,136 @@ export function applyRegionalProfileToStore(
     shippingZones,
   };
 }
+
+/**
+ * Sandbox-only storefront compliance & zero-SaaS QR rail overrides used when
+ * `stateset-server --demo-global` is explicitly enabled so visitors can test
+ * Pix, UPI, SEPA GiroCode, PromptPay, PayNow, ZATCA RTL, and GST live in 1 click.
+ * Never applied in production mode.
+ *
+ * @param {string} rawRegion
+ */
+export function getGlobalDemoStorefrontOverrides(rawRegion) {
+  const profile = resolveRegionalProfile(rawRegion) || GLOBAL_REGIONAL_PROFILES.us;
+  const baseBank = {
+    pixKey: 'demo@stateset.com.br',
+    pixCity: 'SAO PAULO',
+    upiVpa: 'stateset@upi',
+    sepaIban: 'DE89370400440532013000',
+    sepaBic: 'COBADEFFXXX',
+    promptPayTarget: '0812345678',
+    payNowUen: '202600001K',
+    codMaxAmount: '500.00',
+    netInvoiceTermsDays: 14,
+  };
+  const byRegion = {
+    latam: {
+      paymentMode: 'pix_qr',
+      compliance: {
+        sellerCountry: 'BR',
+        taxIdLabel: 'CNPJ',
+        taxIdNumber: '12.345.678/0001-95',
+      },
+    },
+    india: {
+      paymentMode: 'upi_qr',
+      compliance: {
+        sellerCountry: 'IN',
+        sellerState: 'MH',
+        taxIdLabel: 'GSTIN',
+        taxIdNumber: '27AABCS1429B1Z5',
+      },
+    },
+    dach: {
+      paymentMode: 'sepa_qr',
+      compliance: {
+        sellerCountry: 'DE',
+        taxIdLabel: 'USt-IdNr.',
+        taxIdNumber: 'DE123456789',
+        euReverseChargeEnabled: true,
+      },
+    },
+    eu: {
+      paymentMode: 'sepa_qr',
+      compliance: {
+        sellerCountry: 'FR',
+        taxIdLabel: 'VAT ID',
+        taxIdNumber: 'FR12345678901',
+        euReverseChargeEnabled: true,
+      },
+    },
+    mena: {
+      paymentMode: 'cod',
+      compliance: {
+        sellerCountry: 'SA',
+        taxIdLabel: 'VAT Number',
+        taxIdNumber: '300000000000003',
+        enableZatcaQr: true,
+      },
+    },
+    sea: {
+      paymentMode: 'paynow_qr',
+      compliance: {
+        sellerCountry: 'SG',
+        taxIdLabel: 'GST Reg No.',
+        taxIdNumber: '202600001K',
+      },
+    },
+    japan: {
+      paymentMode: 'invoice',
+      compliance: {
+        sellerCountry: 'JP',
+        taxIdLabel: 'T-Number',
+        taxIdNumber: 'T1234567890123',
+      },
+    },
+    korea: {
+      paymentMode: 'invoice',
+      compliance: {
+        sellerCountry: 'KR',
+        taxIdLabel: 'BRN',
+        taxIdNumber: '123-81-00001',
+      },
+    },
+    china: {
+      paymentMode: 'invoice',
+      compliance: {
+        sellerCountry: 'CN',
+        taxIdLabel: 'USCC',
+        taxIdNumber: '91310000MA1K3DEMO0',
+      },
+    },
+    africa: {
+      paymentMode: 'cod',
+      compliance: {
+        sellerCountry: 'ZA',
+        taxIdLabel: 'VAT No.',
+        taxIdNumber: '4000123456',
+      },
+    },
+    australia: {
+      paymentMode: 'invoice',
+      compliance: {
+        sellerCountry: 'AU',
+        taxIdLabel: 'ABN',
+        taxIdNumber: '51 824 753 556',
+      },
+    },
+    us: {
+      paymentMode: 'invoice',
+      compliance: {
+        sellerCountry: 'US',
+        sellerState: 'CA',
+        taxIdLabel: 'EIN',
+        taxIdNumber: '12-3456789',
+      },
+    },
+  };
+  const specific = byRegion[profile.id] || byRegion.us;
+  return {
+    paymentMode: specific.paymentMode,
+    bankPaymentConfig: baseBank,
+    compliance: specific.compliance,
+    announcementText: `Global Demo Sandbox · ${profile.name} (${profile.currency} · ${profile.pricesIncludeTax ? 'Tax-Inclusive' : 'Tax-Exclusive'})`,
+  };
+}

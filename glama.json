@@ -1,0 +1,42 @@
+{
+  "$schema": "https://glama.ai/mcp/schemas/server.json",
+  "maintainers": ["stateset", "domsteil"],
+  "name": "stateset-icommerce",
+  "version": "2.0.0",
+  "description": "The SQLite of Commerce — embedded commerce engine exposing 1,009 MCP tools across 89 domains (orders, inventory, checkout, payments, finance GL, WMS, 12-region global compliance & local QR rails) against a local SQLite database with exact decimal math and governed write policies.",
+  "repository": "https://github.com/stateset/stateset-icommerce",
+  "homepage": "https://stateset.com",
+  "license": "MIT OR Apache-2.0",
+  "categories": ["ecommerce", "finance", "databases", "automation", "developer-tools"],
+  "transports": ["stdio", "streamable-http"],
+  "install": {
+    "npm": {
+      "package": "@stateset/cli",
+      "command": "npx",
+      "args": [
+        "-y",
+        "-p",
+        "@stateset/cli@2.0.0",
+        "stateset-mcp",
+        "--db",
+        "./store.db",
+        "--profile",
+        "core"
+      ]
+    },
+    "http": {
+      "package": "@stateset/cli",
+      "command": "npx",
+      "args": [
+        "-y",
+        "-p",
+        "@stateset/cli@2.0.0",
+        "stateset-mcp-http",
+        "--db",
+        "./store.db",
+        "--profile",
+        "core"
+      ]
+    }
+  }
+}

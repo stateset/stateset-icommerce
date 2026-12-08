@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.stateset/icommerce",
   "title": "StateSet iCommerce",
-  "description": "Embedded commerce engine for AI agents: orders, inventory, payments. Local SQLite, no API keys.",
+  "description": "The SQLite of Commerce — embedded commerce engine for AI agents & global merchants: 1,009 MCP tools across 89 domains, 12 global regions, local QR rails, accounting exports, POS, and exact decimal math. Local SQLite, no API keys.",
   "repository": {
     "url": "https://github.com/stateset/stateset-icommerce",
     "source": "github"
@@ -30,7 +30,48 @@
         {
           "type": "named",
           "name": "--profile",
-          "description": "Tool catalog profile: core (focused commerce catalog) or full (all tools)",
+          "description": "Tool catalog profile: core (210 tools), finance, operations, agents, or all (1,009 tools)",
+          "format": "string",
+          "isRequired": false,
+          "default": "core"
+        },
+        {
+          "type": "named",
+          "name": "--apply",
+          "description": "Enable write mutations (preview-only by default)",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        }
+      ]
+    },
+    {
+      "registryType": "npm",
+      "identifier": "@stateset/cli",
+      "version": "2.0.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://localhost:8090/mcp"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "stateset-mcp-http",
+          "description": "Stateless MCP Streamable HTTP server binary"
+        },
+        {
+          "type": "named",
+          "name": "--db",
+          "description": "Path to shared SQLite store (defaults to demo-seeded :memory:)",
+          "format": "string",
+          "isRequired": false,
+          "default": ":memory:"
+        },
+        {
+          "type": "named",
+          "name": "--profile",
+          "description": "Tool catalog profile: core, finance, operations, agents, or all",
           "format": "string",
           "isRequired": false,
           "default": "core"

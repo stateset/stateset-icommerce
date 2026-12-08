@@ -5944,7 +5944,7 @@ test('Multi-currency BigInt FX display, WhatsApp/LINE messaging commerce, WooCom
       fetch(`${info.url}/api/storefront/openapi.json`).then((r) => r.json()),
       fetch(`${info.url}/shop`).then((r) => r.text()),
     ]);
-    assert.equal(cfg.regionalPaymentAdapters.length, 6);
+    assert.equal(cfg.regionalPaymentAdapters.length, 10);
     assert.equal(cfg.messaging.whatsappNumber, '5511999998888');
     assert.equal(manifest.capabilities.multiCurrencyDisplay, true);
     assert.equal(manifest.capabilities.messagingCommerce, true);

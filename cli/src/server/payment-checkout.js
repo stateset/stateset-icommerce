@@ -11,6 +11,7 @@
 
 import crypto from 'node:crypto';
 import { currencyMinorDecimals, formatScaledDecimal, parseDecimalToScaled } from './storefront.js';
+import { renderQrSvg } from './qr.js';
 
 /**
  * Convert an exact non-negative decimal string (e.g. "82.66" EUR, "4950" JPY, "12.345" KWD)
@@ -358,6 +359,7 @@ export function renderPrintableOrderReceiptHtml(params) {
   const accent = /^#[0-9a-fA-F]{6}$/.test(params.accentColor || '')
     ? params.accentColor
     : '#10b981';
+  const layout = params.layout === 'thermal' ? 'thermal' : 'a4';
   const r = params.receipt;
   const rowsHtml = (r.items || [])
     .map(
@@ -365,6 +367,34 @@ export function renderPrintableOrderReceiptHtml(params) {
         `<tr><td>${escapeHtml(it.name)}<div class="sku">${escapeHtml(it.sku)}</div></td><td class="num">${escapeHtml(it.quantity)}</td><td class="num">${escapeHtml(r.currency)} ${escapeHtml(it.unitPrice)}</td></tr>`,
     )
     .join('');
+  const zatcaQrSvg = params.compliance?.zatcaQrBase64
+    ? renderQrSvg(params.compliance.zatcaQrBase64, {
+        size: layout === 'thermal' ? 148 : 168,
+        label: 'ZATCA Phase 1 Tax QR',
+      })
+    : null;
+  const paymentQrSvg = params.paymentInstruction?.qrPayload
+    ? renderQrSvg(params.paymentInstruction.qrPayload, {
+        size: layout === 'thermal' ? 148 : 168,
+        label: `${params.paymentInstruction.provider || 'Payment'} QR`,
+      })
+    : null;
+
+  const thermalCss =
+    layout === 'thermal'
+      ? `
+    @page{size:80mm auto;margin:2mm}
+    body{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#f8fafc;padding:8px}
+    .sheet{max-width:76mm;padding:10px;border-radius:4px;box-shadow:none}
+    .head{flex-direction:column;gap:4px;padding-bottom:8px;margin-bottom:8px;border-bottom:1px dashed #0f172a}
+    h1{font-size:15px}
+    .muted{font-size:11px}
+    th,td{padding:4px 2px;font-size:11px;border-bottom:1px dashed #cbd5e1}
+    .total{font-size:14px;border-top:1px dashed #0f172a;padding-top:6px}
+    .qr-wrap{margin:10px auto;text-align:center}
+    .digest{font-size:9px;padding:6px;margin-top:8px}
+  `
+      : `.qr-wrap{margin-top:16px;padding:12px;border:1px solid #e2e8f0;border-radius:10px;display:inline-flex;flex-direction:column;align-items:center;gap:6px;background:#fff}`;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -385,19 +415,22 @@ export function renderPrintableOrderReceiptHtml(params) {
     .num{text-align:right;font-variant-numeric:tabular-nums}
     .sku{font-family:ui-monospace,monospace;font-size:11px;color:#64748b}
     .total{display:flex;justify-content:space-between;font-size:18px;font-weight:700;padding-top:12px}
+    .subrow{display:flex;justify-content:space-between;font-size:13px;color:#334155;padding-top:4px}
     .digest{margin-top:20px;padding:10px 12px;background:#f1f5f9;border-radius:8px;font-family:ui-monospace,monospace;font-size:11px;word-break:break-all;color:#334155}
-    .actions{margin-top:16px;display:flex;gap:10px}
+    .actions{margin-top:16px;display:flex;gap:10px;flex-wrap:wrap}
     button{background:${accent};color:#fff;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+    ${thermalCss}
     @media print{body{background:#fff;padding:0}.sheet{border:0;box-shadow:none}.actions{display:none}}
   </style>
 </head>
-<body>
+<body data-layout="${layout}">
   <main class="sheet">
     <div class="head">
       <div>
         <h1>${escapeHtml(params.storeName)}</h1>
         <div class="muted">Order ${escapeHtml(r.orderNumber)}${r.createdAt ? ` · ${escapeHtml(r.createdAt)}` : ''}</div>
         ${params.compliance?.taxIdNumber ? `<div class="muted">${escapeHtml(params.compliance.taxIdLabel || 'Tax ID')}: ${escapeHtml(params.compliance.taxIdNumber)}</div>` : ''}
+        ${params.compliance?.buyerTaxId ? `<div class="muted">Buyer Tax ID: ${escapeHtml(params.compliance.buyerTaxId)}</div>` : ''}
       </div>
       <span class="badge">${escapeHtml(r.status)}</span>
     </div>
@@ -405,12 +438,15 @@ export function renderPrintableOrderReceiptHtml(params) {
       <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Unit Price</th></tr></thead>
       <tbody>${rowsHtml}</tbody>
     </table>
+    ${params.taxSummary ? `<div class="subrow"><span>${escapeHtml(params.taxSummary.label)}</span><span>${escapeHtml(r.currency)} ${escapeHtml(params.taxSummary.amount)}</span></div>` : ''}
     <div class="total"><span>Total</span><span>${escapeHtml(r.currency)} ${escapeHtml(r.totalAmount)}</span></div>
+    ${params.paymentSummary ? `<div class="subrow"><span>Payment (${escapeHtml(params.paymentSummary.method)})</span><span>${escapeHtml(params.paymentSummary.detail || '')}</span></div>` : ''}
     ${params.compliance?.indiaGstBreakdown ? `<p class="muted">GST Breakdown (${escapeHtml(params.compliance.indiaGstBreakdown.mode)}): ${params.compliance.indiaGstBreakdown.mode === 'intra_state' ? `CGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.cgstAmount)} + SGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.sgstAmount)}` : `IGST ${escapeHtml(r.currency)} ${escapeHtml(params.compliance.indiaGstBreakdown.igstAmount)}`}</p>` : ''}
-    ${params.compliance?.zatcaQrBase64 ? `<div class="digest">ZATCA Phase 1 TLV QR (Base64): ${escapeHtml(params.compliance.zatcaQrBase64)}</div>` : ''}
+    ${params.compliance?.zatcaQrBase64 ? `<div class="qr-wrap">${zatcaQrSvg || ''}<div class="muted">ZATCA Phase 1 Tax QR</div></div><div class="digest">ZATCA Phase 1 TLV QR (Base64): ${escapeHtml(params.compliance.zatcaQrBase64)}</div>` : ''}
+    ${paymentQrSvg ? `<div class="qr-wrap">${paymentQrSvg}<div class="muted">${escapeHtml(params.paymentInstruction.provider || 'Payment')} QR</div></div>` : ''}
     ${params.supportEmail ? `<p class="muted">Support: ${escapeHtml(params.supportEmail)}</p>` : ''}
     <div class="digest">Receipt SHA-256 Digest: ${escapeHtml(params.digest)}</div>
-    <div class="actions"><button id="print-btn" type="button">Print / Save PDF</button></div>
+    <div class="actions"><button id="print-btn" type="button">${layout === 'thermal' ? 'Print 80mm Thermal Receipt' : 'Print / Save PDF'}</button></div>
   </main>
   <script nonce="${nonce}">document.getElementById('print-btn').addEventListener('click',function(){window.print();});</script>
 </body>

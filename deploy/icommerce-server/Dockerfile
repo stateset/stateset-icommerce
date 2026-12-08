@@ -1,12 +1,14 @@
 FROM node:22-bookworm-slim
 
-ARG STATESET_CLI_VERSION=latest
+ARG STATESET_CLI_VERSION=2.0.0
 
 ENV NODE_ENV=production \
     STATESET_SERVER_STATE_DIR=/data/state \
     STATESET_DB_PATH=/data/store.db \
     STATESET_HOST=0.0.0.0 \
     STATESET_PORT=3847 \
+    STATESET_REGION="" \
+    STATESET_DEMO_GLOBAL=false \
     STATESET_APPLY=false \
     STATESET_STRICT=true \
     STATESET_SEED=false \

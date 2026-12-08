@@ -38,6 +38,7 @@ ARGS=(
 )
 
 [ -n "${STATESET_SERVER_NAME:-}" ] && ARGS+=(--name "${STATESET_SERVER_NAME}")
+[ -n "${STATESET_REGION:-}" ] && ARGS+=(--region "${STATESET_REGION}")
 [ -n "${STATESET_PROFILE:-}" ] && ARGS+=(--profile "${STATESET_PROFILE}")
 [ -n "${STATESET_DOMAINS:-}" ] && ARGS+=(--domains "${STATESET_DOMAINS}")
 [ -n "${STATESET_PUBLIC_URL:-}" ] && ARGS+=(--public-url "${STATESET_PUBLIC_URL}")
@@ -53,6 +54,9 @@ if is_truthy "${STATESET_STRICT:-true}"; then
 fi
 if is_truthy "${STATESET_SEED:-false}"; then
   ARGS+=(--seed)
+fi
+if is_truthy "${STATESET_DEMO_GLOBAL:-false}"; then
+  ARGS+=(--demo-global)
 fi
 if is_truthy "${STATESET_TAILSCALE_AUTH:-false}"; then
   ARGS+=(--tailscale-auth)

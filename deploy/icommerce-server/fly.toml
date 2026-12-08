@@ -17,6 +17,10 @@ primary_region = "iad"
   STATESET_PORT = "3847"
   STATESET_SERVER_STATE_DIR = "/data/state"
   STATESET_DB_PATH = "/data/store.db"
+  # Optional 1-command global region pack (us, dach, eu, latam, sea, china, japan, korea, india, mena, africa, australia)
+  STATESET_REGION = "us"
+  # Set to "true" to enable the 12-region interactive public sandbox switcher
+  STATESET_DEMO_GLOBAL = "false"
   # Preview-only by default; set to "true" once ready to enable governed writes.
   STATESET_APPLY = "false"
   STATESET_STRICT = "true"

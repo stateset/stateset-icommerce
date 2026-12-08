@@ -1692,7 +1692,7 @@ test('Zero-SaaS local QR payment rails (Pix, UPI, SEPA, PromptPay, PayNow) & sta
 });
 
 test('Regional PSP adapters, cryptographic webhooks (Razorpay/Paystack/MercadoPago/Tap/Toss), BigInt FX, and Global CSV importers work cleanly', async () => {
-  assert.equal(listRegionalPaymentAdapters().length, 6);
+  assert.equal(listRegionalPaymentAdapters().length, 10);
 
   // 1. Mock fetch verifying exact minor units & payloads across all 6 regional PSP adapters
   const captured = [];

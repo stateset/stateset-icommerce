@@ -32,6 +32,8 @@ export function renderPublicStorefront({
   origin = '',
   currency = 'USD',
   products = [],
+  demoGlobal = false,
+  activeRegion = null,
 } = {}) {
   const nonce = crypto.randomBytes(16).toString('base64');
   const i18n = resolveStorefrontLanguage({ lang, locale });
@@ -194,6 +196,16 @@ export function renderPublicStorefront({
     .card-img { width: 100%; height: 168px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); }
     .store-logo { height: 36px; max-width: 140px; object-fit: contain; border-radius: 6px; }
     .brand-row { display: flex; align-items: center; gap: 12px; }
+    .demo-bar {
+      background: #0f172a; color: #f8fafc; padding: 8px 14px; font-size: 0.78rem;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .demo-bar button {
+      background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 999px;
+      padding: 4px 10px; font-size: 0.75rem; cursor: pointer;
+    }
+    .demo-bar button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
     ${themeCss}
     footer {
       margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--border);
@@ -202,6 +214,32 @@ export function renderPublicStorefront({
   </style>
 </head>
 <body data-theme="${safeTheme}">
+  ${
+    demoGlobal
+      ? `<div id="demo-region-bar" class="demo-bar" role="region" aria-label="Global Demo Region Switcher">
+    <span><strong>Global Sandbox:</strong></span>
+    ${[
+      ['us', 'US (USD)'],
+      ['dach', 'DACH (EUR)'],
+      ['eu', 'EU (EUR)'],
+      ['latam', 'Brazil Pix (BRL)'],
+      ['india', 'India UPI+GST (INR)'],
+      ['japan', 'Japan (JPY)'],
+      ['korea', 'Korea (KRW)'],
+      ['china', 'China (CNY)'],
+      ['sea', 'SEA PayNow (SGD)'],
+      ['mena', 'Saudi ZATCA RTL (SAR)'],
+      ['africa', 'Africa (ZAR)'],
+      ['australia', 'ANZ (AUD)'],
+    ]
+      .map(
+        ([id, label]) =>
+          `<button type="button" data-demo-region="${id}"${activeRegion === id ? ' class="active"' : ''}>${escapeHtml(label)}</button>`,
+      )
+      .join('')}
+  </div>`
+      : ''
+  }
   <div id="promo-banner" class="banner${safeAnnouncement ? '' : ' hidden'}">${safeAnnouncement}</div>
   <div class="wrap">
     <header>
@@ -1464,6 +1502,27 @@ export function renderPublicStorefront({
         } catch (_e) {
           sec.classList.add('hidden');
         }
+      }
+
+      var demoBar = document.getElementById('demo-region-bar');
+      if (demoBar) {
+        demoBar.addEventListener('click', async function (ev) {
+          var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-demo-region]') : null;
+          if (!btn) return;
+          var regionId = btn.getAttribute('data-demo-region');
+          if (!regionId) return;
+          btn.disabled = true;
+          try {
+            await api('/api/demo/switch-region', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ region: regionId })
+            });
+            window.location.href = '/shop';
+          } catch (_err) {
+            btn.disabled = false;
+          }
+        });
       }
 
       void init();

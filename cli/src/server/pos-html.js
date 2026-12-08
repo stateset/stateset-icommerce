@@ -9,6 +9,112 @@
 
 import crypto from 'node:crypto';
 import { currencyMinorDecimals, formatScaledDecimal, parseDecimalToScaled } from './storefront.js';
+import { resolveStorefrontLanguage } from './storefront-i18n.js';
+
+export const POS_QR_PAYMENT_METHODS = Object.freeze([
+  'pix_qr',
+  'upi_qr',
+  'sepa_qr',
+  'promptpay_qr',
+  'paynow_qr',
+]);
+
+export const POS_PAYMENT_METHODS = Object.freeze([
+  'cash',
+  'card',
+  'card_present',
+  'gift_card',
+  'split',
+  ...POS_QR_PAYMENT_METHODS,
+  'other',
+]);
+
+/**
+ * Return localized quick-cash denomination buttons for a given ISO-4217 currency.
+ *
+ * @param {string} [currency='USD']
+ * @returns {string[]}
+ */
+export function getQuickCashDenominations(currency = 'USD') {
+  const cur = String(currency || 'USD')
+    .trim()
+    .toUpperCase();
+  if (cur === 'JPY') return ['1000', '2000', '5000', '10000'];
+  if (cur === 'KRW') return ['5000', '10000', '50000', '100000'];
+  if (cur === 'INR') return ['100', '200', '500', '2000'];
+  if (cur === 'IDR') return ['20000', '50000', '100000', '200000'];
+  if (cur === 'VND') return ['50000', '100000', '200000', '500000'];
+  if (cur === 'THB') return ['100', '500', '1000', '2000'];
+  if (cur === 'SAR' || cur === 'AED') return ['50', '100', '200', '500'];
+  if (cur === 'ZAR' || cur === 'MXN' || cur === 'KES') return ['50', '100', '200', '500'];
+  if (cur === 'NGN') return ['1000', '5000', '10000', '20000'];
+  return ['10', '20', '50', '100'];
+}
+
+/**
+ * Pure BigInt split-tender validation & change calculation (zero floats).
+ *
+ * @param {string} totalStr
+ * @param {Array<{ method: string, amount: string }>} splitPayments
+ * @param {string} [currency='USD']
+ */
+export function calculateSplitTender(totalStr, splitPayments, currency = 'USD') {
+  const cur = String(currency || 'USD')
+    .trim()
+    .toUpperCase();
+  const decimals = currencyMinorDecimals(cur);
+  const totalScaled = parseDecimalToScaled(totalStr, 'total');
+  if (!Array.isArray(splitPayments) || splitPayments.length === 0) {
+    throw new Error('splitPayments must be a non-empty array of { method, amount } entries.');
+  }
+  let sumScaled = 0n;
+  let cashScaled = 0n;
+  const legs = [];
+  for (const raw of splitPayments) {
+    const method = String(raw?.method || '')
+      .trim()
+      .toLowerCase();
+    if (!POS_PAYMENT_METHODS.includes(method) || method === 'split') {
+      throw new Error(`Unsupported split tender payment method: "${method}".`);
+    }
+    const amtScaled = parseDecimalToScaled(String(raw?.amount ?? ''), 'splitPayment.amount');
+    if (amtScaled <= 0n) {
+      throw new Error('Each split payment leg requires a positive decimal amount.');
+    }
+    sumScaled += amtScaled;
+    if (method === 'cash') cashScaled += amtScaled;
+    legs.push({
+      method,
+      amount: formatScaledDecimal(amtScaled, decimals),
+    });
+  }
+  if (sumScaled < totalScaled) {
+    return {
+      sufficient: false,
+      currency: cur,
+      total: formatScaledDecimal(totalScaled, decimals),
+      tendered: formatScaledDecimal(sumScaled, decimals),
+      changeDue: formatScaledDecimal(0n, decimals),
+      shortfall: formatScaledDecimal(totalScaled - sumScaled, decimals),
+      legs,
+    };
+  }
+  const excess = sumScaled - totalScaled;
+  if (excess > cashScaled) {
+    throw new Error(
+      `Non-cash split tender legs exceed amount due by ${formatScaledDecimal(excess - cashScaled, decimals)} ${cur}.`,
+    );
+  }
+  return {
+    sufficient: true,
+    currency: cur,
+    total: formatScaledDecimal(totalScaled, decimals),
+    tendered: formatScaledDecimal(sumScaled, decimals),
+    changeDue: formatScaledDecimal(excess, decimals),
+    shortfall: formatScaledDecimal(0n, decimals),
+    legs,
+  };
+}
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -65,18 +171,42 @@ export function renderPosRegister({
   serverName = 'StateSet POS',
   currency = 'USD',
   locale = 'en-US',
+  lang = null,
   accentColor = '#10b981',
   allowApply = false,
+  pricesIncludeTax = false,
   stripeTerminalEnabled = false,
+  bankPaymentConfig = {},
 } = {}) {
   const nonce = crypto.randomBytes(16).toString('base64');
+  const i18n = resolveStorefrontLanguage({ lang, locale });
   const safeName = escapeHtml(serverName);
   const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || ''))
     ? String(accentColor).toLowerCase()
     : '#10b981';
+  const quickCashBtns = getQuickCashDenominations(currency)
+    .map(
+      (amt) =>
+        `<button type="button" class="sm" data-cash="${escapeHtml(amt)}">${escapeHtml(amt)}</button>`,
+    )
+    .join('\n          ');
+  const cfg = bankPaymentConfig || {};
+  const qrRailLabels = [
+    ['pix_qr', 'Pix QR (Brazil)', Boolean(cfg.pixKey)],
+    ['upi_qr', 'UPI QR (India)', Boolean(cfg.upiVpa)],
+    ['sepa_qr', 'SEPA GiroCode QR (EU/DACH)', Boolean(cfg.sepaIban)],
+    ['promptpay_qr', 'PromptPay QR (Thailand)', Boolean(cfg.promptPayTarget)],
+    ['paynow_qr', 'PayNow QR (Singapore)', Boolean(cfg.payNowUen)],
+  ];
+  const qrOptionsHtml = qrRailLabels
+    .map(
+      ([val, label, configured]) =>
+        `<option value="${val}">${escapeHtml(label)}${configured ? ' ✓' : ''}</option>`,
+    )
+    .join('\n            ');
 
   const html = `<!doctype html>
-<html lang="en">
+<html lang="${escapeHtml(i18n.lang)}" dir="${escapeHtml(i18n.dir)}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -125,6 +255,10 @@ export function renderPosRegister({
     .notice { padding: 10px 12px; border-radius: 10px; font-size: 0.9rem; border: 1px solid var(--border); background: var(--panel-2); }
     .notice.ok { border-color: var(--ok); color: #86efac; }
     .notice.danger { border-color: var(--danger); color: #fca5a5; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 40; }
+    .modal-card { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px; align-items: center; text-align: center; }
+    .qr-stage { background: #ffffff; padding: 12px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; }
+    .mono-box { width: 100%; font-family: ui-monospace, monospace; font-size: 11px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; word-break: break-all; color: var(--muted); }
   </style>
 </head>
 <body>
@@ -186,16 +320,26 @@ export function renderPosRegister({
             <option value="cash">Cash</option>
             <option value="card">Card / Tap Terminal</option>
             ${stripeTerminalEnabled ? '<option value="card_present">Stripe Terminal (Card Present)</option>' : ''}
+            ${qrOptionsHtml}
+            <option value="split">Split Tender (Cash + Card/QR)</option>
             <option value="gift_card">Gift Card</option>
           </select>
-          <input id="pos-tendered" type="text" placeholder="Cash tendered (e.g. 50.00)" style="flex:1" />
+          <input id="pos-tendered" type="text" placeholder="Cash tendered" style="flex:1" />
+        </div>
+        <div id="pos-split-box" class="row hidden">
+          <input id="pos-split-cash" type="text" placeholder="Cash leg amount" style="flex:1" />
+          <select id="pos-split-second-method" style="flex:1">
+            <option value="card">Card</option>
+            ${qrOptionsHtml}
+          </select>
+          <input id="pos-split-second-amount" type="text" placeholder="Second leg amount" style="flex:1" />
         </div>
         <div id="pos-quick-cash" class="row">
           <button type="button" class="sm" data-cash="exact">Exact</button>
-          <button type="button" class="sm" data-cash="10">10</button>
-          <button type="button" class="sm" data-cash="20">20</button>
-          <button type="button" class="sm" data-cash="50">50</button>
-          <button type="button" class="sm" data-cash="100">100</button>
+          ${quickCashBtns}
+        </div>
+        <div class="row">
+          <button id="pos-show-qr-btn" type="button" class="hidden" style="width:100%">Show Customer QR Terminal</button>
         </div>
 
         <div id="pos-error" class="notice danger hidden"></div>
@@ -203,6 +347,20 @@ export function renderPosRegister({
         <div id="pos-receipt" class="notice ok hidden"></div>
       </aside>
     </main>
+  </div>
+
+  <div id="pos-qr-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Customer QR Payment Terminal">
+    <div class="modal-card">
+      <strong id="pos-qr-title" style="font-size:1.1rem">Scan to Pay</strong>
+      <div id="pos-qr-amount" style="font-size:1.45rem;font-weight:800;color:var(--accent)"></div>
+      <div id="pos-qr-stage" class="qr-stage"></div>
+      <div id="pos-qr-instructions" style="font-size:0.86rem;color:var(--muted)"></div>
+      <div id="pos-qr-payload" class="mono-box"></div>
+      <div class="row" style="width:100%">
+        <button id="pos-qr-confirm-btn" type="button" class="primary" style="flex:1">Payment Received — Complete Sale</button>
+        <button id="pos-qr-close-btn" type="button">Close</button>
+      </div>
+    </div>
   </div>
 
   <script nonce="${nonce}">
@@ -226,6 +384,19 @@ export function renderPosRegister({
       var allowApply = ${allowApply ? 'true' : 'false'};
       var curCurrency = '${escapeHtml(currency)}';
       var curLocale = '${escapeHtml(locale)}';
+      var curPricesIncludeTax = ${pricesIncludeTax ? 'true' : 'false'};
+      var QR_METHODS = ['pix_qr', 'upi_qr', 'sepa_qr', 'promptpay_qr', 'paynow_qr'];
+      var splitBox = document.getElementById('pos-split-box');
+      var quickCashRow = document.getElementById('pos-quick-cash');
+      var showQrBtn = document.getElementById('pos-show-qr-btn');
+      var qrModal = document.getElementById('pos-qr-modal');
+      var qrTitle = document.getElementById('pos-qr-title');
+      var qrAmount = document.getElementById('pos-qr-amount');
+      var qrStage = document.getElementById('pos-qr-stage');
+      var qrInstructions = document.getElementById('pos-qr-instructions');
+      var qrPayloadBox = document.getElementById('pos-qr-payload');
+      var qrConfirmBtn = document.getElementById('pos-qr-confirm-btn');
+      var qrCloseBtn = document.getElementById('pos-qr-close-btn');
       var CATALOG_KEY = 'stateset_pos_catalog_v1';
       var QUEUE_KEY = 'stateset_pos_offline_queue_v1';
       var products = [];
@@ -405,7 +576,10 @@ export function renderPosRegister({
           }
           addRow('Subtotal', fmt(latestQuote.subtotal, latestQuote.currency), false);
           if (Number(latestQuote.discountAmount) > 0) addRow('Discount', '-' + fmt(latestQuote.discountAmount, latestQuote.currency), false);
-          if (latestQuote.taxRateBps > 0) addRow('Tax', fmt(latestQuote.taxAmount, latestQuote.currency), false);
+          if (latestQuote.taxRateBps > 0) {
+            var taxLbl = (latestQuote.pricesIncludeTax || curPricesIncludeTax) ? 'Includes Tax' : 'Tax';
+            addRow(taxLbl, fmt(latestQuote.taxAmount, latestQuote.currency), false);
+          }
           if (Number(latestQuote.giftCardApplied) > 0) addRow('Gift Card', '-' + fmt(latestQuote.giftCardApplied, latestQuote.currency), false);
           addRow('Amount Due', fmt(latestQuote.amountDue, latestQuote.currency), true);
           totalsEl.classList.remove('hidden');
@@ -502,15 +676,80 @@ export function renderPosRegister({
         tenderedInput.value = val === 'exact' ? (latestQuote ? latestQuote.amountDue : '0') : val;
       });
 
+      function updateMethodUi() {
+        var m = methodSel.value;
+        var isCash = m === 'cash';
+        var isSplit = m === 'split';
+        var isQr = QR_METHODS.indexOf(m) !== -1;
+        tenderedInput.classList.toggle('hidden', !isCash);
+        quickCashRow.classList.toggle('hidden', !isCash);
+        splitBox.classList.toggle('hidden', !isSplit);
+        showQrBtn.classList.toggle('hidden', !isQr);
+      }
+      methodSel.addEventListener('change', updateMethodUi);
+      updateMethodUi();
+
+      function renderSafeSvgInto(container, svgString) {
+        clearEl(container);
+        if (!svgString) return;
+        try {
+          var parsed = new DOMParser().parseFromString(svgString, 'image/svg+xml');
+          if (parsed && parsed.documentElement && parsed.documentElement.tagName.toLowerCase() === 'svg') {
+            container.appendChild(document.importNode(parsed.documentElement, true));
+          }
+        } catch (_e) {}
+      }
+
+      showQrBtn.addEventListener('click', async function () {
+        if (!ticket.length) return;
+        errBox.classList.add('hidden');
+        try {
+          var preview = await api('/api/pos/qr-preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              items: ticket.map(function (t) { return { sku: t.sku, quantity: t.quantity }; }),
+              paymentMethod: methodSel.value,
+              couponCode: document.getElementById('pos-coupon').value.trim() || undefined,
+              giftCardCode: document.getElementById('pos-gc').value.trim() || undefined
+            })
+          });
+          qrTitle.textContent = (preview.instruction.provider || methodSel.value).toUpperCase().replace('_', ' ') + ' Terminal';
+          qrAmount.textContent = fmt(preview.instruction.amountDue, preview.instruction.currency);
+          renderSafeSvgInto(qrStage, preview.qrSvg);
+          qrInstructions.textContent = preview.instruction.instructions || '';
+          qrPayloadBox.textContent = preview.instruction.qrPayload || '';
+          qrModal.classList.remove('hidden');
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
+        }
+      });
+      qrCloseBtn.addEventListener('click', function () { qrModal.classList.add('hidden'); });
+      qrConfirmBtn.addEventListener('click', function () {
+        qrModal.classList.add('hidden');
+        chargeBtn.click();
+      });
+
       chargeBtn.addEventListener('click', async function () {
         errBox.classList.add('hidden');
         receiptBox.classList.add('hidden');
         chargeBtn.disabled = true;
         var idemKey = nextPosIdemKey();
+        var splitPayments = undefined;
+        if (methodSel.value === 'split') {
+          splitPayments = [];
+          var cLeg = document.getElementById('pos-split-cash').value.trim();
+          var sLeg = document.getElementById('pos-split-second-amount').value.trim();
+          var sMet = document.getElementById('pos-split-second-method').value;
+          if (cLeg) splitPayments.push({ method: 'cash', amount: cLeg });
+          if (sLeg) splitPayments.push({ method: sMet, amount: sLeg });
+        }
         var payload = {
           items: ticket.map(function (t) { return { sku: t.sku, quantity: t.quantity }; }),
           paymentMethod: methodSel.value,
           tenderedAmount: methodSel.value === 'cash' && tenderedInput.value.trim() ? tenderedInput.value.trim() : undefined,
+          splitPayments: splitPayments,
           customerEmail: document.getElementById('pos-email').value.trim() || undefined,
           couponCode: document.getElementById('pos-coupon').value.trim() || undefined,
           giftCardCode: document.getElementById('pos-gc').value.trim() || undefined
@@ -523,13 +762,22 @@ export function renderPosRegister({
           });
           clearEl(receiptBox);
           var txt = document.createElement('span');
-          var changeTxt = res.cash && Number(res.cash.changeDue) > 0 ? (' · Change Due: ' + fmt(res.cash.changeDue, res.quote.currency)) : '';
+          var changeDueVal = (res.cash && res.cash.changeDue) || (res.splitTender && res.splitTender.changeDue) || '0';
+          var changeTxt = Number(changeDueVal) > 0 ? (' · Change Due: ' + fmt(changeDueVal, res.quote.currency)) : '';
           txt.textContent = 'Sale Complete: ' + res.order.orderNumber + ' (' + fmt(res.quote.total, res.quote.currency) + ')' + changeTxt + ' · ';
           receiptBox.appendChild(txt);
+          if (res.thermalReceiptUrl) {
+            var ta = document.createElement('a');
+            ta.href = res.thermalReceiptUrl; ta.target = '_blank'; ta.rel = 'noopener';
+            ta.style.color = '#86efac'; ta.textContent = 'Print 80mm Thermal';
+            receiptBox.appendChild(ta);
+            var sep = document.createElement('span'); sep.textContent = ' · ';
+            receiptBox.appendChild(sep);
+          }
           if (res.receiptUrl) {
             var a = document.createElement('a');
             a.href = res.receiptUrl; a.target = '_blank'; a.rel = 'noopener';
-            a.style.color = '#86efac'; a.textContent = 'Print Receipt';
+            a.style.color = '#86efac'; a.textContent = 'Print A4 Receipt';
             receiptBox.appendChild(a);
           }
           receiptBox.classList.remove('hidden');

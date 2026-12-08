@@ -8,6 +8,8 @@ import crypto from 'node:crypto';
 import {
   buildAgentCommerceManifest,
   convertCurrencyAmountExact,
+  currencyMinorDecimals,
+  formatScaledDecimal,
   parseDecimalToScaled,
 } from '../storefront.js';
 import { listRegionalPaymentAdapters } from '../payment-adapters.js';
@@ -29,6 +31,12 @@ import {
   buildZeroSaasPaymentInstruction,
   computeIndiaGstBreakdown,
 } from '../regional-compliance.js';
+import {
+  applyRegionalProfileToStore,
+  getGlobalDemoStorefrontOverrides,
+  listRegionalProfiles,
+  resolveRegionalProfile,
+} from '../regions.js';
 
 export async function handleStorefrontRoutes(req, res, pathname, method, url, ctx) {
   const {
@@ -38,6 +46,9 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
     emailService,
     meta,
     allowApply,
+    demoGlobal,
+    getActiveDemoRegion,
+    setActiveDemoRegion,
     kernel,
     mcpNodeHandler,
     stripeSecretKey,
@@ -84,6 +95,71 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
     return true;
   }
 
+  if (method === 'GET' && pathname === '/api/demo/status') {
+    if (!demoGlobal) {
+      sendJson(res, 404, { error: 'Global demo sandbox is not enabled on this server.' });
+      return true;
+    }
+    const sf = store.getStorefrontConfig();
+    sendJson(res, 200, {
+      demoGlobal: true,
+      activeRegion: getActiveDemoRegion ? getActiveDemoRegion() : 'us',
+      regions: listRegionalProfiles().map((r) => ({
+        id: r.id,
+        name: r.name,
+        currency: r.currency,
+        locale: r.locale,
+        pricesIncludeTax: r.pricesIncludeTax,
+        defaultTaxRateBps: r.defaultTaxRateBps,
+      })),
+      storefront: {
+        storeName: sf.storeName,
+        currency: sf.currency,
+        locale: sf.locale,
+        pricesIncludeTax: sf.pricesIncludeTax,
+        taxRateBps: sf.taxRateBps,
+        paymentMode: sf.paymentMode,
+      },
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/demo/switch-region') {
+    if (!demoGlobal) {
+      sendJson(res, 404, { error: 'Global demo sandbox is not enabled on this server.' });
+      return true;
+    }
+    if (!checkPublicStorefrontRateLimit(req, res, 'demo-region', 30)) return true;
+    const body = await readJsonBody(req);
+    const profile = resolveRegionalProfile(body?.region);
+    if (!profile) {
+      sendJson(res, 400, {
+        error: `Unknown region "${String(body?.region || '')}".`,
+        availableRegions: listRegionalProfiles().map((r) => r.id),
+      });
+      return true;
+    }
+    const applied = applyRegionalProfileToStore(store, profile.id, {
+      actor: 'demo_global',
+      storefrontOverrides: getGlobalDemoStorefrontOverrides(profile.id),
+    });
+    if (setActiveDemoRegion) setActiveDemoRegion(profile.id);
+    eventBus.publish('commerce.demo.region_switched', {
+      region_id: profile.id,
+      currency: applied.storefront.currency,
+      locale: applied.storefront.locale,
+      payment_mode: applied.storefront.paymentMode,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      demoGlobal: true,
+      activeRegion: profile.id,
+      region: applied.region,
+      storefront: applied.storefront,
+    });
+    return true;
+  }
+
   if (method === 'GET' && (pathname === '/shop' || pathname === '/shop/')) {
     const sf = store.getStorefrontConfig();
     if (!sf.enabled) {
@@ -104,6 +180,8 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       origin: getOrigin(req),
       currency: sf.currency,
       products,
+      demoGlobal: Boolean(demoGlobal),
+      activeRegion: getActiveDemoRegion ? getActiveDemoRegion() : null,
     });
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
@@ -1551,10 +1629,33 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       createdAt: order.createdAt || null,
     };
     const digest = computeOrderReceiptDigest(receipt);
+    const totalScaled = parseDecimalToScaled(receipt.totalAmount, 'receiptTotal');
+    const taxBps = Math.max(
+      0,
+      Math.min(5000, Number.parseInt(String(sf.taxRateBps || 0), 10) || 0),
+    );
+    const taxScaled =
+      taxBps > 0
+        ? sf.pricesIncludeTax
+          ? (totalScaled * BigInt(taxBps) + (10_000n + BigInt(taxBps)) / 2n) /
+            (10_000n + BigInt(taxBps))
+          : (totalScaled * BigInt(taxBps) + 5_000n) / 10_000n
+        : 0n;
+    const taxAmountStr = formatScaledDecimal(taxScaled, currencyMinorDecimals(receipt.currency));
     const receiptCompliance = sf.compliance
       ? {
           taxIdNumber: sf.compliance.taxIdNumber || null,
           taxIdLabel: sf.compliance.taxIdLabel || 'Tax ID',
+          indiaGstBreakdown:
+            sf.compliance.sellerCountry === 'IN' && taxScaled > 0n
+              ? computeIndiaGstBreakdown({
+                  taxAmount: taxAmountStr,
+                  sellerState: sf.compliance.sellerState || 'MH',
+                  buyerState:
+                    url.searchParams.get('buyerState') || sf.compliance.sellerState || 'MH',
+                  currency: receipt.currency,
+                })
+              : null,
           zatcaQrBase64:
             sf.compliance.enableZatcaQr || sf.compliance.sellerCountry === 'SA'
               ? buildZatcaPhase1TlvBase64({
@@ -1562,7 +1663,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
                   vatNumber: sf.compliance.taxIdNumber || '',
                   timestampIso: receipt.createdAt || new Date().toISOString(),
                   totalWithVat: receipt.totalAmount,
-                  vatTotal: '0.00',
+                  vatTotal: taxAmountStr,
                 })
               : null,
         }
@@ -1571,12 +1672,23 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 200, { receipt, receiptDigest: digest, compliance: receiptCompliance });
       return true;
     }
+    const layout = url.searchParams.get('layout') === 'thermal' ? 'thermal' : 'a4';
     const { html, csp } = renderPrintableOrderReceiptHtml({
       storeName: sf.storeName || meta.serverName,
       accentColor: sf.accentColor,
       supportEmail: sf.supportEmail,
       receipt,
       digest,
+      layout,
+      taxSummary:
+        taxBps > 0
+          ? {
+              label: sf.pricesIncludeTax
+                ? `Includes Tax (${(taxBps / 100).toFixed(2)}%)`
+                : `Tax (${(taxBps / 100).toFixed(2)}%)`,
+              amount: taxAmountStr,
+            }
+          : null,
       compliance: receiptCompliance,
     });
     res.writeHead(200, {

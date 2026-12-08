@@ -114,6 +114,8 @@ ${chalk.dim('COMMON OPTIONS:')}
   --apply                    Enable write mutations on commerce tools
   --strict                   Enforce strict kernel policy (auto-loads files from \`init --strict\`)
   --seed                     Seed demo store data when creating a fresh store
+  --demo-global              Launch 12-region interactive public sandbox (seeds catalog + live region switcher)
+  --region <id>              Apply regional launchpad pack on boot/setup (us, dach, eu, latam, sea, china, japan, korea, india, mena, africa, australia)
   --profile <name>           MCP tool profile: core, operations, finance, agents, all
   --kernel-policy <path>     Trusted kernel policy JSON for governed MCP writes
   --kernel-principal <path>  Trusted kernel principal JSON
@@ -790,6 +792,8 @@ async function cmdRun(values) {
     serverName: values.name || null,
     allowApply: Boolean(values.apply),
     seedDemo: Boolean(values.seed || (isFreshStore && values.seed)),
+    region: values.region || process.env.STATESET_REGION || null,
+    demoGlobal: Boolean(values['demo-global']),
     enableMcp: !values['no-mcp'],
     toolProfile: values.profile || 'core',
     kernel,
@@ -940,6 +944,8 @@ async function cmdStart(values) {
     runArgs.push('--strict');
   }
   if (values.seed) runArgs.push('--seed');
+  if (values['demo-global']) runArgs.push('--demo-global');
+  if (values.region) runArgs.push('--region', values.region);
   if (values.tailscale) runArgs.push('--tailscale');
   if (values['tailscale-auth']) runArgs.push('--tailscale-auth');
   if (values['no-mcp']) runArgs.push('--no-mcp');
@@ -2007,6 +2013,61 @@ async function cmdStore(positionals, values) {
       throw new Error(`Export failed (HTTP ${response.status}): ${text}`);
     }
     process.stdout.write(text);
+    return;
+  }
+
+  if (sub === 'accounting-export') {
+    const format = (values.format || positionals[2] || 'datev').toLowerCase();
+    const params = new URLSearchParams({ format });
+    if (values.chart) params.set('chart', values.chart);
+    if (values.from) params.set('from', values.from);
+    if (values.to) params.set('to', values.to);
+    if (values.currency) params.set('currency', values.currency);
+    const headers = {};
+    if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+    const response = await fetch(
+      `${conn.url}/api/commerce/accounting/export?${params.toString()}`,
+      { headers },
+    );
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`Accounting export failed (HTTP ${response.status}): ${text}`);
+    }
+    if (values.out) {
+      fs.writeFileSync(path.resolve(values.out), text, 'utf8');
+      console.log(chalk.green(`Wrote ${format} accounting export to ${path.resolve(values.out)}`));
+    } else {
+      process.stdout.write(text);
+    }
+    return;
+  }
+
+  if (sub === 'e-invoice') {
+    const orderId = positionals[2];
+    if (!orderId) {
+      throw new Error(
+        'Usage: stateset-server store e-invoice <order-id> [--format ubl|xrechnung|fatturapa|cfdi|nfe|india-irn|zatca-phase2] [--out file]',
+      );
+    }
+    const params = new URLSearchParams();
+    if (values.format) params.set('format', values.format);
+    const headers = {};
+    if (conn.token) headers.Authorization = `Bearer ${conn.token}`;
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const response = await fetch(
+      `${conn.url}/api/commerce/orders/${encodeURIComponent(orderId)}/e-invoice${qs}`,
+      { headers },
+    );
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`E-Invoice export failed (HTTP ${response.status}): ${text}`);
+    }
+    if (values.out) {
+      fs.writeFileSync(path.resolve(values.out), text, 'utf8');
+      console.log(chalk.green(`Wrote e-invoice to ${path.resolve(values.out)}`));
+    } else {
+      process.stdout.write(text);
+    }
     return;
   }
 
@@ -3433,6 +3494,9 @@ async function main() {
       logo: { type: 'string' },
       provider: { type: 'string' },
       from: { type: 'string' },
+      to: { type: 'string' },
+      chart: { type: 'string' },
+      out: { type: 'string' },
       'api-key': { type: 'string' },
       'min-age': { type: 'string' },
       countries: { type: 'string' },
@@ -3483,6 +3547,7 @@ async function main() {
       'backup-retain': { type: 'string' },
       prometheus: { type: 'boolean', default: false },
       'allow-anonymous': { type: 'boolean', default: false },
+      'demo-global': { type: 'boolean', default: false },
       model: { type: 'string' },
       label: { type: 'string' },
       role: { type: 'string' },

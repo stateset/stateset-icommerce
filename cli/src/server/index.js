@@ -25,8 +25,9 @@ export {
   disableTailscaleServe,
   formatTailscaleServeError,
 } from './tailscale.js';
-export { buildPairingDeepLink, renderTerminalQr } from './qr.js';
+export { buildPairingDeepLink, renderTerminalQr, renderQrSvg } from './qr.js';
 export { renderOperatorDashboard } from './dashboard.js';
+export { SUPPORTED_DASHBOARD_LANGS, resolveDashboardLanguage } from './dashboard-i18n.js';
 export {
   OutboundWebhookDispatcher,
   validateOutboundWebhookUrl,
@@ -70,7 +71,14 @@ export {
   buildAgentCommerceManifest,
 } from './storefront.js';
 export { renderPublicStorefront } from './storefront-html.js';
-export { calculateCashChange, renderPosRegister } from './pos-html.js';
+export {
+  POS_PAYMENT_METHODS,
+  POS_QR_PAYMENT_METHODS,
+  getQuickCashDenominations,
+  calculateCashChange,
+  calculateSplitTender,
+  renderPosRegister,
+} from './pos-html.js';
 export { SUPPORTED_STOREFRONT_LANGS, resolveStorefrontLanguage } from './storefront-i18n.js';
 export {
   GLOBAL_REGIONAL_PROFILES,
@@ -78,6 +86,7 @@ export {
   resolveRegionalProfile,
   listRegionalProfiles,
   applyRegionalProfileToStore,
+  getGlobalDemoStorefrontOverrides,
 } from './regions.js';
 export {
   EU_MEMBER_STATES,
@@ -110,6 +119,29 @@ export {
   renderPrintableOrderReceiptHtml,
 } from './payment-checkout.js';
 export {
+  EINVOICE_FORMATS,
+  listEInvoiceFormats,
+  renderItalyFatturaPaXml,
+  renderMexicoCfdi40Xml,
+  renderBrazilNfe400Xml,
+  buildIndiaEInvoiceIrnJson,
+  renderZatcaPhase2UblXml,
+  renderRegionalEInvoice,
+} from './e-invoicing.js';
+export {
+  ACCOUNTING_EXPORT_FORMATS,
+  listAccountingExportFormats,
+  computeAccountingOrderAmounts,
+  exportDatevBuchungsstapelCsv,
+  exportIndiaGstr1Json,
+  exportIndiaGstr1Csv,
+  exportTallyVoucherXml,
+  exportQuickBooksIif,
+  exportXeroSalesCsv,
+  exportSaftXml,
+  renderAccountingExport,
+} from './accounting-exports.js';
+export {
   REGIONAL_PAYMENT_ADAPTERS,
   listRegionalPaymentAdapters,
   createMercadoPagoPreference,
@@ -118,6 +150,10 @@ export {
   initiateMpesaStkPush,
   confirmTossPayment,
   createTapCharge,
+  createAlipayGlobalPayment,
+  createWeChatPayNativeOrder,
+  createAdyenCheckoutSession,
+  createKlarnaPaymentSession,
 } from './payment-adapters.js';
 export {
   MAX_CSV_BYTES,

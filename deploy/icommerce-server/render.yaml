@@ -1,0 +1,41 @@
+# Render Blueprint for StateSet iCommerce Server (12-Region Global Store + POS + MCP)
+# Deploy directly from GitHub: https://render.com/deploy
+
+services:
+  - type: web
+    name: stateset-icommerce-server
+    runtime: docker
+    dockerfilePath: ./deploy/icommerce-server/Dockerfile
+    dockerContext: ./deploy/icommerce-server
+    plan: starter
+    healthCheckPath: /health
+    disk:
+      name: icommerce-data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      - key: STATESET_SERVER_NAME
+        value: StateSet Global Store
+      - key: STATESET_HOST
+        value: 0.0.0.0
+      - key: STATESET_PORT
+        value: '3847'
+      - key: STATESET_SERVER_STATE_DIR
+        value: /data/state
+      - key: STATESET_DB_PATH
+        value: /data/store.db
+      # Region pack: us, dach, eu, latam, sea, china, japan, korea, india, mena, africa, australia
+      - key: STATESET_REGION
+        value: us
+      # Set to "true" to enable the 12-region interactive public sandbox switcher
+      - key: STATESET_DEMO_GLOBAL
+        value: 'false'
+      # Preview-only by default; flip to "true" once ready for governed writes
+      - key: STATESET_APPLY
+        value: 'false'
+      - key: STATESET_STRICT
+        value: 'true'
+      - key: STATESET_SEED
+        value: 'false'
+      - key: STATESET_SERVER_TOKEN
+        generateValue: true
