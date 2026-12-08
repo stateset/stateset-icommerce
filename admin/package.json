@@ -77,6 +77,7 @@
   },
   "overrides": {
     "cross-spawn": "^7.1.2",
+    "glob": "^14.0.8",
     "postcss": "$postcss",
     "postcss-selector-parser": "7.1.6",
     "ws@>=7.0.0 <7.5.14": "7.5.14",

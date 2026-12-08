@@ -6,6 +6,67 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Self-Hosted Omnichannel & Agentic iCommerce Server (`stateset-server`)**:
+  - Single-command daemon lifecycle (`setup`, `init --strict`, `start`, `stop`,
+    `status`, `doctor`, `pair`, `clients`, `backups`, `metrics`, `audit`) with
+    QR-code mobile pairing, Tailscale Serve/Funnel integration, Linux systemd &
+    macOS launchd service generators, Prometheus `/metrics`, hot SQLite backups
+    with retention pruning, and an interactive Operator Web Dashboard (`/`,
+    `/dashboard`) with Storefront & Catalog Studio.
+  - Strict kernel governance bootstrap (`stateset-server init --strict`), mode
+    `0600` policy/principal files, operator maintenance mode, exact-decimal
+    spend caps, atomic token rotation, inbound/outbound HMAC webhook delivery
+    with SSRF protection and replay deduplication, and scheduled **Autonomous
+    Ops Playbooks**.
+  - Production zero-trust public HTTPS deployment bundles
+    (`deploy/icommerce-server/` with Docker Compose + automatic-TLS Caddyfile,
+    `fly.toml`, and `install.sh`).
+- **Global Public Storefront (`/shop`), Headless API & Customer Portal**:
+  - Built-in responsive web storefront (`/shop`, `/shop/p/:sku`), multi-variant
+    option selectors, 8-language i18n with Arabic RTL, SEO JSON-LD (`Product`,
+    `AggregateRating`), `/sitemap.xml`, `/robots.txt`, verified buyer reviews,
+    loyalty rewards on checkout, visual themes & announcement banners, catalog
+    sorting, and `In Stock Only` filtering.
+  - Exact-decimal (`BigInt`) checkout rail supporting gift card redemption,
+    Stripe Checkout Sessions, `Idempotency-Key` enforcement, SHA-256 verifiable
+    receipts, self-service returns, and privacy-safe 1-click abandoned cart
+    recovery (`GET /api/storefront/carts/:cartId/recover` + `?recoverCart=<id>`).
+  - **Passwordless Customer Account & Self-Service Subscriptions Portal**
+    (`/api/storefront/auth/*`, `/api/storefront/account/*`): 6-digit OTP email
+    login with 5-attempt lockout and constant-time comparison, order & loyalty
+    history, and IDOR-safe subscription pause/resume.
+  - **AI & Developer Discovery**: Machine-readable **OpenAPI 3.1.0** spec
+    (`GET /api/storefront/openapi.json`), `/.well-known/agent-commerce.json`,
+    and live authenticated Streamable HTTP MCP endpoint (`/mcp`).
+- **Offline-First Retail Point-of-Sale (`/pos`) & Card-Present Terminal**:
+  - Full-screen retail POS with barcode/SKU scanning, exact `BigInt` cash change
+    across USD/JPY/KWD, offline-resilient order queue with `Idempotency-Key`
+    replay, Stripe Terminal connection-token & payment-intent APIs
+    (`/api/pos/terminal/*`), and live storefront inventory synchronization.
+- **Transactional Email, First-Party Media & Regional Tax/Shipping**:
+  - Zero-dependency transactional email engine (Resend, Postmark, signed HMAC
+    webhook, or SQLite capture) sending order confirmations, shipment updates,
+    return notifications, customer OTP codes, and deduplicated abandoned cart
+    recovery emails via API and CLI.
+  - First-party content-addressed product media uploads (`/media/<hash>.<ext>`)
+    with magic-byte JPEG/PNG/WebP/GIF validation (SVG/XSS blocked) plus Shopify
+    CSV `Image Src` import and `--on-conflict update` media sync.
+  - Pure-`BigInt` regional tax tables and zone-based shipping calculators with
+    1-command presets (`us-top-states`, `eu-vat`, `uk-jp-ca`, `global-standard`)
+    via REST API and CLI (`stateset-server tax preset`, `shipping preset`).
+- **Modular Server Architecture**:
+  - Split `cli/src/server/console-server.js` (6,466 → 1,982 LOC) into 9 focused
+    domain route modules (`media.js`, `pos.js`, `customer-account.js`,
+    `storefront.js`, `email-shipping-tax.js`, `webhooks.js`, `ops.js`,
+    `mobile-chat.js`, `commerce.js`).
+
+### Security
+
+- Resolved all remaining npm advisories across `@stateset/cli` and
+  `stateset-admin` (`0 vulnerabilities` across all six workspace npm lockfiles).
+
 ### Fixed
 
 - **CLI sync `cnsa-2.0` profile now generates and signs with CNSA 2.0 keys.**
