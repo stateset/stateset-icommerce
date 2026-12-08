@@ -142,6 +142,7 @@ export function renderOperatorDashboard({
             <button id="mcp-btn" type="button">Mint MCP Agent</button>
             <button id="backup-btn" type="button">Hot Backup</button>
             <button id="maintenance-btn" type="button">Maintenance: Off</button>
+            <button id="storefront-btn" type="button">Open Storefront (/shop)</button>
             <button id="logout-btn" type="button">Sign Out</button>
           </div>
         </div>
@@ -596,6 +597,9 @@ export function renderOperatorDashboard({
             .catch(function (e) { showOutput(e.message); });
         });
       }
+      document.getElementById('storefront-btn').addEventListener('click', function () {
+        window.open('/shop', '_blank', 'noopener');
+      });
       document.getElementById('logout-btn').addEventListener('click', function () {
         if (es) es.close();
         api('/api/auth/logout', { method: 'POST' }).finally(checkSession);

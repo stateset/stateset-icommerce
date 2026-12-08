@@ -57,6 +57,17 @@ export {
   disablePlaybook,
 } from './playbooks.js';
 export {
+  DEFAULT_STOREFRONT_CONFIG,
+  currencyMinorDecimals,
+  parseDecimalToScaled,
+  formatScaledDecimal,
+  normalizeNonNegativeDecimal,
+  normalizeStorefrontConfigPatch,
+  calculateStorefrontQuote,
+  buildAgentCommerceManifest,
+} from './storefront.js';
+export { renderPublicStorefront } from './storefront-html.js';
+export {
   LAUNCHD_LABEL,
   getRuntimePaths,
   readRuntimeMetadata,

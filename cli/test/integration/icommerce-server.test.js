@@ -3277,3 +3277,188 @@ test('iCommerce Server manages Autonomous Ops Playbooks via REST API, CLI, and D
     await server.close();
   }
 });
+
+test('iCommerce Server serves global public storefront (/shop), AI discovery, exact-decimal checkout, and order tracking', async () => {
+  const adminToken = 'ss_srv_storefront_token_999';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Global Demo Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: true,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+
+    // 1. Configure storefront globally (EUR, de-DE, 19% VAT, €6.50 shipping, free over €100) via CLI
+    const sfOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'storefront',
+          'set',
+          '--name',
+          'Nordic Roast',
+          '--currency',
+          'EUR',
+          '--locale',
+          'de-DE',
+          '--tax-bps',
+          '1900',
+          '--shipping',
+          '6.50',
+          '--free-shipping',
+          '100.00',
+          '--accent',
+          '#0f766e',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(sfOut.success, true);
+    assert.equal(sfOut.storefront.currency, 'EUR');
+    assert.equal(sfOut.storefront.taxRateBps, 1900);
+
+    // 2. Seed an active product (stock=5) and an active 20% promo coupon (WELCOME20)
+    const prod = await server.commerce.products.create({
+      name: 'Nordic Espresso Beans',
+      variants: [{ sku: 'NRD-001', name: 'Nordic Espresso Beans', price: 40.0 }],
+    });
+    await server.commerce.products.activate(prod.id);
+    await server.commerce.inventory.createItem({
+      sku: 'NRD-001',
+      name: 'Nordic Espresso Beans',
+      initialQuantity: 5,
+    });
+    const promo = await server.commerce.promotions.create({
+      name: 'Welcome 20%',
+      promotionType: 'percentage_off',
+      trigger: 'coupon_code',
+      target: 'order',
+      stacking: 'stackable',
+      priority: 1,
+      percentageOff: 0.2,
+    });
+    await server.commerce.promotions.createCoupon({ promotionId: promo.id, code: 'WELCOME20' });
+    await server.commerce.promotions.activate(promo.id);
+
+    // 3. Public /shop HTML renders with strict CSP nonce & branding
+    const shopRes = await fetch(`${info.url}/shop`);
+    assert.equal(shopRes.status, 200);
+    assert.match(shopRes.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+    const shopHtml = await shopRes.text();
+    assert.match(shopHtml, /Nordic Roast/);
+    assert.match(shopHtml, /\/api\/storefront\/checkout/);
+
+    // 4. AI Shopping Discovery manifest advertises storefront + MCP
+    const manifest = await fetch(`${info.url}/.well-known/agent-commerce.json`).then((r) =>
+      r.json(),
+    );
+    assert.equal(manifest.protocol, 'stateset-agent-commerce/v1');
+    assert.equal(manifest.store.name, 'Nordic Roast');
+    assert.equal(manifest.store.currency, 'EUR');
+    assert.equal(manifest.store.activeProducts, 1);
+    assert.equal(manifest.capabilities.publicCheckout, true);
+    assert.ok(manifest.endpoints.storefront.endsWith('/shop'));
+
+    // 5. Public catalog & exact-decimal coupon quote
+    const cat = await fetch(`${info.url}/api/storefront/products?q=NRD-001`).then((r) => r.json());
+    assert.equal(cat.products.length, 1);
+    assert.equal(cat.products[0].price, '40.00');
+    assert.equal(cat.products[0].availableQty, 5);
+
+    const quoteRes = await fetch(`${info.url}/api/storefront/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ sku: 'NRD-001', quantity: 2 }], couponCode: 'WELCOME20' }),
+    }).then((r) => r.json());
+    assert.equal(quoteRes.quote.subtotal, '80.00');
+    assert.equal(quoteRes.quote.discountAmount, '16.00');
+    assert.equal(quoteRes.quote.shippingAmount, '6.50');
+    assert.equal(quoteRes.quote.taxAmount, '12.16');
+    assert.equal(quoteRes.quote.total, '82.66');
+
+    // 6. Oversell attempt (qty 10 > stock 5) is blocked with 409
+    const oversellRes = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'buyer@nordicroast.eu',
+        firstName: 'Freja',
+        lastName: 'Lind',
+        shippingAddress: 'Torstrasse 1, Berlin',
+        items: [{ sku: 'NRD-001', quantity: 10 }],
+      }),
+    });
+    assert.equal(oversellRes.status, 409);
+
+    // 7. Valid checkout creates order, decrements inventory 5 -> 3, and broadcasts SSE event
+    const checkoutRes = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'buyer@nordicroast.eu',
+        firstName: 'Freja',
+        lastName: 'Lind',
+        shippingAddress: 'Torstrasse 1, Berlin',
+        couponCode: 'WELCOME20',
+        items: [{ sku: 'NRD-001', quantity: 2 }],
+      }),
+    });
+    assert.equal(checkoutRes.status, 201);
+    const checkoutJson = await checkoutRes.json();
+    assert.equal(checkoutJson.success, true);
+    assert.equal(checkoutJson.quote.total, '82.66');
+    const orderRef = checkoutJson.order.orderNumber;
+    assert.ok(orderRef);
+
+    const stockAfter = await server.commerce.inventory.getStock('NRD-001');
+    assert.equal(Number(stockAfter.totalAvailable), 3);
+
+    const recentEvents = server.store.listEventsSince(0, { limit: 50 });
+    assert.ok(
+      recentEvents.some(
+        (e) => e.type === 'commerce.order.created' && e.payload?.source === 'storefront',
+      ),
+    );
+
+    // 8. Privacy-safe order tracking succeeds for matching email and 404s for wrong email
+    const okTrack = await fetch(
+      `${info.url}/api/storefront/orders/${encodeURIComponent(orderRef)}?email=${encodeURIComponent('buyer@nordicroast.eu')}`,
+    );
+    assert.equal(okTrack.status, 200);
+    const tracked = await okTrack.json();
+    assert.equal(tracked.order.orderNumber, orderRef);
+
+    const badTrack = await fetch(
+      `${info.url}/api/storefront/orders/${encodeURIComponent(orderRef)}?email=${encodeURIComponent('attacker@evil.example')}`,
+    );
+    assert.equal(badTrack.status, 404);
+
+    // 9. Maintenance mode blocks public checkout (503) while keeping catalog browsable (200)
+    server.store.updateOperatorPolicy({ maintenanceMode: true }, 'test');
+    const maintCheckout = await fetch(`${info.url}/api/storefront/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'buyer@nordicroast.eu',
+        firstName: 'Freja',
+        lastName: 'Lind',
+        items: [{ sku: 'NRD-001', quantity: 1 }],
+      }),
+    });
+    assert.equal(maintCheckout.status, 503);
+    const maintBrowse = await fetch(`${info.url}/api/storefront/products`);
+    assert.equal(maintBrowse.status, 200);
+  } finally {
+    await server.close();
+  }
+});

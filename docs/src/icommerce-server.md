@@ -43,10 +43,12 @@ stateset-server pair --label "Dom's iPhone" --role admin
 ```
 
 This prints:
+
 - A scannable terminal **QR code** encoding `stateset-console://connect?server=https://...&code=...&name=...`
 - A one-time **12-character pairing code** (`XXXX-XXXX-XXXX`, valid 10 minutes, single-use)
 
 In **StateSet Console Mobile**:
+
 1. Scan the QR code with the iPhone Camera (or tap **Connect server** on Sign-In or **Settings → Servers** and paste the link/code).
 2. Review the verified server URL, latency, and capabilities.
 3. Tap **Pair & Connect**.
@@ -134,6 +136,7 @@ stateset-server events [--recent] [--types commerce,escalation]
 stateset-server webhooks [ls | add <source> [--secret <sec>] [--auto-task "..."] [--reconcile] | remove <source>]
 stateset-server outbound [ls | add <name> <https-url> [--events commerce.*] | test <id> | replay <dlv-id> | remove <id>]
 stateset-server playbooks [ls | enable <id> [--interval 360] | disable <id> | run <id>]
+stateset-server storefront [show | set --name "Roasters Co" --currency EUR --locale de-DE --tax-bps 1900 --shipping 6.50 --free-shipping 75.00]
 
 # Governed Strict Mode (Kernel Policy on /mcp)
 # 1) Bootstrap operator-owned mode-0600 kernel policy, principal, and optional spend caps:
@@ -165,10 +168,11 @@ stateset-server -S studio pair
 ## Security Model
 
 - **No long-lived secrets in QR codes or URLs:** Pairing links carry only a single-use, 10-minute code. Redeeming it atomically mints a hashed per-device token (`ss_srv_...`) that can be revoked immediately via `stateset-server clients revoke <id>`. Unauthenticated auth routes (`/api/auth/pair`, `/api/auth/login`) enforce per-IP sliding-window rate limiting (`429 Too Many Requests` + `Retry-After`).
-- **Zero-dependency Operator Web Dashboard (`GET /`):** Opening your local or Tailscale HTTPS URL in a browser renders an embedded dark control plane with per-response cryptographic CSP nonces, XSS-safe DOM updates, live `/api/events` streaming, approvals resolution, interactive `--apply`-gated order shipping/cancelling, return approve/complete, promotion toggle, Server Doctor, Operator Audit Trail, and one-click pairing / MCP minting / backups.
+- **Built-in Global Public Storefront (`/shop`), Headless API (`/api/storefront/*`) & AI Shopping Discovery (`/.well-known/agent-commerce.json`):** Every server optionally serves a responsive, CSP-nonce-hardened public storefront with live catalog search, real-time stock badges, promo/coupon validation, pure `BigInt` exact-decimal multi-currency tax & shipping (`USD`, `EUR`, `GBP`, `JPY`, `KWD`, etc.), governed checkout (honoring `--apply` and maintenance mode, blocking oversells with `409`), and privacy-safe email-verified order tracking (`GET /api/storefront/orders/:ref?email=...`).
+- **Zero-dependency Operator Web Dashboard (`GET /`):** Opening your local or Tailscale HTTPS URL in a browser renders an embedded dark control plane with per-response cryptographic CSP nonces, XSS-safe DOM updates, live `/api/events` streaming, approvals resolution, interactive `--apply`-gated order shipping/cancelling, return approve/complete, promotion toggle, Autonomous Ops Playbooks, Server Doctor, Operator Audit Trail, and one-click pairing / MCP minting / backups / `/shop` launch.
 - **Prometheus Observability & Disk-Safe Auto-Backups:** Scrape `GET /metrics` (or `GET /api/server/metrics` for JSON) with any `viewer`+ token, and enable unattended hot SQLite snapshots with automatic retention pruning (`--backup-interval-hours <n> --backup-retain <n>`, forwarded into `systemd` and `launchd` units).
 - **Role-based principals:** Each paired device/agent carries a role (`viewer < agent < operator < admin`).
-- **Loopback-only Tailscale identity trust:** When `--tailscale-auth` is enabled, `Tailscale-User-Login` headers are accepted *only* over loopback (`127.0.0.1` / `::1`) where Tailscale Serve proxies authenticated tailnet traffic.
+- **Loopback-only Tailscale identity trust:** When `--tailscale-auth` is enabled, `Tailscale-User-Login` headers are accepted _only_ over loopback (`127.0.0.1` / `::1`) where Tailscale Serve proxies authenticated tailnet traffic.
 - **Mobile TLS pinning preserved:** Production mobile builds keep certificate pinning enforced for StateSet Cloud hosts while allowing HTTPS requests to explicitly user-paired server origins.
 - **Optional stateless push relay:** Pass `--push-relay-url <url>` (or `STATESET_PUSH_RELAY_URL`) to forward approval-escalation wake notifications to your push relay when the iPhone is locked.
 - **Verified inbound webhooks with replay protection & governed payment reconciliation:** Register webhook sources (`stateset-server webhooks add stripe --reconcile`) and point external platforms at `POST /api/webhooks/<source>`. Payloads are verified with constant-time HMAC-SHA256 (`X-StateSet-Signature-256`, `X-Hub-Signature-256`, `X-Shopify-Hmac-Sha256`, `Cko-Signature`, or `Stripe-Signature` with a ±300s timestamp replay window), deduplicated atomically by external delivery/event ID, recorded in SQLite, and broadcast over `/api/events`. When `--reconcile` is opted in alongside `--apply`, Stripe/Checkout.com/generic payment captures and refunds reconcile into the embedded store using exact BigInt minor-unit decimal math while honoring maintenance mode and exact-decimal spend caps (blocking and escalating over-cap refunds or payment failures to iPhone).

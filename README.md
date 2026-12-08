@@ -46,20 +46,20 @@ npx -y -p @stateset/cli stateset-demo
 
 Or pick your 60-second path:
 
-| Goal | One command (zero API keys) |
-| --- | --- |
-| **10-second live proof + laptop benchmark** | `npx -y -p @stateset/cli stateset-demo` |
-| **Run a self-hosted store server (Tailscale HTTPS + Dashboard + iPhone)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed` |
-| **Auto-install MCP (Cursor, Claude Desktop, VS Code, Windsurf, Codex)** | `npx -y -p @stateset/cli stateset-install-mcp --all` *(preview-only; add `--apply` to write)* |
-| **Boot MCP Streamable HTTP + Studio UI** | `npx -y -p @stateset/cli stateset-dev` |
-| **Wire into Claude Code** | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db` |
-| **Scaffold a Next.js storefront** | `npm create stateset-app@latest my-store` |
-| **Migrate a Shopify CSV export → 1 SQLite file** | `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db` |
-| **Verify an audit bundle offline (zero deps)** | `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json` |
-| **Audit any store for Meta Muse & Instinct (Poppy v1.0)** | `npx -y -p @stateset/cli stateset-poppy-check https://yourstore.com` |
-| **Run the Red-Team Trust Kernel CTF challenge** | `npm run challenge:redteam` *(try breaking 6 hard invariants)* |
-| **Launch Interactive Red-Team Playground** | `npm run playground` *(or open the [hosted playground](https://stateset.github.io/stateset-icommerce/))* |
-| **Launch 3D WebGL2 Architecture Atlas** | `npm run viz:3d` *(or open the [hosted 3D atlas](https://stateset.github.io/stateset-icommerce/atlas/))* |
+| Goal                                                                      | One command (zero API keys)                                                                              |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **10-second live proof + laptop benchmark**                               | `npx -y -p @stateset/cli stateset-demo`                                                                  |
+| **Run a self-hosted store server (Tailscale HTTPS + Dashboard + iPhone)** | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed`                               |
+| **Auto-install MCP (Cursor, Claude Desktop, VS Code, Windsurf, Codex)**   | `npx -y -p @stateset/cli stateset-install-mcp --all` _(preview-only; add `--apply` to write)_            |
+| **Boot MCP Streamable HTTP + Studio UI**                                  | `npx -y -p @stateset/cli stateset-dev`                                                                   |
+| **Wire into Claude Code**                                                 | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db`                        |
+| **Scaffold a Next.js storefront**                                         | `npm create stateset-app@latest my-store`                                                                |
+| **Migrate a Shopify CSV export → 1 SQLite file**                          | `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db`                       |
+| **Verify an audit bundle offline (zero deps)**                            | `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json`                                   |
+| **Audit any store for Meta Muse & Instinct (Poppy v1.0)**                 | `npx -y -p @stateset/cli stateset-poppy-check https://yourstore.com`                                     |
+| **Run the Red-Team Trust Kernel CTF challenge**                           | `npm run challenge:redteam` _(try breaking 6 hard invariants)_                                           |
+| **Launch Interactive Red-Team Playground**                                | `npm run playground` _(or open the [hosted playground](https://stateset.github.io/stateset-icommerce/))_ |
+| **Launch 3D WebGL2 Architecture Atlas**                                   | `npm run viz:3d` _(or open the [hosted 3D atlas](https://stateset.github.io/stateset-icommerce/atlas/))_ |
 
 ---
 
@@ -73,15 +73,15 @@ see [Benchmarks & Performance Report](docs/src/guides/benchmarks.md) for full me
   <img src="docs/assets/benchmarks-chart.svg" alt="StateSet iCommerce measured Criterion latency benchmarks" width="100%" />
 </p>
 
-| Operation | Measured Median | Approx. Throughput | Notes |
-| --- | ---: | ---: | --- |
-| **128-bit exact decimal `money_add`** | **12.52 ns** | ~80M ops/sec | Zero floating-point rounding |
-| **Policy eval (`policy_complex_conditions`)** | **3.32 µs** | ~301k evals/sec | Deny-by-default kernel rules |
-| **Inventory stock lookup (`inventory_get_stock`)** | **19.03 µs** | ~52,550 ops/sec | Local SQLite handle |
-| **Sales analytics summary** | **60.57 µs** | ~16,510 ops/sec | Full store aggregation |
-| **ML-DSA-65 post-quantum sign (FIPS 204)** | **345.88 µs** | ~2,891 sigs/sec | Hybrid verify: `92.7 µs` prepared |
-| **Full order creation (`create_order_single_item`)** | **462.98 µs** | ~2,160 orders/sec | Durable exact-decimal write |
-| **Event bus publish (1,000 events)** | **90.26 µs** | ~11.08M events/sec | In-process pub/sub |
+| Operation                                            | Measured Median | Approx. Throughput | Notes                             |
+| ---------------------------------------------------- | --------------: | -----------------: | --------------------------------- |
+| **128-bit exact decimal `money_add`**                |    **12.52 ns** |       ~80M ops/sec | Zero floating-point rounding      |
+| **Policy eval (`policy_complex_conditions`)**        |     **3.32 µs** |    ~301k evals/sec | Deny-by-default kernel rules      |
+| **Inventory stock lookup (`inventory_get_stock`)**   |    **19.03 µs** |    ~52,550 ops/sec | Local SQLite handle               |
+| **Sales analytics summary**                          |    **60.57 µs** |    ~16,510 ops/sec | Full store aggregation            |
+| **ML-DSA-65 post-quantum sign (FIPS 204)**           |   **345.88 µs** |    ~2,891 sigs/sec | Hybrid verify: `92.7 µs` prepared |
+| **Full order creation (`create_order_single_item`)** |   **462.98 µs** |  ~2,160 orders/sec | Durable exact-decimal write       |
+| **Event bus publish (1,000 events)**                 |    **90.26 µs** | ~11.08M events/sec | In-process pub/sub                |
 
 Benchmark your own laptop in 3 seconds: `npm run bench:laptop` (add `--share` for a copy-paste summary).
 
@@ -89,15 +89,15 @@ Benchmark your own laptop in 3 seconds: `npm run bench:laptop` (add `--share` fo
 
 ## Why iCommerce vs. hosted SaaS or roll-your-own?
 
-| Question | Hosted Commerce SaaS | Roll-Your-Own Postgres + Scripts | **StateSet iCommerce** |
-| --- | --- | --- | --- |
-| **Where does it run?** | Remote API (150–400 ms RTT, rate limits) | Separate DB + app cluster | **In-process against 1 SQLite file** *(or Postgres)* |
-| **Works offline / air-gapped?** | No | Only with local stack | **Yes — CI-verified with network unplugged** |
-| **AI agent safety model** | API keys + prompt prayers | Hand-rolled middleware | **Deny-by-default Trust Kernel + hard budgets** |
-| **Money math** | Often JSON floats in wrappers | Easy to mix float/numeric | **128-bit exact `Decimal` end-to-end** |
-| **Writes by default** | Mutates live store immediately | Mutates live DB immediately | **Preview-only until `--apply` + policy** |
-| **Tamper-evident audit proof** | Trust vendor logs | Build your own | **Offline-verifiable SHA-256 JCS chain (`stateset-verify`)** |
-| **Platform fees & lock-in** | Monthly SaaS + GMV surcharge | Zero license fee | **Dual-licensed MIT OR Apache-2.0** |
+| Question                        | Hosted Commerce SaaS                     | Roll-Your-Own Postgres + Scripts | **StateSet iCommerce**                                       |
+| ------------------------------- | ---------------------------------------- | -------------------------------- | ------------------------------------------------------------ |
+| **Where does it run?**          | Remote API (150–400 ms RTT, rate limits) | Separate DB + app cluster        | **In-process against 1 SQLite file** _(or Postgres)_         |
+| **Works offline / air-gapped?** | No                                       | Only with local stack            | **Yes — CI-verified with network unplugged**                 |
+| **AI agent safety model**       | API keys + prompt prayers                | Hand-rolled middleware           | **Deny-by-default Trust Kernel + hard budgets**              |
+| **Money math**                  | Often JSON floats in wrappers            | Easy to mix float/numeric        | **128-bit exact `Decimal` end-to-end**                       |
+| **Writes by default**           | Mutates live store immediately           | Mutates live DB immediately      | **Preview-only until `--apply` + policy**                    |
+| **Tamper-evident audit proof**  | Trust vendor logs                        | Build your own                   | **Offline-verifiable SHA-256 JCS chain (`stateset-verify`)** |
+| **Platform fees & lock-in**     | Monthly SaaS + GMV surcharge             | Zero license fee                 | **Dual-licensed MIT OR Apache-2.0**                          |
 
 ---
 
@@ -112,7 +112,16 @@ For Claude Desktop, Cursor, Windsurf, or any MCP client:
   "mcpServers": {
     "stateset-commerce": {
       "command": "npx",
-      "args": ["-y", "-p", "@stateset/cli", "stateset-mcp", "--db", "./store.db", "--profile", "core"]
+      "args": [
+        "-y",
+        "-p",
+        "@stateset/cli",
+        "stateset-mcp",
+        "--db",
+        "./store.db",
+        "--profile",
+        "core"
+      ]
     }
   }
 }
@@ -130,10 +139,19 @@ tool arguments:
 ```json
 {
   "args": [
-    "-y", "-p", "@stateset/cli", "stateset-mcp", "--db", "./store.db", "--apply",
-    "--kernel-policy", "./kernel-policy.json",
-    "--kernel-principal", "./kernel-principal.json",
-    "--kernel-store-id", "store:production"
+    "-y",
+    "-p",
+    "@stateset/cli",
+    "stateset-mcp",
+    "--db",
+    "./store.db",
+    "--apply",
+    "--kernel-policy",
+    "./kernel-policy.json",
+    "--kernel-principal",
+    "./kernel-principal.json",
+    "--kernel-store-id",
+    "store:production"
   ]
 }
 ```
@@ -152,32 +170,42 @@ transport boundary, or `--strict-protocol` to refuse pre-2026-07-28 clients.
 Or boot both MCP HTTP and the local Studio inspector together in one command:
 `npx -y -p @stateset/cli stateset-dev`.
 
-### 2. Run a self-hosted iCommerce server (Tailscale HTTPS + iPhone + MCP)
+### 2. Run a self-hosted iCommerce server (Storefront + Dashboard + Tailscale HTTPS + iPhone + MCP)
 
-Run one persistent commerce server on your laptop, home server, or VPS — with
-private Tailscale HTTPS (`https://<machine>.<tailnet>.ts.net`), a built-in
-Operator Web Dashboard (`GET /`), Streamable HTTP MCP (`/mcp`), live SSE sync
-(`/api/events`), and one-scan QR pairing for **StateSet Console Mobile**:
+Run one persistent commerce server on your laptop, home server, or VPS — with a
+built-in **Public Storefront & Checkout (`/shop`)**, headless Storefront API
+(`/api/storefront/*`), AI Shopping Discovery (`/.well-known/agent-commerce.json`),
+Operator Web Dashboard (`/`), private Tailscale HTTPS (`https://<machine>.<tailnet>.ts.net`),
+Streamable HTTP MCP (`/mcp`), live SSE sync (`/api/events`), and one-scan QR
+pairing for **StateSet Console Mobile**:
 
 ```bash
-npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed
+npx -y -p @stateset/cli stateset-server init --strict --max-refund 250.00
+npx -y -p @stateset/cli stateset-server start --strict --tailscale --apply --seed
 npx -y -p @stateset/cli stateset-server pair        # QR code + deep link for iPhone
-npx -y -p @stateset/cli stateset-server doctor      # verify SQLite, MCP, policy, backups & TLS
+npx -y -p @stateset/cli stateset-server doctor      # verify SQLite, kernel, MCP, backups & TLS
 ```
 
 What ships built in (zero external infrastructure):
+
+- **Global public storefront & headless checkout (`/shop`, `/api/storefront/*`):**
+  responsive zero-dependency storefront with live search, stock badges, promo
+  codes, pure `BigInt` exact-decimal tax & shipping across global ISO-4217
+  currencies (`USD`, `EUR`, `GBP`, `JPY`, `KWD`, etc.), oversell protection,
+  privacy-safe order tracking, and `/.well-known/agent-commerce.json` discovery.
 - **Governed commerce operations:** orders, shipments, abandoned carts, customers,
   catalog, inventory, returns, payments & exact-decimal refunds, promotions, gift
   cards, store credits, subscriptions, B2B invoices, analytics, reviews, loyalty,
   and CSV/JSON exports — all preview-only until `--apply` is enabled.
-- **Operator safety guardrails:** persistent maintenance mode, exact-decimal
-  single-refund / store-credit / gift-card spend caps (`stateset-server policy`),
-  optional strict kernel policy (`--kernel-policy`, `--kernel-principal`), and
-  atomic principal token rotation (`stateset-server clients rotate`).
-- **Production ops:** inbound & signed outbound HMAC webhooks with SSRF checks,
-  hardened Expo push relay, verifiable hot SQLite backups & restore with
-  retention pruning, Prometheus `/metrics`, and `systemd`/`launchd` service
-  installers (`stateset-server service install`).
+- **Operator safety & automation:** one-command strict kernel bootstrap
+  (`init --strict`), persistent maintenance mode, exact-decimal spend caps
+  (`stateset-server policy`), scheduled Autonomous Ops Playbooks
+  (`stateset-server playbooks`), and atomic principal token rotation.
+- **Production ops:** replay-protected inbound webhooks with governed payment
+  reconciliation (`--reconcile`), signed outbound HMAC webhooks with SSRF checks,
+  hardened Expo push relay, verifiable hot SQLite backups & restore, Prometheus
+  `/metrics`, `systemd`/`launchd` installers, and a Docker + Tailscale sidecar
+  stack (`deploy/icommerce-server/`).
 
 Details: **[Self-Hosted iCommerce Server Guide →](docs/src/icommerce-server.md)**
 
@@ -215,12 +243,12 @@ Details: [`examples/offline-agent/`](examples/offline-agent/README.md) ·
 
 ## Install
 
-| Channel | Command |
-| ------- | ------- |
-| **crates.io** | `cargo add stateset-sdk --features full` |
-| **npm** | `npm install @stateset/embedded@1.41.0` |
-| **PyPI** | `pip install stateset-embedded==1.41.0` |
-| **CLI + MCP servers** | `npm install -g @stateset/cli@1.41.0` |
+| Channel               | Command                                  |
+| --------------------- | ---------------------------------------- |
+| **crates.io**         | `cargo add stateset-sdk --features full` |
+| **npm**               | `npm install @stateset/embedded@1.41.0`  |
+| **PyPI**              | `pip install stateset-embedded==1.41.0`  |
+| **CLI + MCP servers** | `npm install -g @stateset/cli@1.41.0`    |
 
 The Ruby and WASM bindings have published packages that are not kept current:
 RubyGems `stateset_embedded` is at 0.1.9 and npm `@stateset/embedded-wasm` at
@@ -314,13 +342,13 @@ objective → typed intent → authenticated agent → delegated authority
           → policy + budget → atomic domain command → economic receipt
 ```
 
-| Primitive | What it guarantees |
-| --------- | ------------------ |
-| `EconomicAgent` | The actor, delegating principal, role, tenant/store scope, credentials, capabilities, and public key are explicit. |
-| `EconomicAuthority` | Exact autonomous, approval-required, and denied ranges compile into a deny-by-default kernel policy. |
-| `EconomicIntent` | Eight stable commerce verbs carry exact commitments and idempotency, independent of any model framework. |
-| Durable budgets | SQLite and PostgreSQL debit scoped money budgets atomically with the economic mutation. Preview and replay do not double-spend. |
-| `EconomicReceipt` | Actor, intent, decision, result, audit anchor, and settlement evidence share one canonical digest that trusted parties can co-sign. |
+| Primitive           | What it guarantees                                                                                                                  |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `EconomicAgent`     | The actor, delegating principal, role, tenant/store scope, credentials, capabilities, and public key are explicit.                  |
+| `EconomicAuthority` | Exact autonomous, approval-required, and denied ranges compile into a deny-by-default kernel policy.                                |
+| `EconomicIntent`    | Eight stable commerce verbs carry exact commitments and idempotency, independent of any model framework.                            |
+| Durable budgets     | SQLite and PostgreSQL debit scoped money budgets atomically with the economic mutation. Preview and replay do not double-spend.     |
+| `EconomicReceipt`   | Actor, intent, decision, result, audit anchor, and settlement evidence share one canonical digest that trusted parties can co-sign. |
 
 Identity and policy are trusted runtime inputs. They are never accepted from a
 model-authored tool call. Monetary limits use decimal strings; non-fiat assets
@@ -338,13 +366,13 @@ explicit gap inventory) · [Kernel Roadmap](docs/src/kernel-roadmap.md)
 If your agent runtime lives inside your application process and wants
 JSON-schema tools rather than stdio MCP, use the embedded toolkit:
 
-| Entrypoint | For |
-| ---------- | --- |
-| `@stateset/embedded/openai` | OpenAI tool-calling / Agents SDK |
-| `@stateset/embedded/vercel-ai` | Vercel AI SDK |
-| `@stateset/embedded/langchain` | LangChain / LangGraph JS |
-| `@stateset/embedded/generic` | any runtime (plain `{ name, description, schema, execute }` descriptors) |
-| `stateset_embedded.openai` / `.langchain` / `.crewai` / `.autogen` | Python equivalents |
+| Entrypoint                                                         | For                                                                      |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `@stateset/embedded/openai`                                        | OpenAI tool-calling / Agents SDK                                         |
+| `@stateset/embedded/vercel-ai`                                     | Vercel AI SDK                                                            |
+| `@stateset/embedded/langchain`                                     | LangChain / LangGraph JS                                                 |
+| `@stateset/embedded/generic`                                       | any runtime (plain `{ name, description, schema, execute }` descriptors) |
+| `stateset_embedded.openai` / `.langchain` / `.crewai` / `.autogen` | Python equivalents                                                       |
 
 Install the Python framework extras in one step with
 `pip install "stateset-embedded[agents]==1.41.0"`.
@@ -453,7 +481,7 @@ Security: [SECURITY.md](SECURITY.md)
   Instinct & Meta Muse Poppy v1.0 + Web Crypto OAuth PKCE/DPoP lab.
 - **[Personal Agent Live Proof](examples/personal-agent-commerce/README.md)** —
   end-to-end Meta Muse (OAuth Consent + PKCE + DPoP) + Instinct (MCP 2026-07-28)
-  + `stateset-poppy-check` (`npm run demo:personal-agents`).
+  - `stateset-poppy-check` (`npm run demo:personal-agents`).
 - **[3D Architecture Atlas](examples/agentic-3d-atlas/README.md)** — zero-dependency
   WebGL2 PBR architecture explorer with 6 live choreographed scenarios.
 - **[Single-File Storefront](examples/single-file-store/README.md)** — complete

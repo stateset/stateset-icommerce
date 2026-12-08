@@ -86,6 +86,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('webhooks')} [ls|add|remove]   Manage verified inbound commerce webhook sources
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
+  ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
 
 ${chalk.dim('REMOTE ACCESS & HOSTS:')}
   ${chalk.yellow('tailscale')} [on|off|status]  Manage Tailscale Serve private HTTPS
@@ -153,6 +154,16 @@ ${chalk.dim('COMMON OPTIONS:')}
   --auto-task <prompt>       Autonomous agent task triggered by \`webhooks add\`
   --reconcile                Enable governed payment/refund reconciliation on \`webhooks add\`
   --interval <minutes>       Schedule cadence in minutes for \`playbooks enable\`
+  --tagline <text>           Storefront tagline for \`storefront set\`
+  --currency <code>          ISO-4217 3-letter currency (USD, EUR, GBP, JPY...) for \`storefront set\`
+  --locale <tag>             BCP-47 locale (en-US, es-ES, fr-FR, ja-JP...) for \`storefront set\`
+  --accent <#RRGGBB>         Brand accent hex color for \`storefront set\`
+  --support-email <addr>     Customer support email for \`storefront set\`
+  --tax-bps <0..5000>        Tax rate in integer basis points (e.g. 825 = 8.25%) for \`storefront set\`
+  --shipping <decimal>       Flat shipping rate (e.g. "5.00") for \`storefront set\`
+  --free-shipping <dec|none> Free shipping threshold (e.g. "75.00" or "none") for \`storefront set\`
+  --enabled <on|off>         Enable or disable public /shop storefront via \`storefront set\`
+  --checkout <on|off>        Enable or disable public checkout via \`storefront set\`
   --recent                   Print recent \`events\` history and exit
   --types <a,b>              Filter \`events\` by comma-separated event types
   --json                     Output machine-readable JSON
@@ -602,12 +613,13 @@ async function cmdStart(values) {
     );
   } else {
     console.log(chalk.green(`StateSet iCommerce Server started (PID ${readyRuntime.pid})`));
-    console.log(`  ${chalk.dim('Local URL:')} ${chalk.cyan(readyRuntime.url)}`);
+    console.log(`  ${chalk.dim('Dashboard:')}  ${chalk.cyan(readyRuntime.url)}`);
+    console.log(`  ${chalk.dim('Storefront:')} ${chalk.cyan(`${readyRuntime.url}/shop`)}`);
     if (readyRuntime.publicUrl) {
-      console.log(`  ${chalk.dim('Tailscale:')} ${chalk.green(readyRuntime.publicUrl)}`);
+      console.log(`  ${chalk.dim('Tailscale:')}  ${chalk.green(readyRuntime.publicUrl)}`);
     }
-    console.log(`  ${chalk.dim('Logs:')}      ${paths.logFile}`);
-    console.log(`  ${chalk.dim('Pair:')}      stateset-server pair`);
+    console.log(`  ${chalk.dim('Logs:')}       ${paths.logFile}`);
+    console.log(`  ${chalk.dim('Pair:')}       stateset-server pair`);
   }
 }
 
@@ -2107,6 +2119,88 @@ async function cmdWebhooks(positionals, values) {
   console.log('');
 }
 
+async function cmdStorefront(positionals, values) {
+  const sub = (positionals[1] || 'show').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'set' || sub === 'update') {
+    const patch = {};
+    if (values.name !== undefined) patch.storeName = values.name;
+    if (values.tagline !== undefined) patch.tagline = values.tagline;
+    if (values.currency !== undefined) patch.currency = values.currency;
+    if (values.locale !== undefined) patch.locale = values.locale;
+    if (values.accent !== undefined) patch.accentColor = values.accent;
+    if (values['support-email'] !== undefined) {
+      patch.supportEmail =
+        String(values['support-email']).toLowerCase() === 'none' ? null : values['support-email'];
+    }
+    if (values['tax-bps'] !== undefined) {
+      patch.taxRateBps = Number.parseInt(values['tax-bps'], 10);
+    }
+    if (values.shipping !== undefined) patch.shippingFlatRate = values.shipping;
+    if (values['free-shipping'] !== undefined) {
+      patch.freeShippingThreshold =
+        String(values['free-shipping']).toLowerCase() === 'none' ? null : values['free-shipping'];
+    }
+    if (values.enabled !== undefined) {
+      const norm = String(values.enabled).trim().toLowerCase();
+      if (norm === 'on' || norm === 'true' || norm === '1') patch.enabled = true;
+      else if (norm === 'off' || norm === 'false' || norm === '0') patch.enabled = false;
+      else throw new Error('--enabled must be on or off.');
+    }
+    if (values.checkout !== undefined) {
+      const norm = String(values.checkout).trim().toLowerCase();
+      if (norm === 'on' || norm === 'true' || norm === '1') patch.checkoutEnabled = true;
+      else if (norm === 'off' || norm === 'false' || norm === '0') patch.checkoutEnabled = false;
+      else throw new Error('--checkout must be on or off.');
+    }
+    if (Object.keys(patch).length === 0) {
+      throw new Error(
+        'Provide at least one storefront setting (--name, --currency, --locale, --tax-bps, --shipping, --free-shipping, --tagline, --accent, --support-email, --enabled, --checkout).',
+      );
+    }
+    const res = await apiRequest(conn, '/api/server/storefront', {
+      method: 'PUT',
+      body: patch,
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      const sf = res.storefront;
+      console.log(chalk.green(`Updated public storefront (${sf.storeName})`));
+      console.log(`  ${chalk.dim('URL:')}        ${conn.publicUrl || conn.url}/shop`);
+      console.log(`  ${chalk.dim('Currency:')}   ${sf.currency} (${sf.locale})`);
+      console.log(`  ${chalk.dim('Tax:')}        ${(sf.taxRateBps / 100).toFixed(2)}%`);
+      console.log(
+        `  ${chalk.dim('Shipping:')}   ${sf.shippingFlatRate} (free over ${sf.freeShippingThreshold ?? 'none'})`,
+      );
+    }
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/storefront');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  const sf = data.storefront;
+  console.log('');
+  console.log(chalk.bold(`  Public Storefront (${sf.storeName})`));
+  console.log(`    URL:        ${chalk.cyan(`${conn.publicUrl || conn.url}/shop`)}`);
+  console.log(
+    `    Discovery:  ${chalk.cyan(`${conn.publicUrl || conn.url}/.well-known/agent-commerce.json`)}`,
+  );
+  console.log(
+    `    Enabled:    ${sf.enabled ? chalk.green('yes') : chalk.red('no')}  (checkout: ${sf.checkoutEnabled && data.allowApply ? chalk.green('live') : chalk.yellow('preview/disabled')})`,
+  );
+  console.log(`    Currency:   ${sf.currency} (${sf.locale})`);
+  console.log(`    Tax Rate:   ${(sf.taxRateBps / 100).toFixed(2)}% (${sf.taxRateBps} bps)`);
+  console.log(
+    `    Shipping:   ${sf.shippingFlatRate}  (free over: ${sf.freeShippingThreshold ?? 'none'})`,
+  );
+  console.log(`    Tagline:    ${sf.tagline}`);
+  console.log('');
+}
+
 async function cmdPlaybooks(positionals, values) {
   const sub = (positionals[1] || 'ls').toLowerCase();
   const conn = resolveConnection(values);
@@ -2560,6 +2654,16 @@ async function main() {
       'auto-task': { type: 'string' },
       reconcile: { type: 'boolean', default: false },
       interval: { type: 'string' },
+      tagline: { type: 'string' },
+      currency: { type: 'string' },
+      locale: { type: 'string' },
+      accent: { type: 'string' },
+      'support-email': { type: 'string' },
+      'tax-bps': { type: 'string' },
+      shipping: { type: 'string' },
+      'free-shipping': { type: 'string' },
+      enabled: { type: 'string' },
+      checkout: { type: 'string' },
       tracking: { type: 'string' },
       sku: { type: 'string' },
       price: { type: 'string' },
@@ -2683,6 +2787,10 @@ async function main() {
     case 'playbooks':
     case 'playbook':
       await cmdPlaybooks(positionals, values);
+      return;
+    case 'storefront':
+    case 'shop':
+      await cmdStorefront(positionals, values);
       return;
     case 'backup':
     case 'backups':

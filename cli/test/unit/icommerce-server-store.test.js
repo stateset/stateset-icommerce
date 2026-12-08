@@ -45,6 +45,10 @@ import {
   enablePlaybook,
   listPlaybooksWithState,
 } from '../../src/server/playbooks.js';
+import {
+  calculateStorefrontQuote,
+  normalizeStorefrontConfigPatch,
+} from '../../src/server/storefront.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -732,6 +736,87 @@ test('Autonomous Ops Playbooks map idempotently onto persistent schedules with i
     const disabled = disablePlaybook(store, 'low-stock-watchdog');
     assert.equal(disabled.enabled, false);
     assert.equal(disabled.nextRunAt, null);
+  } finally {
+    store.close();
+  }
+});
+
+test('Storefront exact BigInt quote engine and global currency config enforce zero-float math and validation', () => {
+  // 1. USD: 2 x $29.99 = $59.98; 20% off = $12.00 (11.996 half-up); taxable = $47.98; 8.25% tax = $3.96; ship = $5.00; total = $56.94
+  const usd = calculateStorefrontQuote({
+    lineItems: [{ sku: 'SKU-1', name: 'Mug', quantity: 2, unitPrice: '29.99' }],
+    currency: 'USD',
+    taxRateBps: 825,
+    shippingFlatRate: '5.00',
+    freeShippingThreshold: '75.00',
+    promotion: {
+      id: 'p1',
+      name: 'VIP20',
+      status: 'active',
+      promotionType: 'percentageoff',
+      percentageOff: 0.2,
+    },
+    couponCode: 'VIP20',
+  });
+  assert.equal(usd.subtotal, '59.98');
+  assert.equal(usd.discountAmount, '12.00');
+  assert.equal(usd.shippingAmount, '5.00');
+  assert.equal(usd.freeShippingApplied, false);
+  assert.equal(usd.taxAmount, '3.96');
+  assert.equal(usd.total, '56.94');
+
+  // 2. JPY (0 decimals) with 10% consumption tax and free shipping threshold met
+  const jpy = calculateStorefrontQuote({
+    lineItems: [{ sku: 'JP-1', name: 'Matcha', quantity: 3, unitPrice: '1500' }],
+    currency: 'JPY',
+    taxRateBps: 1000,
+    shippingFlatRate: '500',
+    freeShippingThreshold: '4000',
+  });
+  assert.equal(jpy.subtotal, '4500');
+  assert.equal(jpy.shippingAmount, '0');
+  assert.equal(jpy.freeShippingApplied, true);
+  assert.equal(jpy.taxAmount, '450');
+  assert.equal(jpy.total, '4950');
+
+  // 3. KWD (3 decimals) & fixed discount capped at subtotal (never negative)
+  const kwd = calculateStorefrontQuote({
+    lineItems: [{ sku: 'KW-1', name: 'Dates', quantity: 2, unitPrice: '12.500' }],
+    currency: 'KWD',
+    shippingFlatRate: '2.000',
+    promotion: {
+      id: 'p2',
+      name: 'HUGE',
+      status: 'active',
+      promotionType: 'fixedamountoff',
+      fixedAmountOff: '99.000',
+    },
+  });
+  assert.equal(kwd.subtotal, '25.000');
+  assert.equal(kwd.discountAmount, '25.000');
+  assert.equal(kwd.total, '2.000');
+
+  // 4. Config validation & SQLite persistence
+  assert.throws(() => normalizeStorefrontConfigPatch({ currency: 'US' }), /ISO-4217/);
+  assert.throws(() => normalizeStorefrontConfigPatch({ accentColor: 'red;x:1' }), /hex color/);
+  assert.throws(() => normalizeStorefrontConfigPatch({ taxRateBps: 9000 }), /between 0 and 5000/);
+
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    const saved = store.updateStorefrontConfig(
+      {
+        storeName: 'Tokyo Roasters',
+        currency: 'jpy',
+        locale: 'ja-JP',
+        taxRateBps: 1000,
+        shippingFlatRate: '600',
+        freeShippingThreshold: '5000',
+      },
+      'admin',
+    );
+    assert.equal(saved.currency, 'JPY');
+    assert.equal(saved.shippingFlatRate, '600');
+    assert.equal(store.getStorefrontConfig().storeName, 'Tokyo Roasters');
   } finally {
     store.close();
   }

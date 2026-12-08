@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openSqliteDatabase } from './sqlite.js';
+import { DEFAULT_STOREFRONT_CONFIG, normalizeStorefrontConfigPatch } from './storefront.js';
 import {
   generatePairingCode,
   generatePrincipalToken,
@@ -2282,6 +2283,38 @@ export class ServerStateStore {
     this.db
       .prepare(
         `INSERT INTO server_meta (key, value) VALUES ('operator_policy', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify(next));
+
+    return next;
+  }
+
+  getStorefrontConfig() {
+    const raw = this.getMeta('storefront_config');
+    if (!raw) return { ...DEFAULT_STOREFRONT_CONFIG };
+    const parsed = safeJsonParse(raw, null);
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_STOREFRONT_CONFIG };
+    try {
+      return {
+        ...normalizeStorefrontConfigPatch(parsed, DEFAULT_STOREFRONT_CONFIG),
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+        updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : null,
+      };
+    } catch {
+      return { ...DEFAULT_STOREFRONT_CONFIG };
+    }
+  }
+
+  updateStorefrontConfig(patch = {}, actor = null) {
+    const current = this.getStorefrontConfig();
+    const next = normalizeStorefrontConfigPatch(patch, current);
+    next.updatedAt = new Date().toISOString();
+    next.updatedBy = actor ? String(actor) : current.updatedBy;
+
+    this.db
+      .prepare(
+        `INSERT INTO server_meta (key, value) VALUES ('storefront_config', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(JSON.stringify(next));

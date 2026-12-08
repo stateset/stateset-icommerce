@@ -1,0 +1,593 @@
+/**
+ * Zero-dependency, CSP-hardened Public Storefront Web App (`GET /shop`).
+ *
+ * Renders a fast, responsive, internationalized storefront backed directly by
+ * `/api/storefront/*` (live SQLite catalog, real-time stock, promo codes,
+ * exact-decimal tax & shipping, governed checkout, and privacy-safe order tracking).
+ */
+
+import crypto from 'node:crypto';
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function renderPublicStorefront({
+  storeName = 'StateSet Store',
+  tagline = 'Direct-to-customer commerce powered by StateSet iCommerce',
+  accentColor = '#2563eb',
+  supportEmail = null,
+} = {}) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const safeName = escapeHtml(storeName);
+  const safeTagline = escapeHtml(tagline);
+  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || ''))
+    ? String(accentColor).toLowerCase()
+    : '#2563eb';
+  const safeSupport = supportEmail ? escapeHtml(supportEmail) : '';
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeName}</title>
+  <style nonce="${nonce}">
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: ${safeAccent};
+      --ok: #15803d;
+      --warn: #b45309;
+      --danger: #b91c1c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --surface: #111827;
+        --surface-2: #1e293b;
+        --border: #293548;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --ok: #4ade80;
+        --warn: #fbbf24;
+        --danger: #f87171;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .banner {
+      background: var(--accent);
+      color: #fff;
+      text-align: center;
+      padding: 8px 16px;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 20px 64px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
+    }
+    h1 { margin: 0; font-size: 1.7rem; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin-top: 2px; }
+    .nav { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
+      font-size: 0.82rem; font-weight: 600;
+    }
+    .notice {
+      padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface-2); margin-bottom: 18px; font-size: 0.9rem;
+    }
+    .notice.warn { border-color: var(--warn); color: var(--warn); }
+    .notice.ok { border-color: var(--ok); color: var(--ok); }
+    .notice.danger { border-color: var(--danger); color: var(--danger); }
+    .layout {
+      display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; align-items: start;
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .search-row { display: flex; gap: 10px; margin-bottom: 18px; }
+    input, button {
+      font: inherit; border-radius: 10px; border: 1px solid var(--border);
+      padding: 10px 12px; background: var(--surface); color: var(--text);
+    }
+    input { width: 100%; }
+    button { cursor: pointer; font-weight: 600; white-space: nowrap; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.sm { padding: 6px 10px; font-size: 0.82rem; border-radius: 8px; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 16px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .card-title { font-weight: 700; font-size: 1rem; }
+    .price { font-size: 1.15rem; font-weight: 700; }
+    .meta { font-size: 0.8rem; color: var(--muted); }
+    .stock-ok { color: var(--ok); font-weight: 600; font-size: 0.8rem; }
+    .stock-low { color: var(--warn); font-weight: 600; font-size: 0.8rem; }
+    .stock-out { color: var(--danger); font-weight: 600; font-size: 0.8rem; }
+    .bag-card { position: sticky; top: 20px; }
+    .line { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.9rem; }
+    .bag-item {
+      padding: 10px 0; border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .qty-row { display: flex; align-items: center; gap: 6px; }
+    .totals { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+    .totals .grand { font-size: 1.08rem; font-weight: 700; padding-top: 6px; border-top: 1px solid var(--border); }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+    .section-gap { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .track-box { margin-top: 32px; }
+    .hidden { display: none; }
+    footer {
+      margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 0.82rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div id="promo-banner" class="banner hidden"></div>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1 id="store-title">${safeName}</h1>
+        <div id="store-tagline" class="sub">${safeTagline}</div>
+      </div>
+      <div class="nav">
+        <span id="currency-pill" class="pill">USD</span>
+        <span id="bag-pill" class="pill">Bag (0)</span>
+        <button id="track-toggle-btn" class="sm" type="button">Track Order</button>
+      </div>
+    </header>
+
+    <div id="status-banner" class="notice warn hidden"></div>
+
+    <div class="layout">
+      <section>
+        <div class="search-row">
+          <input id="search-input" type="search" placeholder="Search products or SKUs…" autocomplete="off" />
+          <button id="search-btn" type="button">Search</button>
+        </div>
+        <div id="catalog-grid" class="grid"></div>
+      </section>
+
+      <aside class="card bag-card">
+        <div class="line">
+          <span class="card-title">Your Bag</span>
+          <button id="clear-bag-btn" class="sm hidden" type="button">Clear</button>
+        </div>
+        <div id="bag-items"></div>
+
+        <div id="coupon-box" class="section-gap hidden">
+          <div class="search-row" style="margin-bottom:0">
+            <input id="coupon-input" type="text" placeholder="Promo / coupon code" autocomplete="off" />
+            <button id="apply-coupon-btn" class="sm" type="button">Apply</button>
+          </div>
+          <div id="coupon-msg" class="meta"></div>
+        </div>
+
+        <div id="totals-box" class="totals hidden"></div>
+
+        <form id="checkout-form" class="section-gap hidden">
+          <div class="card-title">Checkout</div>
+          <div class="field">
+            <label for="email-input">Email</label>
+            <input id="email-input" type="email" required placeholder="you@example.com" />
+          </div>
+          <div class="search-row" style="margin-bottom:0">
+            <div class="field" style="flex:1">
+              <label for="first-input">First name</label>
+              <input id="first-input" type="text" required placeholder="Ada" />
+            </div>
+            <div class="field" style="flex:1">
+              <label for="last-input">Last name</label>
+              <input id="last-input" type="text" required placeholder="Lovelace" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="address-input">Shipping address</label>
+            <input id="address-input" type="text" required placeholder="123 Main St, City, Country" />
+          </div>
+          <div id="checkout-error" class="notice danger hidden" style="margin-bottom:0"></div>
+          <button id="checkout-btn" class="primary" type="submit">Place Order</button>
+        </form>
+
+        <div id="receipt-box" class="notice ok hidden" style="margin-bottom:0"></div>
+      </aside>
+    </div>
+
+    <section id="track-section" class="card track-box hidden">
+      <div class="card-title">Track Your Order</div>
+      <div class="sub">Enter your order number and checkout email to check fulfillment &amp; shipment status.</div>
+      <form id="track-form" class="search-row" style="margin-top:8px; margin-bottom:0; flex-wrap:wrap">
+        <input id="track-order-input" type="text" required placeholder="Order number (e.g. ORD-...)" style="flex:1; min-width:200px" />
+        <input id="track-email-input" type="email" required placeholder="Order email" style="flex:1; min-width:200px" />
+        <button class="primary" type="submit">Look Up</button>
+      </form>
+      <div id="track-result" class="section-gap hidden"></div>
+    </section>
+
+    <footer>
+      <span>Powered by StateSet iCommerce · Exact-decimal local commerce engine</span>
+      <span>${safeSupport ? `Support: ${safeSupport} · ` : ''}AI Discovery: /.well-known/agent-commerce.json</span>
+    </footer>
+  </div>
+
+  <script nonce="${nonce}">
+    (function () {
+      var config = { currency: 'USD', locale: 'en-US', checkoutAvailable: false };
+      var products = [];
+      var bag = [];
+      var activeCoupon = '';
+      var latestQuote = null;
+
+      var catalogGrid = document.getElementById('catalog-grid');
+      var bagItemsEl = document.getElementById('bag-items');
+      var totalsBox = document.getElementById('totals-box');
+      var couponBox = document.getElementById('coupon-box');
+      var couponMsg = document.getElementById('coupon-msg');
+      var checkoutForm = document.getElementById('checkout-form');
+      var checkoutBtn = document.getElementById('checkout-btn');
+      var checkoutErr = document.getElementById('checkout-error');
+      var receiptBox = document.getElementById('receipt-box');
+      var bagPill = document.getElementById('bag-pill');
+      var clearBagBtn = document.getElementById('clear-bag-btn');
+      var statusBanner = document.getElementById('status-banner');
+      var promoBanner = document.getElementById('promo-banner');
+      var currencyPill = document.getElementById('currency-pill');
+      var trackSection = document.getElementById('track-section');
+      var trackResult = document.getElementById('track-result');
+
+      function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+      function fmtMoney(amountStr, currency) {
+        var cur = currency || config.currency || 'USD';
+        var num = Number(amountStr);
+        if (!Number.isFinite(num)) return String(amountStr) + ' ' + cur;
+        try {
+          return new Intl.NumberFormat(config.locale || 'en-US', { style: 'currency', currency: cur }).format(num);
+        } catch (_e) {
+          return cur + ' ' + String(amountStr);
+        }
+      }
+
+      async function api(path, opts) {
+        var res = await fetch(path, opts || {});
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        return data;
+      }
+
+      function addToBag(prod) {
+        receiptBox.classList.add('hidden');
+        var existing = bag.find(function (item) { return item.sku === prod.sku; });
+        if (existing) {
+          if (prod.availableQty !== null && existing.quantity >= prod.availableQty) return;
+          existing.quantity += 1;
+        } else {
+          bag.push({ sku: prod.sku, name: prod.name, unitPrice: prod.price, quantity: 1 });
+        }
+        void refreshQuoteAndBag();
+      }
+
+      function updateQty(sku, delta) {
+        for (var i = 0; i < bag.length; i++) {
+          if (bag[i].sku === sku) {
+            bag[i].quantity += delta;
+            if (bag[i].quantity <= 0) bag.splice(i, 1);
+            break;
+          }
+        }
+        void refreshQuoteAndBag();
+      }
+
+      function renderCatalog() {
+        clearEl(catalogGrid);
+        if (products.length === 0) {
+          var empty = document.createElement('div');
+          empty.className = 'card';
+          empty.textContent = 'No active products found.';
+          catalogGrid.appendChild(empty);
+          return;
+        }
+        products.forEach(function (prod) {
+          var card = document.createElement('div');
+          card.className = 'card';
+          var title = document.createElement('div');
+          title.className = 'card-title';
+          title.textContent = prod.name;
+          var meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = prod.sku + (prod.description ? ' · ' + prod.description : '');
+          var price = document.createElement('div');
+          price.className = 'price';
+          price.textContent = fmtMoney(prod.price, config.currency);
+          var stock = document.createElement('div');
+          if (!prod.inStock) {
+            stock.className = 'stock-out';
+            stock.textContent = 'Sold out';
+          } else if (prod.availableQty !== null && prod.availableQty <= 5) {
+            stock.className = 'stock-low';
+            stock.textContent = 'Only ' + prod.availableQty + ' left';
+          } else {
+            stock.className = 'stock-ok';
+            stock.textContent = 'In stock';
+          }
+          var btn = document.createElement('button');
+          btn.className = 'primary sm';
+          btn.type = 'button';
+          btn.textContent = prod.inStock ? 'Add to Bag' : 'Out of Stock';
+          btn.disabled = !prod.inStock;
+          btn.addEventListener('click', function () { addToBag(prod); });
+          card.appendChild(title);
+          card.appendChild(meta);
+          card.appendChild(price);
+          card.appendChild(stock);
+          card.appendChild(btn);
+          catalogGrid.appendChild(card);
+        });
+      }
+
+      async function refreshQuoteAndBag() {
+        var totalUnits = bag.reduce(function (s, i) { return s + i.quantity; }, 0);
+        bagPill.textContent = 'Bag (' + totalUnits + ')';
+        clearEl(bagItemsEl);
+
+        if (bag.length === 0) {
+          var empty = document.createElement('div');
+          empty.className = 'sub';
+          empty.textContent = 'Your bag is empty. Add items to get started.';
+          bagItemsEl.appendChild(empty);
+          clearBagBtn.classList.add('hidden');
+          couponBox.classList.add('hidden');
+          totalsBox.classList.add('hidden');
+          checkoutForm.classList.add('hidden');
+          latestQuote = null;
+          return;
+        }
+
+        clearBagBtn.classList.remove('hidden');
+        couponBox.classList.remove('hidden');
+        checkoutForm.classList.remove('hidden');
+        checkoutBtn.disabled = !config.checkoutAvailable;
+
+        bag.forEach(function (item) {
+          var row = document.createElement('div');
+          row.className = 'bag-item';
+          var top = document.createElement('div');
+          top.className = 'line';
+          var nm = document.createElement('span');
+          nm.textContent = item.name;
+          var pr = document.createElement('span');
+          pr.textContent = fmtMoney(item.unitPrice, config.currency);
+          top.appendChild(nm);
+          top.appendChild(pr);
+
+          var qRow = document.createElement('div');
+          qRow.className = 'qty-row';
+          var minus = document.createElement('button');
+          minus.className = 'sm';
+          minus.type = 'button';
+          minus.textContent = '-';
+          minus.addEventListener('click', function () { updateQty(item.sku, -1); });
+          var qLbl = document.createElement('span');
+          qLbl.className = 'meta';
+          qLbl.textContent = 'Qty ' + item.quantity;
+          var plus = document.createElement('button');
+          plus.className = 'sm';
+          plus.type = 'button';
+          plus.textContent = '+';
+          plus.addEventListener('click', function () { updateQty(item.sku, 1); });
+          qRow.appendChild(minus);
+          qRow.appendChild(qLbl);
+          qRow.appendChild(plus);
+          row.appendChild(top);
+          row.appendChild(qRow);
+          bagItemsEl.appendChild(row);
+        });
+
+        try {
+          var quoteRes = await api('/api/storefront/quote', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; }),
+              couponCode: activeCoupon || undefined
+            })
+          });
+          latestQuote = quoteRes.quote;
+          if (quoteRes.couponWarning) {
+            couponMsg.textContent = quoteRes.couponWarning;
+          } else if (latestQuote.appliedPromotion) {
+            couponMsg.textContent = 'Applied: ' + latestQuote.appliedPromotion.name;
+          } else {
+            couponMsg.textContent = '';
+          }
+          clearEl(totalsBox);
+          function addTotalRow(label, value, isGrand) {
+            var r = document.createElement('div');
+            r.className = isGrand ? 'line grand' : 'line';
+            var l = document.createElement('span');
+            l.textContent = label;
+            var v = document.createElement('span');
+            v.textContent = value;
+            r.appendChild(l);
+            r.appendChild(v);
+            totalsBox.appendChild(r);
+          }
+          addTotalRow('Subtotal', fmtMoney(latestQuote.subtotal, latestQuote.currency), false);
+          if (Number(latestQuote.discountAmount) > 0) {
+            addTotalRow('Discount', '-' + fmtMoney(latestQuote.discountAmount, latestQuote.currency), false);
+          }
+          addTotalRow('Shipping', latestQuote.freeShippingApplied ? 'Free' : fmtMoney(latestQuote.shippingAmount, latestQuote.currency), false);
+          if (latestQuote.taxRateBps > 0) {
+            addTotalRow('Tax (' + (latestQuote.taxRateBps / 100).toFixed(2) + '%)', fmtMoney(latestQuote.taxAmount, latestQuote.currency), false);
+          }
+          addTotalRow('Total', fmtMoney(latestQuote.total, latestQuote.currency), true);
+          totalsBox.classList.remove('hidden');
+        } catch (err) {
+          totalsBox.classList.add('hidden');
+          couponMsg.textContent = err.message;
+        }
+      }
+
+      async function loadProducts(query) {
+        var qs = query ? ('?q=' + encodeURIComponent(query)) : '';
+        var data = await api('/api/storefront/products' + qs);
+        products = data.products || [];
+        renderCatalog();
+      }
+
+      async function init() {
+        try {
+          var cfg = await api('/api/storefront/config');
+          config = cfg;
+          document.getElementById('store-title').textContent = cfg.storeName || '${safeName}';
+          document.getElementById('store-tagline').textContent = cfg.tagline || '${safeTagline}';
+          currencyPill.textContent = cfg.currency || 'USD';
+          if (cfg.freeShippingThreshold) {
+            promoBanner.textContent = 'Free shipping on orders over ' + fmtMoney(cfg.freeShippingThreshold, cfg.currency);
+            promoBanner.classList.remove('hidden');
+          }
+          if (cfg.maintenanceMode) {
+            statusBanner.textContent = 'Store is currently in maintenance mode. Browsing is open; checkout will resume shortly.';
+            statusBanner.classList.remove('hidden');
+          } else if (!cfg.checkoutAvailable) {
+            statusBanner.textContent = 'Preview mode active (start server with --apply to accept live customer checkouts).';
+            statusBanner.classList.remove('hidden');
+          }
+          await loadProducts('');
+          await refreshQuoteAndBag();
+        } catch (err) {
+          statusBanner.textContent = err.message;
+          statusBanner.classList.remove('hidden');
+        }
+      }
+
+      document.getElementById('search-btn').addEventListener('click', function () {
+        void loadProducts(document.getElementById('search-input').value.trim());
+      });
+      document.getElementById('search-input').addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void loadProducts(ev.target.value.trim());
+        }
+      });
+      clearBagBtn.addEventListener('click', function () {
+        bag = [];
+        activeCoupon = '';
+        document.getElementById('coupon-input').value = '';
+        void refreshQuoteAndBag();
+      });
+      document.getElementById('apply-coupon-btn').addEventListener('click', function () {
+        activeCoupon = document.getElementById('coupon-input').value.trim().toUpperCase();
+        void refreshQuoteAndBag();
+      });
+      document.getElementById('track-toggle-btn').addEventListener('click', function () {
+        trackSection.classList.toggle('hidden');
+      });
+
+      checkoutForm.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        checkoutErr.classList.add('hidden');
+        checkoutBtn.disabled = true;
+        checkoutBtn.textContent = 'Placing order…';
+        try {
+          var email = document.getElementById('email-input').value.trim();
+          var res = await api('/api/storefront/checkout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: email,
+              firstName: document.getElementById('first-input').value.trim(),
+              lastName: document.getElementById('last-input').value.trim(),
+              shippingAddress: document.getElementById('address-input').value.trim(),
+              couponCode: activeCoupon || undefined,
+              items: bag.map(function (i) { return { sku: i.sku, quantity: i.quantity }; })
+            })
+          });
+          var orderRef = res.order.orderNumber || res.order.id;
+          receiptBox.textContent = 'Order confirmed: ' + orderRef + ' (' + fmtMoney(res.quote.total, res.quote.currency) + '). Use Track Order with ' + email + ' anytime.';
+          receiptBox.classList.remove('hidden');
+          document.getElementById('track-order-input').value = orderRef;
+          document.getElementById('track-email-input').value = email;
+          bag = [];
+          activeCoupon = '';
+          document.getElementById('coupon-input').value = '';
+          await loadProducts(document.getElementById('search-input').value.trim());
+          await refreshQuoteAndBag();
+        } catch (err) {
+          checkoutErr.textContent = err.message;
+          checkoutErr.classList.remove('hidden');
+        } finally {
+          checkoutBtn.textContent = 'Place Order';
+          checkoutBtn.disabled = !config.checkoutAvailable;
+        }
+      });
+
+      document.getElementById('track-form').addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        clearEl(trackResult);
+        trackResult.classList.remove('hidden');
+        try {
+          var ref = document.getElementById('track-order-input').value.trim();
+          var email = document.getElementById('track-email-input').value.trim();
+          var data = await api('/api/storefront/orders/' + encodeURIComponent(ref) + '?email=' + encodeURIComponent(email));
+          var ord = data.order;
+          var summary = document.createElement('div');
+          summary.className = 'notice ok';
+          summary.style.marginBottom = '0';
+          summary.textContent = 'Order ' + (ord.orderNumber || ord.id) + ' · Status: ' + ord.status + (ord.trackingNumber ? (' · Tracking: ' + ord.trackingNumber) : '') + ' · Total: ' + fmtMoney(ord.totalAmount, ord.currency);
+          trackResult.appendChild(summary);
+        } catch (err) {
+          var errBox = document.createElement('div');
+          errBox.className = 'notice danger';
+          errBox.style.marginBottom = '0';
+          errBox.textContent = err.message;
+          trackResult.appendChild(errBox);
+        }
+      });
+
+      void init();
+    })();
+  </script>
+</body>
+</html>`;
+
+  const csp = [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}'`,
+    `style-src 'nonce-${nonce}'`,
+    "connect-src 'self'",
+    "img-src 'self' data: https:",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+
+  return { html, csp };
+}
