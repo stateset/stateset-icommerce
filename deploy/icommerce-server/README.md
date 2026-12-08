@@ -1,0 +1,57 @@
+# Self-Hosted StateSet iCommerce Server (Docker + Tailscale)
+
+Deploy an always-on StateSet iCommerce server on any Linux VPS, Hetzner box,
+Fly.io machine, or home NAS with persistent SQLite storage, strict kernel
+governance, automated hot SQLite backups, and optional private Tailscale HTTPS
+(zero open public firewall ports).
+
+## 1. Configure
+
+```bash
+cd deploy/icommerce-server
+cp .env.example .env
+# Review `.env` and set `STATESET_APPLY=true` when ready to allow governed writes.
+```
+
+## 2. Start
+
+Local loopback only (`http://127.0.0.1:3847`):
+
+```bash
+docker compose up -d --build
+```
+
+With private Tailscale HTTPS (`https://stateset-store.<tailnet>.ts.net`):
+
+```bash
+# Set TS_AUTHKEY and STATESET_PUBLIC_URL in `.env`, then:
+docker compose --profile tailscale up -d --build
+```
+
+On first boot with `STATESET_STRICT=true`, the entrypoint automatically runs
+`stateset-server init --strict` to create operator-owned mode-`0600` kernel
+policy and principal files under `/data/state/kernel/` and applies your
+exact-decimal spend caps.
+
+## 3. Pair Your iPhone & Inspect Health
+
+```bash
+# Print a one-time QR code + deep link for StateSet Console Mobile
+docker compose exec icommerce-server stateset-server pair --label "iPhone Console"
+
+# Verify SQLite, strict kernel governance, MCP, backups, and policy caps
+docker compose exec icommerce-server stateset-server doctor
+
+# Take an on-demand hot SQLite backup
+docker compose exec icommerce-server stateset-server backup
+```
+
+## 4. Security Posture
+
+- Runs as non-root `node` with a read-only root filesystem, `cap_drop: [ALL]`,
+  and `no-new-privileges:true`.
+- Writes stay preview-only (`STATESET_APPLY=false`) until explicitly enabled.
+- Strict kernel governance (`STATESET_STRICT=true`) restricts `/mcp` agents to
+  policy-authorized governed writes with refund approval enabled by default.
+- Tailscale Serve keeps `AllowFunnel: false` so your store stays private to your
+  tailnet with real Let's Encrypt TLS trusted by iOS.

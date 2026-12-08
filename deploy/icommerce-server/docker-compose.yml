@@ -1,0 +1,62 @@
+services:
+  icommerce-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        STATESET_CLI_VERSION: ${STATESET_CLI_VERSION:-latest}
+    container_name: stateset-icommerce-server
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    ports:
+      # Loopback-only by default; expose over Tailscale sidecar or reverse proxy.
+      - "${STATESET_BIND_ADDR:-127.0.0.1}:${STATESET_PORT:-3847}:${STATESET_PORT:-3847}"
+    environment:
+      STATESET_SERVER_NAME: ${STATESET_SERVER_NAME:-Self-Hosted iCommerce}
+      STATESET_SERVER_STATE_DIR: /data/state
+      STATESET_DB_PATH: /data/store.db
+      STATESET_HOST: 0.0.0.0
+      STATESET_PORT: ${STATESET_PORT:-3847}
+      # Preview-only by default; set STATESET_APPLY=true in .env to enable writes.
+      STATESET_APPLY: ${STATESET_APPLY:-false}
+      STATESET_STRICT: ${STATESET_STRICT:-true}
+      STATESET_SEED: ${STATESET_SEED:-false}
+      STATESET_TENANT_ID: ${STATESET_TENANT_ID:-tenant:local}
+      STATESET_KERNEL_STORE_ID: ${STATESET_KERNEL_STORE_ID:-store:production}
+      STATESET_MAX_REFUND: ${STATESET_MAX_REFUND:-250.00}
+      STATESET_MAX_CREDIT: ${STATESET_MAX_CREDIT:-100.00}
+      STATESET_MAX_GIFT_CARD: ${STATESET_MAX_GIFT_CARD:-250.00}
+      STATESET_PUBLIC_URL: ${STATESET_PUBLIC_URL:-}
+      STATESET_PUSH_RELAY_URL: ${STATESET_PUSH_RELAY_URL:-}
+      STATESET_BACKUP_INTERVAL_HOURS: ${STATESET_BACKUP_INTERVAL_HOURS:-6}
+      STATESET_BACKUP_RETAIN: ${STATESET_BACKUP_RETAIN:-14}
+    volumes:
+      - icommerce_data:/data
+
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: stateset-icommerce-tailscale
+    profiles: ["tailscale"]
+    restart: unless-stopped
+    hostname: ${TS_HOSTNAME:-stateset-store}
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?Set TS_AUTHKEY in .env to enable the Tailscale sidecar}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/tailscale-serve.json
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - ./tailscale-serve.json:/config/tailscale-serve.json:ro
+    depends_on:
+      icommerce-server:
+        condition: service_healthy
+
+volumes:
+  icommerce_data:
+  tailscale_state:

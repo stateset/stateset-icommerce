@@ -17,13 +17,14 @@ import { fileURLToPath } from 'node:url';
 import chalk from 'chalk';
 
 import { CLI_VERSION } from '../src/config.js';
-import { loadKernelConfig } from '../src/kernel-config.js';
 import { runMain } from '../src/graceful-shutdown.js';
 import {
   createIcommerceServer,
   DEFAULT_SERVER_HOST,
   DEFAULT_SERVER_PORT,
 } from '../src/server/console-server.js';
+import { initStrictKernelFiles, resolveStrictKernelConfig } from '../src/server/kernel-init.js';
+import { ServerStateStore } from '../src/server/store.js';
 import { ServerHostsRegistry } from '../src/server/hosts.js';
 import {
   disableTailscaleServe,
@@ -55,6 +56,7 @@ ${chalk.dim('USAGE:')}
   stateset-server <command> [options]
 
 ${chalk.dim('SERVER LIFECYCLE:')}
+  ${chalk.yellow('init')} [--strict]            Initialize strict kernel policy, principal & optional spend caps
   ${chalk.yellow('run')}                        Run the server in the foreground
   ${chalk.yellow('start')}                      Start a persistent background server
   ${chalk.yellow('stop')}                       Stop the running local server
@@ -98,11 +100,17 @@ ${chalk.dim('COMMON OPTIONS:')}
   --port <n>                 Bind port (default: ${DEFAULT_SERVER_PORT})
   --name <label>             Server display name shown in iPhone app
   --apply                    Enable write mutations on commerce tools
+  --strict                   Enforce strict kernel policy (auto-loads files from \`init --strict\`)
   --seed                     Seed demo store data when creating a fresh store
   --profile <name>           MCP tool profile: core, operations, finance, agents, all
   --kernel-policy <path>     Trusted kernel policy JSON for governed MCP writes
   --kernel-principal <path>  Trusted kernel principal JSON
   --kernel-store-id <id>     Logical store ID scope for kernel policy
+  --tenant-id <id>           Tenant ID scope for \`init --strict\` (default: tenant:local)
+  --agent-id <id>            Principal agent ID for \`init --strict\` (default: agent:icommerce-operator)
+  --delegated-by <id>        Delegating operator ID for \`init --strict\` (default: user:operator)
+  --auto-approve-refunds     Disable refund approval gate in generated strict kernel policy
+  --force                    Overwrite existing files during \`init --strict\`
   --no-mcp                   Disable the /mcp Streamable HTTP endpoint
   --tailscale                Enable Tailscale Serve HTTPS on boot
   --tailscale-auth           Trust Tailscale-User-Login headers over loopback
@@ -232,6 +240,85 @@ async function apiRequest(conn, reqPath, { method = 'GET', body = null } = {}) {
   return data;
 }
 
+async function cmdInit(values) {
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const paths = getRuntimePaths(stateDir);
+  fs.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+
+  const kernelResult = initStrictKernelFiles({
+    stateDir,
+    tenantId: values['tenant-id'] || 'tenant:local',
+    storeId: values['kernel-store-id'] || 'store:production',
+    agentId: values['agent-id'] || 'agent:icommerce-operator',
+    delegatedBy: values['delegated-by'] || 'user:operator',
+    requireRefundApproval: !values['auto-approve-refunds'],
+    force: Boolean(values.force),
+  });
+
+  let operatorPolicy = null;
+  const hasCaps =
+    values['max-refund'] !== undefined ||
+    values['max-credit'] !== undefined ||
+    values['max-gift-card'] !== undefined;
+  if (hasCaps) {
+    const store = new ServerStateStore({ dbPath: paths.stateDbPath, serverName: values.name });
+    try {
+      const patch = {};
+      if (values['max-refund'] !== undefined) {
+        patch.maxSingleRefundAmount =
+          String(values['max-refund']).toLowerCase() === 'none' ? null : values['max-refund'];
+      }
+      if (values['max-credit'] !== undefined) {
+        patch.maxStoreCreditAmount =
+          String(values['max-credit']).toLowerCase() === 'none' ? null : values['max-credit'];
+      }
+      if (values['max-gift-card'] !== undefined) {
+        patch.maxGiftCardAmount =
+          String(values['max-gift-card']).toLowerCase() === 'none' ? null : values['max-gift-card'];
+      }
+      operatorPolicy = store.updateOperatorPolicy(patch, 'cli:init');
+    } finally {
+      store.close();
+    }
+  }
+
+  const out = {
+    ...kernelResult,
+    stateDir: paths.stateDir,
+    operatorPolicy,
+  };
+
+  if (values.json) {
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+
+  console.log('');
+  console.log(chalk.green('Initialized strict kernel governance for StateSet iCommerce Server'));
+  console.log(`  ${chalk.dim('Kernel Policy:')}    ${kernelResult.policyPath}`);
+  console.log(`  ${chalk.dim('Kernel Principal:')} ${kernelResult.principalPath}`);
+  console.log(
+    `  ${chalk.dim('Store Scope:')}      ${kernelResult.storeId} (${kernelResult.tenantId})`,
+  );
+  console.log(
+    `  ${chalk.dim('Capabilities:')}     ${kernelResult.capabilityCount} governed commands`,
+  );
+  console.log(
+    `  ${chalk.dim('Refund Approval:')}  ${kernelResult.requireRefundApproval ? 'required' : 'auto-approved'}`,
+  );
+  if (operatorPolicy) {
+    console.log(
+      `  ${chalk.dim('Spend Caps:')}       refund=${operatorPolicy.maxSingleRefundAmount ?? 'none'} credit=${operatorPolicy.maxStoreCreditAmount ?? 'none'} giftCard=${operatorPolicy.maxGiftCardAmount ?? 'none'}`,
+    );
+  }
+  console.log('');
+  console.log(chalk.dim('Next step:'));
+  console.log('  stateset-server start --strict --apply --tailscale');
+  console.log('');
+}
+
 async function cmdRun(values) {
   const stateDir = values['state-dir']
     ? path.resolve(values['state-dir'])
@@ -266,12 +353,12 @@ async function cmdRun(values) {
     }
   }
 
-  const kernel = loadKernelConfig({
+  const kernel = resolveStrictKernelConfig({
+    stateDir,
     policyPath: values['kernel-policy'],
     principalPath: values['kernel-principal'],
     storeId: values['kernel-store-id'],
-    allowLegacyWrites: true,
-    requireForApply: false,
+    strict: Boolean(values.strict),
   });
 
   const server = await createIcommerceServer({
@@ -421,6 +508,17 @@ async function cmdStart(values) {
     runArgs.push('--backup-retain', values['backup-retain']);
   }
   if (values.apply) runArgs.push('--apply');
+  if (values.strict) {
+    // Fail fast before spawning a background daemon if strict kernel files are missing.
+    resolveStrictKernelConfig({
+      stateDir,
+      policyPath: values['kernel-policy'],
+      principalPath: values['kernel-principal'],
+      storeId: values['kernel-store-id'],
+      strict: true,
+    });
+    runArgs.push('--strict');
+  }
   if (values.seed) runArgs.push('--seed');
   if (values.tailscale) runArgs.push('--tailscale');
   if (values['tailscale-auth']) runArgs.push('--tailscale-auth');
@@ -2155,6 +2253,7 @@ async function cmdInstall(values, uninstall = false) {
     host: values.host || DEFAULT_SERVER_HOST,
     serverName: values.name || null,
     allowApply: Boolean(values.apply),
+    strict: Boolean(values.strict),
     tailscale: Boolean(values.tailscale),
     tailscaleAuth: Boolean(values['tailscale-auth'] || values.tailscale),
     kernelPolicy: values['kernel-policy'] ? path.resolve(values['kernel-policy']) : null,
@@ -2167,6 +2266,16 @@ async function cmdInstall(values, uninstall = false) {
       values['backup-retain'] !== undefined ? Number.parseInt(values['backup-retain'], 10) : null,
     logFile: paths.logFile,
   };
+
+  if (!uninstall && values.strict) {
+    resolveStrictKernelConfig({
+      stateDir,
+      policyPath: values['kernel-policy'],
+      principalPath: values['kernel-principal'],
+      storeId: values['kernel-store-id'],
+      strict: true,
+    });
+  }
 
   if (platform === 'darwin') {
     const agentsDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
@@ -2352,6 +2461,12 @@ async function main() {
       socket: { type: 'string' },
       name: { type: 'string' },
       apply: { type: 'boolean', default: false },
+      strict: { type: 'boolean', default: false },
+      force: { type: 'boolean', default: false },
+      'tenant-id': { type: 'string' },
+      'agent-id': { type: 'string' },
+      'delegated-by': { type: 'string' },
+      'auto-approve-refunds': { type: 'boolean', default: false },
       seed: { type: 'boolean', default: false },
       profile: { type: 'string' },
       domains: { type: 'string' },
@@ -2422,6 +2537,9 @@ async function main() {
   }
 
   switch (command) {
+    case 'init':
+      await cmdInit(values);
+      return;
     case 'run':
       await cmdRun(values);
       return;
@@ -2502,6 +2620,18 @@ async function main() {
     case 'uninstall':
       await cmdInstall(values, true);
       return;
+    case 'service': {
+      const sub = (positionals[1] || '').toLowerCase();
+      if (sub === 'install') {
+        await cmdInstall(values, false);
+        return;
+      }
+      if (sub === 'uninstall' || sub === 'remove') {
+        await cmdInstall(values, true);
+        return;
+      }
+      throw new Error('Usage: stateset-server service <install|uninstall>');
+    }
     default:
       console.error(`Unknown command: ${command}\nRun \`stateset-server --help\` for usage.`);
       process.exit(1);

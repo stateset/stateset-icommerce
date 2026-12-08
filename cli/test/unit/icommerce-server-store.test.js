@@ -31,6 +31,7 @@ import {
 } from '../../src/server/outbound-webhooks.js';
 import { PushNotificationDispatcher } from '../../src/server/push-relay.js';
 import { formatTailscaleServeError } from '../../src/server/tailscale.js';
+import { initStrictKernelFiles, resolveStrictKernelConfig } from '../../src/server/kernel-init.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -500,4 +501,87 @@ test('formatTailscaleServeError provides actionable operator grant instructions 
   const generic = formatTailscaleServeError(new Error('network timeout'), 4000);
   assert.match(generic, /Failed to enable Tailscale Serve for http:\/\/127\.0\.0\.1:4000/);
   assert.match(generic, /network timeout/);
+});
+
+test('initStrictKernelFiles generates mode-0600 strict kernel files and fails closed when uninitialized', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-strict-init-'));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-strict-empty-'));
+
+  try {
+    // 1. Fail closed before init
+    assert.throws(
+      () => resolveStrictKernelConfig({ stateDir: emptyDir, strict: true, env: {} }),
+      /Run `stateset-server init --strict` first/,
+    );
+
+    // 2. Initialize strict kernel files
+    const res = initStrictKernelFiles({
+      stateDir: dir,
+      tenantId: 'tenant:acme',
+      storeId: 'store:acme-prod',
+      agentId: 'agent:acme-ops',
+      delegatedBy: 'user:alice',
+    });
+    assert.equal(res.initialized, true);
+    assert.equal(res.overwritten, false);
+    assert.equal(res.strict, true);
+    assert.equal(res.capabilityCount, 17);
+    assert.equal(res.requireRefundApproval, true);
+    assert.ok(fs.existsSync(res.policyPath));
+    assert.ok(fs.existsSync(res.principalPath));
+    assert.ok(fs.existsSync(res.configPath));
+
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(res.policyPath).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(res.principalPath).mode & 0o777, 0o600);
+    }
+
+    // 3. Resolves cleanly with strict: true and refund approval gate on by default
+    const loaded = resolveStrictKernelConfig({ stateDir: dir, strict: true, env: {} });
+    assert.equal(loaded.strict, true);
+    assert.equal(loaded.storeId, 'store:acme-prod');
+    assert.equal(loaded.principal.id, 'agent:acme-ops');
+    assert.equal(loaded.principal.tenant_id, 'tenant:acme');
+    assert.equal(loaded.policy.commands['payments.create_refund'].requires_approval, true);
+    assert.equal(loaded.policy.commands['checkout.commit'].requires_approval, false);
+
+    // 4. Refuses overwrite without --force
+    assert.throws(
+      () => initStrictKernelFiles({ stateDir: dir, storeId: 'store:other' }),
+      /already exists.*--force/i,
+    );
+
+    // 5. Overwrites cleanly with force: true and requireRefundApproval: false
+    const forced = initStrictKernelFiles({
+      stateDir: dir,
+      storeId: 'store:acme-v2',
+      requireRefundApproval: false,
+      force: true,
+    });
+    assert.equal(forced.overwritten, true);
+    const reloaded = resolveStrictKernelConfig({ stateDir: dir, strict: true, env: {} });
+    assert.equal(reloaded.storeId, 'store:acme-v2');
+    assert.equal(reloaded.policy.commands['payments.create_refund'].requires_approval, false);
+
+    // 6. Service unit generators propagate --strict cleanly
+    const systemd = generateSystemdServiceUnit({
+      serverBinPath: '/usr/local/bin/stateset-server',
+      stateDir: dir,
+      dbPath: path.join(dir, 'store.db'),
+      allowApply: true,
+      strict: true,
+    });
+    assert.match(systemd, /--apply --strict/);
+    const launchd = generateLaunchdPlist({
+      serverBinPath: '/usr/local/bin/stateset-server',
+      stateDir: dir,
+      dbPath: path.join(dir, 'store.db'),
+      allowApply: true,
+      strict: true,
+    });
+    assert.match(launchd, /<string>--strict<\/string>/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
 });

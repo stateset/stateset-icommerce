@@ -84,6 +84,7 @@ function buildServiceArgs({
   host = '127.0.0.1',
   serverName = null,
   allowApply = false,
+  strict = false,
   tailscale = false,
   tailscaleAuth = false,
   kernelPolicy = null,
@@ -106,6 +107,7 @@ function buildServiceArgs({
   ];
   if (serverName) args.push('--name', serverName);
   if (allowApply) args.push('--apply');
+  if (strict) args.push('--strict');
   if (tailscale) args.push('--tailscale');
   if (tailscaleAuth) args.push('--tailscale-auth');
   if (kernelPolicy) args.push('--kernel-policy', kernelPolicy);

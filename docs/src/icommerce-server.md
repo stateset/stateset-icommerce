@@ -135,10 +135,22 @@ stateset-server webhooks [ls | add <source> [--secret <sec>] [--auto-task "..."]
 stateset-server outbound [ls | add <name> <https-url> [--events commerce.*] | test <id> | replay <dlv-id> | remove <id>]
 
 # Governed Strict Mode (Kernel Policy on /mcp)
-stateset-server start --tailscale --apply \
+# 1) Bootstrap operator-owned mode-0600 kernel policy, principal, and optional spend caps:
+stateset-server init --strict --kernel-store-id store:production --max-refund 250.00
+# 2) Start in strict mode (auto-loads <state-dir>/kernel/ files and fails closed if missing):
+stateset-server start --strict --apply --tailscale
+
+# Or supply custom external kernel files explicitly:
+stateset-server start --tailscale --apply --strict \
   --kernel-policy ./kernel/examples/strict-policy.json \
   --kernel-principal ./kernel/examples/strict-principal.json \
   --kernel-store-id store:production
+
+# Docker + Tailscale Sidecar Self-Hosting (VPS / Fly.io / NAS)
+cd deploy/icommerce-server
+cp .env.example .env
+docker compose --profile tailscale up -d --build
+docker compose exec icommerce-server stateset-server pair --label "iPhone Console"
 
 # Tailscale & Remote Hosts
 stateset-server tailscale [on | off | status]

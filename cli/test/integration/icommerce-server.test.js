@@ -2861,3 +2861,107 @@ test('iCommerce Server dispatches push test notifications with retry and governs
     await new Promise((r) => pushRelay.close(r));
   }
 });
+
+test('stateset-server init --strict bootstraps kernel governance and passes Doctor end-to-end', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-strict-cli-'));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-strict-uninit-'));
+
+  // Allocate a free ephemeral port
+  const probe = http.createServer();
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+
+  try {
+    // 1. Fail closed when starting with --strict before init
+    await assert.rejects(
+      execFileAsync(process.execPath, [
+        SERVER_BIN,
+        'start',
+        '--strict',
+        '--apply',
+        '--state-dir',
+        emptyDir,
+        '--port',
+        String(port),
+      ]),
+      /stateset-server init --strict/,
+    );
+
+    // 2. Bootstrap strict kernel policy + exact-decimal refund spend cap
+    const initOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'init',
+          '--strict',
+          '--state-dir',
+          stateDir,
+          '--tenant-id',
+          'tenant:e2e',
+          '--kernel-store-id',
+          'store:strict-e2e',
+          '--max-refund',
+          '125.00',
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(initOut.initialized, true);
+    assert.equal(initOut.strict, true);
+    assert.equal(initOut.storeId, 'store:strict-e2e');
+    assert.equal(initOut.operatorPolicy.maxSingleRefundAmount, '125.00');
+
+    // 3. Start daemon with --strict --apply
+    const startOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'start',
+          '--strict',
+          '--apply',
+          '--state-dir',
+          stateDir,
+          '--port',
+          String(port),
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(startOut.started, true);
+
+    // 4. Verify /health exposes active strict kernel governance
+    const health = await fetch(`${startOut.url}/health`).then((r) => r.json());
+    assert.equal(health.kernel.enabled, true);
+    assert.equal(health.kernel.strict, true);
+    assert.equal(health.kernel.storeId, 'store:strict-e2e');
+
+    // 5. Verify Doctor reports Write & Kernel Governance as PASS and refund cap as 125.00
+    const doctorOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'doctor',
+          '--state-dir',
+          stateDir,
+          '--json',
+        ])
+      ).stdout,
+    );
+    const govCheck = doctorOut.checks.find((c) => c.id === 'write_governance');
+    assert.ok(govCheck, 'doctor should include write_governance check');
+    assert.equal(govCheck.status, 'pass');
+    assert.match(govCheck.detail, /Strict kernel policy/);
+    const policyCheck = doctorOut.checks.find((c) => c.id === 'operator_policy');
+    assert.ok(policyCheck);
+    assert.match(policyCheck.detail, /125\.00/);
+  } finally {
+    try {
+      await execFileAsync(process.execPath, [SERVER_BIN, 'stop', '--state-dir', stateDir]);
+    } catch {
+      // Ignore if already stopped.
+    }
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});

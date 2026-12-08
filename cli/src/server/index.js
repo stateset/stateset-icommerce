@@ -34,6 +34,13 @@ export {
 } from './outbound-webhooks.js';
 export { PushNotificationDispatcher } from './push-relay.js';
 export {
+  DEFAULT_STRICT_CAPABILITIES,
+  getDefaultStrictKernelPaths,
+  buildStrictKernelArtifacts,
+  initStrictKernelFiles,
+  resolveStrictKernelConfig,
+} from './kernel-init.js';
+export {
   LAUNCHD_LABEL,
   getRuntimePaths,
   readRuntimeMetadata,
