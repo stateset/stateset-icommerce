@@ -180,8 +180,10 @@ Streamable HTTP MCP (`/mcp`), live SSE sync (`/api/events`), and one-scan QR
 pairing for **StateSet Console Mobile**:
 
 ```bash
-npx -y -p @stateset/cli stateset-server init --strict --max-refund 250.00
-npx -y -p @stateset/cli stateset-server start --strict --tailscale --apply --seed
+# 60-second turnkey store setup (strict kernel + global currency/VAT + optional Shopify CSV migration + iPhone code)
+npx -y -p @stateset/cli stateset-server setup --name "My Store" --currency USD --tax-bps 825 --seed --apply
+npx -y -p @stateset/cli stateset-server start --strict --tailscale --apply
+npx -y -p @stateset/cli stateset-server import products ./shopify-products.csv --apply   # migrate from Shopify
 npx -y -p @stateset/cli stateset-server pair        # QR code + deep link for iPhone
 npx -y -p @stateset/cli stateset-server doctor      # verify SQLite, kernel, MCP, backups & TLS
 ```

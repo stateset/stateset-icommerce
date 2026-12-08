@@ -3462,3 +3462,146 @@ test('iCommerce Server serves global public storefront (/shop), AI discovery, ex
     await server.close();
   }
 });
+
+test('Shopify CSV migration API/CLI and 60-second stateset-server setup bootstrap live storefront stores', async () => {
+  const adminToken = 'ss_srv_import_token_777';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-wave21-'));
+  const shopifyProductsPath = path.join(tmpDir, 'shopify-products.csv');
+  const shopifyCustomersPath = path.join(tmpDir, 'shopify-customers.csv');
+
+  const shopifyProductsCsv = [
+    'Handle,Title,Body (HTML),Status,Option1 Value,Variant SKU,Variant Price,Variant Inventory Qty',
+    'uji-matcha,Uji Ceremonial Matcha,<p>Stone-ground ceremonial grade.</p>,active,30g Tin,UJI-30,1800,6',
+    'bamboo-whisk,Chasen Bamboo Whisk,<p>80-prong handcrafted whisk.</p>,active,Default Title,WHISK-80,2400,10',
+  ].join('\n');
+  const shopifyCustomersCsv = [
+    'First Name,Last Name,Email,Phone,Accepts Marketing',
+    'Kenji,Takahashi,kenji@tokyomatcha.jp,+81-90-0000-0001,yes',
+  ].join('\n');
+  fs.writeFileSync(shopifyProductsPath, shopifyProductsCsv, 'utf8');
+  fs.writeFileSync(shopifyCustomersPath, shopifyCustomersCsv, 'utf8');
+
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Import Test Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+
+    // 1. Preview-first CSV import via REST does not mutate DB
+    const previewRes = await fetch(`${info.url}/api/commerce/import/csv`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ entity: 'products', csv: shopifyProductsCsv }),
+    });
+    assert.equal(previewRes.status, 200);
+    const previewJson = await previewRes.json();
+    assert.equal(previewJson.dryRun, true);
+    assert.equal(previewJson.format, 'shopify');
+    assert.equal(previewJson.summary.wouldCreate, 2);
+    const beforeCatalog = await fetch(`${info.url}/api/storefront/products`).then((r) => r.json());
+    assert.equal(beforeCatalog.products.length, 0);
+
+    // 2. Import Shopify CSV via CLI (`stateset-server import products --apply`)
+    const cliImportOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'import',
+          'products',
+          shopifyProductsPath,
+          '--apply',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(cliImportOut.applied, true);
+    assert.equal(cliImportOut.format, 'shopify');
+    assert.equal(cliImportOut.summary.created, 2);
+
+    // 3. Imported Shopify products are IMMEDIATELY live & purchasable on public /api/storefront/*
+    const liveCat = await fetch(`${info.url}/api/storefront/products`).then((r) => r.json());
+    assert.equal(liveCat.products.length, 2);
+    const matcha = liveCat.products.find((p) => p.sku === 'UJI-30');
+    assert.ok(matcha);
+    assert.equal(matcha.availableQty, 6);
+
+    // 4. Re-importing with --on-conflict update syncs stock without duplicating products
+    const updatedCsv = shopifyProductsCsv.replace('UJI-30,1800,6', 'UJI-30,1800,15');
+    const syncRes = await fetch(`${info.url}/api/commerce/import/csv`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        entity: 'products',
+        csv: updatedCsv,
+        apply: true,
+        onConflict: 'update',
+      }),
+    }).then((r) => r.json());
+    assert.equal(syncRes.summary.updated, 2);
+    const syncedStock = await server.commerce.inventory.getStock('UJI-30');
+    assert.equal(Number(syncedStock.totalOnHand), 15);
+
+    // 5. Turnkey `stateset-server setup` bootstraps strict kernel, JPY storefront, CSV imports & pairing code in 1 command
+    const setupStateDir = path.join(tmpDir, 'tokyo-setup');
+    const setupOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'setup',
+          '--state-dir',
+          setupStateDir,
+          '--name',
+          'Tokyo Matcha Co',
+          '--currency',
+          'JPY',
+          '--locale',
+          'ja-JP',
+          '--tax-bps',
+          '1000',
+          '--shipping',
+          '500',
+          '--free-shipping',
+          '5000',
+          '--import-products',
+          shopifyProductsPath,
+          '--import-customers',
+          shopifyCustomersPath,
+          '--apply',
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(setupOut.success, true);
+    assert.equal(setupOut.storefront.storeName, 'Tokyo Matcha Co');
+    assert.equal(setupOut.storefront.currency, 'JPY');
+    assert.equal(setupOut.storefront.taxRateBps, 1000);
+    assert.equal(setupOut.kernel.initialized, true);
+    assert.equal(setupOut.imports.products.summary.created, 2);
+    assert.equal(setupOut.imports.customers.summary.created, 1);
+    assert.ok(setupOut.pairing.code);
+    assert.match(setupOut.pairing.deepLink, /^stateset-console:\/\/connect\?/);
+    assert.ok(setupOut.endpoints.storefront.endsWith('/shop'));
+    assert.ok(setupOut.endpoints.agentDiscovery.endsWith('/.well-known/agent-commerce.json'));
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

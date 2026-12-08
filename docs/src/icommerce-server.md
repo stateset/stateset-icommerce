@@ -137,6 +137,12 @@ stateset-server webhooks [ls | add <source> [--secret <sec>] [--auto-task "..."]
 stateset-server outbound [ls | add <name> <https-url> [--events commerce.*] | test <id> | replay <dlv-id> | remove <id>]
 stateset-server playbooks [ls | enable <id> [--interval 360] | disable <id> | run <id>]
 stateset-server storefront [show | set --name "Roasters Co" --currency EUR --locale de-DE --tax-bps 1900 --shipping 6.50 --free-shipping 75.00]
+stateset-server import [products | customers] <file.csv> [--format auto|shopify|generic] [--on-conflict skip|update] [--apply]
+
+# 60-Second Turnkey Global Store Setup (branding + strict kernel + Shopify CSV migration + iPhone pairing)
+stateset-server setup \
+  --name "Tokyo Roasters" --currency JPY --locale ja-JP --tax-bps 1000 --shipping 500 --free-shipping 5000 \
+  --import-products ./shopify-products.csv --import-customers ./shopify-customers.csv --apply
 
 # Governed Strict Mode (Kernel Policy on /mcp)
 # 1) Bootstrap operator-owned mode-0600 kernel policy, principal, and optional spend caps:
@@ -169,7 +175,7 @@ stateset-server -S studio pair
 
 - **No long-lived secrets in QR codes or URLs:** Pairing links carry only a single-use, 10-minute code. Redeeming it atomically mints a hashed per-device token (`ss_srv_...`) that can be revoked immediately via `stateset-server clients revoke <id>`. Unauthenticated auth routes (`/api/auth/pair`, `/api/auth/login`) enforce per-IP sliding-window rate limiting (`429 Too Many Requests` + `Retry-After`).
 - **Built-in Global Public Storefront (`/shop`), Headless API (`/api/storefront/*`) & AI Shopping Discovery (`/.well-known/agent-commerce.json`):** Every server optionally serves a responsive, CSP-nonce-hardened public storefront with live catalog search, real-time stock badges, promo/coupon validation, pure `BigInt` exact-decimal multi-currency tax & shipping (`USD`, `EUR`, `GBP`, `JPY`, `KWD`, etc.), governed checkout (honoring `--apply` and maintenance mode, blocking oversells with `409`), and privacy-safe email-verified order tracking (`GET /api/storefront/orders/:ref?email=...`).
-- **Zero-dependency Operator Web Dashboard (`GET /`):** Opening your local or Tailscale HTTPS URL in a browser renders an embedded dark control plane with per-response cryptographic CSP nonces, XSS-safe DOM updates, live `/api/events` streaming, approvals resolution, interactive `--apply`-gated order shipping/cancelling, return approve/complete, promotion toggle, Autonomous Ops Playbooks, Server Doctor, Operator Audit Trail, and one-click pairing / MCP minting / backups / `/shop` launch.
+- **Zero-dependency Operator Web Dashboard (`GET /`):** Opening your local or Tailscale HTTPS URL in a browser renders an embedded dark control plane with per-response cryptographic CSP nonces, XSS-safe DOM updates, live `/api/events` streaming, approvals resolution, interactive `--apply`-gated order shipping/cancelling, return approve/complete, promotion toggle, Autonomous Ops Playbooks, built-in preview-first Shopify/CSV catalog & customer migration (`POST /api/commerce/import/csv`), Server Doctor, Operator Audit Trail, and one-click pairing / MCP minting / backups / `/shop` launch.
 - **Prometheus Observability & Disk-Safe Auto-Backups:** Scrape `GET /metrics` (or `GET /api/server/metrics` for JSON) with any `viewer`+ token, and enable unattended hot SQLite snapshots with automatic retention pruning (`--backup-interval-hours <n> --backup-retain <n>`, forwarded into `systemd` and `launchd` units).
 - **Role-based principals:** Each paired device/agent carries a role (`viewer < agent < operator < admin`).
 - **Loopback-only Tailscale identity trust:** When `--tailscale-auth` is enabled, `Tailscale-User-Login` headers are accepted _only_ over loopback (`127.0.0.1` / `::1`) where Tailscale Serve proxies authenticated tailnet traffic.

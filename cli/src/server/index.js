@@ -68,6 +68,17 @@ export {
 } from './storefront.js';
 export { renderPublicStorefront } from './storefront-html.js';
 export {
+  MAX_CSV_BYTES,
+  MAX_CSV_ROWS,
+  parseCsvText,
+  stripHtmlToText,
+  normalizePriceString,
+  detectCsvFormat,
+  parseProductsCsv,
+  parseCustomersCsv,
+  importCsvIntoCommerce,
+} from './csv-import.js';
+export {
   LAUNCHD_LABEL,
   getRuntimePaths,
   readRuntimeMetadata,

@@ -58,6 +58,7 @@ import {
   parseDecimalToScaled,
 } from './storefront.js';
 import { renderPublicStorefront } from './storefront-html.js';
+import { MAX_CSV_BYTES, importCsvIntoCommerce } from './csv-import.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -3626,6 +3627,51 @@ export async function createIcommerceServer(options = {}) {
             actor: auth.principal.name,
           });
           return sendJson(res, 201, { success: true, product, inventoryItem });
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/commerce/import/csv') {
+        const auth = requireAuth(req, res, 'operator');
+        if (!auth) return;
+        if (!commerce) return sendJson(res, 503, { error: 'Commerce store unavailable' });
+        const body = await readJsonBody(req, MAX_CSV_BYTES + 65536);
+        const entity = String(body.entity || 'products')
+          .trim()
+          .toLowerCase();
+        const csv = typeof body.csv === 'string' ? body.csv : '';
+        const format = typeof body.format === 'string' ? body.format.trim().toLowerCase() : 'auto';
+        const onConflict =
+          typeof body.onConflict === 'string'
+            ? body.onConflict.trim().toLowerCase()
+            : typeof body.on_conflict === 'string'
+              ? body.on_conflict.trim().toLowerCase()
+              : 'skip';
+        const apply = Boolean(body.apply);
+
+        if (apply && !checkCommerceWriteGuards(res)) return;
+
+        try {
+          const result = await importCsvIntoCommerce(commerce, {
+            entity: /** @type {'products' | 'customers'} */ (entity),
+            csv,
+            format: /** @type {'auto' | 'shopify' | 'generic'} */ (format),
+            apply,
+            onConflict: /** @type {'skip' | 'update'} */ (onConflict),
+          });
+          if (apply) {
+            eventBus.publish('commerce.import.completed', {
+              entity: result.entity,
+              format: result.format,
+              created: result.summary.created ?? 0,
+              updated: result.summary.updated ?? 0,
+              skipped: result.summary.skipped ?? 0,
+              errors: result.summary.errors ?? 0,
+              actor: auth.principal.name,
+            });
+          }
+          return sendJson(res, apply ? 201 : 200, { success: true, ...result });
         } catch (err) {
           return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
         }

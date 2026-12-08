@@ -184,6 +184,22 @@ export function renderOperatorDashboard({
           <div class="item-top" style="margin-bottom:10px"><span>Operator Audit Trail (/api/server/audit)</span><span id="audit-count" class="sub">0</span></div>
           <div id="audit-list" class="list"></div>
         </section>
+
+        <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Shopify / CSV Migration</span><span class="sub">Preview-first</span></div>
+          <div class="row" style="margin-bottom:8px">
+            <select id="import-entity" style="background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+              <option value="products">Products &amp; Inventory (Shopify or Generic CSV)</option>
+              <option value="customers">Customers (Shopify or Generic CSV)</option>
+            </select>
+            <input id="import-file" type="file" accept=".csv,text/csv" style="max-width:220px" />
+          </div>
+          <textarea id="import-csv" rows="4" placeholder="Paste Shopify products_export.csv or generic sku,name,price,stock CSV..." style="width:100%;background:#0f172a;color:#e5e7eb;border:1px solid var(--border);border-radius:8px;padding:8px;font-family:ui-monospace,monospace;font-size:12px;margin-bottom:8px"></textarea>
+          <div class="row">
+            <button id="import-preview-btn" type="button">Preview CSV</button>
+            <button id="import-apply-btn" type="button" class="primary">Import Now</button>
+          </div>
+        </section>
       </div>
     </main>
   </div>
@@ -600,6 +616,45 @@ export function renderOperatorDashboard({
       document.getElementById('storefront-btn').addEventListener('click', function () {
         window.open('/shop', '_blank', 'noopener');
       });
+      var importFileInput = document.getElementById('import-file');
+      var importCsvBox = document.getElementById('import-csv');
+      var importEntitySel = document.getElementById('import-entity');
+      if (importFileInput && importCsvBox) {
+        importFileInput.addEventListener('change', function () {
+          var f = importFileInput.files && importFileInput.files[0];
+          if (!f) return;
+          var reader = new FileReader();
+          reader.onload = function () {
+            importCsvBox.value = String(reader.result || '');
+          };
+          reader.readAsText(f);
+        });
+      }
+      function runCsvImport(applyFlag) {
+        var csv = importCsvBox ? importCsvBox.value : '';
+        if (!csv.trim()) {
+          showOutput('Select or paste a CSV file first.');
+          return;
+        }
+        api('/api/commerce/import/csv', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            entity: importEntitySel ? importEntitySel.value : 'products',
+            csv: csv,
+            apply: applyFlag
+          })
+        })
+          .then(function (r) { showOutput(r); if (applyFlag) void refreshAll(); })
+          .catch(function (e) { showOutput(e.message); });
+      }
+      var importPrevBtn = document.getElementById('import-preview-btn');
+      var importApplyBtn = document.getElementById('import-apply-btn');
+      if (importPrevBtn) importPrevBtn.addEventListener('click', function () { runCsvImport(false); });
+      if (importApplyBtn) {
+        if (!allowApply) importApplyBtn.disabled = true;
+        importApplyBtn.addEventListener('click', function () { runCsvImport(true); });
+      }
       document.getElementById('logout-btn').addEventListener('click', function () {
         if (es) es.close();
         api('/api/auth/logout', { method: 'POST' }).finally(checkSession);

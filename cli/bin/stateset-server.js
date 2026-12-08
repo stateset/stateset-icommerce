@@ -44,7 +44,8 @@ import {
   writeRuntimeMetadata,
 } from '../src/server/runtime.js';
 import { generatePrincipalToken, normalizeRole } from '../src/server/auth.js';
-import { renderTerminalQr } from '../src/server/qr.js';
+import { buildPairingDeepLink, renderTerminalQr } from '../src/server/qr.js';
+import { importCsvIntoCommerce } from '../src/server/csv-import.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -56,6 +57,7 @@ ${chalk.dim('USAGE:')}
   stateset-server <command> [options]
 
 ${chalk.dim('SERVER LIFECYCLE:')}
+  ${chalk.yellow('setup')}                      60-second store setup (branding, currency, strict kernel, CSV import, pairing)
   ${chalk.yellow('init')} [--strict]            Initialize strict kernel policy, principal & optional spend caps
   ${chalk.yellow('run')}                        Run the server in the foreground
   ${chalk.yellow('start')}                      Start a persistent background server
@@ -87,6 +89,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
+  ${chalk.yellow('import')} <products|customers> <file.csv> Import Shopify or generic CSV (preview-first; pass --apply)
 
 ${chalk.dim('REMOTE ACCESS & HOSTS:')}
   ${chalk.yellow('tailscale')} [on|off|status]  Manage Tailscale Serve private HTTPS
@@ -164,6 +167,11 @@ ${chalk.dim('COMMON OPTIONS:')}
   --free-shipping <dec|none> Free shipping threshold (e.g. "75.00" or "none") for \`storefront set\`
   --enabled <on|off>         Enable or disable public /shop storefront via \`storefront set\`
   --checkout <on|off>        Enable or disable public checkout via \`storefront set\`
+  --format <auto|shopify|generic> CSV format for \`import\` (default: auto)
+  --on-conflict <skip|update> Existing SKU behavior for \`import\` (default: skip)
+  --import-products <file>   Shopify or generic products CSV to import during \`setup\`
+  --import-customers <file>  Shopify or generic customers CSV to import during \`setup\`
+  --no-strict                Skip strict kernel bootstrap during \`setup\`
   --recent                   Print recent \`events\` history and exit
   --types <a,b>              Filter \`events\` by comma-separated event types
   --json                     Output machine-readable JSON
@@ -252,6 +260,319 @@ async function apiRequest(conn, reqPath, { method = 'GET', body = null } = {}) {
     throw err;
   }
   return data;
+}
+
+function buildStorefrontPatchFromValues(values) {
+  const patch = {};
+  if (values.name !== undefined) patch.storeName = values.name;
+  if (values.tagline !== undefined) patch.tagline = values.tagline;
+  if (values.currency !== undefined) patch.currency = values.currency;
+  if (values.locale !== undefined) patch.locale = values.locale;
+  if (values.accent !== undefined) patch.accentColor = values.accent;
+  if (values['support-email'] !== undefined) {
+    patch.supportEmail =
+      String(values['support-email']).toLowerCase() === 'none' ? null : values['support-email'];
+  }
+  if (values['tax-bps'] !== undefined) {
+    patch.taxRateBps = Number.parseInt(values['tax-bps'], 10);
+  }
+  if (values.shipping !== undefined) patch.shippingFlatRate = values.shipping;
+  if (values['free-shipping'] !== undefined) {
+    patch.freeShippingThreshold =
+      String(values['free-shipping']).toLowerCase() === 'none' ? null : values['free-shipping'];
+  }
+  if (values.enabled !== undefined) {
+    const norm = String(values.enabled).trim().toLowerCase();
+    if (norm === 'on' || norm === 'true' || norm === '1') patch.enabled = true;
+    else if (norm === 'off' || norm === 'false' || norm === '0') patch.enabled = false;
+    else throw new Error('--enabled must be "on" or "off".');
+  }
+  if (values.checkout !== undefined) {
+    const norm = String(values.checkout).trim().toLowerCase();
+    if (norm === 'on' || norm === 'true' || norm === '1') patch.checkoutEnabled = true;
+    else if (norm === 'off' || norm === 'false' || norm === '0') patch.checkoutEnabled = false;
+    else throw new Error('--checkout must be "on" or "off".');
+  }
+  return patch;
+}
+
+async function cmdSetup(values) {
+  const stateDir = values['state-dir']
+    ? path.resolve(values['state-dir'])
+    : resolveDefaultStateDir();
+  const paths = getRuntimePaths(stateDir);
+  fs.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+
+  const dbPath = values.db ? path.resolve(values.db) : paths.defaultStoreDbPath;
+  const host = values.host || DEFAULT_SERVER_HOST;
+  const port = values.port ? Number.parseInt(values.port, 10) : DEFAULT_SERVER_PORT;
+  const useStrict = !values['no-strict'];
+  const allowApply = Boolean(values.apply);
+
+  let kernelResult = null;
+  if (useStrict) {
+    try {
+      kernelResult = initStrictKernelFiles({
+        stateDir,
+        tenantId: values['tenant-id'] || 'tenant:local',
+        storeId: values['kernel-store-id'] || 'store:production',
+        agentId: values['agent-id'] || 'agent:icommerce-operator',
+        delegatedBy: values['delegated-by'] || 'user:operator',
+        requireRefundApproval: !values['auto-approve-refunds'],
+        force: Boolean(values.force),
+      });
+    } catch (err) {
+      if (err instanceof Error && /already exist/i.test(err.message)) {
+        const existing = resolveStrictKernelConfig({ stateDir, strict: true });
+        kernelResult = {
+          reused: true,
+          policyPath: existing?.policyPath || null,
+          principalPath: existing?.principalPath || null,
+          storeId: existing?.storeId || 'store:production',
+        };
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  const store = new ServerStateStore({ dbPath: paths.stateDbPath, serverName: values.name });
+  let storefront;
+  let operatorPolicy = null;
+  let pairing;
+  let meta;
+  try {
+    meta = store.getServerMeta();
+    const sfPatch = buildStorefrontPatchFromValues(values);
+    storefront =
+      Object.keys(sfPatch).length > 0
+        ? store.updateStorefrontConfig(sfPatch, 'cli:setup')
+        : store.getStorefrontConfig();
+
+    const hasCaps =
+      values['max-refund'] !== undefined ||
+      values['max-credit'] !== undefined ||
+      values['max-gift-card'] !== undefined;
+    if (hasCaps) {
+      const capPatch = {};
+      if (values['max-refund'] !== undefined) {
+        capPatch.maxSingleRefundAmount =
+          String(values['max-refund']).toLowerCase() === 'none' ? null : values['max-refund'];
+      }
+      if (values['max-credit'] !== undefined) {
+        capPatch.maxStoreCreditAmount =
+          String(values['max-credit']).toLowerCase() === 'none' ? null : values['max-credit'];
+      }
+      if (values['max-gift-card'] !== undefined) {
+        capPatch.maxGiftCardAmount =
+          String(values['max-gift-card']).toLowerCase() === 'none' ? null : values['max-gift-card'];
+      }
+      operatorPolicy = store.updateOperatorPolicy(capPatch, 'cli:setup');
+    }
+
+    const pairingRec = store.createPairingCode({
+      label: values.label || 'iPhone Console',
+      role: 'admin',
+      ttlSeconds: values.ttl ? Number.parseInt(values.ttl, 10) : 1800,
+    });
+    const baseUrl = (values['public-url'] || `http://${host}:${port}`).replace(/\/$/, '');
+    pairing = {
+      code: pairingRec.code,
+      expiresAt: pairingRec.expiresAt,
+      deepLink: buildPairingDeepLink({
+        serverUrl: baseUrl,
+        code: pairingRec.code,
+        serverName: storefront.storeName || meta.serverName,
+        serverId: meta.serverId,
+      }),
+    };
+  } finally {
+    store.close();
+  }
+
+  const imports = {};
+  const importProductsFile = values['import-products']
+    ? path.resolve(values['import-products'])
+    : null;
+  const importCustomersFile = values['import-customers']
+    ? path.resolve(values['import-customers'])
+    : null;
+
+  if (importProductsFile || importCustomersFile || values.seed) {
+    const { Commerce } = await import('@stateset/embedded');
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const commerce = new Commerce(dbPath);
+    if (values.seed && allowApply) {
+      const { seedDemoData } = await import('../seeds/demo.js');
+      await seedDemoData(commerce, { quiet: true });
+      imports.seededDemo = true;
+    } else if (values.seed) {
+      imports.seededDemo = false;
+      imports.seedNote = 'Pass --apply to seed demo data into store.db during setup.';
+    }
+    if (importProductsFile) {
+      const csvText = fs.readFileSync(importProductsFile, 'utf8');
+      imports.products = await importCsvIntoCommerce(commerce, {
+        entity: 'products',
+        csv: csvText,
+        format: values.format || 'auto',
+        apply: allowApply,
+        onConflict: values['on-conflict'] || 'skip',
+      });
+    }
+    if (importCustomersFile) {
+      const csvText = fs.readFileSync(importCustomersFile, 'utf8');
+      imports.customers = await importCsvIntoCommerce(commerce, {
+        entity: 'customers',
+        csv: csvText,
+        format: values.format || 'auto',
+        apply: allowApply,
+        onConflict: values['on-conflict'] || 'skip',
+      });
+    }
+  }
+
+  const baseUrl = (values['public-url'] || `http://${host}:${port}`).replace(/\/$/, '');
+  const startCmdParts = ['stateset-server', 'start'];
+  if (useStrict) startCmdParts.push('--strict');
+  startCmdParts.push('--apply');
+  if (values['state-dir']) startCmdParts.push('--state-dir', stateDir);
+  if (values.db) startCmdParts.push('--db', dbPath);
+  if (values.port) startCmdParts.push('--port', String(port));
+  const startCommand = startCmdParts.join(' ');
+
+  const out = {
+    success: true,
+    applied: allowApply,
+    stateDir: paths.stateDir,
+    dbPath,
+    storefront: {
+      ...storefront,
+      storeName: storefront.storeName || meta.serverName,
+    },
+    kernel: kernelResult,
+    operatorPolicy,
+    imports,
+    pairing,
+    endpoints: {
+      dashboard: `${baseUrl}/`,
+      storefront: `${baseUrl}/shop`,
+      storefrontApi: `${baseUrl}/api/storefront/products`,
+      agentDiscovery: `${baseUrl}/.well-known/agent-commerce.json`,
+      mcp: `${baseUrl}/mcp`,
+    },
+    startCommand,
+  };
+
+  if (values.json) {
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+
+  console.log('');
+  console.log(chalk.green.bold('StateSet iCommerce Store Setup Complete'));
+  console.log(
+    `  ${chalk.dim('Store:')}        ${out.storefront.storeName} (${out.storefront.currency} / ${out.storefront.locale})`,
+  );
+  console.log(
+    `  ${chalk.dim('Tax/Shipping:')} ${(out.storefront.taxRateBps / 100).toFixed(2)}% tax | flat ${out.storefront.shippingFlatRate} ${out.storefront.currency}${out.storefront.freeShippingThreshold ? ` (free over ${out.storefront.freeShippingThreshold})` : ''}`,
+  );
+  console.log(
+    `  ${chalk.dim('Strict Gov:')}   ${kernelResult ? chalk.green(kernelResult.reused ? 'reused existing' : `initialized (${kernelResult.capabilityCount} capabilities)`) : chalk.dim('skipped (--no-strict)')}`,
+  );
+  if (imports.products) {
+    const s = imports.products.summary;
+    console.log(
+      `  ${chalk.dim('Products CSV:')} ${imports.products.dryRun ? `PREVIEW (${s.wouldCreate} would create — re-run with --apply)` : `imported ${s.created} created, ${s.updated} updated, ${s.skipped} skipped`} [${imports.products.format}]`,
+    );
+  }
+  if (imports.customers) {
+    const s = imports.customers.summary;
+    console.log(
+      `  ${chalk.dim('Customers CSV:')} ${imports.customers.dryRun ? `PREVIEW (${s.wouldCreate} would create — re-run with --apply)` : `imported ${s.created} created, ${s.skipped} skipped`} [${imports.customers.format}]`,
+    );
+  }
+  console.log(`  ${chalk.dim('iPhone Code:')}  ${chalk.yellow.bold(pairing.code)} (30m TTL)`);
+  console.log('');
+  console.log(chalk.dim('Launch your live global store:'));
+  console.log(`  ${chalk.cyan(startCommand)}`);
+  console.log('');
+  console.log(chalk.dim('Store URLs once running:'));
+  console.log(`  Storefront:   ${out.endpoints.storefront}`);
+  console.log(`  AI Discovery: ${out.endpoints.agentDiscovery}`);
+  console.log(`  Dashboard:    ${out.endpoints.dashboard}`);
+  console.log(`  MCP Endpoint: ${out.endpoints.mcp}`);
+  console.log('');
+}
+
+async function cmdImport(positionals, values) {
+  const entity = (positionals[1] || '').toLowerCase();
+  const filePath = positionals[2];
+  if ((entity !== 'products' && entity !== 'customers') || !filePath) {
+    throw new Error(
+      'Usage: stateset-server import <products|customers> <file.csv> [--format auto|shopify|generic] [--on-conflict skip|update] [--apply] [--db <path> | --server <url>]',
+    );
+  }
+  const resolvedFile = path.resolve(filePath);
+  if (!fs.existsSync(resolvedFile)) {
+    throw new Error(`CSV file not found: ${resolvedFile}`);
+  }
+  const csv = fs.readFileSync(resolvedFile, 'utf8');
+  const format = values.format || 'auto';
+  const onConflict = values['on-conflict'] || 'skip';
+  const apply = Boolean(values.apply);
+
+  let result;
+  if (values.db && !values.server) {
+    const { Commerce } = await import('@stateset/embedded');
+    const dbPath = path.resolve(values.db);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const commerce = new Commerce(dbPath);
+    result = await importCsvIntoCommerce(commerce, {
+      entity,
+      csv,
+      format,
+      apply,
+      onConflict,
+    });
+  } else {
+    const conn = resolveConnection(values);
+    result = await apiRequest(conn, '/api/commerce/import/csv', {
+      method: 'POST',
+      body: { entity, csv, format, apply, onConflict },
+    });
+  }
+
+  if (values.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  const s = result.summary || {};
+  console.log('');
+  console.log(
+    chalk.bold(
+      `  CSV Import (${result.entity}, detected=${result.format}) — ${result.dryRun ? chalk.yellow('PREVIEW') : chalk.green('APPLIED')}`,
+    ),
+  );
+  if (result.dryRun) {
+    console.log(
+      `  Rows: ${s.totalRows}  Parsed: ${s.parsed}  Would create: ${chalk.green(s.wouldCreate ?? 0)}  Would update: ${s.wouldUpdate ?? 0}  Would skip: ${s.wouldSkip ?? 0}  Errors: ${s.errors ?? 0}`,
+    );
+    console.log(chalk.dim('  Preview only — re-run with --apply to write to the commerce store.'));
+  } else {
+    console.log(
+      `  Rows: ${s.totalRows}  Parsed: ${s.parsed}  Created: ${chalk.green(s.created ?? 0)}  Updated: ${s.updated ?? 0}  Skipped: ${s.skipped ?? 0}  Errors: ${s.errors ?? 0}`,
+    );
+  }
+  if (Array.isArray(result.errors) && result.errors.length > 0) {
+    console.log(
+      chalk.red(
+        `  First error: row ${result.errors[0].row} (${result.errors[0].field}): ${result.errors[0].message}`,
+      ),
+    );
+  }
+  console.log('');
 }
 
 async function cmdInit(values) {
@@ -2664,6 +2985,11 @@ async function main() {
       'free-shipping': { type: 'string' },
       enabled: { type: 'string' },
       checkout: { type: 'string' },
+      format: { type: 'string' },
+      'on-conflict': { type: 'string' },
+      'import-products': { type: 'string' },
+      'import-customers': { type: 'string' },
+      'no-strict': { type: 'boolean', default: false },
       tracking: { type: 'string' },
       sku: { type: 'string' },
       price: { type: 'string' },
@@ -2726,6 +3052,12 @@ async function main() {
   }
 
   switch (command) {
+    case 'setup':
+      await cmdSetup(values);
+      return;
+    case 'import':
+      await cmdImport(positionals, values);
+      return;
     case 'init':
       await cmdInit(values);
       return;

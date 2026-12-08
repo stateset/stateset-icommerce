@@ -49,6 +49,12 @@ import {
   calculateStorefrontQuote,
   normalizeStorefrontConfigPatch,
 } from '../../src/server/storefront.js';
+import {
+  normalizePriceString,
+  parseCustomersCsv,
+  parseProductsCsv,
+  stripHtmlToText,
+} from '../../src/server/csv-import.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -820,4 +826,64 @@ test('Storefront exact BigInt quote engine and global currency config enforce ze
   } finally {
     store.close();
   }
+});
+
+test('CSV importer parses Shopify multi-variant exports, generic catalogs, and customers safely', () => {
+  assert.equal(normalizePriceString('$1,249.99'), '1249.99');
+  assert.equal(normalizePriceString('¥1800'), '1800');
+  assert.equal(normalizePriceString('€29.50 EUR'), '29.50');
+  assert.equal(normalizePriceString('-5.00'), null);
+  assert.equal(normalizePriceString('free'), null);
+  assert.equal(
+    stripHtmlToText('<p>Fresh <b>matcha</b>,<br/>stone-ground &amp; pure.</p>'),
+    'Fresh matcha, stone-ground & pure.',
+  );
+
+  // 1. Shopify multi-variant export with UTF-8 BOM, multiline quoted HTML, image-only row, and blank SKU fallback
+  const shopifyCsv = [
+    '\uFEFFHandle,Title,Body (HTML),Status,Option1 Value,Variant SKU,Variant Price,Variant Inventory Qty',
+    'kyoto-matcha,Kyoto Ceremonial Matcha,"<p>First-harvest Uji tea,<br>rich umami.</p>",active,30g Tin,MAT-30,28.50,12',
+    'kyoto-matcha,,,active,100g Tin,,74.00,5',
+    'kyoto-matcha,,,,,,"",',
+    'bad-row,Broken Item,,active,Default,BAD-1,not-a-price,3',
+  ].join('\r\n');
+
+  const parsedProd = parseProductsCsv(shopifyCsv);
+  assert.equal(parsedProd.format, 'shopify');
+  assert.equal(parsedProd.products.length, 1);
+  assert.equal(parsedProd.errors.length, 1);
+  assert.equal(parsedProd.errors[0].field, 'Variant Price');
+  assert.equal(parsedProd.products[0].name, 'Kyoto Ceremonial Matcha');
+  assert.equal(parsedProd.products[0].description, 'First-harvest Uji tea, rich umami.');
+  assert.equal(parsedProd.products[0].variants.length, 2);
+  assert.equal(parsedProd.products[0].variants[0].sku, 'MAT-30');
+  assert.equal(parsedProd.products[0].variants[0].price, '28.50');
+  assert.equal(parsedProd.products[0].variants[0].stock, 12);
+  assert.equal(parsedProd.products[0].variants[1].sku, 'KYOTO-MATCHA-2');
+  assert.equal(parsedProd.products[0].variants[1].price, '74.00');
+
+  // 2. Generic flat CSV
+  const genericCsv = [
+    'sku,name,price,stock,description,status',
+    'MUG-01,Ceramic Mug,19.95,20,"Handcrafted, glazed",active',
+    'MUG-02,Draft Mug,15.00,0,Coming soon,draft',
+  ].join('\n');
+  const gen = parseProductsCsv(genericCsv);
+  assert.equal(gen.format, 'generic');
+  assert.equal(gen.products.length, 2);
+  assert.equal(gen.products[0].description, 'Handcrafted, glazed');
+  assert.equal(gen.products[1].status, 'draft');
+
+  // 3. Shopify customers CSV with deduplication and invalid email capture
+  const custCsv = [
+    'First Name,Last Name,Email,Phone,Accepts Marketing',
+    'Hana,Sato,HANA@example.jp,+81-3-5555-0100,yes',
+    'Hana,Sato,hana@example.jp,+81-3-5555-0100,yes',
+    'Bad,Email,not-an-email,,no',
+  ].join('\n');
+  const cust = parseCustomersCsv(custCsv);
+  assert.equal(cust.format, 'shopify');
+  assert.equal(cust.customers.length, 1);
+  assert.equal(cust.customers[0].email, 'hana@example.jp');
+  assert.equal(cust.errors.length, 1);
 });
