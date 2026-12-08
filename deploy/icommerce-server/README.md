@@ -28,6 +28,15 @@ With private Tailscale HTTPS (`https://stateset-store.<tailnet>.ts.net`):
 docker compose --profile tailscale up -d --build
 ```
 
+With **both** private Tailscale HTTPS (Dashboard `/`, Retail POS `/pos`, iPhone Console, MCP `/mcp`) **and** a public custom-domain storefront (`https://shop.yourbrand.com` via automatic Caddy Let's Encrypt TLS):
+
+```bash
+# Set TS_AUTHKEY, STATESET_PUBLIC_URL, and STOREFRONT_DOMAIN=shop.yourbrand.com in `.env`:
+docker compose --profile tailscale --profile public-https up -d --build
+```
+
+Caddy (`Caddyfile`) enforces a strict public allowlist: only `/shop`, `/shop/p/*`, `/api/storefront/*`, `/api/webhooks/*`, `/sitemap.xml`, `/robots.txt`, `/.well-known/agent-commerce.json`, and `/health` are reachable publicly; all admin, POS, and MCP endpoints return `403` on the public domain and remain private to your tailnet.
+
 On first boot with `STATESET_STRICT=true`, the entrypoint automatically runs
 `stateset-server init --strict` to create operator-owned mode-`0600` kernel
 policy and principal files under `/data/state/kernel/` and applies your

@@ -1,0 +1,28 @@
+# Zero-Trust Public Storefront Reverse Proxy for StateSet iCommerce Server
+#
+# Automatically provisions Let's Encrypt HTTPS for {$STOREFRONT_DOMAIN} and
+# exposes ONLY the public shopping storefront, SEO, AI discovery, and verified
+# inbound webhooks. Operator Dashboard (/), Retail POS (/pos), MCP (/mcp),
+# Prometheus (/metrics), and admin APIs remain strictly private over Tailscale.
+
+{$STOREFRONT_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Redirect bare root to public storefront
+	@root path /
+	redir @root /shop 302
+
+	# Allowlist ONLY public customer, SEO, AI discovery, and signed webhook routes
+	@public {
+		path /shop /shop/* /api/storefront/* /api/webhooks/* /sitemap.xml /robots.txt /.well-known/agent-commerce.json /health
+	}
+
+	handle @public {
+		reverse_proxy icommerce-server:3847
+	}
+
+	# Block operator Dashboard, POS, MCP, metrics, and admin endpoints from public internet
+	handle {
+		respond "Admin endpoints are private. Connect over Tailscale HTTPS." 403
+	}
+}

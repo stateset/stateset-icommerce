@@ -34,6 +34,7 @@ services:
       STATESET_MAX_GIFT_CARD: ${STATESET_MAX_GIFT_CARD:-250.00}
       STATESET_PUBLIC_URL: ${STATESET_PUBLIC_URL:-}
       STATESET_PUSH_RELAY_URL: ${STATESET_PUSH_RELAY_URL:-}
+      STATESET_STRIPE_SECRET_KEY: ${STATESET_STRIPE_SECRET_KEY:-}
       STATESET_BACKUP_INTERVAL_HOURS: ${STATESET_BACKUP_INTERVAL_HOURS:-6}
       STATESET_BACKUP_RETAIN: ${STATESET_BACKUP_RETAIN:-14}
     volumes:
@@ -57,6 +58,26 @@ services:
       icommerce-server:
         condition: service_healthy
 
+  caddy:
+    image: caddy:2-alpine
+    container_name: stateset-icommerce-caddy
+    profiles: ["public-https"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      STOREFRONT_DOMAIN: ${STOREFRONT_DOMAIN:?Set STOREFRONT_DOMAIN in .env to enable public-https}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      icommerce-server:
+        condition: service_healthy
+
 volumes:
   icommerce_data:
   tailscale_state:
+  caddy_data:
+  caddy_config:
