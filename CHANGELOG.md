@@ -6,6 +6,19 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-08
+
+Major release introducing the self-hosted omnichannel & agentic **StateSet
+iCommerce Server (`stateset-server`)**, the **12-Region Global Commerce
+Launchpad** (US, South America/LATAM, Southeast Asia, China, Japan, South Korea,
+India, Middle East/GCC, Europe, DACH, Africa, Australia/ANZ), **Zero-SaaS Local
+Payment Rails** (Pix, UPI, SEPA GiroCode, PromptPay, PayNow, COD, Open Invoice),
+**Statutory Tax & E-Invoicing Compliance** (pure-`BigInt` tax-inclusive VAT/GST,
+EU B2B Reverse Charge, ZATCA Phase 1 TLV QR, India CGST/SGST/IGST, EN 16931 /
+UBL 2.1 / XRechnung XML), **Regional PSP Adapters**, **18-Language Storefront
+i18n (with Arabic RTL)**, **Offline-First Retail POS (`/pos`)**, and **CNSA 2.0
+Post-Quantum Sync**.
+
 ### Added
 
 - **Self-Hosted Omnichannel & Agentic iCommerce Server (`stateset-server`)**:

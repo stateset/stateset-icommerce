@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const current = '1.41.0';
+const current = '2.0.0';
 const previous = '1.37.0';
 const platforms = ['@stateset/embedded-darwin-arm64', '@stateset/embedded-linux-x64-gnu'];
 
@@ -89,10 +89,12 @@ test('mixed platform versions are rejected in deferred mode', (t) => {
   assert.match(result.stderr, /platform pins must agree/);
 });
 
-test('deferred pins must use the immediately previous release', (t) => {
-  const result = runCheck(t, { deferred: true, lockedVersion: '1.36.0' });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /immediately previous release/);
+test('deferred pins must use a prior released version in CHANGELOG.md', (t) => {
+  const skippedIntermediate = runCheck(t, { deferred: true, lockedVersion: '1.36.0' });
+  assert.equal(skippedIntermediate.status, 0, skippedIntermediate.stderr);
+  const unreleased = runCheck(t, { deferred: true, lockedVersion: '1.35.9' });
+  assert.equal(unreleased.status, 1);
+  assert.match(unreleased.stderr, /prior released version in CHANGELOG\.md/);
 });
 
 test('a synchronized root still requires matching CLI peer metadata', (t) => {

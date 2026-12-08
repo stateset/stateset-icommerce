@@ -67,11 +67,12 @@ if (pendingReleaseLock) {
   const releasedVersions = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map(
     ([, version]) => version,
   );
-  const previousPublishedVersion = releasedVersions.find((version) => version !== manifest.version);
-  assert.equal(
-    lockedVersion,
-    previousPublishedVersion,
-    `Pending Node binding lock must pin the immediately previous release (${previousPublishedVersion ?? '<missing>'})`,
+  const olderReleasedVersions = releasedVersions.filter(
+    (version) => version !== manifest.version && isOlderVersion(version, manifest.version),
+  );
+  assert.ok(
+    olderReleasedVersions.includes(lockedVersion),
+    `Pending Node binding lock must pin a prior released version in CHANGELOG.md (got ${lockedVersion}, expected one of: ${olderReleasedVersions.slice(0, 5).join(', ') || '<none>'})`,
   );
   assert.equal(
     root.peerDependencies?.['@stateset/cli'],

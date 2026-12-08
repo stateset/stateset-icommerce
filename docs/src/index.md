@@ -6,7 +6,7 @@ StateSet iCommerce is a portable, AI-native commerce engine that runs in-process
 
 Think of it as the **SQLite of Commerce**: embed a full commerce engine in any application, in any language, with a single dependency.
 
-Current release: **1.41.0**
+Current release: **2.0.0**
 
 > **Try it in 10 seconds (zero API keys, zero network):**
 > `npx -y -p @stateset/cli stateset-demo` ·
@@ -143,4 +143,4 @@ No data migration between tiers. See [Product Tiers](tiers.md).
 Current workspace and binding counts live in [Workspace Inventory](appendix/workspace-inventory.md).
 6. [Trust Foundation](trust-foundation.md) — current trust posture and open gaps
 
-Current release: **1.41.0**
+Current release: **2.0.0**

@@ -7,5 +7,5 @@ rescue LoadError
 end
 
 module StateSet
-  VERSION = '1.41.0'
+  VERSION = '2.0.0'
 end

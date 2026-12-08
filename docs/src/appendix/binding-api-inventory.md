@@ -34,16 +34,16 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 
 | Language | Ecosystem | Package | Version | Coverage | Summary |
 | --- | --- | --- | --- | --- | --- |
-| .NET | NuGet | `StateSet.Embedded` | `1.41.0` | `detailed` | 245 API methods |
+| .NET | NuGet | `StateSet.Embedded` | `2.0.0` | `detailed` | 245 API methods |
 | Go | Go modules | `github.com/stateset/stateset-icommerce/bindings/go/stateset` | — | `detailed` | 1240 API methods |
-| Java | Maven | `com.stateset:embedded` | `1.41.0` | `package-manifest` | manifest coverage |
-| Kotlin | Maven | `com.stateset:embedded-kotlin` | `1.41.0` | `package-manifest` | manifest coverage |
-| Node.js | npm | `@stateset/embedded` | `1.41.0` | `detailed` | 12 export entrypoints |
-| PHP | Composer | `stateset/embedded` | `1.41.0` | `package-manifest` | manifest coverage |
-| Python | PyPI | `stateset-embedded` | `1.41.0` | `detailed` | 393 public symbols |
-| Ruby | RubyGems | `stateset_embedded` | `1.41.0` | `package-manifest` | manifest coverage |
+| Java | Maven | `com.stateset:embedded` | `2.0.0` | `package-manifest` | manifest coverage |
+| Kotlin | Maven | `com.stateset:embedded-kotlin` | `2.0.0` | `package-manifest` | manifest coverage |
+| Node.js | npm | `@stateset/embedded` | `2.0.0` | `detailed` | 12 export entrypoints |
+| PHP | Composer | `stateset/embedded` | `2.0.0` | `package-manifest` | manifest coverage |
+| Python | PyPI | `stateset-embedded` | `2.0.0` | `detailed` | 393 public symbols |
+| Ruby | RubyGems | `stateset_embedded` | `2.0.0` | `package-manifest` | manifest coverage |
 | Swift | SwiftPM | `StateSet` | — | `detailed` | 71 API methods |
-| WASM | npm | `@stateset/embedded-wasm` | `1.41.0` | `package-manifest` | manifest coverage |
+| WASM | npm | `@stateset/embedded-wasm` | `2.0.0` | `package-manifest` | manifest coverage |
 
 ## Node.js Exports
 

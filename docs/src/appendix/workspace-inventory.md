@@ -13,7 +13,7 @@ Machine-readable output lives at `artifacts/compatibility/workspace-inventory.js
 
 | Metric | Value |
 | --- | --- |
-| Workspace version | `1.41.0` |
+| Workspace version | `2.0.0` |
 | Workspace members | 31 |
 | Default members | 19 |
 | Rust crates in workspace | 23 |
@@ -93,8 +93,8 @@ workspace membership because they require host runtimes or headers.
 | `tools` | 100 |
 | `commands` | 90 |
 | `a2a` | 78 |
+| `server` | 42 |
 | `mcp` | 39 |
-| `server` | 39 |
 | `channels` | 29 |
 | `sync` | 26 |
 | `adapters` | 23 |

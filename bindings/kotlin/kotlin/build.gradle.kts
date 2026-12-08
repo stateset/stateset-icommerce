@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.stateset"
-version = "1.41.0"
+version = "2.0.0"
 
 repositories {
     mavenCentral()

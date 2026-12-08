@@ -8,7 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="StateSet.Embedded" Version="1.41.0" />
+    <PackageReference Include="StateSet.Embedded" Version="2.0.0" />
   </ItemGroup>
 
 </Project>
