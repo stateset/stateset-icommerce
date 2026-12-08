@@ -44,6 +44,12 @@ import {
   reconcileInboundWebhookEvent,
   verifyInboundWebhookSignature,
 } from './inbound-webhooks.js';
+import {
+  disablePlaybook,
+  enablePlaybook,
+  getPlaybookById,
+  listPlaybooksWithState,
+} from './playbooks.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -1632,12 +1638,96 @@ export async function createIcommerceServer(options = {}) {
         const limit = parseIntParam(url.searchParams.get('limit'), 50, { min: 1, max: 200 });
         const entries = store.listRecentEvents({
           limit,
-          types: ['commerce', 'client', 'escalation', 'server.backup', 'server.policy'],
+          types: [
+            'commerce',
+            'client',
+            'escalation',
+            'server.backup',
+            'server.policy',
+            'server.playbook',
+          ],
         });
         return sendJson(res, 200, {
           entries,
           lastSeq: store.getLastEventSeq(),
         });
+      }
+
+      // Autonomous Ops Playbooks (`/api/server/playbooks`)
+      if (method === 'GET' && pathname === '/api/server/playbooks') {
+        const auth = requireAuth(req, res, 'viewer');
+        if (!auth) return;
+        return sendJson(res, 200, {
+          playbooks: listPlaybooksWithState(store),
+        });
+      }
+
+      const playbookActionMatch = pathname.match(
+        /^\/api\/server\/playbooks\/([^/]+)\/(enable|disable|run)$/,
+      );
+      if (method === 'POST' && playbookActionMatch) {
+        const auth = requireAuth(req, res, 'operator');
+        if (!auth) return;
+        const playbookId = decodeURIComponent(playbookActionMatch[1]).toLowerCase();
+        const action = playbookActionMatch[2];
+        const pb = getPlaybookById(playbookId);
+        if (!pb) {
+          return sendJson(res, 404, { error: `Unknown playbook: ${playbookId}` });
+        }
+        const body = await readJsonBody(req);
+        try {
+          if (action === 'enable') {
+            const updated = enablePlaybook(store, playbookId, {
+              intervalMinutes: body.intervalMinutes ?? body.interval_minutes ?? null,
+            });
+            eventBus.publish('server.playbook.enabled', {
+              playbook_id: updated.id,
+              schedule_id: updated.scheduleId,
+              interval_minutes: updated.intervalMinutes,
+              actor: auth.principal.name,
+            });
+            return sendJson(res, 200, { success: true, playbook: updated });
+          }
+          if (action === 'disable') {
+            const updated = disablePlaybook(store, playbookId);
+            eventBus.publish('server.playbook.disabled', {
+              playbook_id: updated.id,
+              schedule_id: updated.scheduleId,
+              actor: auth.principal.name,
+            });
+            return sendJson(res, 200, { success: true, playbook: updated });
+          }
+          // action === 'run'
+          const createdLoop = store.createLoop({
+            task: pb.task,
+          });
+          const loopId = createdLoop.loop?.loop_id || null;
+          if (loopId) {
+            eventBus.publish(
+              'loop.started',
+              {
+                loop_id: loopId,
+                task: pb.task,
+                source: `playbook:${pb.id}`,
+                actor: auth.principal.name,
+              },
+              { sessionId: loopId },
+            );
+            eventBus.publish('server.playbook.triggered', {
+              playbook_id: pb.id,
+              loop_id: loopId,
+              actor: auth.principal.name,
+            });
+            loopRunner.dispatchLoop(loopId);
+          }
+          return sendJson(res, 200, {
+            success: true,
+            playbookId: pb.id,
+            loopId,
+          });
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
       }
 
       if (method === 'GET' && pathname === '/api/server/metrics') {

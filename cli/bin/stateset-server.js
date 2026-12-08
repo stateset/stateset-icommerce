@@ -85,6 +85,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
                              Inspect or operate on live commerce store data
   ${chalk.yellow('webhooks')} [ls|add|remove]   Manage verified inbound commerce webhook sources
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
+  ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
 
 ${chalk.dim('REMOTE ACCESS & HOSTS:')}
   ${chalk.yellow('tailscale')} [on|off|status]  Manage Tailscale Serve private HTTPS
@@ -151,6 +152,7 @@ ${chalk.dim('COMMON OPTIONS:')}
   --status <state>           Review moderation status: approved, rejected, flagged, pending
   --auto-task <prompt>       Autonomous agent task triggered by \`webhooks add\`
   --reconcile                Enable governed payment/refund reconciliation on \`webhooks add\`
+  --interval <minutes>       Schedule cadence in minutes for \`playbooks enable\`
   --recent                   Print recent \`events\` history and exit
   --types <a,b>              Filter \`events\` by comma-separated event types
   --json                     Output machine-readable JSON
@@ -2105,6 +2107,72 @@ async function cmdWebhooks(positionals, values) {
   console.log('');
 }
 
+async function cmdPlaybooks(positionals, values) {
+  const sub = (positionals[1] || 'ls').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'enable') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server playbooks enable <id> [--interval <min>]');
+    const body = {};
+    if (values.interval !== undefined) {
+      body.intervalMinutes = Number.parseInt(values.interval, 10);
+    }
+    const res = await apiRequest(conn, `/api/server/playbooks/${encodeURIComponent(id)}/enable`, {
+      method: 'POST',
+      body,
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(
+        chalk.green(
+          `Enabled playbook "${res.playbook.name}" (every ${res.playbook.intervalMinutes} min).`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (sub === 'disable') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server playbooks disable <id>');
+    const res = await apiRequest(conn, `/api/server/playbooks/${encodeURIComponent(id)}/disable`, {
+      method: 'POST',
+      body: {},
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.yellow(`Disabled playbook "${res.playbook.name}".`));
+    return;
+  }
+
+  if (sub === 'run') {
+    const id = positionals[2];
+    if (!id) throw new Error('Usage: stateset-server playbooks run <id>');
+    const res = await apiRequest(conn, `/api/server/playbooks/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      body: {},
+    });
+    if (values.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(chalk.green(`Triggered playbook "${id}" (loop ${res.loopId}).`));
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/server/playbooks');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  Autonomous Ops Playbooks (${(data.playbooks || []).length})`));
+  for (const pb of data.playbooks || []) {
+    const state = pb.enabled ? chalk.green('enabled ') : chalk.dim('disabled');
+    console.log(
+      `    ${chalk.cyan(pb.id.padEnd(26))} ${state}  every ${String(pb.intervalMinutes).padStart(4)}m  ${pb.name}`,
+    );
+  }
+  console.log('');
+}
+
 async function cmdMetrics(values) {
   const conn = resolveConnection(values);
   if (values.prometheus) {
@@ -2491,6 +2559,7 @@ async function main() {
       secret: { type: 'string' },
       'auto-task': { type: 'string' },
       reconcile: { type: 'boolean', default: false },
+      interval: { type: 'string' },
       tracking: { type: 'string' },
       sku: { type: 'string' },
       price: { type: 'string' },
@@ -2610,6 +2679,10 @@ async function main() {
       return;
     case 'outbound':
       await cmdOutbound(positionals, values);
+      return;
+    case 'playbooks':
+    case 'playbook':
+      await cmdPlaybooks(positionals, values);
       return;
     case 'backup':
     case 'backups':

@@ -175,6 +175,11 @@ export function renderOperatorDashboard({
         </section>
 
         <section class="card">
+          <div class="item-top" style="margin-bottom:10px"><span>Autonomous Ops Playbooks</span><span id="playbooks-count" class="sub">0</span></div>
+          <div id="playbooks-list" class="list"></div>
+        </section>
+
+        <section class="card">
           <div class="item-top" style="margin-bottom:10px"><span>Operator Audit Trail (/api/server/audit)</span><span id="audit-count" class="sub">0</span></div>
           <div id="audit-list" class="list"></div>
         </section>
@@ -244,7 +249,8 @@ export function renderOperatorDashboard({
           api('/api/commerce/returns?limit=10'),
           api('/api/commerce/promotions?limit=10'),
           api('/api/server/policy'),
-          api('/api/commerce/analytics?period=all_time')
+          api('/api/commerce/analytics?period=all_time'),
+          api('/api/server/playbooks')
         ]);
 
         if (results[8] && results[8].status === 'fulfilled') {
@@ -464,6 +470,49 @@ export function renderOperatorDashboard({
               aList.appendChild(makeItem(entry.type, '#' + entry.seq, JSON.stringify(entry.payload || {})));
             });
           }
+        }
+        if (results[10] && results[10].status === 'fulfilled') {
+          var pbs = results[10].value.playbooks || [];
+          var activeCount = pbs.filter(function (p) { return p.enabled; }).length;
+          document.getElementById('playbooks-count').textContent = activeCount + '/' + pbs.length + ' active';
+          var pbList = document.getElementById('playbooks-list');
+          clearEl(pbList);
+          pbs.forEach(function (pb) {
+            var item = makeItem(
+              pb.name,
+              (pb.enabled ? 'ACTIVE · every ' + pb.intervalMinutes + 'm' : 'OFF'),
+              pb.description
+            );
+            var row = document.createElement('div');
+            row.className = 'row';
+            row.style.marginTop = '8px';
+            var toggleBtn = document.createElement('button');
+            toggleBtn.className = pb.enabled ? 'btn' : 'btn primary';
+            toggleBtn.textContent = pb.enabled ? 'Disable' : 'Enable';
+            toggleBtn.addEventListener('click', function () {
+              api('/api/server/playbooks/' + encodeURIComponent(pb.id) + '/' + (pb.enabled ? 'disable' : 'enable'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+              }).then(function (r) { showOutput(r); void refreshAll(); })
+                .catch(function (e) { showOutput(e.message); });
+            });
+            var runBtn = document.createElement('button');
+            runBtn.className = 'btn';
+            runBtn.textContent = 'Run Now';
+            runBtn.addEventListener('click', function () {
+              api('/api/server/playbooks/' + encodeURIComponent(pb.id) + '/run', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+              }).then(function (r) { showOutput(r); void refreshAll(); })
+                .catch(function (e) { showOutput(e.message); });
+            });
+            row.appendChild(toggleBtn);
+            row.appendChild(runBtn);
+            item.appendChild(row);
+            pbList.appendChild(item);
+          });
         }
       }
 

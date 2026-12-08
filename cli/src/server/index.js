@@ -49,6 +49,14 @@ export {
   resolveStrictKernelConfig,
 } from './kernel-init.js';
 export {
+  OPS_PLAYBOOKS,
+  playbookScheduleId,
+  getPlaybookById,
+  listPlaybooksWithState,
+  enablePlaybook,
+  disablePlaybook,
+} from './playbooks.js';
+export {
   LAUNCHD_LABEL,
   getRuntimePaths,
   readRuntimeMetadata,

@@ -39,6 +39,12 @@ import {
   parseReconcilablePaymentEvent,
   verifyInboundWebhookSignature,
 } from '../../src/server/inbound-webhooks.js';
+import {
+  OPS_PLAYBOOKS,
+  disablePlaybook,
+  enablePlaybook,
+  listPlaybooksWithState,
+} from '../../src/server/playbooks.js';
 
 test('ServerStateStore persists server identity and one-time pairing codes atomically', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-srv-store-'));
@@ -693,6 +699,39 @@ test('inbound webhook verifier enforces Stripe timestamp skew, exact BigInt deci
     assert.equal(second.duplicate, true);
     assert.equal(second.id, first.id);
     assert.equal(store.listWebhookEvents({ source: 'stripe' }).length, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test('Autonomous Ops Playbooks map idempotently onto persistent schedules with interval validation', () => {
+  const store = new ServerStateStore({ dbPath: ':memory:' });
+  try {
+    const initial = listPlaybooksWithState(store);
+    assert.equal(initial.length, OPS_PLAYBOOKS.length);
+    assert.ok(initial.every((pb) => pb.enabled === false));
+
+    const enabled = enablePlaybook(store, 'low-stock-watchdog', { intervalMinutes: 120 });
+    assert.equal(enabled.enabled, true);
+    assert.equal(enabled.intervalMinutes, 120);
+    assert.equal(enabled.scheduleId, 'sched_pb_low-stock-watchdog');
+    assert.ok(enabled.nextRunAt);
+
+    // Re-enabling updates the existing schedule without duplicating rows
+    const updated = enablePlaybook(store, 'low-stock-watchdog', { intervalMinutes: 180 });
+    assert.equal(updated.intervalMinutes, 180);
+    assert.equal(store.listSchedules().length, 1);
+
+    // Rejects invalid interval or unknown playbook ID
+    assert.throws(
+      () => enablePlaybook(store, 'low-stock-watchdog', { intervalMinutes: 0 }),
+      /between 1 and 43200/,
+    );
+    assert.throws(() => enablePlaybook(store, 'nonexistent'), /Unknown playbook/);
+
+    const disabled = disablePlaybook(store, 'low-stock-watchdog');
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.nextRunAt, null);
   } finally {
     store.close();
   }

@@ -133,6 +133,7 @@ stateset-server store archive-product <product-id>
 stateset-server events [--recent] [--types commerce,escalation]
 stateset-server webhooks [ls | add <source> [--secret <sec>] [--auto-task "..."] [--reconcile] | remove <source>]
 stateset-server outbound [ls | add <name> <https-url> [--events commerce.*] | test <id> | replay <dlv-id> | remove <id>]
+stateset-server playbooks [ls | enable <id> [--interval 360] | disable <id> | run <id>]
 
 # Governed Strict Mode (Kernel Policy on /mcp)
 # 1) Bootstrap operator-owned mode-0600 kernel policy, principal, and optional spend caps:

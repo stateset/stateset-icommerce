@@ -3169,3 +3169,111 @@ test('iCommerce Server enforces webhook replay protection and governed Stripe pa
     await server.close();
   }
 });
+
+test('iCommerce Server manages Autonomous Ops Playbooks via REST API, CLI, and Dashboard', async () => {
+  const adminToken = 'ss_srv_playbooks_token_909';
+  const server = await createIcommerceServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: 'Playbooks Store',
+    seedDemo: false,
+    allowApply: true,
+    enableMcp: false,
+    useLlm: false,
+    loopExecutor: async ({ task }) => ({
+      summary: `Executed playbook task: ${task.slice(0, 40)}`,
+      actions: [],
+    }),
+    bootstrapPrincipals: [{ name: 'Admin', role: 'admin', token: adminToken }],
+  });
+
+  try {
+    const info = await server.start();
+
+    // 1. CLI list returns all 5 built-in playbooks disabled initially
+    const listOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'playbooks',
+          'ls',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(listOut.playbooks.length, 5);
+    assert.ok(listOut.playbooks.every((p) => p.enabled === false));
+
+    // 2. CLI enable with custom interval
+    const enableOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'playbooks',
+          'enable',
+          'low-stock-watchdog',
+          '--interval',
+          '90',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(enableOut.success, true);
+    assert.equal(enableOut.playbook.enabled, true);
+    assert.equal(enableOut.playbook.intervalMinutes, 90);
+
+    // 3. CLI immediate run dispatches a live loop and publishes audit/SSE events
+    const runOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'playbooks',
+          'run',
+          'daily-store-briefing',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(runOut.success, true);
+    assert.equal(runOut.playbookId, 'daily-store-briefing');
+    assert.ok(runOut.loopId);
+
+    // 4. CLI disable turns off schedule cleanly
+    const disableOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [
+          SERVER_BIN,
+          'playbooks',
+          'disable',
+          'low-stock-watchdog',
+          '--server',
+          info.url,
+          '--token',
+          adminToken,
+          '--json',
+        ])
+      ).stdout,
+    );
+    assert.equal(disableOut.success, true);
+    assert.equal(disableOut.playbook.enabled, false);
+
+    // 5. Operator Web Dashboard includes the Autonomous Ops Playbooks panel
+    const dashHtml = await fetch(`${info.url}/`).then((r) => r.text());
+    assert.match(dashHtml, /Autonomous Ops Playbooks/);
+    assert.match(dashHtml, /\/api\/server\/playbooks/);
+  } finally {
+    await server.close();
+  }
+});
