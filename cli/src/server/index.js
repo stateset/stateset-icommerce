@@ -94,6 +94,16 @@ export {
   renderBarcodeLabelSheetHtml,
   renderPosRefundReceiptHtml,
 } from './barcode-labels.js';
+export {
+  B2B_PAYMENT_TERMS,
+  DEFAULT_B2B_VOLUME_TIERS,
+  normalizePaymentTerms,
+  computeDueDateIso,
+  resolveVolumeTierForLine,
+  calculateWholesaleQuote,
+  renderWholesaleQuoteDocumentHtml,
+  renderWholesalePortalHtml,
+} from './b2b-wholesale.js';
 export { SUPPORTED_STOREFRONT_LANGS, resolveStorefrontLanguage } from './storefront-i18n.js';
 export {
   GLOBAL_REGIONAL_PROFILES,

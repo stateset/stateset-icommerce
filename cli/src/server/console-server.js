@@ -60,6 +60,7 @@ import { handleMediaRoutes } from './routes/media.js';
 import { handleMobileChatRoutes } from './routes/mobile-chat.js';
 import { handlePosRoutes } from './routes/pos.js';
 import { handleStorefrontRoutes } from './routes/storefront.js';
+import { handleB2bLocationRoutes } from './routes/b2b-locations.js';
 import { handleWebhookRoutes } from './routes/webhooks.js';
 import { handleOpsRoutes } from './routes/ops.js';
 
@@ -1567,6 +1568,7 @@ export async function createIcommerceServer(options = {}) {
         stripeSecretKey,
         stripeApiBaseUrl,
         stripeFetch,
+        authenticate,
         requireAuth,
         checkPublicStorefrontRateLimit,
         checkCommerceWriteGuards,
@@ -1603,6 +1605,7 @@ export async function createIcommerceServer(options = {}) {
       if (await handlePosRoutes(req, res, pathname, method, routeCtx)) return;
       if (await handleCustomerAccountRoutes(req, res, pathname, method, routeCtx)) return;
       if (await handleStorefrontRoutes(req, res, pathname, method, url, routeCtx)) return;
+      if (await handleB2bLocationRoutes(req, res, pathname, method, url, routeCtx)) return;
       if (await handleEmailShippingTaxRoutes(req, res, pathname, method, routeCtx)) return;
 
       // ------------------------------------------------------------------------
@@ -1637,6 +1640,8 @@ export async function createIcommerceServer(options = {}) {
             webhooks: true,
             storefront: Boolean(store.getStorefrontConfig().enabled),
             pos: true,
+            wholesale: true,
+            locations: true,
             demoGlobal: Boolean(demoGlobal),
             mcp: Boolean(mcpNodeHandler),
             tailscaleAuth: Boolean(trustTailscaleHeaders),

@@ -565,6 +565,86 @@ CREATE TABLE IF NOT EXISTS storefront_pickups (
 
 CREATE INDEX IF NOT EXISTS idx_sf_pickups_status ON storefront_pickups(status, ready_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sf_pickups_order_num ON storefront_pickups(order_number);
+
+CREATE TABLE IF NOT EXISTS store_locations (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'retail',
+  address TEXT,
+  country_code TEXT,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  pickup_enabled INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS location_inventory (
+  location_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  quantity INTEGER NOT NULL DEFAULT 0,
+  reorder_point INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (location_id, sku),
+  FOREIGN KEY (location_id) REFERENCES store_locations(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS stock_transfers (
+  id TEXT PRIMARY KEY,
+  from_location_id TEXT NOT NULL,
+  to_location_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'in_transit',
+  items_json TEXT NOT NULL,
+  reference_note TEXT,
+  created_by TEXT,
+  received_by TEXT,
+  created_at TEXT NOT NULL,
+  received_at TEXT,
+  FOREIGN KEY (from_location_id) REFERENCES store_locations(id),
+  FOREIGN KEY (to_location_id) REFERENCES store_locations(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_transfers_status ON stock_transfers(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS b2b_price_tiers (
+  id TEXT PRIMARY KEY,
+  sku TEXT,
+  min_qty INTEGER NOT NULL,
+  discount_bps INTEGER NOT NULL,
+  label TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_b2b_price_tiers_sku_qty ON b2b_price_tiers(sku, min_qty ASC);
+
+CREATE TABLE IF NOT EXISTS b2b_quotes (
+  id TEXT PRIMARY KEY,
+  quote_number TEXT NOT NULL UNIQUE,
+  company_name TEXT NOT NULL,
+  contact_email TEXT NOT NULL,
+  buyer_tax_id TEXT,
+  buyer_country TEXT,
+  po_number TEXT,
+  payment_terms TEXT NOT NULL DEFAULT 'net_30',
+  due_date TEXT,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  status TEXT NOT NULL DEFAULT 'pending',
+  subtotal TEXT NOT NULL,
+  volume_discount TEXT NOT NULL DEFAULT '0.00',
+  tax_amount TEXT NOT NULL DEFAULT '0.00',
+  total TEXT NOT NULL,
+  reverse_charge_applied INTEGER NOT NULL DEFAULT 0,
+  items_json TEXT NOT NULL,
+  quote_digest TEXT NOT NULL,
+  converted_order_id TEXT,
+  converted_order_number TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_b2b_quotes_status ON b2b_quotes(status, created_at DESC);
 `;
 
 export class ServerStateStore {
@@ -3894,6 +3974,626 @@ export class ServerStateStore {
         pickup.id,
       );
     return this.getStorefrontPickupByOrder(pickup.id);
+  }
+
+  // --------------------------------------------------------------------------
+  // Multi-Location Retail Stores, Per-Location Inventory & Stock Transfers
+  // --------------------------------------------------------------------------
+
+  _rowToStoreLocation(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      code: row.code,
+      name: row.name,
+      type: row.type,
+      address: row.address ?? null,
+      countryCode: row.country_code ?? null,
+      currency: row.currency,
+      pickupEnabled: Boolean(row.pickup_enabled),
+      active: Boolean(row.active),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  _rowToStockTransfer(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      fromLocationId: row.from_location_id,
+      toLocationId: row.to_location_id,
+      status: row.status,
+      items: safeJsonParse(row.items_json, []),
+      referenceNote: row.reference_note ?? null,
+      createdBy: row.created_by ?? null,
+      receivedBy: row.received_by ?? null,
+      createdAt: row.created_at,
+      receivedAt: row.received_at ?? null,
+    };
+  }
+
+  createStoreLocation({
+    code,
+    name,
+    type = 'retail',
+    address = null,
+    countryCode = null,
+    currency = 'USD',
+    pickupEnabled = true,
+  } = {}) {
+    const cleanCode = String(code || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '-')
+      .slice(0, 48);
+    const cleanName = String(name || '')
+      .trim()
+      .slice(0, 120);
+    if (!cleanCode || !cleanName) {
+      const err = new Error('Location code and name are required.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const cleanType = ['retail', 'warehouse', 'popup'].includes(String(type).toLowerCase())
+      ? String(type).toLowerCase()
+      : 'retail';
+    const existing = this.db
+      .prepare('SELECT id FROM store_locations WHERE code = ?')
+      .get(cleanCode);
+    if (existing) {
+      const err = new Error(`Location code "${cleanCode}" already exists.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    const id = `loc_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO store_locations (
+           id, code, name, type, address, country_code, currency, pickup_enabled, active, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      )
+      .run(
+        id,
+        cleanCode,
+        cleanName,
+        cleanType,
+        address ? String(address).trim().slice(0, 300) : null,
+        countryCode ? String(countryCode).trim().toUpperCase().slice(0, 2) : null,
+        String(currency || 'USD')
+          .trim()
+          .toUpperCase()
+          .slice(0, 8),
+        pickupEnabled ? 1 : 0,
+        now,
+        now,
+      );
+    return this.getStoreLocation(id);
+  }
+
+  getStoreLocation(idOrCode) {
+    const clean = String(idOrCode || '').trim();
+    if (!clean) return null;
+    const row = this.db
+      .prepare('SELECT * FROM store_locations WHERE id = ? OR code = ? LIMIT 1')
+      .get(clean, clean.toLowerCase());
+    return this._rowToStoreLocation(row);
+  }
+
+  listStoreLocations({ activeOnly = false, pickupOnly = false } = {}) {
+    const clauses = [];
+    if (activeOnly) clauses.push('active = 1');
+    if (pickupOnly) clauses.push('pickup_enabled = 1 AND active = 1');
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM store_locations ${whereSql} ORDER BY created_at ASC`)
+      .all();
+    return rows.map((r) => this._rowToStoreLocation(r));
+  }
+
+  setLocationInventory(
+    locationIdOrCode,
+    { sku, quantity = null, delta = null, reorderPoint = null } = {},
+  ) {
+    const loc = this.getStoreLocation(locationIdOrCode);
+    if (!loc) {
+      const err = new Error(`Store location not found: ${locationIdOrCode}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    const cleanSku = String(sku || '').trim();
+    if (!cleanSku) {
+      const err = new Error('sku is required.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const existing = this.db
+      .prepare(
+        'SELECT quantity, reorder_point FROM location_inventory WHERE location_id = ? AND sku = ?',
+      )
+      .get(loc.id, cleanSku);
+    const prevQty = existing ? Number(existing.quantity) : 0;
+    const prevReorder = existing ? Number(existing.reorder_point) : 0;
+    let nextQty = prevQty;
+    if (quantity !== null && quantity !== undefined) {
+      nextQty = Number.parseInt(String(quantity), 10);
+    } else if (delta !== null && delta !== undefined) {
+      nextQty = prevQty + Number.parseInt(String(delta), 10);
+    } else {
+      const err = new Error('Either quantity or delta is required.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!Number.isInteger(nextQty) || nextQty < 0) {
+      const err = new Error('Resulting location inventory quantity cannot be negative.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const nextReorder =
+      reorderPoint !== null && reorderPoint !== undefined
+        ? Math.max(0, Number.parseInt(String(reorderPoint), 10) || 0)
+        : prevReorder;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO location_inventory (location_id, sku, quantity, reorder_point, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(location_id, sku) DO UPDATE SET
+           quantity = excluded.quantity,
+           reorder_point = excluded.reorder_point,
+           updated_at = excluded.updated_at`,
+      )
+      .run(loc.id, cleanSku, nextQty, nextReorder, now);
+    return {
+      locationId: loc.id,
+      locationCode: loc.code,
+      sku: cleanSku,
+      quantity: nextQty,
+      reorderPoint: nextReorder,
+      lowStock: nextReorder > 0 && nextQty <= nextReorder,
+      updatedAt: now,
+    };
+  }
+
+  listLocationInventory(locationIdOrCode) {
+    const loc = this.getStoreLocation(locationIdOrCode);
+    if (!loc) return null;
+    const rows = this.db
+      .prepare('SELECT * FROM location_inventory WHERE location_id = ? ORDER BY sku ASC')
+      .all(loc.id);
+    return {
+      location: loc,
+      items: rows.map((r) => ({
+        locationId: loc.id,
+        locationCode: loc.code,
+        sku: r.sku,
+        quantity: Number(r.quantity),
+        reorderPoint: Number(r.reorder_point),
+        lowStock: Number(r.reorder_point) > 0 && Number(r.quantity) <= Number(r.reorder_point),
+        updatedAt: r.updated_at,
+      })),
+    };
+  }
+
+  createStockTransfer({
+    fromLocation,
+    toLocation,
+    items = [],
+    referenceNote = null,
+    actor = 'operator',
+  } = {}) {
+    const fromLoc = this.getStoreLocation(fromLocation);
+    const toLoc = this.getStoreLocation(toLocation);
+    if (!fromLoc) {
+      const err = new Error(`Source location not found: ${fromLocation}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (!toLoc) {
+      const err = new Error(`Destination location not found: ${toLocation}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (fromLoc.id === toLoc.id) {
+      const err = new Error('Source and destination locations must be different.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      const err = new Error('Transfer requires at least one { sku, quantity } item.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const normalized = items.map((it) => {
+      const sku = String(it?.sku || '').trim();
+      const qty = Number.parseInt(String(it?.quantity ?? 0), 10);
+      if (!sku || !Number.isInteger(qty) || qty <= 0) {
+        const err = new Error(`Invalid transfer item for SKU "${sku}" (quantity must be > 0).`);
+        err.statusCode = 400;
+        throw err;
+      }
+      return { sku, quantity: qty };
+    });
+
+    const id = `xfr_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of normalized) {
+        const row = this.db
+          .prepare('SELECT quantity FROM location_inventory WHERE location_id = ? AND sku = ?')
+          .get(fromLoc.id, item.sku);
+        const avail = row ? Number(row.quantity) : 0;
+        if (avail < item.quantity) {
+          const err = new Error(
+            `Insufficient stock at ${fromLoc.code} for ${item.sku}: requested ${item.quantity}, available ${avail}.`,
+          );
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+      for (const item of normalized) {
+        this.db
+          .prepare(
+            'UPDATE location_inventory SET quantity = quantity - ?, updated_at = ? WHERE location_id = ? AND sku = ?',
+          )
+          .run(item.quantity, now, fromLoc.id, item.sku);
+      }
+      this.db
+        .prepare(
+          `INSERT INTO stock_transfers (
+             id, from_location_id, to_location_id, status, items_json, reference_note, created_by, created_at
+           ) VALUES (?, ?, ?, 'in_transit', ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          fromLoc.id,
+          toLoc.id,
+          JSON.stringify(normalized),
+          referenceNote ? String(referenceNote).trim().slice(0, 300) : null,
+          String(actor || 'operator')
+            .trim()
+            .slice(0, 80),
+          now,
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getStockTransfer(id);
+  }
+
+  getStockTransfer(id) {
+    const row = this.db
+      .prepare('SELECT * FROM stock_transfers WHERE id = ?')
+      .get(String(id || '').trim());
+    return this._rowToStockTransfer(row);
+  }
+
+  listStockTransfers({ status = null, limit = 50 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (status && String(status).trim()) {
+      clauses.push('status = ?');
+      params.push(String(status).trim().toLowerCase());
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(String(limit || 50), 10) || 50));
+    params.push(safeLimit);
+    const rows = this.db
+      .prepare(`SELECT * FROM stock_transfers ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => this._rowToStockTransfer(r));
+  }
+
+  receiveStockTransfer(id, { actor = 'operator' } = {}) {
+    const xfr = this.getStockTransfer(id);
+    if (!xfr) {
+      const err = new Error(`Stock transfer not found: ${id}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (xfr.status !== 'in_transit') {
+      const err = new Error(`Stock transfer ${xfr.id} is already ${xfr.status}.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of xfr.items) {
+        this.db
+          .prepare(
+            `INSERT INTO location_inventory (location_id, sku, quantity, reorder_point, updated_at)
+             VALUES (?, ?, ?, 0, ?)
+             ON CONFLICT(location_id, sku) DO UPDATE SET
+               quantity = quantity + excluded.quantity,
+               updated_at = excluded.updated_at`,
+          )
+          .run(xfr.toLocationId, item.sku, item.quantity, now);
+      }
+      this.db
+        .prepare(
+          `UPDATE stock_transfers
+           SET status = 'received', received_by = ?, received_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          String(actor || 'operator')
+            .trim()
+            .slice(0, 80),
+          now,
+          xfr.id,
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getStockTransfer(xfr.id);
+  }
+
+  cancelStockTransfer(id, { actor = 'operator' } = {}) {
+    const xfr = this.getStockTransfer(id);
+    if (!xfr) {
+      const err = new Error(`Stock transfer not found: ${id}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (xfr.status !== 'in_transit') {
+      const err = new Error(
+        `Stock transfer ${xfr.id} cannot be cancelled (status: ${xfr.status}).`,
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of xfr.items) {
+        this.db
+          .prepare(
+            `INSERT INTO location_inventory (location_id, sku, quantity, reorder_point, updated_at)
+             VALUES (?, ?, ?, 0, ?)
+             ON CONFLICT(location_id, sku) DO UPDATE SET
+               quantity = quantity + excluded.quantity,
+               updated_at = excluded.updated_at`,
+          )
+          .run(xfr.fromLocationId, item.sku, item.quantity, now);
+      }
+      this.db
+        .prepare(
+          `UPDATE stock_transfers
+           SET status = 'cancelled', received_by = ?, received_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          String(actor || 'operator')
+            .trim()
+            .slice(0, 80),
+          now,
+          xfr.id,
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getStockTransfer(xfr.id);
+  }
+
+  // --------------------------------------------------------------------------
+  // B2B Wholesale Price Tiers & Net-Terms Quotes / Purchase Orders
+  // --------------------------------------------------------------------------
+
+  _rowToB2bTier(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      sku: row.sku ?? null,
+      minQty: Number(row.min_qty),
+      discountBps: Number(row.discount_bps),
+      label: row.label ?? null,
+      createdAt: row.created_at,
+    };
+  }
+
+  _rowToB2bQuote(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      quoteNumber: row.quote_number,
+      companyName: row.company_name,
+      contactEmail: row.contact_email,
+      buyerTaxId: row.buyer_tax_id ?? null,
+      buyerCountry: row.buyer_country ?? null,
+      poNumber: row.po_number ?? null,
+      paymentTerms: row.payment_terms,
+      dueDate: row.due_date ?? null,
+      currency: row.currency,
+      status: row.status,
+      subtotal: row.subtotal,
+      volumeDiscount: row.volume_discount,
+      taxAmount: row.tax_amount,
+      total: row.total,
+      reverseChargeApplied: Boolean(row.reverse_charge_applied),
+      items: safeJsonParse(row.items_json, []),
+      quoteDigest: row.quote_digest,
+      convertedOrderId: row.converted_order_id ?? null,
+      convertedOrderNumber: row.converted_order_number ?? null,
+      notes: row.notes ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  createB2bPriceTier({ sku = null, minQty, discountBps, label = null } = {}) {
+    const qty = Number.parseInt(String(minQty ?? 0), 10);
+    const bps = Number.parseInt(String(discountBps ?? 0), 10);
+    if (!Number.isInteger(qty) || qty < 1) {
+      const err = new Error('minQty must be a positive integer.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!Number.isInteger(bps) || bps < 1 || bps > 9000) {
+      const err = new Error('discountBps must be an integer between 1 and 9000 (0.01%..90%).');
+      err.statusCode = 400;
+      throw err;
+    }
+    const id = `tier_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    const cleanSku = sku && String(sku).trim() ? String(sku).trim().slice(0, 80) : null;
+    const cleanLabel =
+      label && String(label).trim()
+        ? String(label).trim().slice(0, 80)
+        : `${qty}+ units (${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}% off)`;
+    this.db
+      .prepare(
+        `INSERT INTO b2b_price_tiers (id, sku, min_qty, discount_bps, label, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, cleanSku, qty, bps, cleanLabel, now);
+    const row = this.db.prepare('SELECT * FROM b2b_price_tiers WHERE id = ?').get(id);
+    return this._rowToB2bTier(row);
+  }
+
+  listB2bPriceTiers() {
+    const rows = this.db
+      .prepare('SELECT * FROM b2b_price_tiers ORDER BY sku IS NOT NULL, min_qty ASC')
+      .all();
+    return rows.map((r) => this._rowToB2bTier(r));
+  }
+
+  deleteB2bPriceTier(id) {
+    const res = this.db
+      .prepare('DELETE FROM b2b_price_tiers WHERE id = ?')
+      .run(String(id || '').trim());
+    return Number(res?.changes || 0) > 0;
+  }
+
+  createB2bQuote({
+    companyName,
+    contactEmail,
+    buyerTaxId = null,
+    buyerCountry = null,
+    poNumber = null,
+    computedQuote,
+    notes = null,
+  } = {}) {
+    const cleanCompany = String(companyName || '')
+      .trim()
+      .slice(0, 140);
+    const cleanEmail = String(contactEmail || '')
+      .trim()
+      .toLowerCase();
+    if (!cleanCompany || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const err = new Error('companyName and a valid contactEmail are required.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const id = `b2bq_${crypto.randomBytes(6).toString('hex')}`;
+    const quoteNumber = `QT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO b2b_quotes (
+           id, quote_number, company_name, contact_email, buyer_tax_id, buyer_country, po_number,
+           payment_terms, due_date, currency, status, subtotal, volume_discount, tax_amount, total,
+           reverse_charge_applied, items_json, quote_digest, notes, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        quoteNumber,
+        cleanCompany,
+        cleanEmail,
+        buyerTaxId ? String(buyerTaxId).trim().toUpperCase().slice(0, 64) : null,
+        buyerCountry ? String(buyerCountry).trim().toUpperCase().slice(0, 2) : null,
+        poNumber ? String(poNumber).trim().slice(0, 64) : null,
+        computedQuote.paymentTerms,
+        computedQuote.dueDate,
+        computedQuote.currency,
+        computedQuote.subtotal,
+        computedQuote.volumeDiscount,
+        computedQuote.taxAmount,
+        computedQuote.total,
+        computedQuote.reverseChargeApplied ? 1 : 0,
+        JSON.stringify(computedQuote.items),
+        computedQuote.quoteDigest,
+        notes ? String(notes).trim().slice(0, 500) : null,
+        now,
+        now,
+      );
+    return this.getB2bQuote(id);
+  }
+
+  getB2bQuote(idOrNumber) {
+    const clean = String(idOrNumber || '').trim();
+    if (!clean) return null;
+    const row = this.db
+      .prepare('SELECT * FROM b2b_quotes WHERE id = ? OR quote_number = ? LIMIT 1')
+      .get(clean, clean.toUpperCase());
+    return this._rowToB2bQuote(row);
+  }
+
+  listB2bQuotes({ status = null, limit = 50 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (status && String(status).trim()) {
+      clauses.push('status = ?');
+      params.push(String(status).trim().toLowerCase());
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(String(limit || 50), 10) || 50));
+    params.push(safeLimit);
+    const rows = this.db
+      .prepare(`SELECT * FROM b2b_quotes ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => this._rowToB2bQuote(r));
+  }
+
+  updateB2bQuoteStatus(idOrNumber, nextStatus) {
+    const q = this.getB2bQuote(idOrNumber);
+    if (!q) {
+      const err = new Error(`B2B quote not found: ${idOrNumber}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (q.status === 'converted') {
+      const err = new Error(
+        `B2B quote ${q.quoteNumber} is already converted to order ${q.convertedOrderNumber}.`,
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+    const cleanStatus = String(nextStatus || '').toLowerCase();
+    if (!['pending', 'approved', 'rejected'].includes(cleanStatus)) {
+      const err = new Error('status must be pending, approved, or rejected.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE b2b_quotes SET status = ?, updated_at = ? WHERE id = ?')
+      .run(cleanStatus, now, q.id);
+    return this.getB2bQuote(q.id);
+  }
+
+  markB2bQuoteConverted(idOrNumber, { orderId, orderNumber }) {
+    const q = this.getB2bQuote(idOrNumber);
+    if (!q) return null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE b2b_quotes
+         SET status = 'converted', converted_order_id = ?, converted_order_number = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(String(orderId), String(orderNumber || orderId), now, q.id);
+    return this.getB2bQuote(q.id);
   }
 
   backupToFile(destPath) {

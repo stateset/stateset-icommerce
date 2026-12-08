@@ -92,6 +92,10 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report|refund|refunds|labels|pickups|pickup-complete]
                              Manage POS shifts, 80mm Z-reports, refunds, barcode labels & BOPIS pickups
+  ${chalk.yellow('locations')} [ls|add|stock|transfer|transfers|receive|cancel]
+                             Manage multi-location retail stores, per-location stock & inter-store transfers
+  ${chalk.yellow('wholesale')} [tiers|add-tier|quotes|approve|reject|convert]
+                             Manage B2B volume price tiers & Net-Terms wholesale quotes/POs (/wholesale)
   ${chalk.yellow('email')} [show|set|test|recover-carts] Configure transactional email & run abandoned cart recovery
   ${chalk.yellow('shipping')} [ls|add|preset|rm] Manage regional shipping zones, presets & exact-decimal rates
   ${chalk.yellow('tax')} [ls|add|preset|rm]     Manage regional country/state tax rules & presets (12 global regions)
@@ -3761,6 +3765,261 @@ async function cmdPos(positionals, values) {
   console.log('');
 }
 
+async function cmdLocations(positionals, values) {
+  const sub = (positionals[1] || 'ls').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'add' || sub === 'create') {
+    const code = values.code || positionals[2];
+    const name = values.name || positionals[3];
+    if (!code || !name) {
+      throw new Error(
+        'Usage: stateset-server locations add --code <slug> --name "<Store Name>" [--type retail|warehouse|popup] [--address "..."]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/locations', {
+      method: 'POST',
+      body: {
+        code,
+        name,
+        type: values.type || 'retail',
+        address: values.address ?? null,
+        countryCode: values.country ?? null,
+        currency: values.currency ?? undefined,
+      },
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Created store location ${res.location.code} (${res.location.name}) [${res.location.id}].`,
+      ),
+    );
+    return;
+  }
+
+  if (sub === 'stock' || sub === 'inventory') {
+    const locRef = positionals[2];
+    if (!locRef) {
+      throw new Error(
+        'Usage: stateset-server locations stock <code|id> [--sku <SKU> --qty <n> [--reorder-point <n>]]',
+      );
+    }
+    if (values.sku && values.qty !== undefined) {
+      const res = await apiRequest(
+        conn,
+        `/api/commerce/locations/${encodeURIComponent(locRef)}/inventory`,
+        {
+          method: 'POST',
+          body: {
+            sku: values.sku,
+            quantity: Number.parseInt(values.qty, 10),
+            reorderPoint: values['reorder-point']
+              ? Number.parseInt(values['reorder-point'], 10)
+              : undefined,
+          },
+        },
+      );
+      if (values.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(
+        chalk.green(
+          `Updated ${res.entry.locationCode} stock for ${res.entry.sku}: qty=${res.entry.quantity}.`,
+        ),
+      );
+      return;
+    }
+    const data = await apiRequest(
+      conn,
+      `/api/commerce/locations/${encodeURIComponent(locRef)}/inventory`,
+    );
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  Inventory — ${data.location.name} (${data.location.code})`));
+    for (const it of data.items || []) {
+      const warn = it.lowStock ? chalk.yellow(' [LOW]') : '';
+      console.log(`  ${it.sku}  qty=${it.quantity}  reorder=${it.reorderPoint}${warn}`);
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'transfer') {
+    const fromLoc = values.from;
+    const toLoc = values.to;
+    const sku = values.sku;
+    const qty = Number.parseInt(String(values.qty || '0'), 10);
+    if (!fromLoc || !toLoc || !sku || qty <= 0) {
+      throw new Error(
+        'Usage: stateset-server locations transfer --from <loc> --to <loc> --sku <SKU> --qty <n> [--reason <note>]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/commerce/transfers', {
+      method: 'POST',
+      body: {
+        fromLocation: fromLoc,
+        toLocation: toLoc,
+        items: [{ sku, quantity: qty }],
+        note: values.reason ?? null,
+      },
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      chalk.green(
+        `Dispatched stock transfer ${res.transfer.id} (${fromLoc} -> ${toLoc}: ${qty}x ${sku}).`,
+      ),
+    );
+    return;
+  }
+
+  if (sub === 'receive' || sub === 'cancel') {
+    const xfrId = positionals[2];
+    if (!xfrId) {
+      throw new Error(`Usage: stateset-server locations ${sub} <transfer-id>`);
+    }
+    const res = await apiRequest(
+      conn,
+      `/api/commerce/transfers/${encodeURIComponent(xfrId)}/${sub}`,
+      { method: 'POST', body: {} },
+    );
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(chalk.green(`Transfer ${res.transfer.id} marked ${res.transfer.status}.`));
+    return;
+  }
+
+  if (sub === 'transfers') {
+    const qs = values.status ? `?status=${encodeURIComponent(values.status)}` : '';
+    const data = await apiRequest(conn, `/api/commerce/transfers${qs}`);
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  Stock Transfers (${data.transfers?.length || 0})`));
+    for (const t of data.transfers || []) {
+      console.log(
+        `  ${t.id}  [${t.status.toUpperCase()}]  ${t.fromLocationId} -> ${t.toLocationId}  (${t.items.length} SKU)`,
+      );
+    }
+    console.log('');
+    return;
+  }
+
+  const data = await apiRequest(conn, '/api/commerce/locations');
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  Store Locations (${data.locations?.length || 0})`));
+  for (const l of data.locations || []) {
+    console.log(
+      `  ${l.code}  ${l.name}  (${l.type}, ${l.currency}${l.pickupEnabled ? ', BOPIS' : ''})`,
+    );
+  }
+  console.log('');
+}
+
+async function cmdWholesale(positionals, values) {
+  const sub = (positionals[1] || 'quotes').toLowerCase();
+  const conn = resolveConnection(values);
+
+  if (sub === 'tiers') {
+    const data = await apiRequest(conn, '/api/wholesale/tiers');
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  B2B Volume Price Tiers (${data.tiers?.length || 0})`));
+    for (const t of data.tiers || []) {
+      console.log(
+        `  ${t.id}  scope=${t.sku || 'ALL'}  minQty=${t.minQty}  discount=${(t.discountBps / 100).toFixed(2)}%`,
+      );
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'add-tier') {
+    const minQty = Number.parseInt(String(values['min-qty'] || '0'), 10);
+    const discountBps = Number.parseInt(String(values['discount-bps'] || '0'), 10);
+    if (minQty < 1 || discountBps < 1) {
+      throw new Error(
+        'Usage: stateset-server wholesale add-tier --min-qty <n> --discount-bps <bps> [--sku <SKU>] [--label "..."]',
+      );
+    }
+    const res = await apiRequest(conn, '/api/wholesale/tiers', {
+      method: 'POST',
+      body: {
+        sku: values.sku ?? null,
+        minQty,
+        discountBps,
+        label: values.label ?? null,
+      },
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(chalk.green(`Created B2B volume tier ${res.tier.id}: ${res.tier.label}.`));
+    return;
+  }
+
+  if (sub === 'approve' || sub === 'reject' || sub === 'convert') {
+    const ref = positionals[2];
+    if (!ref) {
+      throw new Error(`Usage: stateset-server wholesale ${sub} <quote-id|QT-...>`);
+    }
+    const res = await apiRequest(conn, `/api/wholesale/quotes/${encodeURIComponent(ref)}/${sub}`, {
+      method: 'POST',
+      body: {},
+    });
+    if (values.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (sub === 'convert') {
+      console.log(
+        chalk.green(
+          `Converted B2B quote ${res.quote.quoteNumber} -> Order ${res.order.orderNumber} (${res.order.currency} ${res.order.totalAmount}).`,
+        ),
+      );
+      return;
+    }
+    console.log(chalk.green(`Quote ${res.quote.quoteNumber} marked ${res.quote.status}.`));
+    return;
+  }
+
+  const qs = values.status ? `?status=${encodeURIComponent(values.status)}` : '';
+  const data = await apiRequest(conn, `/api/wholesale/quotes${qs}`);
+  if (values.json) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  console.log('');
+  console.log(chalk.bold(`  B2B Wholesale Quotes (${data.quotes?.length || 0})`));
+  for (const q of data.quotes || []) {
+    console.log(
+      `  ${q.quoteNumber}  [${q.status.toUpperCase()}]  ${q.companyName}  ${q.currency} ${q.total}  (${q.paymentTerms})`,
+    );
+  }
+  console.log('');
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -3855,6 +4114,9 @@ async function main() {
       'counted-cash': { type: 'string' },
       skus: { type: 'string' },
       layout: { type: 'string' },
+      'min-qty': { type: 'string' },
+      'discount-bps': { type: 'string' },
+      'reorder-point': { type: 'string' },
       recent: { type: 'boolean', default: false },
       'no-mcp': { type: 'boolean', default: false },
       tailscale: { type: 'boolean', default: false },
@@ -3969,6 +4231,14 @@ async function main() {
       return;
     case 'pos':
       await cmdPos(positionals, values);
+      return;
+    case 'locations':
+    case 'location':
+      await cmdLocations(positionals, values);
+      return;
+    case 'wholesale':
+    case 'b2b':
+      await cmdWholesale(positionals, values);
       return;
     case 'email':
       await cmdEmail(positionals, values);

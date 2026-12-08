@@ -8,6 +8,9 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- **Multi-Location Retail Stores, Atomic Inter-Store Stock Transfers & B2B Wholesale Portal (`/wholesale`)**:
+  - Multi-location SQLite store/warehouse registry (`store_locations`, `location_inventory`, `stock_transfers`), public BOPIS pickup store discovery (`GET /api/storefront/locations`), low-stock reorder point alerts, and atomic `BEGIN IMMEDIATE` inter-store stock transfers (`POST /api/commerce/transfers`, `receive`, `cancel` with zero partial deductions on shortfall) via REST API and `stateset-server locations`.
+  - Zero-dependency CSP-nonce **B2B Wholesale Portal (`GET /wholesale`)**, pure-`BigInt` volume tier pricing engine (`b2b-wholesale.js`, SKU-specific and store-wide `minQty` tiers with exact unit-to-order reconciliation), automatic **EU B2B Reverse Charge (0% VAT)**, Net-15/30/60/90 payment terms & due dates, printable Pro-Forma Quote / Purchase Order sheets (`GET /api/wholesale/quotes/:ref/document`, SHA-256 `quoteDigest`), 1-click conversion from quote to live exact-decimal order + regional e-invoice link (`POST /api/wholesale/quotes/:ref/convert`), and `stateset-server wholesale` CLI.
 - **Omnichannel Retail POS Refunds, Barcode Label Printing & Click-and-Collect (BOPIS)**:
   - Governed in-store POS refunds (`POST /api/pos/orders/:ref/refund`, `GET /api/pos/refunds`, `GET /api/pos/refunds/:id/receipt?layout=thermal|a4`) enforcing `--apply`, operator `maxSingleRefundAmount` spend caps, exact-`BigInt` over-refund protection, automatic SQLite inventory restock, automatic cash-drawer shift deduction (`cashRefundsTotal` in 80mm Z-Reports), and SHA-256 tamper-evident refund credit memos.
   - Zero-dependency scannable **Code 128B** & **EAN-13** vector SVG barcode encoders (`barcode-labels.js`) and printable **50×30mm thermal sticker** & **A4 3-column** price-tag label sheets (`GET /api/pos/labels`, `/pos` Print Labels button, `stateset-server pos labels`).
