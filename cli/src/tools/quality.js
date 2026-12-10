@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { positiveDecimalString } from '../utils/decimal-schema.js';
 import { applyRequired } from '../utils/apply-guard.js';
 
 const withPolicyDomain = (policyDomain, tools) => tools.map((tool) => ({ policyDomain, ...tool }));
@@ -93,6 +94,17 @@ export const qualityTools = withPolicyDomain('quality', [
       referenceType: z.string().min(1).describe('Reference entity type'),
       referenceId: z.string().min(1).describe('Reference entity ID'),
       warehouseId: z.number().int().optional().describe('Optional warehouse ID'),
+      items: z
+        .array(
+          z.object({
+            sku: z.string().min(1),
+            lotNumber: z.string().optional(),
+            serialNumber: z.string().optional(),
+            quantityToInspect: positiveDecimalString,
+          }),
+        )
+        .optional()
+        .describe('Inspection lines and exact quantities to inspect'),
       assignedTo: z.string().min(1).optional().describe('Optional assignee'),
       notes: z.string().max(2000).optional().describe('Optional notes'),
     },
@@ -108,6 +120,10 @@ export const qualityTools = withPolicyDomain('quality', [
         referenceId: params.referenceId,
         warehouseId: params.warehouseId,
         assignedTo: params.assignedTo,
+        items: params.items?.map(({ quantityToInspect, ...line }) => ({
+          ...line,
+          quantityToInspectExact: quantityToInspect,
+        })),
         notes: params.notes,
       });
       return { success: true, message: 'Inspection created', inspection };
@@ -213,7 +229,9 @@ export const qualityTools = withPolicyDomain('quality', [
       source: z.string().min(1).describe('NCR source'),
       severity: z.string().min(1).describe('Severity level'),
       sku: z.string().min(1).describe('SKU'),
-      quantityAffected: z.number().positive().describe('Affected quantity'),
+      quantityAffected: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Affected quantity'),
       description: z.string().min(1).max(4000).describe('Issue description'),
       lotNumber: z.string().min(1).optional().describe('Optional lot number'),
       locationId: z.number().int().optional().describe('Optional location ID'),
@@ -228,7 +246,9 @@ export const qualityTools = withPolicyDomain('quality', [
         source: params.source,
         severity: params.severity,
         sku: params.sku,
-        quantityAffected: params.quantityAffected,
+        ...(typeof params.quantityAffected === 'string'
+          ? { quantityAffectedExact: params.quantityAffected }
+          : { quantityAffected: params.quantityAffected }),
         description: params.description,
         lotNumber: params.lotNumber,
         locationId: params.locationId,
@@ -305,7 +325,9 @@ export const qualityTools = withPolicyDomain('quality', [
     inputSchema: {
       sku: z.string().min(1).describe('SKU'),
       lotNumber: z.string().min(1).optional().describe('Optional lot number'),
-      quantityHeld: z.number().positive().describe('Quantity to hold'),
+      quantityHeld: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Quantity to hold'),
       reason: z.string().min(1).max(2000).describe('Hold reason'),
       holdType: z.string().min(1).describe('Hold type'),
       placedBy: z.string().min(1).optional().describe('User placing the hold'),
@@ -320,7 +342,9 @@ export const qualityTools = withPolicyDomain('quality', [
       const hold = await commerce.quality.createHold({
         sku: params.sku,
         lotNumber: params.lotNumber,
-        quantityHeld: params.quantityHeld,
+        ...(typeof params.quantityHeld === 'string'
+          ? { quantityHeldExact: params.quantityHeld }
+          : { quantityHeld: params.quantityHeld }),
         reason: params.reason,
         holdType: params.holdType,
         placedBy: params.placedBy,

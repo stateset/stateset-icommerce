@@ -2,7 +2,7 @@ import ReceiptPromotion
 
 def main : IO Unit := do
   let statuses : List (String × ReceiptPromotion.Status) :=
-    [("previewed", .previewed), ("succeeded", .succeeded), ("rejected", .rejected), ("failed", .failed)]
+    [("previewed", .previewed), ("pending", .pending), ("succeeded", .succeeded), ("rejected", .rejected), ("failed", .failed)]
   for (name, status) in statuses do
     for apply in [false, true] do
       for same in [false, true] do

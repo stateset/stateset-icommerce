@@ -3,19 +3,10 @@ use super::Commerce;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use stateset_core::{
-    AddCartItemCommand, AddReturnTracking, ApplyCartCoupon, CalculateCartTax, CompletePayment,
-    CompleteRefund, CreateCart, CreateCustomer, CreateReturn, CreateShipment, SetCartPaymentMethod,
-    SetCartShippingAddress,
-};
-use stateset_core::{
-    CanonicalTransactionApi, ChargeSubscription, CommandEnvelope, CommerceError, CommitCheckout,
-    ConfirmInventoryReservation, CreateA2AEscrow, CreateInventoryItem, CreatePayment,
-    CreateProduct, CreateRefund, DisputeA2AEscrow, EconomicAgent, EconomicAuthority,
-    EconomicBudget, EconomicBudgetCommitment, EconomicBudgetFilter, EconomicBudgetStatus,
-    EconomicIntent, EconomicVerb, ExecutionMode, FileA2ADispute, FundA2AEscrow, KernelPolicy,
-    PostJournalEntry, RefundA2AEscrow, ReleaseA2AEscrow, ReleaseInventoryReservation,
-    ReserveInventory, ResolveA2ADispute, SettleX402Intent, ShipOrderCommand,
-    SubmitA2ADisputeEvidence, TransitionOrder, TransitionReturn,
+    CanonicalTransactionApi, CommandEnvelope, CommerceError, CommitCheckout, CreatePayment,
+    CreateRefund, CreateReturn, EconomicAgent, EconomicAuthority, EconomicBudget,
+    EconomicBudgetCommitment, EconomicBudgetFilter, EconomicBudgetStatus, EconomicIntent,
+    EconomicVerb, ExecutionMode, KernelPolicy,
 };
 use stateset_db::kernel::KernelAuditChain;
 use stateset_db::kernel_outbox::{
@@ -215,14 +206,6 @@ impl KernelAudit {
     }
 }
 
-fn decode_command<T: DeserializeOwned>(
-    command: Value,
-) -> Result<CommandEnvelope<T>, CommerceError> {
-    serde_json::from_value(command).map_err(|error| {
-        CommerceError::ValidationError(format!("invalid kernel command envelope: {error}"))
-    })
-}
-
 fn encode_receipt<T: Serialize>(receipt: T) -> Result<Value, CommerceError> {
     serde_json::to_value(receipt).map_err(|error| {
         CommerceError::Internal(format!("failed to serialize kernel execution receipt: {error}"))
@@ -325,90 +308,6 @@ impl Commerce {
             ))
         })
     }
-
-    /// Execute one of the versioned, high-risk commerce commands and return
-    /// its durable receipt as JSON.
-    ///
-    /// Dispatch is closed over the governed command catalog: an unknown
-    /// command type is rejected before any repository can be reached.
-    pub fn execute_kernel_command(
-        &self,
-        command: Value,
-        policy: KernelPolicy,
-    ) -> Result<Value, CommerceError> {
-        let command_type = command
-            .get("command_type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                CommerceError::ValidationError(
-                    "kernel command envelope is missing command_type".into(),
-                )
-            })?
-            .to_owned();
-        let executor = self.kernel_executor(policy)?;
-
-        macro_rules! execute {
-            ($payload:ty, $method:ident) => {{
-                let envelope: CommandEnvelope<$payload> = decode_command(command)?;
-                encode_receipt(executor.$method(&envelope)?)
-            }};
-        }
-
-        match command_type.as_str() {
-            "inventory.item.create" => {
-                execute!(CreateInventoryItem, execute_create_inventory_item)
-            }
-            "products.create" => execute!(CreateProduct, execute_create_product),
-            "payments.create" => execute!(CreatePayment, execute_create_payment),
-            "payments.create_refund" => execute!(CreateRefund, execute_create_refund),
-            "payments.complete_refund" => execute!(CompleteRefund, execute_complete_refund),
-            "inventory.reserve" => execute!(ReserveInventory, execute_reserve_inventory),
-            "inventory.reservation.confirm" => {
-                execute!(ConfirmInventoryReservation, execute_confirm_inventory_reservation)
-            }
-            "inventory.reservation.release" => {
-                execute!(ReleaseInventoryReservation, execute_release_inventory_reservation)
-            }
-            "orders.transition" => execute!(TransitionOrder, execute_transition_order),
-            "orders.ship" => execute!(ShipOrderCommand, execute_ship_order),
-            "orders.ship_reserved" => execute!(ShipOrderCommand, execute_ship_reserved_order),
-            "returns.transition" => execute!(TransitionReturn, execute_transition_return),
-            "ledger.post" => execute!(PostJournalEntry, execute_post_journal_entry),
-            "x402.settle" => execute!(SettleX402Intent, execute_settle_x402_intent),
-            "checkout.commit" => execute!(CommitCheckout, execute_commit_checkout),
-            "subscriptions.charge" => execute!(ChargeSubscription, execute_charge_subscription),
-            "a2a.escrow.create" => execute!(CreateA2AEscrow, execute_create_a2a_escrow),
-            "a2a.escrow.dispute" => execute!(DisputeA2AEscrow, execute_dispute_a2a_escrow),
-            "a2a.escrow.fund" => execute!(FundA2AEscrow, execute_fund_a2a_escrow),
-            "a2a.escrow.release" => execute!(ReleaseA2AEscrow, execute_release_a2a_escrow),
-            "a2a.escrow.refund" => execute!(RefundA2AEscrow, execute_refund_a2a_escrow),
-            "a2a.dispute.file" => execute!(FileA2ADispute, execute_file_a2a_dispute),
-            "a2a.dispute.evidence.submit" => {
-                execute!(SubmitA2ADisputeEvidence, execute_submit_a2a_dispute_evidence)
-            }
-            "a2a.dispute.resolve" => {
-                execute!(ResolveA2ADispute, execute_resolve_a2a_dispute)
-            }
-            "customers.create" => execute!(CreateCustomer, execute_create_customer),
-            "carts.create" => execute!(CreateCart, execute_create_cart),
-            "carts.item.add" => execute!(AddCartItemCommand, execute_add_cart_item),
-            "carts.shipping_address.set" => {
-                execute!(SetCartShippingAddress, execute_set_cart_shipping_address)
-            }
-            "carts.payment_method.set" => {
-                execute!(SetCartPaymentMethod, execute_set_cart_payment_method)
-            }
-            "carts.coupon.apply" => execute!(ApplyCartCoupon, execute_apply_cart_coupon),
-            "carts.tax.calculate" => execute!(CalculateCartTax, execute_calculate_cart_tax),
-            "payments.complete" => execute!(CompletePayment, execute_complete_payment),
-            "shipments.create" => execute!(CreateShipment, execute_create_shipment),
-            "returns.create" => execute!(CreateReturn, execute_create_return),
-            "returns.tracking.add" => execute!(AddReturnTracking, execute_add_return_tracking),
-            _ => Err(CommerceError::ValidationError(format!(
-                "unsupported governed kernel command type: {command_type}"
-            ))),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -417,10 +316,10 @@ mod tests {
     use chrono::Utc;
     use rust_decimal::Decimal;
     use stateset_core::{
-        AddCartItem, BillingInterval, CartAddress, ChargeSubscription, CommitCheckout, CreateCart,
-        CreateCustomer, CreateSubscription, CreateSubscriptionPlan, CurrencyCode,
-        EconomicCommitment, ExecutionStatus, KernelCommandPolicy, KernelPrincipal, Money,
-        PaymentMethodType, PrincipalKind,
+        AddCartItem, BillingInterval, CartAddress, ChargeSubscription, CommitCheckout,
+        CreateA2AEscrow, CreateCart, CreateCustomer, CreateSubscription, CreateSubscriptionPlan,
+        CurrencyCode, EconomicCommitment, ExecutionStatus, FundA2AEscrow, KernelCommandPolicy,
+        KernelPrincipal, Money, PaymentMethodType, PrincipalKind,
     };
     use std::str::FromStr;
 

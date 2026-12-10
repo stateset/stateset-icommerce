@@ -87,6 +87,13 @@ export function createRunPlanRollback({
           const compensationResult = await executeToolStepInPlan({
             toolName: compensationTool,
             params: compensationParams,
+            extra: compensationParams.idempotencyKey
+              ? {}
+              : {
+                  idempotencyKey:
+                    'compensate-' +
+                    replayEventHash([executionRequestId, completed.step.index, compensationTool]),
+                },
             policyDomain: inferPolicyDomain(compensationTool),
             requestId: executionRequestId,
             sessionId: executionSessionId,

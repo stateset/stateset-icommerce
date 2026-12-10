@@ -22,104 +22,50 @@ pub struct SqliteCustomObjectRepository {
 }
 
 impl SqliteCustomObjectRepository {
-    #[must_use]
-    pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
-        Self { pool }
-    }
-
-    fn conn(&self) -> Result<r2d2::PooledConnection<SqliteConnectionManager>> {
-        self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))
-    }
-
-    fn row_to_type(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomObjectType> {
-        let fields_json: String = row.get("fields_json")?;
-        let fields: Vec<CustomFieldDefinition> =
-            parse_json_row(&fields_json, "custom_object_type", "fields_json")?;
-
-        Ok(CustomObjectType {
-            id: parse_uuid_row(&row.get::<_, String>("id")?, "custom_object_type", "id")?,
-            handle: row.get("handle")?,
-            display_name: row.get("display_name")?,
-            description: row.get("description")?,
-            fields,
-            created_at: parse_datetime_row(
-                &row.get::<_, String>("created_at")?,
-                "custom_object_type",
-                "created_at",
-            )?,
-            updated_at: parse_datetime_row(
-                &row.get::<_, String>("updated_at")?,
-                "custom_object_type",
-                "updated_at",
-            )?,
-            version: row.get::<_, Option<i32>>("version")?.unwrap_or(1),
-        })
-    }
-
-    fn row_to_object(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomObject> {
-        let values_json: String = row.get("values_json")?;
-        let values: serde_json::Value =
-            parse_json_row(&values_json, "custom_object", "values_json")?;
-
-        Ok(CustomObject {
-            id: parse_uuid_row(&row.get::<_, String>("id")?, "custom_object", "id")?,
-            type_id: parse_uuid_row(&row.get::<_, String>("type_id")?, "custom_object", "type_id")?,
-            type_handle: row.get("type_handle")?,
-            handle: row.get::<_, Option<String>>("handle")?,
-            owner_type: row.get::<_, Option<String>>("owner_type")?,
-            owner_id: row.get::<_, Option<String>>("owner_id")?,
-            values,
-            created_at: parse_datetime_row(
-                &row.get::<_, String>("created_at")?,
-                "custom_object",
-                "created_at",
-            )?,
-            updated_at: parse_datetime_row(
-                &row.get::<_, String>("updated_at")?,
-                "custom_object",
-                "updated_at",
-            )?,
-            version: row.get::<_, Option<i32>>("version")?.unwrap_or(1),
-        })
-    }
-
-    fn get_type_by_handle_conn(
+    pub(super) fn get_type_on(
+        &self,
         conn: &rusqlite::Connection,
-        handle: &str,
+        id: Uuid,
     ) -> Result<Option<CustomObjectType>> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, handle, display_name, description, fields_json, created_at, updated_at, version
                  FROM custom_object_types
-                 WHERE handle = ?",
+                 WHERE id = ?",
             )
             .map_err(map_db_error)?;
-        let ty = stmt.query_row([handle], Self::row_to_type).optional().map_err(map_db_error)?;
+        let ty =
+            stmt.query_row([id.to_string()], Self::row_to_type).optional().map_err(map_db_error)?;
         Ok(ty)
     }
 
-    fn validate_owner_pair(owner_type: &Option<String>, owner_id: &Option<String>) -> Result<()> {
-        match (owner_type.as_deref(), owner_id.as_deref()) {
-            (Some(_), Some(_)) => Ok(()),
-            (None, None) => Ok(()),
-            _ => Err(CommerceError::InvalidInput {
-                field: "custom_object.owner".into(),
-                message: "owner_type and owner_id must be provided together".into(),
-            }),
-        }
+    pub(super) fn get_object_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<CustomObject>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
+                        r.values_json, r.created_at, r.updated_at, r.version
+                 FROM custom_object_records r
+                 JOIN custom_object_types t ON t.id = r.type_id
+                 WHERE r.id = ?",
+            )
+            .map_err(map_db_error)?;
+        let obj = stmt
+            .query_row([id.to_string()], Self::row_to_object)
+            .optional()
+            .map_err(map_db_error)?;
+        Ok(obj)
     }
-}
 
-impl CustomObjectRepository for SqliteCustomObjectRepository {
-    // ------------------------------------------------------------------------
-    // Types
-    // ------------------------------------------------------------------------
-
-    fn create_type(&self, input: CreateCustomObjectType) -> Result<CustomObjectType> {
+    pub(super) fn create_type_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateCustomObjectType,
+    ) -> Result<CustomObjectType> {
         validate_custom_object_type_input(&input)?;
-
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
         let exists: i32 = tx
             .query_row(
@@ -161,7 +107,7 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         .map_err(map_db_error)?;
 
         super::kernel_outbox::record_outbox_fact(
-            &tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "custom_object_type.created",
                 aggregate_type: "custom_object_type",
@@ -176,8 +122,6 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         )
         .map_err(map_db_error)?;
 
-        tx.commit().map_err(map_db_error)?;
-
         Ok(CustomObjectType {
             id,
             handle: input.handle,
@@ -190,29 +134,12 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         })
     }
 
-    fn get_type(&self, id: Uuid) -> Result<Option<CustomObjectType>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, handle, display_name, description, fields_json, created_at, updated_at, version
-                 FROM custom_object_types
-                 WHERE id = ?",
-            )
-            .map_err(map_db_error)?;
-        let ty =
-            stmt.query_row([id.to_string()], Self::row_to_type).optional().map_err(map_db_error)?;
-        Ok(ty)
-    }
-
-    fn get_type_by_handle(&self, handle: &str) -> Result<Option<CustomObjectType>> {
-        let conn = self.conn()?;
-        Self::get_type_by_handle_conn(&conn, handle)
-    }
-
-    fn update_type(&self, id: Uuid, input: UpdateCustomObjectType) -> Result<CustomObjectType> {
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
+    pub(super) fn update_type_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateCustomObjectType,
+    ) -> Result<CustomObjectType> {
         let existing: Option<(i32, String, String, String, String)> = tx
             .query_row(
                 "SELECT version, handle, display_name, description, fields_json
@@ -285,7 +212,7 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
 
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "custom_object_type.updated",
                 aggregate_type: "custom_object_type",
@@ -299,78 +226,44 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         )
         .map_err(map_db_error)?;
 
-        tx.commit().map_err(map_db_error)?;
-
         // Re-read for authoritative values.
-        self.get_type(id)?.ok_or(CommerceError::NotFound)
+        self.get_type_on(tx, id)?.ok_or(CommerceError::NotFound)
     }
 
-    fn list_types(&self, filter: CustomObjectTypeFilter) -> Result<Vec<CustomObjectType>> {
-        let conn = self.conn()?;
-        let mut sql =
-            "SELECT id, handle, display_name, description, fields_json, created_at, updated_at, version FROM custom_object_types"
-                .to_string();
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(search) = filter.search.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            sql.push_str(" WHERE handle LIKE ? OR display_name LIKE ?");
-            let pat = format!("%{search}%");
-            params.push(Box::new(pat.clone()));
-            params.push(Box::new(pat));
-        }
-
-        sql.push_str(" ORDER BY handle ASC");
-
-        let limit = i64::from(filter.limit.unwrap_or(100).min(1000));
-        let offset = i64::from(filter.offset.unwrap_or(0));
-        sql.push_str(" LIMIT ? OFFSET ?");
-        params.push(Box::new(limit));
-        params.push(Box::new(offset));
-
-        let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
-        let param_refs = params.iter().map(std::convert::AsRef::as_ref);
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(param_refs), Self::row_to_type)
-            .map_err(map_db_error)?;
-
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_db_error)
-    }
-
-    fn delete_type(&self, id: Uuid) -> Result<()> {
+    pub(super) fn delete_type_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<()> {
         let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let deleted = tx.execute("DELETE FROM custom_object_types WHERE id = ?", [&id_str])?;
-            if deleted == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "custom_object_type.deleted",
-                    aggregate_type: "custom_object_type",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "type_id": &id_str,
-                    }),
-                },
-            )?;
-            Ok(())
-        })
+        let deleted = tx.execute("DELETE FROM custom_object_types WHERE id = ?", [&id_str])?;
+        if deleted == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object_type.deleted",
+                aggregate_type: "custom_object_type",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "type_id": &id_str,
+                }),
+            },
+        )?;
+        Ok(())
     }
 
-    // ------------------------------------------------------------------------
-    // Records
-    // ------------------------------------------------------------------------
-
-    fn create_object(&self, input: CreateCustomObject) -> Result<CustomObject> {
+    pub(super) fn create_object_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateCustomObject,
+    ) -> Result<CustomObject> {
         validate_required_text("custom_object.type_handle", &input.type_handle, 100)?;
         if let Some(handle) = input.handle.as_deref() {
             validate_sku(handle)?;
         }
         Self::validate_owner_pair(&input.owner_type, &input.owner_id)?;
-
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
         let ty: CustomObjectType = tx
             .query_row(
@@ -426,7 +319,7 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         .map_err(map_db_error)?;
 
         super::kernel_outbox::record_outbox_fact(
-            &tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "custom_object.created",
                 aggregate_type: "custom_object",
@@ -444,8 +337,6 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         )
         .map_err(map_db_error)?;
 
-        tx.commit().map_err(map_db_error)?;
-
         Ok(CustomObject {
             id,
             type_id: ty.id,
@@ -460,47 +351,12 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         })
     }
 
-    fn get_object(&self, id: Uuid) -> Result<Option<CustomObject>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
-                        r.values_json, r.created_at, r.updated_at, r.version
-                 FROM custom_object_records r
-                 JOIN custom_object_types t ON t.id = r.type_id
-                 WHERE r.id = ?",
-            )
-            .map_err(map_db_error)?;
-        let obj = stmt
-            .query_row([id.to_string()], Self::row_to_object)
-            .optional()
-            .map_err(map_db_error)?;
-        Ok(obj)
-    }
-
-    fn get_object_by_handle(
+    pub(super) fn update_object_in_tx(
         &self,
-        type_handle: &str,
-        object_handle: &str,
-    ) -> Result<Option<CustomObject>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
-                        r.values_json, r.created_at, r.updated_at, r.version
-                 FROM custom_object_records r
-                 JOIN custom_object_types t ON t.id = r.type_id
-                 WHERE t.handle = ? AND r.handle = ?",
-            )
-            .map_err(map_db_error)?;
-        let obj = stmt
-            .query_row(rusqlite::params![type_handle, object_handle], Self::row_to_object)
-            .optional()
-            .map_err(map_db_error)?;
-        Ok(obj)
-    }
-
-    fn update_object(&self, id: Uuid, input: UpdateCustomObject) -> Result<CustomObject> {
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateCustomObject,
+    ) -> Result<CustomObject> {
         if let Some(handle) = input.handle.as_deref() {
             validate_sku(handle)?;
         }
@@ -508,9 +364,6 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
             // This update requires both to be present (we don't support partial mutation here).
             Self::validate_owner_pair(&input.owner_type, &input.owner_id)?;
         }
-
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
         type ExistingObjectRow =
             (String, String, Option<String>, Option<String>, Option<String>, String, i32);
@@ -624,7 +477,7 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
 
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "custom_object.updated",
                 aggregate_type: "custom_object",
@@ -642,9 +495,224 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
         )
         .map_err(map_db_error)?;
 
-        tx.commit().map_err(map_db_error)?;
+        self.get_object_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
 
-        self.get_object(id)?.ok_or(CommerceError::NotFound)
+    pub(super) fn delete_object_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let deleted = tx.execute("DELETE FROM custom_object_records WHERE id = ?", [&id_str])?;
+        if deleted == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object.deleted",
+                aggregate_type: "custom_object",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "object_id": &id_str,
+                }),
+            },
+        )?;
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
+        Self { pool }
+    }
+
+    fn conn(&self) -> Result<r2d2::PooledConnection<SqliteConnectionManager>> {
+        self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))
+    }
+
+    fn row_to_type(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomObjectType> {
+        let fields_json: String = row.get("fields_json")?;
+        let fields: Vec<CustomFieldDefinition> =
+            parse_json_row(&fields_json, "custom_object_type", "fields_json")?;
+
+        Ok(CustomObjectType {
+            id: parse_uuid_row(&row.get::<_, String>("id")?, "custom_object_type", "id")?,
+            handle: row.get("handle")?,
+            display_name: row.get("display_name")?,
+            description: row.get("description")?,
+            fields,
+            created_at: parse_datetime_row(
+                &row.get::<_, String>("created_at")?,
+                "custom_object_type",
+                "created_at",
+            )?,
+            updated_at: parse_datetime_row(
+                &row.get::<_, String>("updated_at")?,
+                "custom_object_type",
+                "updated_at",
+            )?,
+            version: row.get::<_, Option<i32>>("version")?.unwrap_or(1),
+        })
+    }
+
+    fn row_to_object(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomObject> {
+        let values_json: String = row.get("values_json")?;
+        let values: serde_json::Value =
+            parse_json_row(&values_json, "custom_object", "values_json")?;
+
+        Ok(CustomObject {
+            id: parse_uuid_row(&row.get::<_, String>("id")?, "custom_object", "id")?,
+            type_id: parse_uuid_row(&row.get::<_, String>("type_id")?, "custom_object", "type_id")?,
+            type_handle: row.get("type_handle")?,
+            handle: row.get::<_, Option<String>>("handle")?,
+            owner_type: row.get::<_, Option<String>>("owner_type")?,
+            owner_id: row.get::<_, Option<String>>("owner_id")?,
+            values,
+            created_at: parse_datetime_row(
+                &row.get::<_, String>("created_at")?,
+                "custom_object",
+                "created_at",
+            )?,
+            updated_at: parse_datetime_row(
+                &row.get::<_, String>("updated_at")?,
+                "custom_object",
+                "updated_at",
+            )?,
+            version: row.get::<_, Option<i32>>("version")?.unwrap_or(1),
+        })
+    }
+
+    fn get_type_by_handle_conn(
+        conn: &rusqlite::Connection,
+        handle: &str,
+    ) -> Result<Option<CustomObjectType>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, handle, display_name, description, fields_json, created_at, updated_at, version
+                 FROM custom_object_types
+                 WHERE handle = ?",
+            )
+            .map_err(map_db_error)?;
+        let ty = stmt.query_row([handle], Self::row_to_type).optional().map_err(map_db_error)?;
+        Ok(ty)
+    }
+
+    fn validate_owner_pair(owner_type: &Option<String>, owner_id: &Option<String>) -> Result<()> {
+        match (owner_type.as_deref(), owner_id.as_deref()) {
+            (Some(_), Some(_)) => Ok(()),
+            (None, None) => Ok(()),
+            _ => Err(CommerceError::InvalidInput {
+                field: "custom_object.owner".into(),
+                message: "owner_type and owner_id must be provided together".into(),
+            }),
+        }
+    }
+}
+
+impl CustomObjectRepository for SqliteCustomObjectRepository {
+    // ------------------------------------------------------------------------
+    // Types
+    // ------------------------------------------------------------------------
+
+    fn create_type(&self, input: CreateCustomObjectType) -> Result<CustomObjectType> {
+        with_immediate_transaction(&self.pool, |tx| {
+            self.create_type_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
+    }
+
+    fn get_type(&self, id: Uuid) -> Result<Option<CustomObjectType>> {
+        let conn = self.conn()?;
+        self.get_type_on(&conn, id)
+    }
+
+    fn get_type_by_handle(&self, handle: &str) -> Result<Option<CustomObjectType>> {
+        let conn = self.conn()?;
+        Self::get_type_by_handle_conn(&conn, handle)
+    }
+
+    fn update_type(&self, id: Uuid, input: UpdateCustomObjectType) -> Result<CustomObjectType> {
+        with_immediate_transaction(&self.pool, |tx| {
+            self.update_type_in_tx(tx, id, input.clone()).map_err(super::bins::smuggle)
+        })
+    }
+
+    fn list_types(&self, filter: CustomObjectTypeFilter) -> Result<Vec<CustomObjectType>> {
+        let conn = self.conn()?;
+        let mut sql =
+            "SELECT id, handle, display_name, description, fields_json, created_at, updated_at, version FROM custom_object_types"
+                .to_string();
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+
+        if let Some(search) = filter.search.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            sql.push_str(" WHERE handle LIKE ? OR display_name LIKE ?");
+            let pat = format!("%{search}%");
+            params.push(Box::new(pat.clone()));
+            params.push(Box::new(pat));
+        }
+
+        sql.push_str(" ORDER BY handle ASC");
+
+        let limit = i64::from(filter.limit.unwrap_or(100).min(1000));
+        let offset = i64::from(filter.offset.unwrap_or(0));
+        sql.push_str(" LIMIT ? OFFSET ?");
+        params.push(Box::new(limit));
+        params.push(Box::new(offset));
+
+        let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
+        let param_refs = params.iter().map(std::convert::AsRef::as_ref);
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(param_refs), Self::row_to_type)
+            .map_err(map_db_error)?;
+
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_db_error)
+    }
+
+    fn delete_type(&self, id: Uuid) -> Result<()> {
+        with_immediate_transaction(&self.pool, |tx| self.delete_type_in_tx(tx, id))
+    }
+
+    // ------------------------------------------------------------------------
+    // Records
+    // ------------------------------------------------------------------------
+
+    fn create_object(&self, input: CreateCustomObject) -> Result<CustomObject> {
+        with_immediate_transaction(&self.pool, |tx| {
+            self.create_object_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
+    }
+
+    fn get_object(&self, id: Uuid) -> Result<Option<CustomObject>> {
+        let conn = self.conn()?;
+        self.get_object_on(&conn, id)
+    }
+
+    fn get_object_by_handle(
+        &self,
+        type_handle: &str,
+        object_handle: &str,
+    ) -> Result<Option<CustomObject>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
+                        r.values_json, r.created_at, r.updated_at, r.version
+                 FROM custom_object_records r
+                 JOIN custom_object_types t ON t.id = r.type_id
+                 WHERE t.handle = ? AND r.handle = ?",
+            )
+            .map_err(map_db_error)?;
+        let obj = stmt
+            .query_row(rusqlite::params![type_handle, object_handle], Self::row_to_object)
+            .optional()
+            .map_err(map_db_error)?;
+        Ok(obj)
+    }
+
+    fn update_object(&self, id: Uuid, input: UpdateCustomObject) -> Result<CustomObject> {
+        with_immediate_transaction(&self.pool, |tx| {
+            self.update_object_in_tx(tx, id, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn list_objects(&self, filter: CustomObjectFilter) -> Result<Vec<CustomObject>> {
@@ -704,25 +772,6 @@ impl CustomObjectRepository for SqliteCustomObjectRepository {
     }
 
     fn delete_object(&self, id: Uuid) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let deleted =
-                tx.execute("DELETE FROM custom_object_records WHERE id = ?", [&id_str])?;
-            if deleted == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "custom_object.deleted",
-                    aggregate_type: "custom_object",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "object_id": &id_str,
-                    }),
-                },
-            )?;
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| self.delete_object_in_tx(tx, id))
     }
 }

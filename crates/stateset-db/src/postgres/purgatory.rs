@@ -42,67 +42,10 @@ struct PurgatoryLineRow {
 }
 
 impl PgPurgatoryRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_head(row: PurgatoryOrderRow) -> PurgatoryOrder {
-        PurgatoryOrder {
-            id: row.id.into(),
-            channel_id: row.channel_id.map(Into::into),
-            external_order_id: row.external_order_id,
-            external_status: row.external_status,
-            is_posted: row.is_posted,
-            hold_reason: row.hold_reason,
-            metadata: row.metadata,
-            items: Vec::new(),
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-
-    fn row_to_line(row: PurgatoryLineRow) -> PurgatoryLineItem {
-        PurgatoryLineItem {
-            id: row.id.into(),
-            purgatory_order_id: row.purgatory_order_id.into(),
-            external_sku: row.external_sku,
-            product_id: row.product_id.map(Into::into),
-            quantity: row.quantity,
-            ignore_item: row.ignore_item,
-            non_physical: row.non_physical,
-        }
-    }
-
-    async fn fetch_full_conn(
-        conn: &mut sqlx::PgConnection,
-        id: Uuid,
-    ) -> Result<Option<PurgatoryOrder>> {
-        let head =
-            sqlx::query_as::<_, PurgatoryOrderRow>("SELECT * FROM purgatory_orders WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(map_db_error)?;
-        let Some(head) = head else { return Ok(None) };
-        let lines = sqlx::query_as::<_, PurgatoryLineRow>(
-            "SELECT * FROM purgatory_line_items WHERE purgatory_order_id = $1 ORDER BY external_sku",
-        )
-        .bind(id)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(map_db_error)?;
-        let mut order = Self::row_to_head(head);
-        order.items = lines.into_iter().map(Self::row_to_line).collect();
-        Ok(Some(order))
-    }
-
-    async fn fetch_full_async(&self, id: Uuid) -> Result<Option<PurgatoryOrder>> {
-        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
-        Self::fetch_full_conn(conn.as_mut(), id).await
-    }
-
-    /// Ingest an order into purgatory (async)
-    pub async fn ingest_async(&self, input: IngestOrder) -> Result<PurgatoryOrder> {
+    pub(super) async fn ingest_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: IngestOrder,
+    ) -> Result<PurgatoryOrder> {
         if input.items.is_empty() {
             return Err(CommerceError::ValidationError(
                 "an ingested order requires at least one line".into(),
@@ -110,12 +53,11 @@ impl PgPurgatoryRepository {
         }
         let id = PurgatoryOrderId::new();
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         if let Some(channel_id) = input.channel_id {
             // `Channel::can_ingest`, decided on the ingest's own transaction.
             // Worded identically in the SQLite backend.
             match super::channels::PgChannelRepository::load_channel_for_share_in_tx(
-                &mut tx,
+                tx,
                 channel_id.into(),
             )
             .await?
@@ -178,9 +120,245 @@ impl PgPurgatoryRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.fetch_full_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Self::fetch_full_conn(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn map_line_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PurgatoryOrderId,
+        line_id: PurgatoryLineItemId,
+        input: MapPurgatoryLine,
+    ) -> Result<PurgatoryOrder> {
+        let now = Utc::now();
+
+        let mut sets: Vec<String> = vec![];
+        let mut param_idx = 1;
+        if input.product_id.is_some() {
+            sets.push(format!("product_id = ${param_idx}"));
+            param_idx += 1;
+        }
+        if input.ignore_item.is_some() {
+            sets.push(format!("ignore_item = ${param_idx}"));
+            param_idx += 1;
+        }
+        if input.non_physical.is_some() {
+            sets.push(format!("non_physical = ${param_idx}"));
+            param_idx += 1;
+        }
+        if !sets.is_empty() {
+            let sql = format!(
+                "UPDATE purgatory_line_items SET {} WHERE id = ${} AND purgatory_order_id = ${}",
+                sets.join(", "),
+                param_idx,
+                param_idx + 1
+            );
+            let mut q = sqlx::query(&sql);
+            if let Some(product_id) = input.product_id {
+                q = q.bind(Uuid::from(product_id));
+            }
+            if let Some(ignore) = input.ignore_item {
+                q = q.bind(ignore);
+            }
+            if let Some(non_physical) = input.non_physical {
+                q = q.bind(non_physical);
+            }
+            q.bind(Uuid::from(line_id))
+                .bind(Uuid::from(id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        }
+        let updated_order =
+            sqlx::query("UPDATE purgatory_orders SET updated_at = $1 WHERE id = $2")
+                .bind(now)
+                .bind(Uuid::from(id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        if updated_order == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purgatory_order.line_mapped",
+                aggregate_type: "purgatory_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purgatory_order_id": &id_str,
+                    "line_id": line_id.to_string(),
+                    "product_id": input.product_id.map(|p| p.to_string()),
+                    "ignore_item": input.ignore_item,
+                    "non_physical": input.non_physical,
+                }),
+            },
+        )
+        .await?;
+
+        Self::fetch_full_conn(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn post_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PurgatoryOrderId,
+    ) -> Result<PurgatoryOrder> {
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        let locked_head = sqlx::query_as::<_, PurgatoryOrderRow>(
+            "SELECT * FROM purgatory_orders WHERE id = $1 FOR UPDATE",
+        )
+        .bind(Uuid::from(id))
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let lines = sqlx::query_as::<_, PurgatoryLineRow>(
+            "SELECT * FROM purgatory_line_items WHERE purgatory_order_id = $1 ORDER BY external_sku",
+        )
+        .bind(Uuid::from(id))
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let mut order = Self::row_to_head(locked_head);
+        order.items = lines.into_iter().map(Self::row_to_line).collect();
+
+        if order.is_posted {
+            return Err(CommerceError::Conflict("order is already posted".into()));
+        }
+        if !order.is_ready_to_post() {
+            return Err(CommerceError::ValidationError(format!(
+                "{} line(s) still unresolved",
+                order.unresolved_count()
+            )));
+        }
+        sqlx::query(
+            "UPDATE purgatory_orders SET is_posted = TRUE, hold_reason = NULL, updated_at = $1 WHERE id = $2",
+        )
+        .bind(now)
+        .bind(Uuid::from(id))
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purgatory_order.posted",
+                aggregate_type: "purgatory_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purgatory_order_id": &id_str,
+                    "channel_id": order.channel_id.map(|c| c.to_string()),
+                    "item_count": order.items.len(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::fetch_full_conn(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PurgatoryOrderId,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let lines_deleted =
+            sqlx::query("DELETE FROM purgatory_line_items WHERE purgatory_order_id = $1")
+                .bind(Uuid::from(id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+        let orders_deleted = sqlx::query("DELETE FROM purgatory_orders WHERE id = $1")
+            .bind(Uuid::from(id))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+        if orders_deleted > 0 || lines_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purgatory_order.deleted",
+                    aggregate_type: "purgatory_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "purgatory_order_id": &id_str,
+                        "lines_deleted": lines_deleted,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_head(row: PurgatoryOrderRow) -> PurgatoryOrder {
+        PurgatoryOrder {
+            id: row.id.into(),
+            channel_id: row.channel_id.map(Into::into),
+            external_order_id: row.external_order_id,
+            external_status: row.external_status,
+            is_posted: row.is_posted,
+            hold_reason: row.hold_reason,
+            metadata: row.metadata,
+            items: Vec::new(),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+
+    fn row_to_line(row: PurgatoryLineRow) -> PurgatoryLineItem {
+        PurgatoryLineItem {
+            id: row.id.into(),
+            purgatory_order_id: row.purgatory_order_id.into(),
+            external_sku: row.external_sku,
+            product_id: row.product_id.map(Into::into),
+            quantity: row.quantity,
+            ignore_item: row.ignore_item,
+            non_physical: row.non_physical,
+        }
+    }
+
+    async fn fetch_full_conn(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<PurgatoryOrder>> {
+        let head =
+            sqlx::query_as::<_, PurgatoryOrderRow>("SELECT * FROM purgatory_orders WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_db_error)?;
+        let Some(head) = head else { return Ok(None) };
+        let lines = sqlx::query_as::<_, PurgatoryLineRow>(
+            "SELECT * FROM purgatory_line_items WHERE purgatory_order_id = $1 ORDER BY external_sku",
+        )
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+        let mut order = Self::row_to_head(head);
+        order.items = lines.into_iter().map(Self::row_to_line).collect();
+        Ok(Some(order))
+    }
+
+    async fn fetch_full_async(&self, id: Uuid) -> Result<Option<PurgatoryOrder>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::fetch_full_conn(conn.as_mut(), id).await
+    }
+
+    /// Ingest an order into purgatory (async)
+    pub async fn ingest_async(&self, input: IngestOrder) -> Result<PurgatoryOrder> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::ingest_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     /// Get a purgatory order by ID with line items (async)
@@ -253,171 +431,24 @@ impl PgPurgatoryRepository {
         line_id: PurgatoryLineItemId,
         input: MapPurgatoryLine,
     ) -> Result<PurgatoryOrder> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let mut sets: Vec<String> = vec![];
-        let mut param_idx = 1;
-        if input.product_id.is_some() {
-            sets.push(format!("product_id = ${param_idx}"));
-            param_idx += 1;
-        }
-        if input.ignore_item.is_some() {
-            sets.push(format!("ignore_item = ${param_idx}"));
-            param_idx += 1;
-        }
-        if input.non_physical.is_some() {
-            sets.push(format!("non_physical = ${param_idx}"));
-            param_idx += 1;
-        }
-        if !sets.is_empty() {
-            let sql = format!(
-                "UPDATE purgatory_line_items SET {} WHERE id = ${} AND purgatory_order_id = ${}",
-                sets.join(", "),
-                param_idx,
-                param_idx + 1
-            );
-            let mut q = sqlx::query(&sql);
-            if let Some(product_id) = input.product_id {
-                q = q.bind(Uuid::from(product_id));
-            }
-            if let Some(ignore) = input.ignore_item {
-                q = q.bind(ignore);
-            }
-            if let Some(non_physical) = input.non_physical {
-                q = q.bind(non_physical);
-            }
-            q.bind(Uuid::from(line_id))
-                .bind(Uuid::from(id))
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        }
-        let updated_order =
-            sqlx::query("UPDATE purgatory_orders SET updated_at = $1 WHERE id = $2")
-                .bind(now)
-                .bind(Uuid::from(id))
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .rows_affected();
-        if updated_order == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "purgatory_order.line_mapped",
-                aggregate_type: "purgatory_order",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "purgatory_order_id": &id_str,
-                    "line_id": line_id.to_string(),
-                    "product_id": input.product_id.map(|p| p.to_string()),
-                    "ignore_item": input.ignore_item,
-                    "non_physical": input.non_physical,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::map_line_tx(&mut tx, id, line_id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.fetch_full_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Post the order out of purgatory (async)
     pub async fn post_async(&self, id: PurgatoryOrderId) -> Result<PurgatoryOrder> {
-        let id_str = id.to_string();
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let locked_head = sqlx::query_as::<_, PurgatoryOrderRow>(
-            "SELECT * FROM purgatory_orders WHERE id = $1 FOR UPDATE",
-        )
-        .bind(Uuid::from(id))
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let lines = sqlx::query_as::<_, PurgatoryLineRow>(
-            "SELECT * FROM purgatory_line_items WHERE purgatory_order_id = $1 ORDER BY external_sku",
-        )
-        .bind(Uuid::from(id))
-        .fetch_all(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let mut order = Self::row_to_head(locked_head);
-        order.items = lines.into_iter().map(Self::row_to_line).collect();
-
-        if order.is_posted {
-            return Err(CommerceError::Conflict("order is already posted".into()));
-        }
-        if !order.is_ready_to_post() {
-            return Err(CommerceError::ValidationError(format!(
-                "{} line(s) still unresolved",
-                order.unresolved_count()
-            )));
-        }
-        sqlx::query(
-            "UPDATE purgatory_orders SET is_posted = TRUE, hold_reason = NULL, updated_at = $1 WHERE id = $2",
-        )
-        .bind(now)
-        .bind(Uuid::from(id))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "purgatory_order.posted",
-                aggregate_type: "purgatory_order",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "purgatory_order_id": &id_str,
-                    "channel_id": order.channel_id.map(|c| c.to_string()),
-                    "item_count": order.items.len(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::post_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.fetch_full_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Delete a purgatory order and its lines (async)
     pub async fn delete_async(&self, id: PurgatoryOrderId) -> Result<()> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let lines_deleted =
-            sqlx::query("DELETE FROM purgatory_line_items WHERE purgatory_order_id = $1")
-                .bind(Uuid::from(id))
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .rows_affected();
-        let orders_deleted = sqlx::query("DELETE FROM purgatory_orders WHERE id = $1")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .rows_affected();
-        if orders_deleted > 0 || lines_deleted > 0 {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "purgatory_order.deleted",
-                    aggregate_type: "purgatory_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "purgatory_order_id": &id_str,
-                        "lines_deleted": lines_deleted,
-                    }),
-                },
-            )
-            .await?;
-        }
+        Self::delete_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

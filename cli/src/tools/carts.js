@@ -5,6 +5,7 @@
  * Modularized from mcp-server.js for better maintainability.
  */
 
+import { nonnegativeDecimalString } from '../utils/decimal-schema.js';
 import { z } from 'zod';
 import { applyRequired } from '../utils/apply-guard.js';
 
@@ -429,7 +430,10 @@ export const cartTools = [
       ...cartAddressInputSchema,
       shippingMethod: z.string().min(1).optional().describe('Shipping method'),
       shippingCarrier: z.string().min(1).optional().describe('Shipping carrier'),
-      shippingAmount: z.number().min(0).optional().describe('Shipping amount'),
+      shippingAmount: z
+        .union([nonnegativeDecimalString, z.number().min(0)])
+        .optional()
+        .describe('Shipping amount'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
@@ -441,7 +445,9 @@ export const cartTools = [
         shippingAddress: buildCartAddress(params),
         shippingMethod: params.shippingMethod,
         shippingCarrier: params.shippingCarrier,
-        shippingAmount: params.shippingAmount,
+        ...(typeof params.shippingAmount === 'string'
+          ? { shippingAmountExact: params.shippingAmount }
+          : { shippingAmount: params.shippingAmount }),
       });
       return {
         success: true,
@@ -847,7 +853,7 @@ export const cartTools = [
     description: 'Set the tax amount for a cart explicitly.',
     inputSchema: {
       cartId: z.string().min(1).describe('Cart ID (UUID)'),
-      taxAmount: z.number().min(0).describe('Tax amount'),
+      taxAmount: z.union([nonnegativeDecimalString, z.number().min(0)]).describe('Tax amount'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
@@ -855,7 +861,10 @@ export const cartTools = [
         return applyRequired('Set cart tax', params);
       }
 
-      const cart = await commerce.carts.setTax(params.cartId, params.taxAmount);
+      const cart =
+        typeof params.taxAmount === 'string'
+          ? await commerce.carts.setTax(params.cartId, undefined, params.taxAmount)
+          : await commerce.carts.setTax(params.cartId, params.taxAmount);
       return {
         success: true,
         message: 'Cart tax updated',

@@ -15,7 +15,7 @@ inventory this builds on is [Binding API Inventory](binding-api-inventory.md).
 - **Domains** are the `Commerce` accessors that return a handle (`commerce.orders()`,
   `commerce.promotions()`, ...) plus the root `commerce` methods. Each domain's engine methods are
   the `pub fn` methods with a `self` receiver on the returned type. The engine exposes
-  70 domains and 1259 methods.
+  70 domains and 1262 methods.
 - **Traced bindings** (Node, Python, Go): an engine method is *exposed* only when an exported
   binding method (or a helper it calls) actually calls it — `commerce.promotions().get_by_code(`.
   Names do not matter, so renames (`GetLevel` → `get_stock`) are credited correctly. A class
@@ -41,16 +41,16 @@ described as supported for production. A binding moves up a tier by being added 
 
 | Binding | Tier | Evidence | Gated | Exposed | Coverage | Parity vs Node |
 | --- | --- | --- | --- | --- | --- | --- |
-| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1243/1251 | 99.4% | reference |
-| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1243/1251 | 99.4% | 100% |
-| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1243/1251 | 99.4% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 48/1251 | 3.8% | 3.9% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 77/1251 | 6.2% | 6.2% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 61/1251 | 4.9% | 4.9% |
-| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 178/1251 | 14.2% | 14.3% |
-| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1251 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 51/1251 | 4.1% | 4.1% |
-| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1251 | 0% | 0% |
+| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1243/1254 | 99.1% | reference |
+| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1243/1254 | 99.1% | 100% |
+| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1243/1254 | 99.1% | 100% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 48/1254 | 3.8% | 3.9% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 77/1254 | 6.1% | 6.2% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 61/1254 | 4.9% | 4.9% |
+| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 178/1254 | 14.2% | 14.3% |
+| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1254 | 0% | 0% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 51/1254 | 4.1% | 4.1% |
+| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1254 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
 methods the binding also exposes.
@@ -59,9 +59,9 @@ methods the binding also exposes.
 
 | Binding | Host methods | Name-matched | Coverage | Unmatched host methods |
 | --- | --- | --- | --- | --- |
-| .NET | 245 | 220/1251 | 17.6% | 7 |
-| Swift | 71 | 71/1251 | 5.7% | 0 |
-| WASM | 148 | 134/1251 | 10.7% | 14 |
+| .NET | 245 | 220/1254 | 17.5% | 7 |
+| Swift | 71 | 71/1254 | 5.7% | 0 |
+| WASM | 148 | 134/1254 | 10.7% | 14 |
 
 ## Per-domain matrix
 
@@ -69,7 +69,7 @@ Cells are exposed / applicable engine methods.
 
 | Domain | Engine methods | Exempt | Node.js | Python | Go | .NET | Java | Kotlin | PHP | Ruby | Swift | WASM |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `commerce` | 23 | 4 | 18/19 | 18/19 | 18/19 | 0/19 | 0/19 | 0/19 | 0/19 | 0/19 | 0/19 | 0/19 |
+| `commerce` | 26 | 4 | 18/22 | 18/22 | 18/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 |
 | `accounts_payable` | 41 | 0 | 41/41 | 41/41 | 41/41 | 2/41 | 3/41 | 3/41 | 4/41 | 0/41 | 3/41 | 0/41 |
 | `accounts_receivable` | 28 | 0 | 28/28 | 28/28 | 28/28 | 2/28 | 3/28 | 2/28 | 3/28 | 0/28 | 2/28 | 0/28 |
 | `activity_logs` | 5 | 0 | 5/5 | 5/5 | 5/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
@@ -349,12 +349,14 @@ None found.
 | --- | --- | --- | --- |
 | `apply_cart_promotions` | yes | yes | yes |
 | `backend` | yes | yes | yes |
+| `begin_kernel_host_effect` | — | — | — |
 | `calculate_cart_tax` | yes | yes | yes |
 | `database` | exempt | exempt | exempt |
 | `economic_budget_status` | yes | yes | yes |
 | `emit_event` | yes | yes | yes |
 | `events` | exempt | exempt | exempt |
 | `execute_kernel_command` | yes | yes | yes |
+| `finish_kernel_host_effect` | — | — | — |
 | `health_check` | yes | yes | yes |
 | `kernel_executor` | exempt | exempt | exempt |
 | `list_economic_budget_commitments` | yes | yes | yes |
@@ -363,6 +365,7 @@ None found.
 | `metrics` | exempt | exempt | exempt |
 | `metrics_snapshot` | yes | yes | yes |
 | `provision_economic_budget` | yes | yes | yes |
+| `reconcile_kernel_host_effect` | — | — | — |
 | `register_webhook` | yes | yes | yes |
 | `register_webhook_strict` | yes | yes | yes |
 | `subscribe_events` | yes | yes | yes |

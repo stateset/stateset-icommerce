@@ -655,8 +655,8 @@ The executable `decide` function models the actual replay decision order:
 verify the receipt seal, reject a different semantic fingerprint, promote an
 intact matching preview on apply, otherwise return the stored receipt.
 `promotion_requires` proves all promotion preconditions; `tamper_precedes_conflict`
-ensures a conflicting request cannot hide a corrupted receipt. All four stored
-statuses are represented, including failed receipts.
+ensures a conflicting request cannot hide a corrupted receipt. The table covers all five stored statuses.
+An outstanding host claim replays its pending receipt.
 
 `invoke` models atomic receipt/mutation commits, fresh invocations and preview
 promotion, with current policy/version/deadline checks abstracted as a guard.
@@ -665,10 +665,10 @@ finite invocation sequences on one key. `denial_has_no_effect` and
 `terminal_is_stable` prove that denied invocations do not add effects and a
 terminal receipt cannot be reopened by retries or a restored policy.
 
-The generated `receipt_promotion.golden` covers all **32 replay decisions**.
+The generated `receipt_promotion.golden` covers all **40 replay decisions**.
 `kernel::replay::formal_tests::receipt_replay_matches_lean` runs the actual Rust
 resolver and audit-hash verifier for those decisions, expanding invalid seals
-into altered-body, missing-audit and forged-hash cases: **64 checks**. Replayed
+into altered-body, missing-audit and forged-hash cases for **80 checks**. Replayed
 receipts must retain every serialized field, including identity and seal.
 
 `sqlite_receipt_promotion` and `postgres_receipt_promotion` exercise the public

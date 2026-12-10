@@ -129,6 +129,198 @@ fn ensure_consumable(lot: &Lot, now: DateTime<Utc>, operation: &str) -> Result<(
 }
 
 impl PgLotRepository {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateLot,
+    ) -> Result<Lot> {
+        if input.quantity <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(format!(
+                "Lot quantity must be greater than zero, got {}",
+                input.quantity
+            )));
+        }
+
+        let id = Uuid::new_v4();
+        let lot_number = input.lot_number.unwrap_or_else(|| generate_lot_number(&input.sku));
+        let now = Utc::now();
+        let production_date = input.production_date.unwrap_or(now);
+        let attributes = input.attributes.unwrap_or_else(|| serde_json::json!({}));
+
+        sqlx::query(
+            r#"
+            INSERT INTO lots (
+                id, lot_number, sku, status, quantity_produced, quantity_remaining,
+                quantity_reserved, quantity_quarantined, production_date, expiration_date,
+                best_before_date, supplier_lot, supplier_id, work_order_id, purchase_order_id,
+                cost_per_unit, attributes, notes, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,0,0,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+            "#,
+        )
+        .bind(id)
+        .bind(&lot_number)
+        .bind(&input.sku)
+        .bind(LotStatus::Active.to_string())
+        .bind(input.quantity)
+        .bind(input.quantity)
+        .bind(production_date)
+        .bind(input.expiration_date)
+        .bind(input.best_before_date)
+        .bind(&input.supplier_lot)
+        .bind(input.supplier_id)
+        .bind(input.work_order_id)
+        .bind(input.purchase_order_id)
+        .bind(input.cost_per_unit)
+        .bind(&attributes)
+        .bind(&input.notes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let reference_id = input.work_order_id.or(input.purchase_order_id).unwrap_or(id);
+        let reference_type = if input.work_order_id.is_some() {
+            "work_order"
+        } else if input.purchase_order_id.is_some() {
+            "purchase_order"
+        } else {
+            "lot_creation"
+        };
+
+        Self::record_transaction_tx(
+            tx,
+            id,
+            LotTransactionType::Received,
+            input.quantity,
+            reference_type,
+            reference_id,
+            None,
+            input.initial_location_id,
+            None,
+            None,
+        )
+        .await?;
+
+        if let Some(location_id) = input.initial_location_id {
+            sqlx::query(
+                r#"
+                INSERT INTO lot_locations (lot_id, location_id, quantity, updated_at)
+                VALUES ($1,$2,$3,$4)
+                ON CONFLICT (lot_id, location_id) DO UPDATE SET
+                    quantity = excluded.quantity,
+                    updated_at = excluded.updated_at
+                "#,
+            )
+            .bind(id)
+            .bind(location_id)
+            .bind(input.quantity)
+            .bind(now)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+
+        let lot = Lot {
+            id,
+            lot_number,
+            sku: input.sku,
+            status: LotStatus::Active,
+            quantity_produced: input.quantity,
+            quantity_remaining: input.quantity,
+            quantity_reserved: Decimal::ZERO,
+            quantity_quarantined: Decimal::ZERO,
+            production_date,
+            expiration_date: input.expiration_date,
+            best_before_date: input.best_before_date,
+            supplier_lot: input.supplier_lot,
+            supplier_id: input.supplier_id,
+            work_order_id: input.work_order_id,
+            purchase_order_id: input.purchase_order_id,
+            cost_per_unit: input.cost_per_unit,
+            attributes,
+            notes: input.notes,
+            created_at: now,
+            updated_at: now,
+        };
+        // A placed lot is a receipt into the linked inventory balance.
+        super::stock_lot::change(
+            tx,
+            &lot,
+            input.initial_location_id,
+            lot.quantity_produced,
+            true,
+            &format!("Lot {} received ({reference_type} {reference_id})", lot.lot_number),
+            now,
+        )
+        .await?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.created",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_produced": lot.quantity_produced.to_string(),
+                    "initial_location_id": input.initial_location_id,
+                    "supplier_id": lot.supplier_id.map(|v| v.to_string()),
+                    "work_order_id": lot.work_order_id.map(|v| v.to_string()),
+                    "purchase_order_id": lot.purchase_order_id.map(|v| v.to_string()),
+                    "status": "active",
+                }),
+            },
+        )
+        .await?;
+
+        Ok(lot)
+    }
+    pub(super) async fn quarantine_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        reason: &str,
+    ) -> Result<Lot> {
+        let now = Utc::now();
+
+        // Lock the row: the quarantined count is derived from the reserved
+        // count, so a concurrent reserve must serialize against this write.
+        let lot = Self::load_lot_on(tx, id).await?.ok_or(CommerceError::NotFound)?;
+
+        // Only Active / OnHold lots enter quarantine; a second quarantine
+        // would otherwise zero the quarantined count, and terminal lots have
+        // nothing to hold.
+        ensure_transition(&lot, LotStatus::Quarantine, "quarantine")?;
+
+        // Lot, serials and inventory move together in this transaction.
+        Self::quarantine_lot_on(tx, &lot, reason, now).await?;
+
+        Self::load_lot_on(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn release_quarantine_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Lot> {
+        let now = Utc::now();
+
+        let lot = Self::load_lot_on(tx, id).await?.ok_or(CommerceError::NotFound)?;
+
+        // Only a quarantined lot can be released back to Active; anything else
+        // (scrapped, recalled, consumed, expired…) must not be resurrected.
+        if lot.status != LotStatus::Quarantine {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot release quarantine on lot {} ({}): status is {} (not quarantine)",
+                lot.lot_number, lot.id, lot.status
+            )));
+        }
+        ensure_transition(&lot, LotStatus::Active, "release quarantine on")?;
+
+        Self::release_quarantine_on(tx, &lot, now).await?;
+
+        Self::load_lot_on(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
+
     /// Hop budget for [`Self::ancestor_lots_async`]: deep enough for any real
     /// split/merge history, small enough that a corrupt table cannot turn a
     /// `trace` into an unbounded walk.
@@ -740,152 +932,10 @@ impl PgLotRepository {
     }
 
     pub async fn create_async(&self, input: CreateLot) -> Result<Lot> {
-        if input.quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(format!(
-                "Lot quantity must be greater than zero, got {}",
-                input.quantity
-            )));
-        }
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let id = Uuid::new_v4();
-        let lot_number = input.lot_number.unwrap_or_else(|| generate_lot_number(&input.sku));
-        let now = Utc::now();
-        let production_date = input.production_date.unwrap_or(now);
-        let attributes = input.attributes.unwrap_or_else(|| serde_json::json!({}));
-
-        sqlx::query(
-            r#"
-            INSERT INTO lots (
-                id, lot_number, sku, status, quantity_produced, quantity_remaining,
-                quantity_reserved, quantity_quarantined, production_date, expiration_date,
-                best_before_date, supplier_lot, supplier_id, work_order_id, purchase_order_id,
-                cost_per_unit, attributes, notes, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,0,0,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-            "#,
-        )
-        .bind(id)
-        .bind(&lot_number)
-        .bind(&input.sku)
-        .bind(LotStatus::Active.to_string())
-        .bind(input.quantity)
-        .bind(input.quantity)
-        .bind(production_date)
-        .bind(input.expiration_date)
-        .bind(input.best_before_date)
-        .bind(&input.supplier_lot)
-        .bind(input.supplier_id)
-        .bind(input.work_order_id)
-        .bind(input.purchase_order_id)
-        .bind(input.cost_per_unit)
-        .bind(&attributes)
-        .bind(&input.notes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let reference_id = input.work_order_id.or(input.purchase_order_id).unwrap_or(id);
-        let reference_type = if input.work_order_id.is_some() {
-            "work_order"
-        } else if input.purchase_order_id.is_some() {
-            "purchase_order"
-        } else {
-            "lot_creation"
-        };
-
-        Self::record_transaction_tx(
-            &mut tx,
-            id,
-            LotTransactionType::Received,
-            input.quantity,
-            reference_type,
-            reference_id,
-            None,
-            input.initial_location_id,
-            None,
-            None,
-        )
-        .await?;
-
-        if let Some(location_id) = input.initial_location_id {
-            sqlx::query(
-                r#"
-                INSERT INTO lot_locations (lot_id, location_id, quantity, updated_at)
-                VALUES ($1,$2,$3,$4)
-                ON CONFLICT (lot_id, location_id) DO UPDATE SET
-                    quantity = excluded.quantity,
-                    updated_at = excluded.updated_at
-                "#,
-            )
-            .bind(id)
-            .bind(location_id)
-            .bind(input.quantity)
-            .bind(now)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-
-        let lot = Lot {
-            id,
-            lot_number,
-            sku: input.sku,
-            status: LotStatus::Active,
-            quantity_produced: input.quantity,
-            quantity_remaining: input.quantity,
-            quantity_reserved: Decimal::ZERO,
-            quantity_quarantined: Decimal::ZERO,
-            production_date,
-            expiration_date: input.expiration_date,
-            best_before_date: input.best_before_date,
-            supplier_lot: input.supplier_lot,
-            supplier_id: input.supplier_id,
-            work_order_id: input.work_order_id,
-            purchase_order_id: input.purchase_order_id,
-            cost_per_unit: input.cost_per_unit,
-            attributes,
-            notes: input.notes,
-            created_at: now,
-            updated_at: now,
-        };
-        // A placed lot is a receipt into the linked inventory balance.
-        super::stock_lot::change(
-            &mut tx,
-            &lot,
-            input.initial_location_id,
-            lot.quantity_produced,
-            true,
-            &format!("Lot {} received ({reference_type} {reference_id})", lot.lot_number),
-            now,
-        )
-        .await?;
-        let lot_id_str = lot.id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.created",
-                aggregate_type: "lot",
-                aggregate_id: &lot_id_str,
-                payload: serde_json::json!({
-                    "lot_id": lot_id_str,
-                    "lot_number": lot.lot_number,
-                    "sku": lot.sku,
-                    "quantity_produced": lot.quantity_produced.to_string(),
-                    "initial_location_id": input.initial_location_id,
-                    "supplier_id": lot.supplier_id.map(|v| v.to_string()),
-                    "work_order_id": lot.work_order_id.map(|v| v.to_string()),
-                    "purchase_order_id": lot.purchase_order_id.map(|v| v.to_string()),
-                    "status": "active",
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(lot)
+        Ok(result)
     }
 
     pub async fn get_async(&self, id: Uuid) -> Result<Option<Lot>> {
@@ -1894,46 +1944,16 @@ impl PgLotRepository {
 
     pub async fn quarantine_async(&self, id: Uuid, reason: &str) -> Result<Lot> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        // Lock the row: the quarantined count is derived from the reserved
-        // count, so a concurrent reserve must serialize against this write.
-        let lot = Self::load_lot_on(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-
-        // Only Active / OnHold lots enter quarantine; a second quarantine
-        // would otherwise zero the quarantined count, and terminal lots have
-        // nothing to hold.
-        ensure_transition(&lot, LotStatus::Quarantine, "quarantine")?;
-
-        // Lot, serials and inventory move together in this transaction.
-        Self::quarantine_lot_on(&mut tx, &lot, reason, now).await?;
-
+        let result = Self::quarantine_tx(&mut tx, id, reason).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn release_quarantine_async(&self, id: Uuid) -> Result<Lot> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let lot = Self::load_lot_on(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-
-        // Only a quarantined lot can be released back to Active; anything else
-        // (scrapped, recalled, consumed, expired…) must not be resurrected.
-        if lot.status != LotStatus::Quarantine {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot release quarantine on lot {} ({}): status is {} (not quarantine)",
-                lot.lot_number, lot.id, lot.status
-            )));
-        }
-        ensure_transition(&lot, LotStatus::Active, "release quarantine on")?;
-
-        Self::release_quarantine_on(&mut tx, &lot, now).await?;
-
+        let result = Self::release_quarantine_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_transactions_async(

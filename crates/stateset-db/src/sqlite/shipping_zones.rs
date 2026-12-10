@@ -17,6 +17,149 @@ pub struct SqliteShippingZoneRepository {
 }
 
 impl SqliteShippingZoneRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateShippingZone,
+    ) -> rusqlite::Result<ShippingZone> {
+        let id = ShippingZoneId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        let countries_json = serde_json::to_string(&input.countries)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        let regions_json = serde_json::to_string(&input.regions)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        let postal_codes_json = serde_json::to_string(&input.postal_codes)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+
+        tx.execute(
+            "INSERT INTO shipping_zones (id, name, countries, regions, postal_codes, priority, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                &countries_json,
+                &regions_json,
+                &postal_codes_json,
+                input.priority.unwrap_or(0),
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let zone = tx.query_row(
+            "SELECT * FROM shipping_zones WHERE id = ?",
+            [&id_str],
+            Self::row_to_zone,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "shipping_zone.created",
+                aggregate_type: "shipping_zone",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "zone_id": &id_str,
+                    "country_count": zone.countries.len(),
+                    "region_count": zone.regions.len(),
+                    "postal_code_count": zone.postal_codes.len(),
+                    "priority": zone.priority,
+                    "is_active": zone.is_active,
+                }),
+            },
+        )?;
+
+        Ok(zone)
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ShippingZoneId,
+        input: &UpdateShippingZone,
+    ) -> rusqlite::Result<ShippingZone> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(ref name) = input.name {
+            sets.push("name = ?".into());
+            params.push(Box::new(name.clone()));
+        }
+        if let Some(ref countries) = input.countries {
+            let json = serde_json::to_string(countries).map_err(|e| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
+                    e.to_string(),
+                )))
+            })?;
+            sets.push("countries = ?".into());
+            params.push(Box::new(json));
+        }
+        if let Some(ref regions) = input.regions {
+            let json = serde_json::to_string(regions).map_err(|e| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
+                    e.to_string(),
+                )))
+            })?;
+            sets.push("regions = ?".into());
+            params.push(Box::new(json));
+        }
+        if let Some(ref postal_codes) = input.postal_codes {
+            let json = serde_json::to_string(postal_codes).map_err(|e| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
+                    e.to_string(),
+                )))
+            })?;
+            sets.push("postal_codes = ?".into());
+            params.push(Box::new(json));
+        }
+        if let Some(priority) = input.priority {
+            sets.push("priority = ?".into());
+            params.push(Box::new(priority));
+        }
+        if let Some(is_active) = input.is_active {
+            sets.push("is_active = ?".into());
+            params.push(Box::new(is_active as i32));
+        }
+
+        let sql = format!("UPDATE shipping_zones SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        let changed = tx.execute(&sql, param_refs.as_slice())?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let zone = tx.query_row(
+            "SELECT * FROM shipping_zones WHERE id = ?",
+            [&id_str],
+            Self::row_to_zone,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "shipping_zone.updated",
+                aggregate_type: "shipping_zone",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "zone_id": &id_str,
+                    "country_count": zone.countries.len(),
+                    "region_count": zone.regions.len(),
+                    "postal_code_count": zone.postal_codes.len(),
+                    "priority": zone.priority,
+                    "is_active": zone.is_active,
+                }),
+            },
+        )?;
+
+        Ok(zone)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -55,59 +198,7 @@ impl SqliteShippingZoneRepository {
 
 impl ShippingZoneRepository for SqliteShippingZoneRepository {
     fn create(&self, input: CreateShippingZone) -> Result<ShippingZone> {
-        let id = ShippingZoneId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        let countries_json = serde_json::to_string(&input.countries)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let regions_json = serde_json::to_string(&input.regions)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let postal_codes_json = serde_json::to_string(&input.postal_codes)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO shipping_zones (id, name, countries, regions, postal_codes, priority, is_active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    &countries_json,
-                    &regions_json,
-                    &postal_codes_json,
-                    input.priority.unwrap_or(0),
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let zone = tx.query_row(
-                "SELECT * FROM shipping_zones WHERE id = ?",
-                [&id_str],
-                Self::row_to_zone,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "shipping_zone.created",
-                    aggregate_type: "shipping_zone",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "zone_id": &id_str,
-                        "country_count": zone.countries.len(),
-                        "region_count": zone.regions.len(),
-                        "postal_code_count": zone.postal_codes.len(),
-                        "priority": zone.priority,
-                        "is_active": zone.is_active,
-                    }),
-                },
-            )?;
-
-            Ok(zone)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: ShippingZoneId) -> Result<Option<ShippingZone>> {
@@ -124,88 +215,7 @@ impl ShippingZoneRepository for SqliteShippingZoneRepository {
     }
 
     fn update(&self, id: ShippingZoneId, input: UpdateShippingZone) -> Result<ShippingZone> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(ref name) = input.name {
-                sets.push("name = ?".into());
-                params.push(Box::new(name.clone()));
-            }
-            if let Some(ref countries) = input.countries {
-                let json = serde_json::to_string(countries).map_err(|e| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
-                        e.to_string(),
-                    )))
-                })?;
-                sets.push("countries = ?".into());
-                params.push(Box::new(json));
-            }
-            if let Some(ref regions) = input.regions {
-                let json = serde_json::to_string(regions).map_err(|e| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
-                        e.to_string(),
-                    )))
-                })?;
-                sets.push("regions = ?".into());
-                params.push(Box::new(json));
-            }
-            if let Some(ref postal_codes) = input.postal_codes {
-                let json = serde_json::to_string(postal_codes).map_err(|e| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
-                        e.to_string(),
-                    )))
-                })?;
-                sets.push("postal_codes = ?".into());
-                params.push(Box::new(json));
-            }
-            if let Some(priority) = input.priority {
-                sets.push("priority = ?".into());
-                params.push(Box::new(priority));
-            }
-            if let Some(is_active) = input.is_active {
-                sets.push("is_active = ?".into());
-                params.push(Box::new(is_active as i32));
-            }
-
-            let sql = format!("UPDATE shipping_zones SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let changed = tx.execute(&sql, param_refs.as_slice())?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let zone = tx.query_row(
-                "SELECT * FROM shipping_zones WHERE id = ?",
-                [&id_str],
-                Self::row_to_zone,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "shipping_zone.updated",
-                    aggregate_type: "shipping_zone",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "zone_id": &id_str,
-                        "country_count": zone.countries.len(),
-                        "region_count": zone.regions.len(),
-                        "postal_code_count": zone.postal_codes.len(),
-                        "priority": zone.priority,
-                        "is_active": zone.is_active,
-                    }),
-                },
-            )?;
-
-            Ok(zone)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: ShippingZoneFilter) -> Result<Vec<ShippingZone>> {

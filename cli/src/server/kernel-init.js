@@ -226,6 +226,7 @@ export function resolveStrictKernelConfig({
   policyPath = null,
   principalPath = null,
   storeId = null,
+  hostEffectsPath = null,
   strict = false,
   env = process.env,
 } = {}) {
@@ -267,6 +268,7 @@ export function resolveStrictKernelConfig({
     policyPath: effectivePolicyPath,
     principalPath: effectivePrincipalPath,
     storeId: effectiveStoreId,
+    hostEffectsPath,
     allowLegacyWrites: false,
     requireForApply: Boolean(strict),
     env,

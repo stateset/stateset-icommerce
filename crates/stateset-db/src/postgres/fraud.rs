@@ -43,6 +43,295 @@ struct FraudRuleRow {
 }
 
 impl PgFraudRepository {
+    async fn get_assessment_on(
+        conn: &mut sqlx::PgConnection,
+        order_id: OrderId,
+    ) -> Result<Option<FraudAssessment>> {
+        let row = sqlx::query_as::<_, FraudAssessmentRow>(
+            "SELECT order_id, risk_score, signals, decision, reviewed_by, review_notes,
+             created_at, updated_at
+             FROM fraud_assessments WHERE order_id = $1",
+        )
+        .bind(order_id.into_uuid())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_assessment).transpose()
+    }
+    async fn get_rule_on(
+        conn: &mut sqlx::PgConnection,
+        id: FraudRuleId,
+    ) -> Result<Option<FraudRule>> {
+        let row = sqlx::query_as::<_, FraudRuleRow>(
+            "SELECT id, name, description, signal_type, threshold, action, enabled,
+             created_at, updated_at
+             FROM fraud_rules WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_rule).transpose()
+    }
+    pub(super) async fn create_rule_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateFraudRule,
+    ) -> Result<FraudRule> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        sqlx::query(
+            "INSERT INTO fraud_rules (id, name, description, signal_type, threshold, action,
+             enabled, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8)",
+        )
+        .bind(id)
+        .bind(&input.name)
+        .bind(&input.description)
+        .bind(input.signal_type.to_string())
+        .bind(input.threshold)
+        .bind(input.action.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.rule_created",
+                aggregate_type: "fraud_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "signal_type": input.signal_type.to_string(),
+                    "threshold": input.threshold,
+                    "action": input.action.to_string(),
+                    "enabled": true,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_rule_on(tx.as_mut(), FraudRuleId::from(id)).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn update_rule_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: FraudRuleId,
+        input: UpdateFraudRule,
+    ) -> Result<FraudRule> {
+        let now = Utc::now();
+        let mut sets = vec!["updated_at = $1".to_string()];
+        let mut param_idx: u32 = 2;
+
+        let has_name = input.name.is_some();
+        let has_description = input.description.is_some();
+        let has_threshold = input.threshold.is_some();
+        let has_action = input.action.is_some();
+        let has_enabled = input.enabled.is_some();
+
+        if has_name {
+            sets.push(format!("name = ${param_idx}"));
+            param_idx += 1;
+        }
+        if has_description {
+            sets.push(format!("description = ${param_idx}"));
+            param_idx += 1;
+        }
+        if has_threshold {
+            sets.push(format!("threshold = ${param_idx}"));
+            param_idx += 1;
+        }
+        if has_action {
+            sets.push(format!("action = ${param_idx}"));
+            param_idx += 1;
+        }
+        if has_enabled {
+            sets.push(format!("enabled = ${param_idx}"));
+            param_idx += 1;
+        }
+
+        let sql = format!("UPDATE fraud_rules SET {} WHERE id = ${param_idx}", sets.join(", "));
+
+        let mut query = sqlx::query(&sql).bind(now);
+
+        if let Some(ref name) = input.name {
+            query = query.bind(name.clone());
+        }
+        if let Some(ref description) = input.description {
+            query = query.bind(description.clone());
+        }
+        if let Some(threshold) = input.threshold {
+            query = query.bind(threshold);
+        }
+        if let Some(action) = input.action {
+            query = query.bind(action.to_string());
+        }
+        if let Some(enabled) = input.enabled {
+            query = query.bind(enabled);
+        }
+
+        query = query.bind(id.into_uuid());
+
+        let res = query.execute(tx.as_mut()).await.map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let row = sqlx::query_as::<_, FraudRuleRow>(
+            "SELECT id, name, description, signal_type, threshold, action, enabled,
+             created_at, updated_at
+             FROM fraud_rules WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let rule = Self::row_to_rule(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.rule_updated",
+                aggregate_type: "fraud_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "signal_type": rule.signal_type.to_string(),
+                    "threshold": rule.threshold,
+                    "action": rule.action.to_string(),
+                    "enabled": rule.enabled,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(rule)
+    }
+    pub(super) async fn create_assessment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateFraudAssessment,
+    ) -> Result<FraudAssessment> {
+        let now = Utc::now();
+        let order_id = input.order_id.into_uuid();
+
+        let signals: Vec<FraudSignal> = input
+            .signals
+            .into_iter()
+            .map(|s| FraudSignal {
+                order_id: input.order_id,
+                signal_type: s.signal_type,
+                score: s.score,
+                details: s.details,
+                detected_at: now,
+            })
+            .collect();
+
+        let risk_score = FraudAssessment::calculate_risk_score(&signals);
+
+        let signals_json = serde_json::to_value(&signals)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        // The enabled rules decide, read in the same transaction as the write.
+        // Postgres twin of the SQLite create_assessment.
+        let rules = sqlx::query_as::<_, FraudRuleRow>(
+            "SELECT id, name, description, signal_type, threshold, action, enabled,
+             created_at, updated_at
+             FROM fraud_rules WHERE enabled = TRUE ORDER BY created_at DESC",
+        )
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .into_iter()
+        .map(Self::row_to_rule)
+        .collect::<Result<Vec<_>>>()?;
+        let decision = FraudAssessment::decide(risk_score, &rules, &signals);
+
+        let order_id_str = order_id.to_string();
+        sqlx::query(
+            "INSERT INTO fraud_assessments (order_id, risk_score, signals, decision,
+             reviewed_by, review_notes, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, NULL, NULL, $5, $6)",
+        )
+        .bind(order_id)
+        .bind(risk_score)
+        .bind(&signals_json)
+        .bind(decision.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.assessment_created",
+                aggregate_type: "fraud_assessment",
+                aggregate_id: &order_id_str,
+                payload: serde_json::json!({
+                    "order_id": &order_id_str,
+                    "risk_score": risk_score,
+                    "decision": decision.to_string(),
+                    "signal_count": signals.len(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_assessment_on(tx.as_mut(), input.order_id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn review_assessment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        order_id: OrderId,
+        decision: FraudDecision,
+        reviewer: String,
+        notes: Option<String>,
+    ) -> Result<FraudAssessment> {
+        let now = Utc::now();
+        let order_id_str = order_id.to_string();
+
+        let updated = sqlx::query_as::<_, FraudAssessmentRow>(
+            "UPDATE fraud_assessments SET decision = $1, reviewed_by = $2,
+             review_notes = $3, updated_at = $4 WHERE order_id = $5
+             RETURNING order_id, risk_score, signals, decision, reviewed_by, review_notes,
+             created_at, updated_at",
+        )
+        .bind(decision.to_string())
+        .bind(&reviewer)
+        .bind(&notes)
+        .bind(now)
+        .bind(order_id.into_uuid())
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+
+        let assessment = Self::row_to_assessment(updated)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.assessment_reviewed",
+                aggregate_type: "fraud_assessment",
+                aggregate_id: &order_id_str,
+                payload: serde_json::json!({
+                    "order_id": &order_id_str,
+                    "decision": assessment.decision.to_string(),
+                    "risk_score": assessment.risk_score,
+                    "reviewed": true,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(assessment)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -126,92 +415,16 @@ impl PgFraudRepository {
         &self,
         input: CreateFraudAssessment,
     ) -> Result<FraudAssessment> {
-        let now = Utc::now();
-        let order_id = input.order_id.into_uuid();
-
-        let signals: Vec<FraudSignal> = input
-            .signals
-            .into_iter()
-            .map(|s| FraudSignal {
-                order_id: input.order_id,
-                signal_type: s.signal_type,
-                score: s.score,
-                details: s.details,
-                detected_at: now,
-            })
-            .collect();
-
-        let risk_score = FraudAssessment::calculate_risk_score(&signals);
-
-        let signals_json = serde_json::to_value(&signals)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        // The enabled rules decide, read in the same transaction as the write.
-        // Postgres twin of the SQLite create_assessment.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let rules = sqlx::query_as::<_, FraudRuleRow>(
-            "SELECT id, name, description, signal_type, threshold, action, enabled,
-             created_at, updated_at
-             FROM fraud_rules WHERE enabled = TRUE ORDER BY created_at DESC",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(map_db_error)?
-        .into_iter()
-        .map(Self::row_to_rule)
-        .collect::<Result<Vec<_>>>()?;
-        let decision = FraudAssessment::decide(risk_score, &rules, &signals);
-
-        let order_id_str = order_id.to_string();
-        sqlx::query(
-            "INSERT INTO fraud_assessments (order_id, risk_score, signals, decision,
-             reviewed_by, review_notes, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, NULL, NULL, $5, $6)",
-        )
-        .bind(order_id)
-        .bind(risk_score)
-        .bind(&signals_json)
-        .bind(decision.to_string())
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fraud.assessment_created",
-                aggregate_type: "fraud_assessment",
-                aggregate_id: &order_id_str,
-                payload: serde_json::json!({
-                    "order_id": &order_id_str,
-                    "risk_score": risk_score,
-                    "decision": decision.to_string(),
-                    "signal_count": signals.len(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_assessment_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_assessment_async(input.order_id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get fraud assessment by order ID (async)
     pub async fn get_assessment_async(&self, order_id: OrderId) -> Result<Option<FraudAssessment>> {
-        let row = sqlx::query_as::<_, FraudAssessmentRow>(
-            "SELECT order_id, risk_score, signals, decision, reviewed_by, review_notes,
-             created_at, updated_at
-             FROM fraud_assessments WHERE order_id = $1",
-        )
-        .bind(order_id.into_uuid())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_assessment).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_assessment_on(&mut conn, order_id).await
     }
 
     /// List fraud assessments with filter (async)
@@ -272,105 +485,25 @@ impl PgFraudRepository {
         reviewer: String,
         notes: Option<String>,
     ) -> Result<FraudAssessment> {
-        let now = Utc::now();
-        let order_id_str = order_id.to_string();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let updated = sqlx::query_as::<_, FraudAssessmentRow>(
-            "UPDATE fraud_assessments SET decision = $1, reviewed_by = $2,
-             review_notes = $3, updated_at = $4 WHERE order_id = $5
-             RETURNING order_id, risk_score, signals, decision, reviewed_by, review_notes,
-             created_at, updated_at",
-        )
-        .bind(decision.to_string())
-        .bind(&reviewer)
-        .bind(&notes)
-        .bind(now)
-        .bind(order_id.into_uuid())
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-
-        let assessment = Self::row_to_assessment(updated)?;
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fraud.assessment_reviewed",
-                aggregate_type: "fraud_assessment",
-                aggregate_id: &order_id_str,
-                payload: serde_json::json!({
-                    "order_id": &order_id_str,
-                    "decision": assessment.decision.to_string(),
-                    "risk_score": assessment.risk_score,
-                    "reviewed": true,
-                }),
-            },
-        )
-        .await?;
-
+        let result =
+            Self::review_assessment_tx(&mut tx, order_id, decision, reviewer, notes).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(assessment)
+        Ok(result)
     }
 
     /// Create a fraud rule (async)
     pub async fn create_rule_async(&self, input: CreateFraudRule) -> Result<FraudRule> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            "INSERT INTO fraud_rules (id, name, description, signal_type, threshold, action,
-             enabled, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8)",
-        )
-        .bind(id)
-        .bind(&input.name)
-        .bind(&input.description)
-        .bind(input.signal_type.to_string())
-        .bind(input.threshold)
-        .bind(input.action.to_string())
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fraud.rule_created",
-                aggregate_type: "fraud_rule",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "rule_id": &id_str,
-                    "signal_type": input.signal_type.to_string(),
-                    "threshold": input.threshold,
-                    "action": input.action.to_string(),
-                    "enabled": true,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_rule_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_rule_async(FraudRuleId::from(id)).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get a fraud rule by ID (async)
     pub async fn get_rule_async(&self, id: FraudRuleId) -> Result<Option<FraudRule>> {
-        let row = sqlx::query_as::<_, FraudRuleRow>(
-            "SELECT id, name, description, signal_type, threshold, action, enabled,
-             created_at, updated_at
-             FROM fraud_rules WHERE id = $1",
-        )
-        .bind(id.into_uuid())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_rule).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_rule_on(&mut conn, id).await
     }
 
     /// Update a fraud rule (async)
@@ -379,96 +512,10 @@ impl PgFraudRepository {
         id: FraudRuleId,
         input: UpdateFraudRule,
     ) -> Result<FraudRule> {
-        let now = Utc::now();
-        let mut sets = vec!["updated_at = $1".to_string()];
-        let mut param_idx: u32 = 2;
-
-        let has_name = input.name.is_some();
-        let has_description = input.description.is_some();
-        let has_threshold = input.threshold.is_some();
-        let has_action = input.action.is_some();
-        let has_enabled = input.enabled.is_some();
-
-        if has_name {
-            sets.push(format!("name = ${param_idx}"));
-            param_idx += 1;
-        }
-        if has_description {
-            sets.push(format!("description = ${param_idx}"));
-            param_idx += 1;
-        }
-        if has_threshold {
-            sets.push(format!("threshold = ${param_idx}"));
-            param_idx += 1;
-        }
-        if has_action {
-            sets.push(format!("action = ${param_idx}"));
-            param_idx += 1;
-        }
-        if has_enabled {
-            sets.push(format!("enabled = ${param_idx}"));
-            param_idx += 1;
-        }
-
-        let sql = format!("UPDATE fraud_rules SET {} WHERE id = ${param_idx}", sets.join(", "));
-
-        let mut query = sqlx::query(&sql).bind(now);
-
-        if let Some(ref name) = input.name {
-            query = query.bind(name.clone());
-        }
-        if let Some(ref description) = input.description {
-            query = query.bind(description.clone());
-        }
-        if let Some(threshold) = input.threshold {
-            query = query.bind(threshold);
-        }
-        if let Some(action) = input.action {
-            query = query.bind(action.to_string());
-        }
-        if let Some(enabled) = input.enabled {
-            query = query.bind(enabled);
-        }
-
-        query = query.bind(id.into_uuid());
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let res = query.execute(tx.as_mut()).await.map_err(map_db_error)?;
-        if res.rows_affected() == 0 {
-            return Err(CommerceError::NotFound);
-        }
-
-        let row = sqlx::query_as::<_, FraudRuleRow>(
-            "SELECT id, name, description, signal_type, threshold, action, enabled,
-             created_at, updated_at
-             FROM fraud_rules WHERE id = $1",
-        )
-        .bind(id.into_uuid())
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let rule = Self::row_to_rule(row)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fraud.rule_updated",
-                aggregate_type: "fraud_rule",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "rule_id": &id_str,
-                    "signal_type": rule.signal_type.to_string(),
-                    "threshold": rule.threshold,
-                    "action": rule.action.to_string(),
-                    "enabled": rule.enabled,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::update_rule_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(rule)
+        Ok(result)
     }
 
     /// List fraud rules with filter (async)

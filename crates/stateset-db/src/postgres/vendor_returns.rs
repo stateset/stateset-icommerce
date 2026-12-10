@@ -48,119 +48,39 @@ struct VendorReturnItemRow {
 }
 
 impl PgVendorReturnRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn parse_field<T: std::str::FromStr>(raw: &str, field: &str) -> Result<T>
-    where
-        T::Err: std::fmt::Display,
-    {
-        raw.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid vendor_return.{field} '{raw}': {e}"))
-        })
-    }
-
-    fn row_to_head(row: VendorReturnRow) -> Result<VendorReturn> {
-        Ok(VendorReturn {
-            id: row.id.into(),
-            number: row.number,
-            supplier_id: row.supplier_id,
-            purchase_order_id: row.purchase_order_id,
-            warehouse_id: row.warehouse_id,
-            status: Self::parse_field::<VendorReturnStatus>(&row.status, "status")?,
-            currency: Self::parse_field::<CurrencyCode>(&row.currency, "currency")?,
-            items: Vec::new(),
-            credit_generated: row.credit_generated,
-            notes: row.notes,
-            processed_at: row.processed_at,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_item(row: VendorReturnItemRow) -> Result<VendorReturnItem> {
-        Ok(VendorReturnItem {
-            id: row.id.into(),
-            vendor_return_id: row.vendor_return_id.into(),
-            product_id: row.product_id.into(),
-            sku: row.sku,
-            source_location_id: row.source_location_id,
-            lot_id: row.lot_id,
-            quantity: row.quantity,
-            unit_cost: row.unit_cost,
-            reason: Self::parse_field::<VendorReturnReason>(&row.reason, "items.reason")?,
-        })
-    }
-
-    async fn load_items_async(&self, id: Uuid) -> Result<Vec<VendorReturnItem>> {
+    async fn load_items_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Vec<VendorReturnItem>> {
         let rows = sqlx::query_as::<_, VendorReturnItemRow>(
             "SELECT * FROM vendor_return_items WHERE vendor_return_id = $1 ORDER BY sku",
         )
         .bind(id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(map_db_error)?;
         rows.into_iter().map(Self::row_to_item).collect()
     }
-
-    async fn load_items_batch_async(
-        &self,
-        ids: &[Uuid],
-    ) -> Result<std::collections::HashMap<Uuid, Vec<VendorReturnItem>>> {
-        let mut map: std::collections::HashMap<Uuid, Vec<VendorReturnItem>> =
-            std::collections::HashMap::with_capacity(ids.len());
-        if ids.is_empty() {
-            return Ok(map);
-        }
-        let rows = sqlx::query_as::<_, VendorReturnItemRow>(
-            "SELECT * FROM vendor_return_items WHERE vendor_return_id = ANY($1) ORDER BY sku",
-        )
-        .bind(ids.to_vec())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-        for row in rows {
-            let parent = row.vendor_return_id;
-            map.entry(parent).or_default().push(Self::row_to_item(row)?);
-        }
-        Ok(map)
-    }
-
-    async fn load_full_async(&self, id: Uuid) -> Result<Option<VendorReturn>> {
+    async fn load_full_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<VendorReturn>> {
         let row =
             sqlx::query_as::<_, VendorReturnRow>("SELECT * FROM vendor_returns WHERE id = $1")
                 .bind(id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_db_error)?;
         match row {
             Some(row) => {
                 let mut head = Self::row_to_head(row)?;
-                head.items = self.load_items_async(id).await?;
+                head.items = Self::load_items_on(conn, id).await?;
                 Ok(Some(head))
             }
             None => Ok(None),
         }
     }
-
-    /// Lock the row and return its current status, or `NotFound`.
-    async fn current_status_locked(
+    pub(super) async fn create_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        id: Uuid,
-    ) -> Result<VendorReturnStatus> {
-        let status: Option<(String,)> =
-            sqlx::query_as("SELECT status FROM vendor_returns WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        let (status,) = status.ok_or(CommerceError::NotFound)?;
-        Self::parse_field::<VendorReturnStatus>(&status, "status")
-    }
-
-    /// Create a vendor return (async)
-    pub async fn create_async(&self, input: CreateVendorReturn) -> Result<VendorReturn> {
+        input: CreateVendorReturn,
+    ) -> Result<VendorReturn> {
         if input.items.is_empty() {
             return Err(CommerceError::ValidationError(
                 "a vendor return requires at least one item".into(),
@@ -170,9 +90,8 @@ impl PgVendorReturnRepository {
         let id_uuid = Uuid::from(id);
         let now = Utc::now();
         let number = format!("VR-{}", &id_uuid.to_string()[..8]);
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
-        super::vendor_return_stock::validate_create(&mut tx, &input, currency, now).await?;
+        super::vendor_return_stock::validate_create(tx, &input, currency, now).await?;
         sqlx::query(
             "INSERT INTO vendor_returns (id, number, supplier_id, purchase_order_id, status, currency, credit_generated, notes, created_at, updated_at, warehouse_id)
              VALUES ($1, $2, $3, $4, 'draft', $5, FALSE, $6, $7, $7, $8)",
@@ -227,9 +146,198 @@ impl PgVendorReturnRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.load_full_async(id_uuid).await?.ok_or(CommerceError::NotFound)
+        Self::load_full_on(tx.as_mut(), id_uuid).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn submit_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: VendorReturnId,
+    ) -> Result<VendorReturn> {
+        let id_uuid = Uuid::from(id);
+        let id_str = id_uuid.to_string();
+        if Self::current_status_locked(tx, id_uuid).await? != VendorReturnStatus::Draft {
+            return Err(CommerceError::Conflict(
+                "only draft vendor returns can be submitted".into(),
+            ));
+        }
+        let updated = sqlx::query(
+            "UPDATE vendor_returns SET status = 'pending', updated_at = $1 WHERE id = $2",
+        )
+        .bind(Utc::now())
+        .bind(id_uuid)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.submitted",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": VendorReturnStatus::Pending.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::load_full_on(tx.as_mut(), id_uuid).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn process_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: VendorReturnId,
+        generate_credit: bool,
+    ) -> Result<VendorReturn> {
+        let id_uuid = Uuid::from(id);
+        if !generate_credit {
+            return Err(CommerceError::ValidationError(
+                "Processing a vendor return requires its linked credit; enable generate_credit"
+                    .into(),
+            ));
+        }
+        if Self::current_status_locked(tx, id_uuid).await? != VendorReturnStatus::Pending {
+            return Err(CommerceError::Conflict(
+                "Only submitted vendor returns can be processed".into(),
+            ));
+        }
+        super::vendor_return_stock::process(tx, id_uuid, Utc::now()).await?;
+        Self::load_full_on(tx.as_mut(), id_uuid).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn cancel_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: VendorReturnId,
+    ) -> Result<VendorReturn> {
+        let id_uuid = Uuid::from(id);
+        let id_str = id_uuid.to_string();
+        if Self::current_status_locked(tx, id_uuid).await? == VendorReturnStatus::Processed {
+            return Err(CommerceError::Conflict(
+                "processed vendor returns cannot be cancelled".into(),
+            ));
+        }
+        let updated = sqlx::query(
+            "UPDATE vendor_returns SET status = 'cancelled', updated_at = $1 WHERE id = $2",
+        )
+        .bind(Utc::now())
+        .bind(id_uuid)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.cancelled",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": VendorReturnStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::load_full_on(tx.as_mut(), id_uuid).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn parse_field<T: std::str::FromStr>(raw: &str, field: &str) -> Result<T>
+    where
+        T::Err: std::fmt::Display,
+    {
+        raw.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid vendor_return.{field} '{raw}': {e}"))
+        })
+    }
+
+    fn row_to_head(row: VendorReturnRow) -> Result<VendorReturn> {
+        Ok(VendorReturn {
+            id: row.id.into(),
+            number: row.number,
+            supplier_id: row.supplier_id,
+            purchase_order_id: row.purchase_order_id,
+            warehouse_id: row.warehouse_id,
+            status: Self::parse_field::<VendorReturnStatus>(&row.status, "status")?,
+            currency: Self::parse_field::<CurrencyCode>(&row.currency, "currency")?,
+            items: Vec::new(),
+            credit_generated: row.credit_generated,
+            notes: row.notes,
+            processed_at: row.processed_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_item(row: VendorReturnItemRow) -> Result<VendorReturnItem> {
+        Ok(VendorReturnItem {
+            id: row.id.into(),
+            vendor_return_id: row.vendor_return_id.into(),
+            product_id: row.product_id.into(),
+            sku: row.sku,
+            source_location_id: row.source_location_id,
+            lot_id: row.lot_id,
+            quantity: row.quantity,
+            unit_cost: row.unit_cost,
+            reason: Self::parse_field::<VendorReturnReason>(&row.reason, "items.reason")?,
+        })
+    }
+
+    async fn load_items_batch_async(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<std::collections::HashMap<Uuid, Vec<VendorReturnItem>>> {
+        let mut map: std::collections::HashMap<Uuid, Vec<VendorReturnItem>> =
+            std::collections::HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(map);
+        }
+        let rows = sqlx::query_as::<_, VendorReturnItemRow>(
+            "SELECT * FROM vendor_return_items WHERE vendor_return_id = ANY($1) ORDER BY sku",
+        )
+        .bind(ids.to_vec())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+        for row in rows {
+            let parent = row.vendor_return_id;
+            map.entry(parent).or_default().push(Self::row_to_item(row)?);
+        }
+        Ok(map)
+    }
+
+    async fn load_full_async(&self, id: Uuid) -> Result<Option<VendorReturn>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::load_full_on(&mut conn, id).await
+    }
+
+    /// Lock the row and return its current status, or `NotFound`.
+    async fn current_status_locked(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<VendorReturnStatus> {
+        let status: Option<(String,)> =
+            sqlx::query_as("SELECT status FROM vendor_returns WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let (status,) = status.ok_or(CommerceError::NotFound)?;
+        Self::parse_field::<VendorReturnStatus>(&status, "status")
+    }
+
+    /// Create a vendor return (async)
+    pub async fn create_async(&self, input: CreateVendorReturn) -> Result<VendorReturn> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     /// Get a vendor return with items (async)
@@ -283,40 +391,10 @@ impl PgVendorReturnRepository {
 
     /// Submit a draft vendor return (async)
     pub async fn submit_async(&self, id: VendorReturnId) -> Result<VendorReturn> {
-        let id_uuid = Uuid::from(id);
-        let id_str = id_uuid.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        if Self::current_status_locked(&mut tx, id_uuid).await? != VendorReturnStatus::Draft {
-            return Err(CommerceError::Conflict(
-                "only draft vendor returns can be submitted".into(),
-            ));
-        }
-        let updated = sqlx::query(
-            "UPDATE vendor_returns SET status = 'pending', updated_at = $1 WHERE id = $2",
-        )
-        .bind(Utc::now())
-        .bind(id_uuid)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::NotFound);
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "vendor_return.submitted",
-                aggregate_type: "vendor_return",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "status": VendorReturnStatus::Pending.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::submit_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.load_full_async(id_uuid).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Process a vendor return, optionally flagging credit generation (async)
@@ -325,60 +403,18 @@ impl PgVendorReturnRepository {
         id: VendorReturnId,
         generate_credit: bool,
     ) -> Result<VendorReturn> {
-        let id_uuid = Uuid::from(id);
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        if !generate_credit {
-            return Err(CommerceError::ValidationError(
-                "Processing a vendor return requires its linked credit; enable generate_credit"
-                    .into(),
-            ));
-        }
-        if Self::current_status_locked(&mut tx, id_uuid).await? != VendorReturnStatus::Pending {
-            return Err(CommerceError::Conflict(
-                "Only submitted vendor returns can be processed".into(),
-            ));
-        }
-        super::vendor_return_stock::process(&mut tx, id_uuid, Utc::now()).await?;
+        let result = Self::process_tx(&mut tx, id, generate_credit).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.load_full_async(id_uuid).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Cancel a vendor return (async)
     pub async fn cancel_async(&self, id: VendorReturnId) -> Result<VendorReturn> {
-        let id_uuid = Uuid::from(id);
-        let id_str = id_uuid.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        if Self::current_status_locked(&mut tx, id_uuid).await? == VendorReturnStatus::Processed {
-            return Err(CommerceError::Conflict(
-                "processed vendor returns cannot be cancelled".into(),
-            ));
-        }
-        let updated = sqlx::query(
-            "UPDATE vendor_returns SET status = 'cancelled', updated_at = $1 WHERE id = $2",
-        )
-        .bind(Utc::now())
-        .bind(id_uuid)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::NotFound);
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "vendor_return.cancelled",
-                aggregate_type: "vendor_return",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "status": VendorReturnStatus::Cancelled.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::cancel_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.load_full_async(id_uuid).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 }
 

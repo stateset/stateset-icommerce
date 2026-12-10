@@ -6,13 +6,30 @@
  */
 
 import { z } from 'zod';
-import { loadSyncConfig, SyncConfig, isSyncConfigured } from '../sync/config.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  loadSyncConfig as loadFileConfig,
+  SyncConfig,
+  isSyncConfigured as hasFileConfig,
+} from '../sync/config.js';
 import { createOutbox } from '../sync/outbox.js';
-import { createSyncEngine } from '../sync/engine.js';
+import { createSyncEngine as createEngine } from '../sync/engine.js';
 import { createSequencerClient } from '../sync/client.js';
 import { getPayloadWrapScheme } from '../sync/pqc.js';
 import { readSyncStatus } from '../sync/status.js';
 
+const operatorSync = new AsyncLocalStorage();
+export function withKernelSync(options, invoke) {
+  return operatorSync.run(options, invoke);
+}
+const isSyncConfigured = () => (operatorSync.getStore() ? true : hasFileConfig());
+const loadSyncConfig = () => operatorSync.getStore()?.config ?? loadFileConfig();
+const createSyncEngine = (options) =>
+  createEngine(
+    operatorSync.getStore()
+      ? { ...options, configDir: operatorSync.getStore().configDir, enableStreaming: false }
+      : options,
+  );
 function getDefaultSecurityProfile() {
   if (!isSyncConfigured()) {
     return undefined;
@@ -33,7 +50,10 @@ function getAgentKeyManagerOptions(securityProfile) {
 }
 
 function createConfiguredOutbox(db) {
-  return createOutbox(db, getAgentKeyManagerOptions());
+  return createOutbox(db, {
+    ...getAgentKeyManagerOptions(),
+    configDir: operatorSync.getStore()?.configDir,
+  });
 }
 
 /**
@@ -1062,7 +1082,7 @@ export const syncTools = [
         const { AgentKeyManager } = await import('../sync/keys.js');
         const { bufferToHex } = await import('../sync/crypto.js');
         const keyManager = new AgentKeyManager(
-          '.stateset',
+          operatorSync.getStore()?.configDir ?? '.stateset',
           getAgentKeyManagerOptions(securityProfile),
         );
         const keyPair =
@@ -1103,7 +1123,7 @@ export const syncTools = [
         const { AgentKeyManager } = await import('../sync/keys.js');
         const { bufferToHex } = await import('../sync/crypto.js');
         const keyManager = new AgentKeyManager(
-          '.stateset',
+          operatorSync.getStore()?.configDir ?? '.stateset',
           getAgentKeyManagerOptions(securityProfile),
         );
         const results = [];
@@ -1151,7 +1171,7 @@ export const syncTools = [
         const { AgentKeyManager } = await import('../sync/keys.js');
         const { bufferToHex } = await import('../sync/crypto.js');
         const keyManager = new AgentKeyManager(
-          '.stateset',
+          operatorSync.getStore()?.configDir ?? '.stateset',
           getAgentKeyManagerOptions(securityProfile),
         );
         const key =
@@ -1203,7 +1223,7 @@ export const syncTools = [
         const { AgentKeyManager } = await import('../sync/keys.js');
         const { bufferToHex } = await import('../sync/crypto.js');
         const keyManager = new AgentKeyManager(
-          '.stateset',
+          operatorSync.getStore()?.configDir ?? '.stateset',
           getAgentKeyManagerOptions(securityProfile),
         );
 
@@ -1276,7 +1296,7 @@ export const syncTools = [
       try {
         const { AgentKeyManager } = await import('../sync/keys.js');
         const keyManager = new AgentKeyManager(
-          '.stateset',
+          operatorSync.getStore()?.configDir ?? '.stateset',
           getAgentKeyManagerOptions(securityProfile),
         );
         const exported =

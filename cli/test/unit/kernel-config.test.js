@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { loadKernelConfig } from '../../src/kernel-config.js';
+import { initStrictKernelFiles, resolveStrictKernelConfig } from '../../src/server/kernel-init.js';
 
 let fixtureDir;
 
@@ -74,6 +75,47 @@ describe('trusted kernel CLI configuration', () => {
       () => loadKernelConfig({ policyPath, env: {} }),
       /missing --kernel-principal, --kernel-store-id/,
     );
+  });
+
+  it('loads private host file roots relative to the operator configuration', () => {
+    const paths = fixtures();
+    const file = join(fixtureDir, 'host-effects.json');
+    const options = {
+      ...paths,
+      storeId: 'store:test',
+      env: { STATESET_KERNEL_HOST_EFFECTS: file },
+    };
+    writeFileSync(
+      file,
+      JSON.stringify({
+        commands: { export_full_data: {} },
+        fileRoots: { output: 'exports', reports: 'reports' },
+      }),
+    );
+    assert.deepEqual(loadKernelConfig(options).hostEffects.fileRoots, {
+      output: join(fixtureDir, 'exports'),
+      reports: join(fixtureDir, 'reports'),
+    });
+    writeFileSync(file, JSON.stringify({ commands: { unregistered_export: {} } }));
+    assert.throws(() => loadKernelConfig(options), /Unknown kernel host effect/);
+  });
+
+  it('combines server bootstrap defaults with host bindings from the CLI or environment', () => {
+    fixtureDir = mkdtempSync(join(tmpdir(), 'stateset-server-host-config-'));
+    initStrictKernelFiles({ stateDir: fixtureDir, storeId: 'store:bootstrapped' });
+    const hostEffectsPath = join(fixtureDir, 'host-effects.json');
+    writeFileSync(hostEffectsPath, JSON.stringify({ commands: { backup_database: {} } }));
+
+    for (const options of [
+      { hostEffectsPath, env: {} },
+      { env: { STATESET_KERNEL_HOST_EFFECTS: hostEffectsPath } },
+    ]) {
+      const kernel = resolveStrictKernelConfig({ stateDir: fixtureDir, strict: true, ...options });
+      assert.equal(kernel.strict, true);
+      assert.equal(kernel.storeId, 'store:bootstrapped');
+      assert.deepEqual(kernel.hostEffects.commands, { backup_database: {} });
+      assert.equal(kernel.principal.capabilities.includes('host.backup_database'), false);
+    }
   });
 
   it('supports environment configuration and an explicit legacy escape hatch', () => {

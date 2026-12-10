@@ -33,48 +33,14 @@ struct SupplierSkuRow {
 }
 
 impl PgSupplierSkuRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_sku(row: SupplierSkuRow) -> Result<SupplierSku> {
-        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid supplier_sku.currency '{}': {}",
-                row.currency, e
-            ))
-        })?;
-        Ok(SupplierSku {
-            id: row.id.into(),
-            product_id: row.product_id.into(),
-            supplier_id: row.supplier_id,
-            sku: row.sku,
-            unit_cost: row.unit_cost,
-            currency,
-            min_order_qty: row.min_order_qty,
-            lead_time_days: row.lead_time_days,
-            is_preferred: row.is_preferred,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<SupplierSku>> {
-        let row = sqlx::query_as::<_, SupplierSkuRow>("SELECT * FROM supplier_skus WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-        row.map(Self::row_to_sku).transpose()
-    }
-
-    /// Create a supplier SKU (async)
-    pub async fn create_async(&self, input: CreateSupplierSku) -> Result<SupplierSku> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateSupplierSku,
+    ) -> Result<SupplierSku> {
         let id = SupplierSkuId::new();
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
         let currency_str = currency.to_string();
 
@@ -121,26 +87,17 @@ impl PgSupplierSkuRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_sku(row)
     }
-
-    /// Get a supplier SKU by ID (async)
-    pub async fn get_async(&self, id: SupplierSkuId) -> Result<Option<SupplierSku>> {
-        self.fetch_async(id.into()).await
-    }
-
-    /// Update a supplier SKU (async, partial)
-    pub async fn update_async(
-        &self,
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: SupplierSkuId,
         input: UpdateSupplierSku,
     ) -> Result<SupplierSku> {
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing_row = sqlx::query_as::<_, SupplierSkuRow>(
             "SELECT * FROM supplier_skus WHERE id = $1 FOR UPDATE",
         )
@@ -200,47 +157,14 @@ impl PgSupplierSkuRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_sku(row)
     }
-
-    /// List supplier SKUs (async)
-    pub async fn list_async(&self, filter: SupplierSkuFilter) -> Result<Vec<SupplierSku>> {
-        let limit = super::effective_limit(filter.limit);
-        let offset = i64::from(filter.offset.unwrap_or(0));
-
-        let mut query = String::from("SELECT * FROM supplier_skus WHERE 1=1");
-        let mut param_idx = 1;
-        if filter.supplier_id.is_some() {
-            query.push_str(&format!(" AND supplier_id = ${param_idx}"));
-            param_idx += 1;
-        }
-        if filter.product_id.is_some() {
-            query.push_str(&format!(" AND product_id = ${param_idx}"));
-            param_idx += 1;
-        }
-        query.push_str(&format!(
-            " ORDER BY is_preferred DESC, sku ASC LIMIT ${} OFFSET ${}",
-            param_idx,
-            param_idx + 1
-        ));
-
-        let mut q = sqlx::query_as::<_, SupplierSkuRow>(&query);
-        if let Some(supplier_id) = filter.supplier_id {
-            q = q.bind(supplier_id);
-        }
-        if let Some(product_id) = filter.product_id {
-            q = q.bind(Uuid::from(product_id));
-        }
-        let rows = q.bind(limit).bind(offset).fetch_all(&self.pool).await.map_err(map_db_error)?;
-        rows.into_iter().map(Self::row_to_sku).collect()
-    }
-
-    /// Delete a supplier SKU (async)
-    pub async fn delete_async(&self, id: SupplierSkuId) -> Result<()> {
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: SupplierSkuId,
+    ) -> Result<()> {
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let deleted = sqlx::query("DELETE FROM supplier_skus WHERE id = $1")
             .bind(Uuid::from(id))
             .execute(tx.as_mut())
@@ -261,18 +185,14 @@ impl PgSupplierSkuRepository {
             )
             .await?;
         }
-        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
-
-    /// Bulk upsert supplier SKUs for one supplier (async)
-    pub async fn bulk_upsert_async(
-        &self,
+    pub(super) async fn bulk_upsert_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         supplier_id: Uuid,
         items: Vec<BulkSupplierSkuItem>,
     ) -> Result<u64> {
         let supplier_str = supplier_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let now = Utc::now();
         let mut affected: u64 = 0;
         for item in &items {
@@ -310,8 +230,119 @@ impl PgSupplierSkuRepository {
             )
             .await?;
         }
-        tx.commit().await.map_err(map_db_error)?;
         Ok(affected)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_sku(row: SupplierSkuRow) -> Result<SupplierSku> {
+        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid supplier_sku.currency '{}': {}",
+                row.currency, e
+            ))
+        })?;
+        Ok(SupplierSku {
+            id: row.id.into(),
+            product_id: row.product_id.into(),
+            supplier_id: row.supplier_id,
+            sku: row.sku,
+            unit_cost: row.unit_cost,
+            currency,
+            min_order_qty: row.min_order_qty,
+            lead_time_days: row.lead_time_days,
+            is_preferred: row.is_preferred,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<SupplierSku>> {
+        let row = sqlx::query_as::<_, SupplierSkuRow>("SELECT * FROM supplier_skus WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_db_error)?;
+        row.map(Self::row_to_sku).transpose()
+    }
+
+    /// Create a supplier SKU (async)
+    pub async fn create_async(&self, input: CreateSupplierSku) -> Result<SupplierSku> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Get a supplier SKU by ID (async)
+    pub async fn get_async(&self, id: SupplierSkuId) -> Result<Option<SupplierSku>> {
+        self.fetch_async(id.into()).await
+    }
+
+    /// Update a supplier SKU (async, partial)
+    pub async fn update_async(
+        &self,
+        id: SupplierSkuId,
+        input: UpdateSupplierSku,
+    ) -> Result<SupplierSku> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// List supplier SKUs (async)
+    pub async fn list_async(&self, filter: SupplierSkuFilter) -> Result<Vec<SupplierSku>> {
+        let limit = super::effective_limit(filter.limit);
+        let offset = i64::from(filter.offset.unwrap_or(0));
+
+        let mut query = String::from("SELECT * FROM supplier_skus WHERE 1=1");
+        let mut param_idx = 1;
+        if filter.supplier_id.is_some() {
+            query.push_str(&format!(" AND supplier_id = ${param_idx}"));
+            param_idx += 1;
+        }
+        if filter.product_id.is_some() {
+            query.push_str(&format!(" AND product_id = ${param_idx}"));
+            param_idx += 1;
+        }
+        query.push_str(&format!(
+            " ORDER BY is_preferred DESC, sku ASC LIMIT ${} OFFSET ${}",
+            param_idx,
+            param_idx + 1
+        ));
+
+        let mut q = sqlx::query_as::<_, SupplierSkuRow>(&query);
+        if let Some(supplier_id) = filter.supplier_id {
+            q = q.bind(supplier_id);
+        }
+        if let Some(product_id) = filter.product_id {
+            q = q.bind(Uuid::from(product_id));
+        }
+        let rows = q.bind(limit).bind(offset).fetch_all(&self.pool).await.map_err(map_db_error)?;
+        rows.into_iter().map(Self::row_to_sku).collect()
+    }
+
+    /// Delete a supplier SKU (async)
+    pub async fn delete_async(&self, id: SupplierSkuId) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::delete_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    /// Bulk upsert supplier SKUs for one supplier (async)
+    pub async fn bulk_upsert_async(
+        &self,
+        supplier_id: Uuid,
+        items: Vec<BulkSupplierSkuItem>,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::bulk_upsert_tx(&mut tx, supplier_id, items).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 }
 

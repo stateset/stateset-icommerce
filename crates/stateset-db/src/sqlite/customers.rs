@@ -84,6 +84,241 @@ pub struct SqliteCustomerRepository {
 }
 
 impl SqliteCustomerRepository {
+    pub(super) fn add_address_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateCustomerAddress,
+    ) -> Result<CustomerAddress> {
+        Self::validate_address_input(&input)?;
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let address_type = input.address_type.unwrap_or_default();
+        let is_default = input.is_default.unwrap_or(false);
+
+        Self::ensure_address_customer_live(tx, input.customer_id)?;
+
+        tx.execute(
+            "INSERT INTO customer_addresses (id, customer_id, address_type, first_name, last_name,
+                                             company, line1, line2, city, state, postal_code,
+                                             country, phone, is_default, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            rusqlite::params![
+                id.to_string(),
+                input.customer_id.to_string(),
+                address_type.to_string(),
+                input.first_name,
+                input.last_name,
+                input.company,
+                input.line1,
+                input.line2,
+                input.city,
+                input.state,
+                input.postal_code,
+                input.country,
+                input.phone,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        if is_default {
+            Self::set_default_pointer_tx(tx, input.customer_id, id, address_type, address_type)?;
+        }
+
+        let addr = tx
+            .query_row(
+                "SELECT * FROM customer_addresses WHERE id = ?",
+                [id.to_string()],
+                Self::row_to_address,
+            )
+            .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer_address.created",
+                aggregate_type: "customer_address",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({ "id": id, "customer_id": input.customer_id,
+                    "address_type": addr.address_type, "is_default": addr.is_default }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(addr)
+    }
+    pub(super) fn update_address_tx(
+        tx: &rusqlite::Transaction<'_>,
+        address_id: Uuid,
+        input: CreateCustomerAddress,
+    ) -> Result<CustomerAddress> {
+        Self::validate_address_input(&input)?;
+
+        let now = Utc::now();
+
+        let current: Option<(String, String)> = tx
+            .query_row(
+                "SELECT customer_id, address_type FROM customer_addresses WHERE id = ?",
+                [address_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_db_error)?;
+        let Some((owner, current_type)) = current else {
+            return Err(CommerceError::NotFound);
+        };
+        if owner != input.customer_id.to_string() {
+            return Err(CommerceError::ValidationError(
+                "Address does not belong to customer".into(),
+            ));
+        }
+        Self::ensure_address_customer_live(tx, input.customer_id)?;
+        let current_type: AddressType =
+            parse_enum(&current_type, "customer_address", "address_type")?;
+        let new_type = input.address_type.unwrap_or(current_type);
+
+        tx.execute(
+            "UPDATE customer_addresses SET address_type = ?, first_name = ?, last_name = ?, company = ?,
+                     line1 = ?, line2 = ?, city = ?, state = ?, postal_code = ?,
+                     country = ?, phone = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                new_type.to_string(),
+                input.first_name,
+                input.last_name,
+                input.company,
+                input.line1,
+                input.line2,
+                input.city,
+                input.state,
+                input.postal_code,
+                input.country,
+                input.phone,
+                now.to_rfc3339(),
+                address_id.to_string(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        // A re-typed address drops any default role it no longer covers.
+        Self::clear_pointers_to_tx(
+            tx,
+            input.customer_id,
+            address_id,
+            !new_type.covers_shipping(),
+            !new_type.covers_billing(),
+        )?;
+        match input.is_default {
+            Some(true) => {
+                Self::set_default_pointer_tx(
+                    tx,
+                    input.customer_id,
+                    address_id,
+                    new_type,
+                    new_type,
+                )?;
+            }
+            Some(false) => {
+                Self::clear_pointers_to_tx(tx, input.customer_id, address_id, true, true)?;
+                Self::sync_default_flags(tx, input.customer_id)?;
+            }
+            None => Self::sync_default_flags(tx, input.customer_id)?,
+        }
+
+        let addr = tx
+            .query_row(
+                "SELECT * FROM customer_addresses WHERE id = ?",
+                [address_id.to_string()],
+                Self::row_to_address,
+            )
+            .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer_address.updated",
+                aggregate_type: "customer_address",
+                aggregate_id: &address_id.to_string(),
+                payload: serde_json::json!({ "id": address_id, "customer_id": input.customer_id,
+                    "address_type": addr.address_type, "is_default": addr.is_default }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(addr)
+    }
+    pub(super) fn delete_address_tx(
+        tx: &rusqlite::Transaction<'_>,
+        address_id: Uuid,
+    ) -> Result<()> {
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT customer_id FROM customer_addresses WHERE id = ?",
+                [address_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_db_error)?;
+        let Some(owner) = owner else {
+            return Err(CommerceError::NotFound);
+        };
+        let customer_id =
+            CustomerId::from(super::parse_uuid(&owner, "customer_address", "customer_id")?);
+
+        Self::clear_pointers_to_tx(tx, customer_id, address_id, true, true)?;
+        tx.execute("DELETE FROM customer_addresses WHERE id = ?", [address_id.to_string()])
+            .map_err(map_db_error)?;
+        Self::sync_default_flags(tx, customer_id)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer_address.deleted",
+                aggregate_type: "customer_address",
+                aggregate_id: &address_id.to_string(),
+                payload: serde_json::json!({ "id": address_id, "customer_id": customer_id }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(())
+    }
+    pub(super) fn set_default_address_tx(
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+        address_id: Uuid,
+        address_type: AddressType,
+    ) -> Result<()> {
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT customer_id, address_type FROM customer_addresses WHERE id = ?",
+                [address_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_db_error)?;
+        let Some((owner_id, row_type)) = row else {
+            return Err(CommerceError::NotFound);
+        };
+        if owner_id != customer_id.to_string() {
+            return Err(CommerceError::ValidationError(
+                "Address does not belong to customer".into(),
+            ));
+        }
+        Self::ensure_address_customer_live(tx, customer_id)?;
+        let row_type: AddressType = parse_enum(&row_type, "customer_address", "address_type")?;
+
+        Self::set_default_pointer_tx(tx, customer_id, address_id, row_type, address_type)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer.default_address_changed",
+                aggregate_type: "customer",
+                aggregate_id: &customer_id.to_string(),
+                payload: serde_json::json!({ "id": customer_id, "address_id": address_id,
+                    "address_type": address_type }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -338,7 +573,7 @@ impl SqliteCustomerRepository {
     /// Apply a partial update on an open transaction (shared by `update` and
     /// `update_batch_atomic`). Enforces the [`CustomerStatus`] state machine:
     /// a deleted account can neither change status nor be edited.
-    fn update_customer_tx(
+    pub(super) fn update_customer_tx(
         tx: &rusqlite::Transaction<'_>,
         id: CustomerId,
         input: &UpdateCustomer,
@@ -476,7 +711,10 @@ impl SqliteCustomerRepository {
     /// `email_key` so the real address is released. Refuses while open orders
     /// exist. Unknown / already-deleted customers are a no-op (returns
     /// `Ok(false)`).
-    fn delete_customer_tx(tx: &rusqlite::Transaction<'_>, id: CustomerId) -> Result<bool> {
+    pub(super) fn delete_customer_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: CustomerId,
+    ) -> Result<bool> {
         let status: Option<String> = tx
             .query_row("SELECT status FROM customers WHERE id = ?", [id.to_string()], |row| {
                 row.get(0)
@@ -802,68 +1040,11 @@ impl CustomerRepository for SqliteCustomerRepository {
     }
 
     fn add_address(&self, input: CreateCustomerAddress) -> Result<CustomerAddress> {
-        Self::validate_address_input(&input)?;
-
         let mut conn = self.conn()?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let address_type = input.address_type.unwrap_or_default();
-        let is_default = input.is_default.unwrap_or(false);
-
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        Self::ensure_address_customer_live(&tx, input.customer_id)?;
-
-        tx.execute(
-            "INSERT INTO customer_addresses (id, customer_id, address_type, first_name, last_name,
-                                             company, line1, line2, city, state, postal_code,
-                                             country, phone, is_default, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                input.customer_id.to_string(),
-                address_type.to_string(),
-                input.first_name,
-                input.last_name,
-                input.company,
-                input.line1,
-                input.line2,
-                input.city,
-                input.state,
-                input.postal_code,
-                input.country,
-                input.phone,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        if is_default {
-            Self::set_default_pointer_tx(&tx, input.customer_id, id, address_type, address_type)?;
-        }
-
-        let addr = tx
-            .query_row(
-                "SELECT * FROM customer_addresses WHERE id = ?",
-                [id.to_string()],
-                Self::row_to_address,
-            )
-            .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer_address.created",
-                aggregate_type: "customer_address",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({ "id": id, "customer_id": input.customer_id,
-                    "address_type": addr.address_type, "is_default": addr.is_default }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::add_address_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(addr)
+        Ok(result)
     }
 
     fn get_addresses(&self, customer_id: CustomerId) -> Result<Vec<CustomerAddress>> {
@@ -886,134 +1067,17 @@ impl CustomerRepository for SqliteCustomerRepository {
         address_id: Uuid,
         input: CreateCustomerAddress,
     ) -> Result<CustomerAddress> {
-        Self::validate_address_input(&input)?;
-
         let mut conn = self.conn()?;
-        let now = Utc::now();
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        let current: Option<(String, String)> = tx
-            .query_row(
-                "SELECT customer_id, address_type FROM customer_addresses WHERE id = ?",
-                [address_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(map_db_error)?;
-        let Some((owner, current_type)) = current else {
-            return Err(CommerceError::NotFound);
-        };
-        if owner != input.customer_id.to_string() {
-            return Err(CommerceError::ValidationError(
-                "Address does not belong to customer".into(),
-            ));
-        }
-        Self::ensure_address_customer_live(&tx, input.customer_id)?;
-        let current_type: AddressType =
-            parse_enum(&current_type, "customer_address", "address_type")?;
-        let new_type = input.address_type.unwrap_or(current_type);
-
-        tx.execute(
-            "UPDATE customer_addresses SET address_type = ?, first_name = ?, last_name = ?, company = ?,
-                     line1 = ?, line2 = ?, city = ?, state = ?, postal_code = ?,
-                     country = ?, phone = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                new_type.to_string(),
-                input.first_name,
-                input.last_name,
-                input.company,
-                input.line1,
-                input.line2,
-                input.city,
-                input.state,
-                input.postal_code,
-                input.country,
-                input.phone,
-                now.to_rfc3339(),
-                address_id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // A re-typed address drops any default role it no longer covers.
-        Self::clear_pointers_to_tx(
-            &tx,
-            input.customer_id,
-            address_id,
-            !new_type.covers_shipping(),
-            !new_type.covers_billing(),
-        )?;
-        match input.is_default {
-            Some(true) => {
-                Self::set_default_pointer_tx(
-                    &tx,
-                    input.customer_id,
-                    address_id,
-                    new_type,
-                    new_type,
-                )?;
-            }
-            Some(false) => {
-                Self::clear_pointers_to_tx(&tx, input.customer_id, address_id, true, true)?;
-                Self::sync_default_flags(&tx, input.customer_id)?;
-            }
-            None => Self::sync_default_flags(&tx, input.customer_id)?,
-        }
-
-        let addr = tx
-            .query_row(
-                "SELECT * FROM customer_addresses WHERE id = ?",
-                [address_id.to_string()],
-                Self::row_to_address,
-            )
-            .map_err(map_db_error)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer_address.updated",
-                aggregate_type: "customer_address",
-                aggregate_id: &address_id.to_string(),
-                payload: serde_json::json!({ "id": address_id, "customer_id": input.customer_id,
-                    "address_type": addr.address_type, "is_default": addr.is_default }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::update_address_tx(&tx, address_id, input)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(addr)
+        Ok(result)
     }
 
     fn delete_address(&self, address_id: Uuid) -> Result<()> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        let owner: Option<String> = tx
-            .query_row(
-                "SELECT customer_id FROM customer_addresses WHERE id = ?",
-                [address_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(map_db_error)?;
-        let Some(owner) = owner else {
-            return Err(CommerceError::NotFound);
-        };
-        let customer_id =
-            CustomerId::from(super::parse_uuid(&owner, "customer_address", "customer_id")?);
-
-        Self::clear_pointers_to_tx(&tx, customer_id, address_id, true, true)?;
-        tx.execute("DELETE FROM customer_addresses WHERE id = ?", [address_id.to_string()])
-            .map_err(map_db_error)?;
-        Self::sync_default_flags(&tx, customer_id)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer_address.deleted",
-                aggregate_type: "customer_address",
-                aggregate_id: &address_id.to_string(),
-                payload: serde_json::json!({ "id": address_id, "customer_id": customer_id }),
-            },
-        )
-        .map_err(map_db_error)?;
+        Self::delete_address_tx(&tx, address_id)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -1026,39 +1090,7 @@ impl CustomerRepository for SqliteCustomerRepository {
     ) -> Result<()> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        let row: Option<(String, String)> = tx
-            .query_row(
-                "SELECT customer_id, address_type FROM customer_addresses WHERE id = ?",
-                [address_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(map_db_error)?;
-        let Some((owner_id, row_type)) = row else {
-            return Err(CommerceError::NotFound);
-        };
-        if owner_id != customer_id.to_string() {
-            return Err(CommerceError::ValidationError(
-                "Address does not belong to customer".into(),
-            ));
-        }
-        Self::ensure_address_customer_live(&tx, customer_id)?;
-        let row_type: AddressType = parse_enum(&row_type, "customer_address", "address_type")?;
-
-        Self::set_default_pointer_tx(&tx, customer_id, address_id, row_type, address_type)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer.default_address_changed",
-                aggregate_type: "customer",
-                aggregate_id: &customer_id.to_string(),
-                payload: serde_json::json!({ "id": customer_id, "address_id": address_id,
-                    "address_type": address_type }),
-            },
-        )
-        .map_err(map_db_error)?;
+        Self::set_default_address_tx(&tx, customer_id, address_id, address_type)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }

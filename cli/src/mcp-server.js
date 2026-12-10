@@ -6,6 +6,9 @@
  */
 
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'path';
 // `z` (zod) is now only used inside `./mcp/agentic-runtime-tools.js` and
 // the per-domain tool modules; mcp-server.js no longer needs it directly.
@@ -63,9 +66,13 @@ import { createRunPlanRollback } from './mcp/plan-rollback.js';
 import { createExecuteAgenticPlan } from './mcp/plan-executor.js';
 import { capabilityAllowsTool, normalizeToolCapabilities } from './mcp/tool-capabilities.js';
 import { createToolDispatch } from './mcp/tool-dispatch.js';
+import { createImportSession } from './kernel-host/imports.js';
 import { routeToAgentWithConfidence } from './agent-router.js';
 import { adaptCommerceApis } from './commerce.js';
 import { getCommerce } from './database.js';
+import { strictHostToolDefinition } from './kernel-host-catalog.js';
+import { strictHostReadDefinition } from './kernel-host/reads.js';
+import { createKernelChildExecutor } from './kernel-composites.js';
 import { KERNEL_CAPABILITY_BY_TOOL, createKernelToolExecutor } from './kernel-tool-execution.js';
 import { selectStrictKernelToolDefinitions } from './kernel-boundary.js';
 // SUPPORTED_AGENT_NAMES* now consumed by `./mcp/agentic-runtime-tools.js`.
@@ -261,7 +268,11 @@ export function createStatesetMcpServer({
       ),
   );
   const exposedToolDefs = strictKernelBoundary
-    ? selectStrictKernelToolDefinitions(profileToolDefs, KERNEL_CAPABILITY_BY_TOOL)
+    ? selectStrictKernelToolDefinitions(profileToolDefs, KERNEL_CAPABILITY_BY_TOOL).map((tool) =>
+        tool.permission === 'read'
+          ? strictHostReadDefinition(tool, () => toolContext, kernel)
+          : strictHostToolDefinition(tool),
+      )
     : profileToolDefs;
   const exposedToolDefsByName = new Map(
     exposedToolDefs.map((tool) => [tool?.name, tool]).filter(([name]) => Boolean(name)),
@@ -269,6 +280,8 @@ export function createStatesetMcpServer({
   const commerceInstance = commerce || getCommerce(dbPath);
   const executeGovernedTool = createKernelToolExecutor({
     commerce: commerceInstance,
+    getToolDefinition: (name) => exposedToolDefsByName.get(name),
+    getToolContext: () => toolContext,
     kernel,
     allowApply,
     agentConfig,
@@ -307,22 +320,43 @@ export function createStatesetMcpServer({
   // ---------------------------------------------------------------------------
   // Lazy-loaded (body in ./mcp/a2a-service.js) so a failing module never
   // blocks startup.
-  // A2A agent checkpoints are files; keep them beside the policy store /
-  // replay log, and only when there is somewhere durable to put them.
   const isFileBackedDb =
     typeof dbPath === 'string' &&
     dbPath !== '' &&
     dbPath !== ':memory:' &&
-    !dbPath.startsWith('file::memory:');
-  const a2aStateDir =
-    policyStorePath ||
-    (isFileBackedDb ? path.join(path.dirname(path.resolve(dbPath)), '.stateset') : null);
+    !dbPath.startsWith('file::memory:') &&
+    !(strictKernelBoundary && /^file:.*[?&]mode=memory(?:&|$)/.test(dbPath));
+  const legacyPolicyPath = dbPath
+    ? path.join(path.dirname(path.resolve(dbPath)), '.stateset')
+    : null;
+  let stateDir = policyStorePath || legacyPolicyPath;
+  let ephemeralStateDir;
+  const inheritedStorePaths = new Set();
+  if (strictKernelBoundary && !policyStorePath) {
+    if (legacyPolicyPath) inheritedStorePaths.add(legacyPolicyPath);
+    if (isFileBackedDb) {
+      let file = path.resolve(dbPath);
+      try {
+        file = realpathSync(file);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      const canonicalRoot = path.join(path.dirname(file), '.stateset');
+      inheritedStorePaths.add(canonicalRoot);
+      stateDir = path.join(canonicalRoot, 'stores', path.basename(file));
+    } else {
+      ephemeralStateDir = mkdtempSync(path.join(tmpdir(), 'stateset-mcp-state-'));
+      stateDir = ephemeralStateDir;
+    }
+  }
+  const a2aStateDir = strictKernelBoundary || policyStorePath || isFileBackedDb ? stateDir : null;
   const a2aServicesReady = initializeIntelligenceServices({
     commerceWithA2A,
     a2aStore,
     setA2AServiceFactory: a2aBinding.setFactory,
     agentConfig,
     checkpointDir: a2aStateDir ? path.join(a2aStateDir, 'a2a-checkpoints') : null,
+    privateCheckpoints: strictKernelBoundary,
   });
   // Stops service loops/timers. Re-run after init settles so a dispose that
   // races initialization still stops what initialization attaches.
@@ -333,13 +367,20 @@ export function createStatesetMcpServer({
   // The A2A connection belongs to this server, while the native commerce
   // engine can be shared by all HTTP requests. Only close our own connection,
   // after initialization has settled and its service timers have stopped.
+  const kernelCleanup = new Set();
   let resourcesClosing = null;
   const closeResources = () => {
     if (!resourcesClosing) {
       disposeA2AServices(commerceWithA2A);
-      resourcesClosing = a2aServicesReady.then(() => {
+      resourcesClosing = a2aServicesReady.then(async () => {
+        await Promise.allSettled(Array.from(kernelCleanup, (fn) => Promise.resolve().then(fn)));
+        kernelCleanup.clear();
         disposeA2AServices(commerceWithA2A);
-        a2aStore.close();
+        try {
+          a2aStore.close();
+        } finally {
+          if (ephemeralStateDir) await rm(ephemeralStateDir, { recursive: true, force: true });
+        }
       });
     }
     return resourcesClosing;
@@ -350,20 +391,39 @@ export function createStatesetMcpServer({
   // ---------------------------------------------------------------------------
 
   const isReadOnly = (toolName) => READ_ONLY_TOOLS.has(toolName);
-  const checkPermission = createCheckPermission({
+  const checkPermissionForTool = createCheckPermission({
     permissionGate,
     telemetry,
     allowApply,
     isReadOnly,
   });
 
-  const resolvePolicyPath =
-    policyStorePath || (dbPath ? path.join(path.dirname(path.resolve(dbPath)), '.stateset') : null);
+  const checkPermission = (toolName, params) => {
+    const tool = exposedToolDefsByName.get(toolName);
+    if (
+      tool &&
+      !capabilityAllowsTool(
+        { ...tool, policyDomain: inferPolicyDomain(toolName) },
+        toolCapabilities,
+        params,
+      )
+    ) {
+      return {
+        allowed: false,
+        reason: `Tool '${toolName}' is outside the configured capability scope for these parameters.`,
+      };
+    }
+    return checkPermissionForTool(toolName, params);
+  };
 
   const policyEngineInstance =
     policyEngine ||
-    (resolvePolicyPath
-      ? new PolicyEngine({ storePath: resolvePolicyPath, unknownDomainMode: 'allow' })
+    (stateDir
+      ? new PolicyEngine({
+          storePath: stateDir,
+          inheritedStorePaths: [...inheritedStorePaths],
+          unknownDomainMode: 'allow',
+        })
       : null);
 
   const policyLoad =
@@ -372,7 +432,7 @@ export function createStatesetMcpServer({
           if (telemetry) {
             telemetry.logCustomEvent('policy_load_failed', {
               error: error.message,
-              storePath: resolvePolicyPath,
+              storePath: stateDir,
             });
           }
           throw error;
@@ -387,11 +447,12 @@ export function createStatesetMcpServer({
   // JSONL append log, and filtered listing — all live in
   // `./mcp/replay-log.js`. We instantiate one per server with `signAuditArtifact`
   // (module-level) and the active stream injected.
-  const fallbackAgenticDir = resolvePolicyPath || path.join(process.cwd(), '.stateset');
+  const fallbackAgenticDir = stateDir || path.join(process.cwd(), '.stateset');
   const agenticReplayLogPath = path.join(fallbackAgenticDir, AGENTIC_REPLAY_LOG_FILE);
 
   const replayLog = createReplayLog({
     logPath: agenticReplayLogPath,
+    protectKernelEffects: Boolean(kernel),
     bufferSize: AGENTIC_REPLAY_BUFFER_SIZE,
     telemetry,
     signAuditArtifact,
@@ -563,6 +624,7 @@ export function createStatesetMcpServer({
   // We wire the per-server helpers (getToolRuntimeMeta, executeToolStepInPlan,
   // addAgenticReplayEvent, listAgenticReplayEvents) here.
   const mutationDeps = {
+    requiresKernelReceipt: (tool) => Boolean(kernel && KERNEL_CAPABILITY_BY_TOOL[tool]),
     getToolRuntimeMeta,
     inferPolicyDomain,
     executeToolStepInPlan,
@@ -623,6 +685,18 @@ export function createStatesetMcpServer({
   };
 
   const toolContext = {
+    importSession: strictKernelBoundary ? createImportSession(commerceWithA2A, kernel) : null,
+    registerKernelCleanup(fn) {
+      if (typeof fn !== 'function' || resourcesClosing)
+        throw new Error('Kernel resource cannot be registered');
+      kernelCleanup.add(fn);
+      return () => kernelCleanup.delete(fn);
+    },
+    getKernelToolDefinition: (name) => exposedToolDefsByName.get(name),
+    executeKernelChild: createKernelChildExecutor({
+      getDefinition: (name) => exposedToolDefsByName.get(name),
+      executeTool: (...args) => executeTool(...args),
+    }),
     commerce: commerceWithA2A,
     actorId,
     a2aStore,

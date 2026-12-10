@@ -633,6 +633,14 @@ impl PgBackorderRepository {
     }
 
     pub async fn get_backorder_async(&self, id: Uuid) -> Result<Option<Backorder>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_backorder_on(&mut conn, id).await
+    }
+
+    async fn read_backorder_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<Backorder>> {
         let row = sqlx::query_as::<_, BackorderRow>(
             "SELECT id, backorder_number, order_id, order_line_id, customer_id, sku,
                     quantity_ordered, quantity_fulfilled, quantity_remaining, status, priority,
@@ -640,7 +648,7 @@ impl PgBackorderRepository {
              FROM backorders WHERE id = $1",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn)
         .await
         .map_err(map_db_error)?;
 
@@ -667,8 +675,18 @@ impl PgBackorderRepository {
         id: Uuid,
         input: UpdateBackorder,
     ) -> Result<Backorder> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::update_backorder_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn update_backorder_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateBackorder,
+    ) -> Result<Backorder> {
+        let now = Utc::now();
 
         let res = sqlx::query(
             "UPDATE backorders SET priority = COALESCE($1, priority), expected_date = COALESCE($2, expected_date),
@@ -703,9 +721,8 @@ impl PgBackorderRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_backorder_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::read_backorder_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn list_backorders_async(&self, filter: BackorderFilter) -> Result<Vec<Backorder>> {
@@ -763,8 +780,18 @@ impl PgBackorderRepository {
     }
 
     pub async fn cancel_backorder_async(&self, id: Uuid) -> Result<Backorder> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = self.cancel_backorder_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn cancel_backorder_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Backorder> {
+        let now = Utc::now();
 
         let status_str: String =
             sqlx::query_scalar("SELECT status FROM backorders WHERE id = $1 FOR UPDATE")
@@ -778,7 +805,9 @@ impl PgBackorderRepository {
         })?;
         match status {
             BackorderStatus::Cancelled => {
-                return self.get_backorder_async(id).await?.ok_or(CommerceError::NotFound);
+                return Self::read_backorder_on(tx.as_mut(), id)
+                    .await?
+                    .ok_or(CommerceError::NotFound);
             }
             BackorderStatus::Fulfilled => {
                 return Err(CommerceError::ValidationError(
@@ -788,7 +817,7 @@ impl PgBackorderRepository {
             _ => {}
         }
 
-        self.release_open_allocations_in_tx(&mut tx, &[id]).await?;
+        self.release_open_allocations_in_tx(tx, &[id]).await?;
         sqlx::query("UPDATE backorders SET status = 'cancelled', updated_at = $1 WHERE id = $2")
             .bind(now)
             .bind(id)
@@ -810,9 +839,8 @@ impl PgBackorderRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_backorder_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::read_backorder_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_backorders_for_order_async(&self, order_id: Uuid) -> Result<Vec<Backorder>> {
@@ -843,6 +871,17 @@ impl PgBackorderRepository {
     }
 
     pub async fn fulfill_backorder_async(&self, input: FulfillBackorder) -> Result<Backorder> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = self.fulfill_backorder_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn fulfill_backorder_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: FulfillBackorder,
+    ) -> Result<Backorder> {
         if input.quantity <= Decimal::ZERO {
             return Err(CommerceError::ValidationError(
                 "Fulfillment quantity must be greater than zero".into(),
@@ -855,7 +894,6 @@ impl PgBackorderRepository {
         // with `SELECT ... FOR UPDATE` locking the backorder row, so concurrent
         // fulfillments serialize instead of both reading the same remaining
         // quantity and over-fulfilling.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let (status_str, remaining, fulfilled, sku, source_location_id): (
             String,
@@ -897,19 +935,13 @@ impl PgBackorderRepository {
         };
 
         if input.source_type == FulfillmentSourceType::PurchaseOrder {
-            let po = super::backorder_receipt::validate_source(&mut tx, &input, &sku, now).await?;
-            self.release_open_allocations_in_tx(&mut tx, &[input.backorder_id]).await?;
-            super::backorder_receipt::consume(&mut tx, &input, &sku, source_location_id, po, now)
+            let po = super::backorder_receipt::validate_source(tx, &input, &sku, now).await?;
+            self.release_open_allocations_in_tx(tx, &[input.backorder_id]).await?;
+            super::backorder_receipt::consume(tx, &input, &sku, source_location_id, po, now)
                 .await?;
         } else {
-            Self::consume_stock_for_fulfilment_in_tx(
-                &mut tx,
-                &input,
-                &sku,
-                source_location_id,
-                now,
-            )
-            .await?;
+            Self::consume_stock_for_fulfilment_in_tx(tx, &input, &sku, source_location_id, now)
+                .await?;
         }
 
         sqlx::query(
@@ -963,9 +995,9 @@ impl PgBackorderRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_backorder_async(input.backorder_id).await?.ok_or(CommerceError::NotFound)
+        Self::read_backorder_on(tx.as_mut(), input.backorder_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_fulfillment_history_async(
@@ -988,6 +1020,17 @@ impl PgBackorderRepository {
         &self,
         input: AllocateBackorder,
     ) -> Result<BackorderAllocation> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = self.allocate_backorder_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn allocate_backorder_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: AllocateBackorder,
+    ) -> Result<BackorderAllocation> {
         if input.quantity <= Decimal::ZERO {
             return Err(CommerceError::ValidationError(
                 "Allocation quantity must be greater than zero".into(),
@@ -997,7 +1040,6 @@ impl PgBackorderRepository {
             return Err(CommerceError::ValidationError("location_id must be positive".into()));
         }
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let (status_str, remaining, sku, source_location_id): (
             String,
@@ -1021,7 +1063,7 @@ impl PgBackorderRepository {
                 "Backorder is {status} and cannot be allocated"
             )));
         }
-        let already = Self::open_allocated_quantity_in_tx(&mut tx, input.backorder_id).await?;
+        let already = Self::open_allocated_quantity_in_tx(tx, input.backorder_id).await?;
         if input.quantity + already > remaining {
             return Err(CommerceError::ValidationError(format!(
                 "Cannot allocate {} - only {} of the backorder remains unallocated",
@@ -1033,7 +1075,7 @@ impl PgBackorderRepository {
         let location_id = input.location_id.or(source_location_id).unwrap_or(1);
         let allocation = self
             .allocate_in_tx(
-                &mut tx,
+                tx,
                 input.backorder_id,
                 &sku,
                 input.quantity,
@@ -1043,7 +1085,7 @@ impl PgBackorderRepository {
                 now,
             )
             .await?;
-        tx.commit().await.map_err(map_db_error)?;
+
         Ok(allocation)
     }
 
@@ -1079,16 +1121,25 @@ impl PgBackorderRepository {
     }
 
     async fn release_allocation_once(&self, allocation_id: Uuid) -> Result<BackorderAllocation> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let allocation = Self::get_allocation_in_tx(&mut tx, allocation_id).await?;
+        let value = self.release_allocation_tx(&mut tx, allocation_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn release_allocation_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        allocation_id: Uuid,
+    ) -> Result<BackorderAllocation> {
+        let now = Utc::now();
+        let allocation = Self::get_allocation_in_tx(tx, allocation_id).await?;
         if !allocation.status.is_open() {
-            tx.commit().await.map_err(map_db_error)?;
             return Ok(allocation);
         }
         if let Some(reservation_id) = allocation.reservation_id {
             PgInventoryRepository::new(self.pool.clone())
-                .release_reservation_in_tx(&mut tx, reservation_id)
+                .release_reservation_in_tx(tx, reservation_id)
                 .await?;
         }
         sqlx::query("UPDATE backorder_allocations SET status = 'released' WHERE id = $1")
@@ -1096,8 +1147,7 @@ impl PgBackorderRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        Self::settle_backorder_allocation_status_in_tx(&mut tx, allocation.backorder_id, now)
-            .await?;
+        Self::settle_backorder_allocation_status_in_tx(tx, allocation.backorder_id, now).await?;
         let alloc_id_str = allocation_id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -1116,8 +1166,8 @@ impl PgBackorderRepository {
             },
         )
         .await?;
-        let updated = Self::get_allocation_in_tx(&mut tx, allocation_id).await?;
-        tx.commit().await.map_err(map_db_error)?;
+        let updated = Self::get_allocation_in_tx(tx, allocation_id).await?;
+
         Ok(updated)
     }
 
@@ -1131,12 +1181,24 @@ impl PgBackorderRepository {
     }
 
     async fn confirm_allocation_once(&self, allocation_id: Uuid) -> Result<BackorderAllocation> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let allocation = Self::get_allocation_in_tx(&mut tx, allocation_id).await?;
+        let value = self.confirm_allocation_tx(&mut tx, allocation_id).await;
+        // Expiry settles the reservation even though the legacy caller receives an error.
+        if value.is_ok() || matches!(&value, Err(CommerceError::ReservationExpired(_))) {
+            tx.commit().await.map_err(map_db_error)?;
+        }
+        value
+    }
+
+    pub(super) async fn confirm_allocation_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        allocation_id: Uuid,
+    ) -> Result<BackorderAllocation> {
+        let now = Utc::now();
+        let allocation = Self::get_allocation_in_tx(tx, allocation_id).await?;
         match allocation.status {
             AllocationStatus::Confirmed => {
-                tx.commit().await.map_err(map_db_error)?;
                 return Ok(allocation);
             }
             AllocationStatus::Reserved => {}
@@ -1148,7 +1210,7 @@ impl PgBackorderRepository {
         }
         if let Some(reservation_id) = allocation.reservation_id {
             let outcome = PgInventoryRepository::new(self.pool.clone())
-                .confirm_reservation_in_tx_with_now(&mut tx, reservation_id, now)
+                .confirm_reservation_in_tx_with_now(tx, reservation_id, now)
                 .await?;
             if outcome == ReservationConfirmOutcome::Expired {
                 sqlx::query("UPDATE backorder_allocations SET status = 'expired' WHERE id = $1")
@@ -1156,12 +1218,8 @@ impl PgBackorderRepository {
                     .execute(tx.as_mut())
                     .await
                     .map_err(map_db_error)?;
-                Self::settle_backorder_allocation_status_in_tx(
-                    &mut tx,
-                    allocation.backorder_id,
-                    now,
-                )
-                .await?;
+                Self::settle_backorder_allocation_status_in_tx(tx, allocation.backorder_id, now)
+                    .await?;
                 let alloc_id_str = allocation_id.to_string();
                 super::kernel_outbox::record_outbox_fact(
                     tx.as_mut(),
@@ -1178,7 +1236,7 @@ impl PgBackorderRepository {
                     },
                 )
                 .await?;
-                tx.commit().await.map_err(map_db_error)?;
+
                 return Err(CommerceError::ReservationExpired(reservation_id));
             }
         }
@@ -1205,8 +1263,8 @@ impl PgBackorderRepository {
             },
         )
         .await?;
-        let updated = Self::get_allocation_in_tx(&mut tx, allocation_id).await?;
-        tx.commit().await.map_err(map_db_error)?;
+        let updated = Self::get_allocation_in_tx(tx, allocation_id).await?;
+
         Ok(updated)
     }
 
@@ -1218,8 +1276,17 @@ impl PgBackorderRepository {
     }
 
     async fn expire_allocations_once(&self) -> Result<u32> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = self.expire_allocations_tx(&mut tx).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn expire_allocations_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<u32> {
+        let now = Utc::now();
         let rows: Vec<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
             "SELECT id, backorder_id, reservation_id FROM backorder_allocations
              WHERE status = 'reserved' AND expires_at IS NOT NULL AND expires_at < $1
@@ -1235,14 +1302,14 @@ impl PgBackorderRepository {
         let mut count = 0u32;
         for (id, backorder_id, reservation_id) in rows {
             if let Some(reservation_id) = reservation_id {
-                inventory.release_reservation_in_tx(&mut tx, reservation_id).await?;
+                inventory.release_reservation_in_tx(tx, reservation_id).await?;
             }
             sqlx::query("UPDATE backorder_allocations SET status = 'expired' WHERE id = $1")
                 .bind(id)
                 .execute(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-            Self::settle_backorder_allocation_status_in_tx(&mut tx, backorder_id, now).await?;
+            Self::settle_backorder_allocation_status_in_tx(tx, backorder_id, now).await?;
             let id_str = id.to_string();
             super::kernel_outbox::record_outbox_fact(
                 tx.as_mut(),
@@ -1261,7 +1328,7 @@ impl PgBackorderRepository {
             .await?;
             count += 1;
         }
-        tx.commit().await.map_err(map_db_error)?;
+
         Ok(count)
     }
 
@@ -1279,8 +1346,18 @@ impl PgBackorderRepository {
     }
 
     async fn auto_allocate_inventory_once(&self, sku: &str) -> Result<Vec<BackorderAllocation>> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self.auto_allocate_inventory_tx(&mut tx, sku).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn auto_allocate_inventory_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        sku: &str,
+    ) -> Result<Vec<BackorderAllocation>> {
+        let now = Utc::now();
         let candidates: Vec<(Uuid, Decimal, Option<i32>)> = sqlx::query_as(
             "SELECT id, quantity_remaining, source_location_id FROM backorders
              WHERE sku = $1 AND status IN ('pending', 'partially_fulfilled', 'allocated')
@@ -1295,8 +1372,7 @@ impl PgBackorderRepository {
 
         let mut created = Vec::new();
         for (backorder_id, remaining, source_location_id) in candidates {
-            let need =
-                remaining - Self::open_allocated_quantity_in_tx(&mut tx, backorder_id).await?;
+            let need = remaining - Self::open_allocated_quantity_in_tx(tx, backorder_id).await?;
             if need <= Decimal::ZERO {
                 continue;
             }
@@ -1331,7 +1407,7 @@ impl PgBackorderRepository {
             // Rust before any failing statement, so the transaction stays
             // usable.
             match self
-                .allocate_in_tx(&mut tx, backorder_id, sku, take, location_id, None, None, now)
+                .allocate_in_tx(tx, backorder_id, sku, take, location_id, None, None, now)
                 .await
             {
                 Ok(allocation) => created.push(allocation),
@@ -1339,7 +1415,6 @@ impl PgBackorderRepository {
                 Err(err) => return Err(err),
             }
         }
-        tx.commit().await.map_err(map_db_error)?;
         Ok(created)
     }
 

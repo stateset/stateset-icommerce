@@ -113,7 +113,9 @@ pub struct Warehouse {
 pub struct CreateWarehouse {
     pub code: String,
     pub name: String,
+    #[serde(default)]
     pub warehouse_type: WarehouseType,
+    #[serde(default)]
     pub address: WarehouseAddress,
     pub timezone: Option<String>,
 }

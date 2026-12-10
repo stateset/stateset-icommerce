@@ -17,7 +17,9 @@ pub struct CreateBackorderInput {
     pub order_id: String,
     pub customer_id: String,
     pub sku: String,
-    pub quantity: f64,
+    pub quantity: Option<f64>,
+    /// Exact decimal quantity, preferred when present.
+    pub quantity_exact: Option<String>,
     #[napi(ts_type = "BackorderPriorityInput")]
     pub priority: Option<String>,
     pub notes: Option<String>,
@@ -188,7 +190,9 @@ impl TryFrom<stateset_core::BackorderAllocation> for BackorderAllocationOutput {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct AllocateBackorderInput {
     pub backorder_id: String,
-    pub quantity: f64,
+    pub quantity: Option<f64>,
+    /// Exact decimal quantity, preferred when present.
+    pub quantity_exact: Option<String>,
     pub location_id: Option<i32>,
     pub lot_id: Option<String>,
     pub expires_at: Option<String>,
@@ -198,7 +202,9 @@ pub struct AllocateBackorderInput {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct FulfillBackorderInput {
     pub backorder_id: String,
-    pub quantity: f64,
+    pub quantity: Option<f64>,
+    /// Exact decimal quantity, preferred when present.
+    pub quantity_exact: Option<String>,
     #[napi(ts_type = "BackorderFulfillmentSourceInput")]
     pub source_type: String,
     pub source_id: Option<String>,
@@ -309,7 +315,11 @@ impl Backorders {
                 order_line_id: None,
                 customer_id,
                 sku: input.sku,
-                quantity: decimal_from_f64(input.quantity, "backorder quantity")?,
+                quantity: money_input(
+                    input.quantity_exact.as_deref(),
+                    input.quantity,
+                    "backorder quantity",
+                )?,
                 priority: input.priority.map(|s| parse_backorder_priority(&s)).transpose()?,
                 expected_date: None,
                 promised_date: None,
@@ -462,7 +472,11 @@ impl Backorders {
             .backorder()
             .allocate_backorder(stateset_core::AllocateBackorder {
                 backorder_id,
-                quantity: decimal_from_f64(input.quantity, "allocation quantity")?,
+                quantity: money_input(
+                    input.quantity_exact.as_deref(),
+                    input.quantity,
+                    "allocation quantity",
+                )?,
                 location_id: input.location_id,
                 lot_id: parse_optional_id(input.lot_id, "lot id")?,
                 expires_at: parse_optional_datetime(input.expires_at, "expires at")?,
@@ -535,7 +549,11 @@ impl Backorders {
             .backorder()
             .fulfill_backorder(stateset_core::FulfillBackorder {
                 backorder_id,
-                quantity: decimal_from_f64(input.quantity, "fulfillment quantity")?,
+                quantity: money_input(
+                    input.quantity_exact.as_deref(),
+                    input.quantity,
+                    "fulfillment quantity",
+                )?,
                 source_type: parse_fulfillment_source_type(&input.source_type)?,
                 source_id: parse_optional_id(input.source_id, "source id")?,
                 notes: input.notes,

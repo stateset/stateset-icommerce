@@ -20,6 +20,310 @@ pub struct SqliteStoreCreditRepository {
 }
 
 impl SqliteStoreCreditRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateStoreCredit,
+    ) -> rusqlite::Result<StoreCredit> {
+        // Reject non-positive issuance up front (the Postgres schema enforces this
+        // with a CHECK; SQLite has no such constraint and would otherwise mint a
+        // zero/negative-balance credit plus a bogus negative issue transaction).
+        if input.amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Store credit amount must be positive".to_string(),
+            )));
+        }
+
+        let id = StoreCreditId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        let inserted = tx.execute(
+            "INSERT INTO store_credits (id, customer_id, original_balance, current_balance, currency, status, reason, reference_id, note, expires_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                input.customer_id.to_string(),
+                input.amount.to_string(),
+                input.amount.to_string(),
+                input.currency.to_string(),
+                "active",
+                input.reason.to_string(),
+                &input.reference_id,
+                &input.note,
+                input.expires_at.map(|dt| dt.to_rfc3339()),
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        if inserted != 1 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 store credit row inserted, affected {inserted}"
+                )),
+            )));
+        }
+
+        // Record the initial issue transaction
+        let txn_id = StoreCreditTransactionId::new();
+        let txn_id_str = txn_id.to_string();
+        let txn_inserted = tx.execute(
+            "INSERT INTO store_credit_transactions (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &txn_id_str,
+                &id_str,
+                input.amount.to_string(),
+                input.amount.to_string(),
+                "issue",
+                &input.reference_id,
+                &now_str,
+            ],
+        )?;
+        if txn_inserted != 1 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 store credit issue transaction inserted, affected {txn_inserted}"
+                )),
+            )));
+        }
+
+        let credit = tx.query_row(
+            "SELECT * FROM store_credits WHERE id = ?",
+            [&id_str],
+            Self::row_to_store_credit,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.created",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "customer_id": credit.customer_id.to_string(),
+                    "transaction_id": txn_id_str,
+                    "original_balance": credit.original_balance.to_string(),
+                    "currency": credit.currency.to_string(),
+                    "reason": credit.reason.to_string(),
+                    "status": credit.status.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(credit)
+    }
+    pub(super) fn adjust_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: StoreCreditId,
+        input: &AdjustStoreCredit,
+    ) -> rusqlite::Result<StoreCredit> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        let (current_balance_str, status_str): (String, String) = tx.query_row(
+            "SELECT current_balance, status FROM store_credits WHERE id = ?",
+            [&id_str],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        let status: StoreCreditStatus = parse_enum_row(&status_str, "store_credit", "status")?;
+        if matches!(status, StoreCreditStatus::Voided | StoreCreditStatus::Expired) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(
+                    "Cannot adjust a voided or expired store credit".to_string(),
+                ),
+            )));
+        }
+
+        let current_balance =
+            parse_decimal_row(&current_balance_str, "store_credit", "current_balance")?;
+        let new_balance = current_balance + input.amount;
+
+        if new_balance < Decimal::ZERO {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(
+                    "Adjustment would result in negative balance".to_string(),
+                ),
+            )));
+        }
+
+        let status = if new_balance == Decimal::ZERO { "depleted" } else { "active" };
+
+        let updated = tx.execute(
+            "UPDATE store_credits SET current_balance = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![new_balance.to_string(), status, &now_str, &id_str],
+        )?;
+        if updated != 1 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 store credit row updated on adjust, affected {updated}"
+                )),
+            )));
+        }
+
+        let txn_id = StoreCreditTransactionId::new();
+        let txn_id_str = txn_id.to_string();
+        let txn_inserted = tx.execute(
+            "INSERT INTO store_credit_transactions (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &txn_id_str,
+                &id_str,
+                input.amount.to_string(),
+                new_balance.to_string(),
+                "adjust",
+                &input.reference_id,
+                &now_str,
+            ],
+        )?;
+        if txn_inserted != 1 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 store credit adjust transaction inserted, affected {txn_inserted}"
+                )),
+            )));
+        }
+
+        let credit = tx.query_row(
+            "SELECT * FROM store_credits WHERE id = ?",
+            [&id_str],
+            Self::row_to_store_credit,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.adjusted",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "transaction_id": txn_id_str,
+                    "amount": input.amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": status,
+                }),
+            },
+        )?;
+
+        Ok(credit)
+    }
+    pub(super) fn apply_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: StoreCreditId,
+        amount: Decimal,
+        reference_id: &Option<String>,
+    ) -> rusqlite::Result<StoreCreditTransaction> {
+        if amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Apply amount must be positive".to_string(),
+            )));
+        }
+
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        let (current_balance_str, status_str, expires_at_raw): (String, String, Option<String>) =
+            tx.query_row(
+                "SELECT current_balance, status, expires_at FROM store_credits WHERE id = ?",
+                [&id_str],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+
+        let status: StoreCreditStatus = parse_enum_row(&status_str, "store_credit", "status")?;
+        if status != StoreCreditStatus::Active {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError("Store credit is not active".to_string()),
+            )));
+        }
+
+        let expires_at = match expires_at_raw {
+            Some(s) if !s.is_empty() => Some(parse_datetime_row(&s, "store_credit", "expires_at")?),
+            _ => None,
+        };
+        if expires_at.is_some_and(|exp| exp < now) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError("Store credit has expired".to_string()),
+            )));
+        }
+
+        let current_balance =
+            parse_decimal_row(&current_balance_str, "store_credit", "current_balance")?;
+
+        if current_balance < amount {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError("Insufficient store credit balance".to_string()),
+            )));
+        }
+
+        let new_balance = current_balance - amount;
+        let status = if new_balance == Decimal::ZERO { "depleted" } else { "active" };
+
+        let updated = tx.execute(
+            "UPDATE store_credits SET current_balance = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![new_balance.to_string(), status, &now_str, &id_str],
+        )?;
+        if updated != 1 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 store credit row updated on apply, affected {updated}"
+                )),
+            )));
+        }
+
+        let txn_id = StoreCreditTransactionId::new();
+        let txn_id_str = txn_id.to_string();
+        let debit_amount = -amount;
+
+        let txn_inserted = tx.execute(
+            "INSERT INTO store_credit_transactions (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &txn_id_str,
+                &id_str,
+                debit_amount.to_string(),
+                new_balance.to_string(),
+                "apply",
+                &reference_id,
+                &now_str,
+            ],
+        )?;
+        if txn_inserted != 1 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 store credit apply transaction inserted, affected {txn_inserted}"
+                )),
+            )));
+        }
+
+        let txn = tx.query_row(
+            "SELECT * FROM store_credit_transactions WHERE id = ?",
+            [&txn_id_str],
+            Self::row_to_transaction,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.applied",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "transaction_id": txn_id_str,
+                    "amount": debit_amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": status,
+                }),
+            },
+        )?;
+
+        Ok(txn)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -115,97 +419,7 @@ impl SqliteStoreCreditRepository {
 
 impl StoreCreditRepository for SqliteStoreCreditRepository {
     fn create(&self, input: CreateStoreCredit) -> Result<StoreCredit> {
-        // Reject non-positive issuance up front (the Postgres schema enforces this
-        // with a CHECK; SQLite has no such constraint and would otherwise mint a
-        // zero/negative-balance credit plus a bogus negative issue transaction).
-        if input.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Store credit amount must be positive".to_string(),
-            ));
-        }
-
-        let id = StoreCreditId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let inserted = tx.execute(
-                "INSERT INTO store_credits (id, customer_id, original_balance, current_balance, currency, status, reason, reference_id, note, expires_at, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.customer_id.to_string(),
-                    input.amount.to_string(),
-                    input.amount.to_string(),
-                    input.currency.to_string(),
-                    "active",
-                    input.reason.to_string(),
-                    &input.reference_id,
-                    &input.note,
-                    input.expires_at.map(|dt| dt.to_rfc3339()),
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            if inserted != 1 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::DatabaseError(format!(
-                        "Expected 1 store credit row inserted, affected {inserted}"
-                    )),
-                )));
-            }
-
-            // Record the initial issue transaction
-            let txn_id = StoreCreditTransactionId::new();
-            let txn_id_str = txn_id.to_string();
-            let txn_inserted = tx.execute(
-                "INSERT INTO store_credit_transactions (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &txn_id_str,
-                    &id_str,
-                    input.amount.to_string(),
-                    input.amount.to_string(),
-                    "issue",
-                    &input.reference_id,
-                    &now_str,
-                ],
-            )?;
-            if txn_inserted != 1 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::DatabaseError(format!(
-                        "Expected 1 store credit issue transaction inserted, affected {txn_inserted}"
-                    )),
-                )));
-            }
-
-            let credit = tx.query_row(
-                "SELECT * FROM store_credits WHERE id = ?",
-                [&id_str],
-                Self::row_to_store_credit,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "store_credit.created",
-                    aggregate_type: "store_credit",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "store_credit_id": id_str,
-                        "customer_id": credit.customer_id.to_string(),
-                        "transaction_id": txn_id_str,
-                        "original_balance": credit.original_balance.to_string(),
-                        "currency": credit.currency.to_string(),
-                        "reason": credit.reason.to_string(),
-                        "status": credit.status.to_string(),
-                    }),
-                },
-            )?;
-
-            Ok(credit)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: StoreCreditId) -> Result<Option<StoreCredit>> {
@@ -262,98 +476,7 @@ impl StoreCreditRepository for SqliteStoreCreditRepository {
     }
 
     fn adjust(&self, id: StoreCreditId, input: AdjustStoreCredit) -> Result<StoreCredit> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let (current_balance_str, status_str): (String, String) = tx.query_row(
-                "SELECT current_balance, status FROM store_credits WHERE id = ?",
-                [&id_str],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-
-            let status: StoreCreditStatus = parse_enum_row(&status_str, "store_credit", "status")?;
-            if matches!(status, StoreCreditStatus::Voided | StoreCreditStatus::Expired) {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(
-                        "Cannot adjust a voided or expired store credit".to_string(),
-                    ),
-                )));
-            }
-
-            let current_balance =
-                parse_decimal_row(&current_balance_str, "store_credit", "current_balance")?;
-            let new_balance = current_balance + input.amount;
-
-            if new_balance < Decimal::ZERO {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(
-                        "Adjustment would result in negative balance".to_string(),
-                    ),
-                )));
-            }
-
-            let status = if new_balance == Decimal::ZERO { "depleted" } else { "active" };
-
-            let updated = tx.execute(
-                "UPDATE store_credits SET current_balance = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![new_balance.to_string(), status, &now_str, &id_str],
-            )?;
-            if updated != 1 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::DatabaseError(format!(
-                        "Expected 1 store credit row updated on adjust, affected {updated}"
-                    )),
-                )));
-            }
-
-            let txn_id = StoreCreditTransactionId::new();
-            let txn_id_str = txn_id.to_string();
-            let txn_inserted = tx.execute(
-                "INSERT INTO store_credit_transactions (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &txn_id_str,
-                    &id_str,
-                    input.amount.to_string(),
-                    new_balance.to_string(),
-                    "adjust",
-                    &input.reference_id,
-                    &now_str,
-                ],
-            )?;
-            if txn_inserted != 1 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::DatabaseError(format!(
-                        "Expected 1 store credit adjust transaction inserted, affected {txn_inserted}"
-                    )),
-                )));
-            }
-
-            let credit = tx.query_row(
-                "SELECT * FROM store_credits WHERE id = ?",
-                [&id_str],
-                Self::row_to_store_credit,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "store_credit.adjusted",
-                    aggregate_type: "store_credit",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "store_credit_id": id_str,
-                        "transaction_id": txn_id_str,
-                        "amount": input.amount.to_string(),
-                        "balance_after": new_balance.to_string(),
-                        "status": status,
-                    }),
-                },
-            )?;
-
-            Ok(credit)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::adjust_tx(tx, id, &input))
     }
 
     fn apply(
@@ -362,119 +485,7 @@ impl StoreCreditRepository for SqliteStoreCreditRepository {
         amount: Decimal,
         reference_id: Option<String>,
     ) -> Result<StoreCreditTransaction> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Apply amount must be positive".to_string(),
-            ));
-        }
-
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let (current_balance_str, status_str, expires_at_raw): (
-                String,
-                String,
-                Option<String>,
-            ) = tx.query_row(
-                "SELECT current_balance, status, expires_at FROM store_credits WHERE id = ?",
-                [&id_str],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-
-            let status: StoreCreditStatus = parse_enum_row(&status_str, "store_credit", "status")?;
-            if status != StoreCreditStatus::Active {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError("Store credit is not active".to_string()),
-                )));
-            }
-
-            let expires_at = match expires_at_raw {
-                Some(s) if !s.is_empty() => {
-                    Some(parse_datetime_row(&s, "store_credit", "expires_at")?)
-                }
-                _ => None,
-            };
-            if expires_at.is_some_and(|exp| exp < now) {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError("Store credit has expired".to_string()),
-                )));
-            }
-
-            let current_balance =
-                parse_decimal_row(&current_balance_str, "store_credit", "current_balance")?;
-
-            if current_balance < amount {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError("Insufficient store credit balance".to_string()),
-                )));
-            }
-
-            let new_balance = current_balance - amount;
-            let status = if new_balance == Decimal::ZERO { "depleted" } else { "active" };
-
-            let updated = tx.execute(
-                "UPDATE store_credits SET current_balance = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![new_balance.to_string(), status, &now_str, &id_str],
-            )?;
-            if updated != 1 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::DatabaseError(format!(
-                        "Expected 1 store credit row updated on apply, affected {updated}"
-                    )),
-                )));
-            }
-
-            let txn_id = StoreCreditTransactionId::new();
-            let txn_id_str = txn_id.to_string();
-            let debit_amount = -amount;
-
-            let txn_inserted = tx.execute(
-                "INSERT INTO store_credit_transactions (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &txn_id_str,
-                    &id_str,
-                    debit_amount.to_string(),
-                    new_balance.to_string(),
-                    "apply",
-                    &reference_id,
-                    &now_str,
-                ],
-            )?;
-            if txn_inserted != 1 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::DatabaseError(format!(
-                        "Expected 1 store credit apply transaction inserted, affected {txn_inserted}"
-                    )),
-                )));
-            }
-
-            let txn = tx.query_row(
-                "SELECT * FROM store_credit_transactions WHERE id = ?",
-                [&txn_id_str],
-                Self::row_to_transaction,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "store_credit.applied",
-                    aggregate_type: "store_credit",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "store_credit_id": id_str,
-                        "transaction_id": txn_id_str,
-                        "amount": debit_amount.to_string(),
-                        "balance_after": new_balance.to_string(),
-                        "status": status,
-                    }),
-                },
-            )?;
-
-            Ok(txn)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::apply_tx(tx, id, amount, &reference_id))
     }
 
     fn get_transactions(

@@ -59,7 +59,7 @@ async function getA2AContext(commerce, agentConfig) {
   // operator-configured endpoint must use its own store and authority even
   // if another runtime in the process advertises the same wallet address.
   const budgets = await resolveCommerceApi(commerce, 'a2a')?.getPaymentBudgetStatus?.();
-  if (walletAddress && !budgets) {
+  if (walletAddress && !budgets && !agentConfig.kernelGoverned) {
     const { findRuntimeByWalletAddress } = await import('./agent-runtime.js');
     runtime = findRuntimeByWalletAddress(walletAddress);
   }
@@ -353,6 +353,7 @@ export const a2aTools = [
           'Preferred settlement network: set_chain, base, ethereum, arbitrum, bitcoin, zcash',
         ),
       message: z.string().optional().describe('Message to seller'),
+      maxRounds: z.number().int().positive().optional().describe('Maximum negotiation rounds'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply, agentConfig }) => {
@@ -378,6 +379,7 @@ export const a2aTools = [
       const result = await a2a.requestQuote({
         seller: params.seller,
         items: params.items,
+        maxRounds: params.maxRounds,
         asset: params.asset,
         network: params.network,
         message: params.message,

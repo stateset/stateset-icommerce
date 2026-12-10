@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { classifyKernelToolBoundary } from '../../cli/src/kernel-boundary.js';
+import { HOST_CAPABILITY_BY_TOOL } from '../../cli/src/kernel-host-catalog.js';
 import { KERNEL_CAPABILITY_BY_TOOL } from '../../cli/src/kernel-tool-execution.js';
 import { AGENTIC_RUNTIME_TOOLS } from '../../cli/src/mcp/agentic-runtime-tools.js';
 import { ALL_DOMAIN_TOOLS } from '../../cli/src/tools/domain-registry.js';
@@ -21,7 +22,7 @@ const postgresOutboxPath = path.join(root, 'crates/stateset-db/src/postgres/kern
 const testsPath = path.join(root, 'crates/stateset-db/tests/sqlite_kernel_outbox.rs');
 const postgresTestsPath = path.join(root, 'crates/stateset-db/tests/postgres_kernel_executor.rs');
 const docsPath = path.join(root, 'docs/src/kernel-execution.md');
-const embeddedKernelPath = path.join(root, 'crates/stateset-embedded/src/commerce/kernel.rs');
+const kernelDispatchPath = path.join(root, 'crates/stateset-db/src/kernel/dispatch.rs');
 const nodeToolkitPath = path.join(root, 'cli/src/agent-toolkit.js');
 const nodeToolkitTestsPath = path.join(root, 'cli/test/unit/agent-toolkit.test.js');
 const nodeKernelExecutionPath = path.join(root, 'cli/src/kernel-tool-execution.js');
@@ -111,14 +112,36 @@ const [
 ] = await Promise.all([
   readFile(manifestPath, 'utf8'),
   readFile(boundaryPath, 'utf8'),
-  readFile(sqlitePath, 'utf8'),
-  readFile(postgresPath, 'utf8'),
+  Promise.all(
+    [
+      sqlitePath,
+      ...['repository', 'catalog'].map((name) =>
+        path.join(path.dirname(sqlitePath), 'kernel_executor', name + '.rs'),
+      ),
+    ].map((file) => readFile(file, 'utf8')),
+  ).then((parts) => parts.join('\n')),
+  Promise.all(
+    [
+      postgresPath,
+      ...['repository', 'catalog'].map((name) =>
+        path.join(path.dirname(postgresPath), 'kernel_executor', name + '.rs'),
+      ),
+    ].map((file) => readFile(file, 'utf8')),
+  ).then((parts) => parts.join('\n')),
   readFile(coreKernelPath, 'utf8'),
   readFile(sharedKernelOutboxPath, 'utf8'),
   readFile(sqliteOutboxPath, 'utf8'),
   readFile(postgresOutboxPath, 'utf8'),
   Promise.all([
     readFile(testsPath, 'utf8'),
+    readFile(path.join(root, 'cli/test/integration/mcp-erp-workflows.test.js'), 'utf8'),
+    readFile(path.join(root, 'cli/test/integration/mcp-kernel-catalog.test.js'), 'utf8'),
+    readFile(path.join(root, 'cli/test/integration/mcp-kernel-commerce.test.js'), 'utf8'),
+    readFile(path.join(root, 'cli/test/integration/mcp-kernel-regulatory-catalog.test.js'), 'utf8'),
+    readFile(
+      path.join(root, 'cli/test/integration/mcp-kernel-storefront-operations.test.js'),
+      'utf8',
+    ),
     readFile(
       path.join(root, 'crates/stateset-db/tests/sqlite_kernel_refund_completion.rs'),
       'utf8',
@@ -126,7 +149,7 @@ const [
   ]).then((sources) => sources.join('\n')),
   readFile(postgresTestsPath, 'utf8'),
   readFile(docsPath, 'utf8'),
-  readFile(embeddedKernelPath, 'utf8'),
+  readFile(kernelDispatchPath, 'utf8'),
   readFile(nodeToolkitPath, 'utf8'),
   readFile(nodeToolkitTestsPath, 'utf8'),
   readFile(nodeKernelExecutionPath, 'utf8'),
@@ -146,6 +169,11 @@ const boundary = JSON.parse(boundaryText);
 const errors = [];
 
 const derivedBoundary = classifyKernelToolBoundary([...ALL_DOMAIN_TOOLS, ...AGENTIC_RUNTIME_TOOLS]);
+for (const entry of derivedBoundary.entries.filter(
+  ({ disposition }) => disposition === 'blocked',
+)) {
+  errors.push(`${entry.name}: add a governed execution path for this mutation`);
+}
 if (JSON.stringify(boundary) !== JSON.stringify(derivedBoundary)) {
   errors.push(
     'kernel/mutation-boundary.json is stale; run node scripts/ci/generate_kernel_boundary.mjs',
@@ -168,11 +196,11 @@ if (
 ) {
   errors.push('one or more mutations are neither governed nor blocked');
 }
-const planComposite = derivedBoundary.entries.find(
-  (entry) => entry.name === 'agentic_execute_plan',
-);
-if (planComposite?.permission !== 'write' || planComposite?.disposition !== 'governed_composite') {
-  errors.push('agentic_execute_plan must be an explicit governed composite mutation');
+for (const tool of ['agentic_execute_plan', 'agentic_replay_mutation']) {
+  const composite = derivedBoundary.entries.find((entry) => entry.name === tool);
+  if (composite?.permission !== 'write' || composite?.disposition !== 'governed_composite') {
+    errors.push(`${tool} must be an explicit governed composite mutation`);
+  }
 }
 
 if (manifest.schemaVersion !== 1) errors.push('unsupported schemaVersion');
@@ -203,7 +231,20 @@ for (const command of manifest.commands) {
   if (!sqlite.includes(`"${command.name}"`) || !postgres.includes(`"${command.name}"`)) {
     errors.push(`${command.name}: command constant is missing from one or both backends`);
   }
-  if (!tests.includes(`"${command.name}"`))
+  const routed = new RegExp(
+    `"${command.name.replaceAll('.', '\\.')}"\\s*=>\\s*(?:\\{\\s*)?\\$run!\\(\\s*\\w+\\s*,\\s*${command.sqliteExecutor}\\s*,\\s*${command.postgresExecutor}\\s*,?\\s*\\)`,
+    'm',
+  );
+  const pairedStation =
+    command.name === 'print.station.pair' &&
+    embeddedKernel.includes('"print.station.pair" => $run!(pair_token)') &&
+    [
+      'execute_pair_print_station_with_token(',
+      'execute_pair_print_station_with_token_async(',
+    ].every((call) => embeddedKernel.includes(call));
+  if (!pairedStation && !routed.test(embeddedKernel))
+    errors.push(`${command.name}: missing typed wire route for both backends`);
+  if (!tests.includes(`"${command.name}"`) && !tests.includes(`'${command.name}'`))
     errors.push(`${command.name}: focused kernel test coverage is missing`);
   if (!docs.includes(`\`${command.name}\``) && !docs.includes(command.name)) {
     errors.push(`${command.name}: kernel documentation is missing`);
@@ -219,7 +260,31 @@ for (const command of manifest.commands) {
   }
 }
 
-const declared = new Set(names);
+const hostCommands = Object.values(HOST_CAPABILITY_BY_TOOL).sort();
+const nativeHostManifest = JSON.parse(
+  await readFile(
+    path.join(root, 'crates/stateset-core/src/models/host_effect_commands.json'),
+    'utf8',
+  ),
+);
+const hostManifest = JSON.parse(
+  await readFile(path.join(root, 'kernel/host-effects.json'), 'utf8'),
+);
+for (const catalog of [nativeHostManifest, hostManifest]) {
+  if (JSON.stringify(catalog) !== JSON.stringify(hostCommands))
+    errors.push('The native and CLI host effect catalogs must match the reviewed manifest exactly');
+}
+if (hostCommands.some((name) => names.includes(name)))
+  errors.push('A command cannot have two execution protocols');
+const declared = new Set([...names, ...hostCommands]);
+for (const [tool, capability] of Object.entries(KERNEL_CAPABILITY_BY_TOOL)) {
+  if (!declared.has(capability))
+    errors.push(`${tool}: ${capability} has no native kernel coverage entry`);
+}
+for (const entry of derivedBoundary.entries) {
+  if (entry.alternateCommandType && !declared.has(entry.alternateCommandType))
+    errors.push(`${entry.name}: ${entry.alternateCommandType} has no native kernel coverage entry`);
+}
 for (const source of [sqlite, postgres]) {
   for (const match of source.matchAll(/^const\s+[A-Z0-9_]+_COMMAND:\s*&str\s*=\s*"([^"]+)";/gm)) {
     if (!declared.has(match[1]))
@@ -279,7 +344,9 @@ if (!mcpServer.includes('selectStrictKernelToolDefinitions')) {
   errors.push('MCP strict boundary is not using the fail-closed registry classifier');
 }
 if (
-  !nodeToolkitTests.includes('strict kernel mode hides and rejects every unmapped mutation tool')
+  !nodeToolkitTests.includes(
+    'strict kernel mode routes registered writes through the authenticated principal and operator policy',
+  )
 ) {
   errors.push('Node strict kernel exposure test is missing');
 }
@@ -327,6 +394,7 @@ for (const token of [
   'STATESET_KERNEL_POLICY',
   'STATESET_KERNEL_PRINCIPAL',
   'STATESET_KERNEL_STORE_ID',
+  'STATESET_KERNEL_HOST_EFFECTS',
 ]) {
   if (!kernelConfig.includes(token))
     errors.push(`trusted kernel config loader is missing ${token}`);
@@ -401,4 +469,8 @@ for (const source of [sqlite, postgres]) {
 
 if (errors.length > 0) fail(errors);
 else
-  process.stdout.write(`kernel coverage: ${manifest.commands.length} governed commands verified\n`);
+  process.stdout.write(
+    `kernel coverage: ${derivedBoundary.counts.mutations}/${derivedBoundary.counts.mutations} mutations governed ` +
+      `(${manifest.commands.length} native command types, ${hostCommands.length} host commands, ` +
+      `${derivedBoundary.counts.governedComposite} governed composites)\n`,
+  );

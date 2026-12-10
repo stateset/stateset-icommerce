@@ -19,6 +19,232 @@ pub struct SqliteFraudRepository {
 }
 
 impl SqliteFraudRepository {
+    pub(super) fn create_rule_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateFraudRule,
+    ) -> rusqlite::Result<FraudRule> {
+        let id = FraudRuleId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        tx.execute(
+            "INSERT INTO fraud_rules (id, name, description, signal_type, threshold, action, enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                &input.description,
+                input.signal_type.to_string(),
+                input.threshold,
+                input.action.to_string(),
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let rule =
+            tx.query_row("SELECT * FROM fraud_rules WHERE id = ?", [&id_str], Self::row_to_rule)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.rule_created",
+                aggregate_type: "fraud_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "signal_type": rule.signal_type.to_string(),
+                    "threshold": rule.threshold,
+                    "action": rule.action.to_string(),
+                    "enabled": rule.enabled,
+                }),
+            },
+        )?;
+
+        Ok(rule)
+    }
+    pub(super) fn update_rule_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: FraudRuleId,
+        input: &UpdateFraudRule,
+    ) -> rusqlite::Result<FraudRule> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(ref name) = input.name {
+            sets.push("name = ?".into());
+            params.push(Box::new(name.clone()));
+        }
+        if let Some(ref desc) = input.description {
+            sets.push("description = ?".into());
+            params.push(Box::new(desc.clone()));
+        }
+        if let Some(threshold) = input.threshold {
+            sets.push("threshold = ?".into());
+            params.push(Box::new(threshold));
+        }
+        if let Some(action) = input.action {
+            sets.push("action = ?".into());
+            params.push(Box::new(action.to_string()));
+        }
+        if let Some(enabled) = input.enabled {
+            sets.push("enabled = ?".into());
+            params.push(Box::new(enabled as i32));
+        }
+
+        let sql = format!("UPDATE fraud_rules SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        let changed = tx.execute(&sql, param_refs.as_slice())?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let rule =
+            tx.query_row("SELECT * FROM fraud_rules WHERE id = ?", [&id_str], Self::row_to_rule)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.rule_updated",
+                aggregate_type: "fraud_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "signal_type": rule.signal_type.to_string(),
+                    "threshold": rule.threshold,
+                    "action": rule.action.to_string(),
+                    "enabled": rule.enabled,
+                }),
+            },
+        )?;
+
+        Ok(rule)
+    }
+    pub(super) fn create_assessment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateFraudAssessment,
+    ) -> rusqlite::Result<FraudAssessment> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let order_id_str = input.order_id.to_string();
+
+        let signals: Vec<FraudSignal> = input
+            .signals
+            .iter()
+            .map(|s| FraudSignal {
+                order_id: input.order_id,
+                signal_type: s.signal_type,
+                score: s.score,
+                details: s.details.clone(),
+                detected_at: now,
+            })
+            .collect();
+
+        let risk_score = FraudAssessment::calculate_risk_score(&signals);
+
+        let signals_json = serde_json::to_string(&signals)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+
+        // The enabled rules decide, read in the same transaction as the
+        // write: a matching reject rule rejects, a matching review rule
+        // reviews, and a risk score of 0.8 falls back to review.
+        let rules = tx
+            .prepare("SELECT * FROM fraud_rules WHERE enabled = 1 ORDER BY created_at DESC")?
+            .query_map([], Self::row_to_rule)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let decision = FraudAssessment::decide(risk_score, &rules, &signals);
+
+        tx.execute(
+            "INSERT INTO fraud_assessments (order_id, risk_score, signals, decision, reviewed_by, review_notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)",
+            rusqlite::params![
+                &order_id_str,
+                risk_score,
+                &signals_json,
+                decision.to_string(),
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let saved = tx.query_row(
+            "SELECT * FROM fraud_assessments WHERE order_id = ?",
+            [&order_id_str],
+            Self::row_to_assessment,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.assessment_created",
+                aggregate_type: "fraud_assessment",
+                aggregate_id: &order_id_str,
+                payload: serde_json::json!({
+                    "order_id": &order_id_str,
+                    "risk_score": saved.risk_score,
+                    "decision": saved.decision.to_string(),
+                    "signal_count": saved.signals.len(),
+                }),
+            },
+        )?;
+
+        Ok(saved)
+    }
+    pub(super) fn review_assessment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        order_id: OrderId,
+        decision: FraudDecision,
+        reviewer: &str,
+        notes: &Option<String>,
+    ) -> rusqlite::Result<FraudAssessment> {
+        let order_id_str = order_id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        let changed = tx.execute(
+            "UPDATE fraud_assessments SET decision = ?, reviewed_by = ?, review_notes = ?, updated_at = ? WHERE order_id = ?",
+            rusqlite::params![
+                decision.to_string(),
+                reviewer,
+                &notes,
+                &now_str,
+                &order_id_str,
+            ],
+        )?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let updated = tx.query_row(
+            "SELECT * FROM fraud_assessments WHERE order_id = ?",
+            [&order_id_str],
+            Self::row_to_assessment,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fraud.assessment_reviewed",
+                aggregate_type: "fraud_assessment",
+                aggregate_id: &order_id_str,
+                payload: serde_json::json!({
+                    "order_id": &order_id_str,
+                    "decision": updated.decision.to_string(),
+                    "risk_score": updated.risk_score,
+                    "reviewed": true,
+                }),
+            },
+        )?;
+
+        Ok(updated)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -91,73 +317,7 @@ impl SqliteFraudRepository {
 
 impl FraudRepository for SqliteFraudRepository {
     fn create_assessment(&self, input: CreateFraudAssessment) -> Result<FraudAssessment> {
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let order_id_str = input.order_id.to_string();
-
-        let signals: Vec<FraudSignal> = input
-            .signals
-            .into_iter()
-            .map(|s| FraudSignal {
-                order_id: input.order_id,
-                signal_type: s.signal_type,
-                score: s.score,
-                details: s.details,
-                detected_at: now,
-            })
-            .collect();
-
-        let risk_score = FraudAssessment::calculate_risk_score(&signals);
-
-        let signals_json = serde_json::to_string(&signals)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        with_immediate_transaction(&self.pool, |tx| {
-            // The enabled rules decide, read in the same transaction as the
-            // write: a matching reject rule rejects, a matching review rule
-            // reviews, and a risk score of 0.8 falls back to review.
-            let rules = tx
-                .prepare("SELECT * FROM fraud_rules WHERE enabled = 1 ORDER BY created_at DESC")?
-                .query_map([], Self::row_to_rule)?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let decision = FraudAssessment::decide(risk_score, &rules, &signals);
-
-            tx.execute(
-                "INSERT INTO fraud_assessments (order_id, risk_score, signals, decision, reviewed_by, review_notes, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)",
-                rusqlite::params![
-                    &order_id_str,
-                    risk_score,
-                    &signals_json,
-                    decision.to_string(),
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let saved = tx.query_row(
-                "SELECT * FROM fraud_assessments WHERE order_id = ?",
-                [&order_id_str],
-                Self::row_to_assessment,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fraud.assessment_created",
-                    aggregate_type: "fraud_assessment",
-                    aggregate_id: &order_id_str,
-                    payload: serde_json::json!({
-                        "order_id": &order_id_str,
-                        "risk_score": saved.risk_score,
-                        "decision": saved.decision.to_string(),
-                        "signal_count": saved.signals.len(),
-                    }),
-                },
-            )?;
-
-            Ok(saved)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_assessment_tx(tx, &input))
     }
 
     fn get_assessment(&self, order_id: OrderId) -> Result<Option<FraudAssessment>> {
@@ -212,95 +372,13 @@ impl FraudRepository for SqliteFraudRepository {
         reviewer: String,
         notes: Option<String>,
     ) -> Result<FraudAssessment> {
-        let order_id_str = order_id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE fraud_assessments SET decision = ?, reviewed_by = ?, review_notes = ?, updated_at = ? WHERE order_id = ?",
-                rusqlite::params![
-                    decision.to_string(),
-                    &reviewer,
-                    &notes,
-                    &now_str,
-                    &order_id_str,
-                ],
-            )?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let updated = tx.query_row(
-                "SELECT * FROM fraud_assessments WHERE order_id = ?",
-                [&order_id_str],
-                Self::row_to_assessment,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fraud.assessment_reviewed",
-                    aggregate_type: "fraud_assessment",
-                    aggregate_id: &order_id_str,
-                    payload: serde_json::json!({
-                        "order_id": &order_id_str,
-                        "decision": updated.decision.to_string(),
-                        "risk_score": updated.risk_score,
-                        "reviewed": true,
-                    }),
-                },
-            )?;
-
-            Ok(updated)
+            Self::review_assessment_tx(tx, order_id, decision, &reviewer, &notes)
         })
     }
 
     fn create_rule(&self, input: CreateFraudRule) -> Result<FraudRule> {
-        let id = FraudRuleId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO fraud_rules (id, name, description, signal_type, threshold, action, enabled, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    &input.description,
-                    input.signal_type.to_string(),
-                    input.threshold,
-                    input.action.to_string(),
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let rule = tx.query_row(
-                "SELECT * FROM fraud_rules WHERE id = ?",
-                [&id_str],
-                Self::row_to_rule,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fraud.rule_created",
-                    aggregate_type: "fraud_rule",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "rule_id": &id_str,
-                        "signal_type": rule.signal_type.to_string(),
-                        "threshold": rule.threshold,
-                        "action": rule.action.to_string(),
-                        "enabled": rule.enabled,
-                    }),
-                },
-            )?;
-
-            Ok(rule)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_rule_tx(tx, &input))
     }
 
     fn get_rule(&self, id: FraudRuleId) -> Result<Option<FraudRule>> {
@@ -317,68 +395,7 @@ impl FraudRepository for SqliteFraudRepository {
     }
 
     fn update_rule(&self, id: FraudRuleId, input: UpdateFraudRule) -> Result<FraudRule> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(ref name) = input.name {
-                sets.push("name = ?".into());
-                params.push(Box::new(name.clone()));
-            }
-            if let Some(ref desc) = input.description {
-                sets.push("description = ?".into());
-                params.push(Box::new(desc.clone()));
-            }
-            if let Some(threshold) = input.threshold {
-                sets.push("threshold = ?".into());
-                params.push(Box::new(threshold));
-            }
-            if let Some(action) = input.action {
-                sets.push("action = ?".into());
-                params.push(Box::new(action.to_string()));
-            }
-            if let Some(enabled) = input.enabled {
-                sets.push("enabled = ?".into());
-                params.push(Box::new(enabled as i32));
-            }
-
-            let sql = format!("UPDATE fraud_rules SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let changed = tx.execute(&sql, param_refs.as_slice())?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let rule = tx.query_row(
-                "SELECT * FROM fraud_rules WHERE id = ?",
-                [&id_str],
-                Self::row_to_rule,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fraud.rule_updated",
-                    aggregate_type: "fraud_rule",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "rule_id": &id_str,
-                        "signal_type": rule.signal_type.to_string(),
-                        "threshold": rule.threshold,
-                        "action": rule.action.to_string(),
-                        "enabled": rule.enabled,
-                    }),
-                },
-            )?;
-
-            Ok(rule)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_rule_tx(tx, id, &input))
     }
 
     fn list_rules(&self, filter: FraudRuleFilter) -> Result<Vec<FraudRule>> {

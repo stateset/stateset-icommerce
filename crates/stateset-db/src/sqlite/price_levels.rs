@@ -20,6 +20,198 @@ pub struct SqlitePriceLevelRepository {
 }
 
 impl SqlitePriceLevelRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreatePriceLevel,
+    ) -> rusqlite::Result<PriceLevel> {
+        let id = PriceLevelId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let adj_type_str = input.adjustment_type.to_string();
+        let adj_val_str = input.adjustment_value.to_string();
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        let currency_str = currency.to_string();
+        tx.execute(
+            "INSERT INTO price_levels (id, name, code, description, adjustment_type, adjustment_value, currency, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                &input.code,
+                &input.description,
+                &adj_type_str,
+                &adj_val_str,
+                &currency_str,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_level.created",
+                aggregate_type: "price_level",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_level_id": &id_str,
+                    "code": &input.code,
+                    "adjustment_type": &adj_type_str,
+                    "adjustment_value": &adj_val_str,
+                    "currency": &currency_str,
+                    "is_active": true,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM price_levels WHERE id = ?", [&id_str], Self::row_to_level)
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceLevelId,
+        input: &UpdatePriceLevel,
+    ) -> rusqlite::Result<PriceLevel> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(ref name) = input.name {
+            sets.push("name = ?".into());
+            params.push(Box::new(name.clone()));
+        }
+        if let Some(ref description) = input.description {
+            sets.push("description = ?".into());
+            params.push(Box::new(description.clone()));
+        }
+        if let Some(adjustment_type) = input.adjustment_type {
+            sets.push("adjustment_type = ?".into());
+            params.push(Box::new(adjustment_type.to_string()));
+        }
+        if let Some(adjustment_value) = input.adjustment_value {
+            sets.push("adjustment_value = ?".into());
+            params.push(Box::new(adjustment_value.to_string()));
+        }
+        if let Some(is_active) = input.is_active {
+            sets.push("is_active = ?".into());
+            params.push(Box::new(is_active as i32));
+        }
+
+        let sql = format!("UPDATE price_levels SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        let changed = tx.execute(&sql, param_refs.as_slice())?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let level =
+            tx.query_row("SELECT * FROM price_levels WHERE id = ?", [&id_str], Self::row_to_level)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_level.updated",
+                aggregate_type: "price_level",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_level_id": &id_str,
+                    "code": &level.code,
+                    "adjustment_type": level.adjustment_type.to_string(),
+                    "adjustment_value": level.adjustment_value.to_string(),
+                    "is_active": level.is_active,
+                }),
+            },
+        )?;
+        Ok(level)
+    }
+    pub(super) fn delete_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceLevelId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let entries_deleted =
+            tx.execute("DELETE FROM price_level_entries WHERE price_level_id = ?", [&id_str])?;
+        let levels_deleted = tx.execute("DELETE FROM price_levels WHERE id = ?", [&id_str])?;
+        if levels_deleted > 0 || entries_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_level.deleted",
+                    aggregate_type: "price_level",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_level_id": &id_str,
+                        "entries_deleted": entries_deleted,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn set_entry_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceLevelId,
+        product_id: ProductId,
+        price: Decimal,
+    ) -> rusqlite::Result<PriceLevelEntry> {
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
+        let price_str = price.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO price_level_entries (price_level_id, product_id, price, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(price_level_id, product_id) DO UPDATE SET
+                price = excluded.price,
+                updated_at = excluded.updated_at",
+            rusqlite::params![&id_str, &product_str, &price_str, &now_str, &now_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_level.entry_set",
+                aggregate_type: "price_level",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_level_id": &id_str,
+                    "product_id": &product_str,
+                    "price": &price_str,
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM price_level_entries WHERE price_level_id = ? AND product_id = ?",
+            rusqlite::params![&id_str, &product_str],
+            Self::row_to_entry,
+        )
+    }
+    pub(super) fn delete_entry_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceLevelId,
+        product_id: ProductId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
+        let deleted = tx.execute(
+            "DELETE FROM price_level_entries WHERE price_level_id = ? AND product_id = ?",
+            rusqlite::params![&id_str, &product_str],
+        )?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_level.entry_deleted",
+                    aggregate_type: "price_level",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_level_id": &id_str,
+                        "product_id": &product_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -99,47 +291,7 @@ impl SqlitePriceLevelRepository {
 
 impl PriceLevelRepository for SqlitePriceLevelRepository {
     fn create(&self, input: CreatePriceLevel) -> Result<PriceLevel> {
-        let id = PriceLevelId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let adj_type_str = input.adjustment_type.to_string();
-        let adj_val_str = input.adjustment_value.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            let currency_str = currency.to_string();
-            tx.execute(
-                "INSERT INTO price_levels (id, name, code, description, adjustment_type, adjustment_value, currency, is_active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    &input.code,
-                    &input.description,
-                    &adj_type_str,
-                    &adj_val_str,
-                    &currency_str,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "price_level.created",
-                    aggregate_type: "price_level",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "price_level_id": &id_str,
-                        "code": &input.code,
-                        "adjustment_type": &adj_type_str,
-                        "adjustment_value": &adj_val_str,
-                        "currency": &currency_str,
-                        "is_active": true,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM price_levels WHERE id = ?", [&id_str], Self::row_to_level)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: PriceLevelId) -> Result<Option<PriceLevel>> {
@@ -156,64 +308,7 @@ impl PriceLevelRepository for SqlitePriceLevelRepository {
     }
 
     fn update(&self, id: PriceLevelId, input: UpdatePriceLevel) -> Result<PriceLevel> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(ref name) = input.name {
-                sets.push("name = ?".into());
-                params.push(Box::new(name.clone()));
-            }
-            if let Some(ref description) = input.description {
-                sets.push("description = ?".into());
-                params.push(Box::new(description.clone()));
-            }
-            if let Some(adjustment_type) = input.adjustment_type {
-                sets.push("adjustment_type = ?".into());
-                params.push(Box::new(adjustment_type.to_string()));
-            }
-            if let Some(adjustment_value) = input.adjustment_value {
-                sets.push("adjustment_value = ?".into());
-                params.push(Box::new(adjustment_value.to_string()));
-            }
-            if let Some(is_active) = input.is_active {
-                sets.push("is_active = ?".into());
-                params.push(Box::new(is_active as i32));
-            }
-
-            let sql = format!("UPDATE price_levels SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let changed = tx.execute(&sql, param_refs.as_slice())?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let level = tx.query_row(
-                "SELECT * FROM price_levels WHERE id = ?",
-                [&id_str],
-                Self::row_to_level,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "price_level.updated",
-                    aggregate_type: "price_level",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "price_level_id": &id_str,
-                        "code": &level.code,
-                        "adjustment_type": level.adjustment_type.to_string(),
-                        "adjustment_value": level.adjustment_value.to_string(),
-                        "is_active": level.is_active,
-                    }),
-                },
-            )?;
-            Ok(level)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: PriceLevelFilter) -> Result<Vec<PriceLevel>> {
@@ -238,27 +333,7 @@ impl PriceLevelRepository for SqlitePriceLevelRepository {
     }
 
     fn delete(&self, id: PriceLevelId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let entries_deleted =
-                tx.execute("DELETE FROM price_level_entries WHERE price_level_id = ?", [&id_str])?;
-            let levels_deleted = tx.execute("DELETE FROM price_levels WHERE id = ?", [&id_str])?;
-            if levels_deleted > 0 || entries_deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "price_level.deleted",
-                        aggregate_type: "price_level",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "price_level_id": &id_str,
-                            "entries_deleted": entries_deleted,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 
     fn set_entry(
@@ -267,64 +342,11 @@ impl PriceLevelRepository for SqlitePriceLevelRepository {
         product_id: ProductId,
         price: Decimal,
     ) -> Result<PriceLevelEntry> {
-        let id_str = id.to_string();
-        let product_str = product_id.to_string();
-        let price_str = price.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO price_level_entries (price_level_id, product_id, price, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(price_level_id, product_id) DO UPDATE SET
-                    price = excluded.price,
-                    updated_at = excluded.updated_at",
-                rusqlite::params![&id_str, &product_str, &price_str, &now_str, &now_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "price_level.entry_set",
-                    aggregate_type: "price_level",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "price_level_id": &id_str,
-                        "product_id": &product_str,
-                        "price": &price_str,
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM price_level_entries WHERE price_level_id = ? AND product_id = ?",
-                rusqlite::params![&id_str, &product_str],
-                Self::row_to_entry,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::set_entry_tx(tx, id, product_id, price))
     }
 
     fn delete_entry(&self, id: PriceLevelId, product_id: ProductId) -> Result<()> {
-        let id_str = id.to_string();
-        let product_str = product_id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let deleted = tx.execute(
-                "DELETE FROM price_level_entries WHERE price_level_id = ? AND product_id = ?",
-                rusqlite::params![&id_str, &product_str],
-            )?;
-            if deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "price_level.entry_deleted",
-                        aggregate_type: "price_level",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "price_level_id": &id_str,
-                            "product_id": &product_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_entry_tx(tx, id, product_id))
     }
 
     fn list_entries(&self, id: PriceLevelId) -> Result<Vec<PriceLevelEntry>> {

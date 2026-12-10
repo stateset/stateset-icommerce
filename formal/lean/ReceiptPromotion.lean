@@ -5,7 +5,7 @@ No external side effects or crash-recovery implementation are proved here. -/
 namespace ReceiptPromotion
 
 inductive Status where
-  | previewed | succeeded | rejected | failed
+  | previewed | pending | succeeded | rejected | failed
   deriving DecidableEq, Repr
 
 inductive Decision where
@@ -23,6 +23,10 @@ theorem promotion_requires (status : Status) (apply same sealed : Bool)
     (h : decide status apply same sealed = .promote) :
     status = .previewed ∧ apply = true ∧ same = true ∧ sealed = true := by
   cases status <;> cases apply <;> cases same <;> cases sealed <;> simp_all [decide]
+
+/-- A durable external dispatch claim cannot be promoted by another apply. -/
+theorem pending_replays (apply : Bool) : decide .pending apply true true = .replay := by
+  cases apply <;> decide
 
 theorem tamper_precedes_conflict (status : Status) (apply same : Bool) :
     decide status apply same false = .tampered := by simp [decide]

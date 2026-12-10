@@ -27,6 +27,168 @@ pub struct SqliteReceivingRepository {
 }
 
 impl SqliteReceivingRepository {
+    pub(super) fn cancel_put_away_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PutAway> {
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE put_aways SET status = ?1
+             WHERE id = ?2 AND status IN ('pending', 'assigned', 'in_progress')",
+            params![PutAwayStatus::Cancelled.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::put_away_conflict(tx, &id_str, "cancel"));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.cancelled",
+                aggregate_type: "put_away",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "status": PutAwayStatus::Cancelled.to_string(),
+                }),
+            },
+        )?;
+        Self::read_put_away_by_id_tx(tx, &id_str)
+    }
+
+    pub(super) fn assign_put_away_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> rusqlite::Result<PutAway> {
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE put_aways SET assigned_to = ?1, status = ?2
+             WHERE id = ?3 AND status IN ('pending', 'assigned')",
+            params![assigned_to, PutAwayStatus::Assigned.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::put_away_conflict(tx, &id_str, "assign"));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.assigned",
+                aggregate_type: "put_away",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "status": PutAwayStatus::Assigned.to_string(),
+                }),
+            },
+        )?;
+        Self::read_put_away_by_id_tx(tx, &id_str)
+    }
+
+    pub(super) fn start_put_away_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PutAway> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE put_aways SET status = ?1, started_at = ?2
+             WHERE id = ?3 AND status IN ('pending', 'assigned')",
+            params![PutAwayStatus::InProgress.to_string(), now, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::put_away_conflict(tx, &id_str, "start"));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "put_away.started",
+                aggregate_type: "put_away",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "status": PutAwayStatus::InProgress.to_string(),
+                }),
+            },
+        )?;
+        Self::read_put_away_by_id_tx(tx, &id_str)
+    }
+
+    pub(super) fn cancel_receipt_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<Receipt> {
+        let id_str = id.to_string();
+
+        let receipt = Self::read_receipt_by_id_tx(tx, &id_str)?;
+        if receipt.reference_type.as_deref() == Some("purchase_order")
+            && receipt.received_quantity > Decimal::ZERO
+        {
+            return Err(Self::smuggle(CommerceError::Conflict(
+                "Cannot cancel a PO receipt after quantities have been received".into(),
+            )));
+        }
+
+        let changed = tx.execute(
+            "UPDATE receipts SET status = ?1
+             WHERE id = ?2 AND status IN ('expected', 'in_progress')",
+            params![ReceiptStatus::Cancelled.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::receipt_guard_error(tx, &id_str, |status| {
+                format!("Cannot cancel a receipt in {status} status (goods already received)")
+            }));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.cancelled",
+                aggregate_type: "receipt",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "previous_status": receipt.status.to_string(),
+                    "status": ReceiptStatus::Cancelled.to_string(),
+                }),
+            },
+        )?;
+        Self::read_receipt_by_id_tx(tx, &id_str)
+    }
+
+    pub(super) fn start_receiving_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<Receipt> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE receipts SET status = ?1, received_date = ?2
+             WHERE id = ?3 AND status = 'expected'",
+            params![ReceiptStatus::InProgress.to_string(), now, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::receipt_guard_error(tx, &id_str, |_| {
+                "Can only start receiving for 'expected' receipts".into()
+            }));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "receipt.started",
+                aggregate_type: "receipt",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "status": ReceiptStatus::InProgress.to_string(),
+                }),
+            },
+        )?;
+        Self::read_receipt_by_id_tx(tx, &id_str)
+    }
+
     fn validate_destination_tx(
         tx: &rusqlite::Transaction<'_>,
         receipt: Uuid,
@@ -42,7 +204,7 @@ impl SqliteReceivingRepository {
         Ok(())
     }
 
-    fn po_receipt_tx(
+    pub(super) fn po_receipt_tx(
         tx: &rusqlite::Transaction<'_>,
         po_id: Uuid,
         warehouse_id: i32,
@@ -1207,34 +1369,7 @@ impl ReceivingRepository for SqliteReceivingRepository {
 
     /// Start receiving against a receipt ([`ReceiptStatus::Expected`] only).
     fn start_receiving(&self, id: Uuid) -> Result<Receipt> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE receipts SET status = ?1, received_date = ?2
-                 WHERE id = ?3 AND status = 'expected'",
-                params![ReceiptStatus::InProgress.to_string(), now, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::receipt_guard_error(tx, &id_str, |_| {
-                    "Can only start receiving for 'expected' receipts".into()
-                }));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "receipt.started",
-                    aggregate_type: "receipt",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "status": ReceiptStatus::InProgress.to_string(),
-                    }),
-                },
-            )?;
-            Self::read_receipt_by_id_tx(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::start_receiving_tx(tx, id))
     }
 
     /// Record received quantities against a receipt's lines.
@@ -1277,43 +1412,7 @@ impl ReceivingRepository for SqliteReceivingRepository {
     /// statement, so a receipt cannot be cancelled by a caller that read its
     /// status just before another thread completed it.
     fn cancel_receipt(&self, id: Uuid) -> Result<Receipt> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let receipt = Self::read_receipt_by_id_tx(tx, &id_str)?;
-            if receipt.reference_type.as_deref() == Some("purchase_order")
-                && receipt.received_quantity > Decimal::ZERO
-            {
-                return Err(Self::smuggle(CommerceError::Conflict(
-                    "Cannot cancel a PO receipt after quantities have been received".into(),
-                )));
-            }
-
-            let changed = tx.execute(
-                "UPDATE receipts SET status = ?1
-                 WHERE id = ?2 AND status IN ('expected', 'in_progress')",
-                params![ReceiptStatus::Cancelled.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::receipt_guard_error(tx, &id_str, |status| {
-                    format!("Cannot cancel a receipt in {status} status (goods already received)")
-                }));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "receipt.cancelled",
-                    aggregate_type: "receipt",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "previous_status": receipt.status.to_string(),
-                        "status": ReceiptStatus::Cancelled.to_string(),
-                    }),
-                },
-            )?;
-            Self::read_receipt_by_id_tx(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_receipt_tx(tx, id))
     }
 
     fn get_receipt_items(&self, receipt_id: Uuid) -> Result<Vec<ReceiptItem>> {
@@ -1466,61 +1565,12 @@ impl ReceivingRepository for SqliteReceivingRepository {
     /// assigning a completed one would resurrect it — dropping its quantity out
     /// of `receipts.put_away_quantity` on the next recompute.
     fn assign_put_away(&self, id: Uuid, assigned_to: &str) -> Result<PutAway> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE put_aways SET assigned_to = ?1, status = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'assigned')",
-                params![assigned_to, PutAwayStatus::Assigned.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::put_away_conflict(tx, &id_str, "assign"));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "put_away.assigned",
-                    aggregate_type: "put_away",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "status": PutAwayStatus::Assigned.to_string(),
-                    }),
-                },
-            )?;
-            Self::read_put_away_by_id_tx(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::assign_put_away_tx(tx, id, assigned_to))
     }
 
     /// Start a put-away task (`Pending`/`Assigned` only).
     fn start_put_away(&self, id: Uuid) -> Result<PutAway> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE put_aways SET status = ?1, started_at = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'assigned')",
-                params![PutAwayStatus::InProgress.to_string(), now, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::put_away_conflict(tx, &id_str, "start"));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "put_away.started",
-                    aggregate_type: "put_away",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "status": PutAwayStatus::InProgress.to_string(),
-                    }),
-                },
-            )?;
-            Self::read_put_away_by_id_tx(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::start_put_away_tx(tx, id))
     }
 
     /// Complete a put-away task, move the stock, and fold its quantity into the
@@ -1551,31 +1601,7 @@ impl ReceivingRepository for SqliteReceivingRepository {
     /// `receipts.put_away_quantity` counting a put-away that claims not to have
     /// happened (cancellation does not recompute that total).
     fn cancel_put_away(&self, id: Uuid) -> Result<PutAway> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE put_aways SET status = ?1
-                 WHERE id = ?2 AND status IN ('pending', 'assigned', 'in_progress')",
-                params![PutAwayStatus::Cancelled.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::put_away_conflict(tx, &id_str, "cancel"));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "put_away.cancelled",
-                    aggregate_type: "put_away",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "status": PutAwayStatus::Cancelled.to_string(),
-                    }),
-                },
-            )?;
-            Self::read_put_away_by_id_tx(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_put_away_tx(tx, id))
     }
 
     fn get_pending_put_aways(&self, receipt_id: Uuid) -> Result<Vec<PutAway>> {

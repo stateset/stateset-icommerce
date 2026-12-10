@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod';
+import { positiveDecimalString } from '../utils/decimal-schema.js';
 
 const billingIntervalEnum = z.enum([
   'weekly',
@@ -116,11 +117,16 @@ export const subscriptionTools = [
     inputSchema: {
       name: z.string().min(1).describe('Plan name'),
       billingInterval: billingIntervalEnum.describe('Billing interval'),
-      price: z.number().positive().describe('Price per billing cycle'),
+      price: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Price per billing cycle'),
       currency: z.string().max(10).optional().describe('Currency code (default: USD)'),
       trialDays: z.number().int().min(0).optional().describe('Trial period in days'),
       description: z.string().max(5000).optional().describe('Plan description'),
-      setupFee: z.number().positive().optional().describe('One-time setup fee'),
+      setupFee: z
+        .union([positiveDecimalString, z.number().positive()])
+        .optional()
+        .describe('One-time setup fee'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
@@ -132,15 +138,14 @@ export const subscriptionTools = [
           hint: 'Run with --apply to enable write operations.',
           wouldCreate: { name, billingInterval, price },
         };
-      // The binding's CreateSubscriptionPlanInput takes money as `number`.
       const plan = await commerce.subscriptions.createPlan({
         name,
         billingInterval,
-        price,
+        ...(typeof price === 'string' ? { priceExact: price } : { price }),
         currency,
         trialDays,
         description,
-        setupFee,
+        ...(typeof setupFee === 'string' ? { setupFeeExact: setupFee } : { setupFee }),
       });
       return { success: true, message: `Created subscription plan "${plan.name}"`, plan };
     },

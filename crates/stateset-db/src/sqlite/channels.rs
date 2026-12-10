@@ -20,6 +20,181 @@ pub struct SqliteChannelRepository {
 }
 
 impl SqliteChannelRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateChannel,
+    ) -> rusqlite::Result<Channel> {
+        let id = ChannelId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let channel_type_str = input.channel_type.to_string();
+        let default_wh_str = input.default_warehouse_id.map(|w| w.to_string());
+        let tags_json = serde_json::to_string(&input.tags)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        let metadata_json = serde_json::to_string(&input.metadata)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+
+        tx.execute(
+            "INSERT INTO channels (id, name, channel_type, integration, status, api_locked, default_warehouse_id, tags, metadata, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                &channel_type_str,
+                &input.integration,
+                &default_wh_str,
+                &tags_json,
+                &metadata_json,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "channel.created",
+                aggregate_type: "channel",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "channel_id": &id_str,
+                    "channel_type": &channel_type_str,
+                    "status": "active",
+                    "default_warehouse_id": &default_wh_str,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ChannelId,
+        input: &UpdateChannel,
+    ) -> rusqlite::Result<Channel> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        // Reject mutations on locked channels (reads stay allowed elsewhere).
+        let locked: i32 = tx
+            .query_row("SELECT api_locked FROM channels WHERE id = ?", [&id_str], |r| r.get(0))
+            .optional()?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if locked != 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict("channel is API-locked".into()),
+            )));
+        }
+
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(ref name) = input.name {
+            sets.push("name = ?".into());
+            params.push(Box::new(name.clone()));
+        }
+        if let Some(ref integration) = input.integration {
+            sets.push("integration = ?".into());
+            params.push(Box::new(integration.clone()));
+        }
+        if let Some(status) = input.status {
+            sets.push("status = ?".into());
+            params.push(Box::new(status.to_string()));
+        }
+        if let Some(wh) = input.default_warehouse_id {
+            sets.push("default_warehouse_id = ?".into());
+            params.push(Box::new(wh.to_string()));
+        }
+        if let Some(ref tags) = input.tags {
+            sets.push("tags = ?".into());
+            params.push(Box::new(serde_json::to_string(tags).map_err(Self::json_err)?));
+        }
+        if let Some(ref metadata) = input.metadata {
+            sets.push("metadata = ?".into());
+            params.push(Box::new(serde_json::to_string(metadata).map_err(Self::json_err)?));
+        }
+
+        let sql = format!("UPDATE channels SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        tx.execute(&sql, param_refs.as_slice())?;
+
+        let channel =
+            tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "channel.updated",
+                aggregate_type: "channel",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "channel_id": &id_str,
+                    "channel_type": channel.channel_type.to_string(),
+                    "status": channel.status.to_string(),
+                    "default_warehouse_id": channel.default_warehouse_id.map(|w| w.to_string()),
+                }),
+            },
+        )?;
+        Ok(channel)
+    }
+    pub(super) fn delete_tx(tx: &rusqlite::Transaction<'_>, id: ChannelId) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let (locked, status): (i32, String) = tx
+            .query_row("SELECT api_locked, status FROM channels WHERE id = ?", [&id_str], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if locked != 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict("channel is API-locked".into()),
+            )));
+        }
+        tx.execute("UPDATE channels SET status = 'deleted' WHERE id = ?", [&id_str])?;
+        if status != "deleted" {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "channel.deleted",
+                    aggregate_type: "channel",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "channel_id": &id_str,
+                        "status": "deleted",
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn set_lock_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ChannelId,
+        locked: bool,
+    ) -> rusqlite::Result<Channel> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let changed = tx.execute(
+            "UPDATE channels SET api_locked = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![locked as i32, &now_str, &id_str],
+        )?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "channel.lock_changed",
+                aggregate_type: "channel",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "channel_id": &id_str,
+                    "api_locked": locked,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -121,48 +296,7 @@ pub(crate) fn load_channel_conn(
 
 impl ChannelRepository for SqliteChannelRepository {
     fn create(&self, input: CreateChannel) -> Result<Channel> {
-        let id = ChannelId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let channel_type_str = input.channel_type.to_string();
-        let default_wh_str = input.default_warehouse_id.map(|w| w.to_string());
-        let tags_json = serde_json::to_string(&input.tags)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let metadata_json = serde_json::to_string(&input.metadata)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO channels (id, name, channel_type, integration, status, api_locked, default_warehouse_id, tags, metadata, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    &channel_type_str,
-                    &input.integration,
-                    &default_wh_str,
-                    &tags_json,
-                    &metadata_json,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "channel.created",
-                    aggregate_type: "channel",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "channel_id": &id_str,
-                        "channel_type": &channel_type_str,
-                        "status": "active",
-                        "default_warehouse_id": &default_wh_str,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: ChannelId) -> Result<Option<Channel>> {
@@ -179,76 +313,7 @@ impl ChannelRepository for SqliteChannelRepository {
     }
 
     fn update(&self, id: ChannelId, input: UpdateChannel) -> Result<Channel> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            // Reject mutations on locked channels (reads stay allowed elsewhere).
-            let locked: i32 = tx
-                .query_row("SELECT api_locked FROM channels WHERE id = ?", [&id_str], |r| r.get(0))
-                .optional()?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            if locked != 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict("channel is API-locked".into()),
-                )));
-            }
-
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(ref name) = input.name {
-                sets.push("name = ?".into());
-                params.push(Box::new(name.clone()));
-            }
-            if let Some(ref integration) = input.integration {
-                sets.push("integration = ?".into());
-                params.push(Box::new(integration.clone()));
-            }
-            if let Some(status) = input.status {
-                sets.push("status = ?".into());
-                params.push(Box::new(status.to_string()));
-            }
-            if let Some(wh) = input.default_warehouse_id {
-                sets.push("default_warehouse_id = ?".into());
-                params.push(Box::new(wh.to_string()));
-            }
-            if let Some(ref tags) = input.tags {
-                sets.push("tags = ?".into());
-                params.push(Box::new(serde_json::to_string(tags).map_err(Self::json_err)?));
-            }
-            if let Some(ref metadata) = input.metadata {
-                sets.push("metadata = ?".into());
-                params.push(Box::new(serde_json::to_string(metadata).map_err(Self::json_err)?));
-            }
-
-            let sql = format!("UPDATE channels SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
-
-            let channel = tx.query_row(
-                "SELECT * FROM channels WHERE id = ?",
-                [&id_str],
-                Self::row_to_channel,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "channel.updated",
-                    aggregate_type: "channel",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "channel_id": &id_str,
-                        "channel_type": channel.channel_type.to_string(),
-                        "status": channel.status.to_string(),
-                        "default_warehouse_id": channel.default_warehouse_id.map(|w| w.to_string()),
-                    }),
-                },
-            )?;
-            Ok(channel)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: ChannelFilter) -> Result<Vec<Channel>> {
@@ -287,63 +352,11 @@ impl ChannelRepository for SqliteChannelRepository {
     }
 
     fn delete(&self, id: ChannelId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let (locked, status): (i32, String) = tx
-                .query_row("SELECT api_locked, status FROM channels WHERE id = ?", [&id_str], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .optional()?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            if locked != 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict("channel is API-locked".into()),
-                )));
-            }
-            tx.execute("UPDATE channels SET status = 'deleted' WHERE id = ?", [&id_str])?;
-            if status != "deleted" {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "channel.deleted",
-                        aggregate_type: "channel",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "channel_id": &id_str,
-                            "status": "deleted",
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 
     fn set_lock(&self, id: ChannelId, locked: bool) -> Result<Channel> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE channels SET api_locked = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![locked as i32, &now_str, &id_str],
-            )?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "channel.lock_changed",
-                    aggregate_type: "channel",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "channel_id": &id_str,
-                        "api_locked": locked,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM channels WHERE id = ?", [&id_str], Self::row_to_channel)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::set_lock_tx(tx, id, locked))
     }
 
     fn sync_products(&self, id: ChannelId, items: Vec<ChannelProductSyncItem>) -> Result<u64> {

@@ -19,6 +19,50 @@ pub struct SqliteActivityLogRepository {
 }
 
 impl SqliteActivityLogRepository {
+    pub(super) fn record_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &RecordActivity,
+    ) -> rusqlite::Result<ActivityLogEntry> {
+        let id = ActivityLogId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let metadata_json = serde_json::to_string(&input.metadata)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        let subject_id_str = input.subject_id.to_string();
+        let actor_kind_str = input.actor_kind.to_string();
+        tx.execute(
+            "INSERT INTO activity_logs (id, subject_type, subject_id, action, summary, actor_kind, actor, metadata, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.subject_type,
+                &subject_id_str,
+                &input.action,
+                &input.summary,
+                &actor_kind_str,
+                &input.actor,
+                &metadata_json,
+                &now_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "activity_log.recorded",
+                aggregate_type: "activity_log",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "activity_log_id": &id_str,
+                    "subject_type": &input.subject_type,
+                    "subject_id": &subject_id_str,
+                    "action": &input.action,
+                    "actor_kind": &actor_kind_str,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM activity_logs WHERE id = ?", [&id_str], Self::row_to_entry)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -58,46 +102,7 @@ impl SqliteActivityLogRepository {
 
 impl ActivityLogRepository for SqliteActivityLogRepository {
     fn record(&self, input: RecordActivity) -> Result<ActivityLogEntry> {
-        let id = ActivityLogId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let metadata_json = serde_json::to_string(&input.metadata)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let subject_id_str = input.subject_id.to_string();
-        let actor_kind_str = input.actor_kind.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO activity_logs (id, subject_type, subject_id, action, summary, actor_kind, actor, metadata, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.subject_type,
-                    &subject_id_str,
-                    &input.action,
-                    &input.summary,
-                    &actor_kind_str,
-                    &input.actor,
-                    &metadata_json,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "activity_log.recorded",
-                    aggregate_type: "activity_log",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "activity_log_id": &id_str,
-                        "subject_type": &input.subject_type,
-                        "subject_id": &subject_id_str,
-                        "action": &input.action,
-                        "actor_kind": &actor_kind_str,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM activity_logs WHERE id = ?", [&id_str], Self::row_to_entry)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::record_tx(tx, &input))
     }
 
     fn get(&self, id: ActivityLogId) -> Result<Option<ActivityLogEntry>> {

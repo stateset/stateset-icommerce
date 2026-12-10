@@ -298,6 +298,501 @@ pub struct SqliteBackorderRepository {
 }
 
 impl SqliteBackorderRepository {
+    pub(super) fn expire_allocations_tx(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<u32> {
+        let now = Utc::now();
+        let mut stmt = tx.prepare(
+            "SELECT id, backorder_id, reservation_id FROM backorder_allocations
+             WHERE status = 'reserved' AND expires_at IS NOT NULL AND expires_at < ?
+             ORDER BY expires_at, id",
+        )?;
+        let rows = stmt
+            .query_map([now.to_rfc3339()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut count = 0u32;
+        for (id, backorder_id, reservation_id) in rows {
+            let res_id_opt = reservation_id.clone();
+            if let Some(reservation_id) = reservation_id {
+                let reservation_id =
+                    parse_uuid(&reservation_id, "backorder_allocation", "reservation_id")
+                        .map_err(to_sql_err)?;
+                // Idempotent if the inventory sweeper already expired it.
+                SqliteInventoryRepository::release_reservation_in_tx(tx, reservation_id)?;
+            }
+            tx.execute("UPDATE backorder_allocations SET status = 'expired' WHERE id = ?", [&id])?;
+            let backorder_uuid = parse_uuid(&backorder_id, "backorder_allocation", "backorder_id")
+                .map_err(to_sql_err)?;
+            settle_backorder_allocation_status_in_tx(tx, backorder_uuid, now)?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "backorder_allocation.expired",
+                    aggregate_type: "backorder_allocation",
+                    aggregate_id: &id,
+                    payload: serde_json::json!({
+                        "allocation_id": id,
+                        "backorder_id": backorder_id,
+                        "reservation_id": res_id_opt,
+                        "status": "expired",
+                    }),
+                },
+            )?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub(super) fn release_allocation_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        allocation_id: Uuid,
+    ) -> rusqlite::Result<BackorderAllocation> {
+        let now = Utc::now();
+        let allocation = self.get_allocation_in_tx(tx, allocation_id)?;
+        if !allocation.status.is_open() {
+            // Already released / expired / fulfilled: idempotent.
+            return Ok(allocation);
+        }
+        if let Some(reservation_id) = allocation.reservation_id {
+            SqliteInventoryRepository::release_reservation_in_tx(tx, reservation_id)?;
+        }
+        tx.execute(
+            "UPDATE backorder_allocations SET status = 'released' WHERE id = ?",
+            [allocation_id.to_string()],
+        )?;
+        settle_backorder_allocation_status_in_tx(tx, allocation.backorder_id, now)?;
+        let alloc_id_str = allocation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder_allocation.released",
+                aggregate_type: "backorder_allocation",
+                aggregate_id: &alloc_id_str,
+                payload: serde_json::json!({
+                    "allocation_id": alloc_id_str,
+                    "backorder_id": allocation.backorder_id.to_string(),
+                    "sku": allocation.sku,
+                    "quantity": allocation.quantity.to_string(),
+                    "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
+                    "status": "released",
+                }),
+            },
+        )?;
+        self.get_allocation_in_tx(tx, allocation_id)
+    }
+
+    pub(super) fn confirm_allocation_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        allocation_id: Uuid,
+    ) -> rusqlite::Result<BackorderAllocation> {
+        let now = Utc::now();
+        let allocation = self.get_allocation_in_tx(tx, allocation_id)?;
+        match allocation.status {
+            AllocationStatus::Confirmed => return Ok(allocation),
+            AllocationStatus::Reserved => {}
+            other => {
+                return Err(to_sql_err(CommerceError::Conflict(format!(
+                    "Backorder allocation {allocation_id} is {other} and cannot be confirmed"
+                ))));
+            }
+        }
+        if let Some(reservation_id) = allocation.reservation_id {
+            match SqliteInventoryRepository::confirm_reservation_in_tx_with_now(
+                tx,
+                reservation_id,
+                now,
+            )? {
+                ReservationConfirmOutcome::Confirmed => {}
+                ReservationConfirmOutcome::Expired => {
+                    tx.execute(
+                        "UPDATE backorder_allocations SET status = 'expired' WHERE id = ?",
+                        [allocation_id.to_string()],
+                    )?;
+                    settle_backorder_allocation_status_in_tx(tx, allocation.backorder_id, now)?;
+                    return Err(to_sql_err(CommerceError::ReservationExpired(reservation_id)));
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE backorder_allocations SET status = 'confirmed' WHERE id = ?",
+            [allocation_id.to_string()],
+        )?;
+        let alloc_id_str = allocation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder_allocation.confirmed",
+                aggregate_type: "backorder_allocation",
+                aggregate_id: &alloc_id_str,
+                payload: serde_json::json!({
+                    "allocation_id": alloc_id_str,
+                    "backorder_id": allocation.backorder_id.to_string(),
+                    "sku": allocation.sku,
+                    "quantity": allocation.quantity.to_string(),
+                    "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
+                    "status": "confirmed",
+                }),
+            },
+        )?;
+        self.get_allocation_in_tx(tx, allocation_id)
+    }
+
+    pub(super) fn allocate_backorder_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &AllocateBackorder,
+    ) -> rusqlite::Result<BackorderAllocation> {
+        if input.quantity <= Decimal::ZERO {
+            return Err(to_sql_err(CommerceError::ValidationError(
+                "Allocation quantity must be greater than zero".to_string(),
+            )));
+        }
+        if input.location_id.is_some_and(|id| id <= 0) {
+            return Err(to_sql_err(CommerceError::ValidationError(
+                "location_id must be positive".into(),
+            )));
+        }
+
+        let now = Utc::now();
+        let (status_str, remaining_str, sku, source_location_id): (
+            String,
+            String,
+            String,
+            Option<i32>,
+        ) = tx
+            .query_row(
+                "SELECT status, quantity_remaining, sku, source_location_id
+                 FROM backorders WHERE id = ?",
+                [input.backorder_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| to_sql_err(CommerceError::NotFound))?;
+        let status: BackorderStatus = parse_enum_row(&status_str, "backorder", "status")?;
+        if matches!(status, BackorderStatus::Cancelled | BackorderStatus::Fulfilled) {
+            return Err(to_sql_err(CommerceError::ValidationError(format!(
+                "Backorder is {status} and cannot be allocated"
+            ))));
+        }
+        let remaining = parse_decimal_row(&remaining_str, "backorder", "quantity_remaining")?;
+        let already = open_allocated_quantity_in_tx(tx, input.backorder_id)?;
+        if input.quantity + already > remaining {
+            return Err(to_sql_err(CommerceError::ValidationError(format!(
+                "Cannot allocate {} - only {} of the backorder remains unallocated",
+                input.quantity,
+                remaining - already
+            ))));
+        }
+
+        let location_id = input.location_id.or(source_location_id).unwrap_or(1);
+        allocate_in_tx(
+            tx,
+            input.backorder_id,
+            &sku,
+            input.quantity,
+            location_id,
+            input.lot_id,
+            input.expires_at,
+            now,
+        )
+    }
+
+    pub(super) fn fulfill_backorder_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &FulfillBackorder,
+    ) -> rusqlite::Result<Backorder> {
+        if input.quantity <= Decimal::ZERO {
+            return Err(to_sql_err(CommerceError::ValidationError(
+                "Fulfillment quantity must be greater than zero".to_string(),
+            )));
+        }
+
+        let now = Utc::now();
+        let fulfillment_id = Uuid::new_v4();
+        let backorder_id_str = input.backorder_id.to_string();
+
+        // The status/quantity read, the guards, the fulfillment INSERT and the
+        // backorder UPDATE all run inside ONE `IMMEDIATE` transaction, so
+        // concurrent fulfillments serialize (no lost update / over-fulfill) and a
+        // failed UPDATE can't leave an orphaned fulfillment row.
+        let (status_str, remaining_str, fulfilled_str, sku, source_location_id): (
+            String,
+            String,
+            String,
+            String,
+            Option<i32>,
+        ) = tx
+            .query_row(
+                "SELECT status, quantity_remaining, quantity_fulfilled, sku, source_location_id
+                 FROM backorders WHERE id = ?",
+                [&backorder_id_str],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::NotFound))
+                }
+                other => other,
+            })?;
+        let status: BackorderStatus = parse_enum_row(&status_str, "backorder", "status")?;
+        let remaining = parse_decimal_row(&remaining_str, "backorder", "quantity_remaining")?;
+        let fulfilled = parse_decimal_row(&fulfilled_str, "backorder", "quantity_fulfilled")?;
+
+        // A cancelled or already-fulfilled backorder cannot be fulfilled.
+        if matches!(status, BackorderStatus::Cancelled | BackorderStatus::Fulfilled) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError("Backorder cannot be fulfilled".to_string()),
+            )));
+        }
+        // Cannot fulfill more units than remain.
+        if input.quantity > remaining {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "Cannot fulfill {} - only {} remaining",
+                    input.quantity, remaining
+                )),
+            )));
+        }
+
+        let new_fulfilled = fulfilled + input.quantity;
+        let new_remaining = remaining - input.quantity;
+        let new_status = if new_remaining <= Decimal::ZERO {
+            BackorderStatus::Fulfilled
+        } else {
+            BackorderStatus::PartiallyFulfilled
+        };
+
+        // Consume the stock: allocations first (their reservations leave
+        // on-hand and allocated together), then any remainder straight
+        // from available stock when fulfilling from inventory.
+        Self::consume_stock_for_fulfilment_in_tx(tx, input, &sku, source_location_id, now)?;
+
+        tx.execute(
+            "INSERT INTO backorder_fulfillments (id, backorder_id, quantity, source_type,
+                source_id, notes, fulfilled_at, fulfilled_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                fulfillment_id.to_string(),
+                backorder_id_str,
+                input.quantity.to_string(),
+                input.source_type.to_string(),
+                input.source_id.map(|id| id.to_string()),
+                input.notes.as_deref(),
+                now.to_rfc3339(),
+                input.fulfilled_by.as_deref(),
+            ],
+        )?;
+
+        tx.execute(
+            "UPDATE backorders SET quantity_fulfilled = ?, quantity_remaining = ?, status = ?, updated_at = ?
+             WHERE id = ?",
+            rusqlite::params![
+                new_fulfilled.to_string(),
+                new_remaining.to_string(),
+                new_status.to_string(),
+                now.to_rfc3339(),
+                &backorder_id_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.fulfilled",
+                aggregate_type: "backorder",
+                aggregate_id: &backorder_id_str,
+                payload: serde_json::json!({
+                    "backorder_id": backorder_id_str,
+                    "fulfillment_id": fulfillment_id.to_string(),
+                    "sku": sku,
+                    "quantity": input.quantity.to_string(),
+                    "quantity_fulfilled": new_fulfilled.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "source_type": input.source_type.to_string(),
+                    "source_id": input.source_id.map(|id| id.to_string()),
+                }),
+            },
+        )?;
+        Self::read_backorder_on(tx, input.backorder_id)
+    }
+
+    pub(super) fn cancel_backorder_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<Backorder> {
+        // Status read, allocation release (inventory hand-back) and status
+        // flip in one IMMEDIATE transaction. Idempotent for an already
+        // cancelled backorder; a fulfilled one cannot be cancelled.
+        let now = Utc::now();
+        let status_str: String = tx
+            .query_row("SELECT status FROM backorders WHERE id = ?", [id.to_string()], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .ok_or_else(|| to_sql_err(CommerceError::NotFound))?;
+        let status: BackorderStatus = parse_enum_row(&status_str, "backorder", "status")?;
+        match status {
+            BackorderStatus::Cancelled => return Self::read_backorder_on(tx, id),
+            BackorderStatus::Fulfilled => {
+                return Err(to_sql_err(CommerceError::ValidationError(
+                    "A fulfilled backorder cannot be cancelled".to_string(),
+                )));
+            }
+            _ => {}
+        }
+
+        release_open_allocations_in_tx(tx, &[id])?;
+        let id_str = id.to_string();
+        tx.execute(
+            "UPDATE backorders SET status = 'cancelled', updated_at = ? WHERE id = ?",
+            [now.to_rfc3339(), id_str.clone()],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.cancelled",
+                aggregate_type: "backorder",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "backorder_id": id_str,
+                    "previous_status": status.to_string(),
+                    "status": "cancelled",
+                }),
+            },
+        )?;
+        Self::read_backorder_on(tx, id)
+    }
+
+    pub(super) fn update_backorder_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: &UpdateBackorder,
+    ) -> rusqlite::Result<Backorder> {
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let rows = tx.execute(
+            "UPDATE backorders SET
+                priority = COALESCE(?, priority),
+                expected_date = COALESCE(?, expected_date),
+                promised_date = COALESCE(?, promised_date),
+                source_location_id = COALESCE(?, source_location_id),
+                notes = COALESCE(?, notes),
+                updated_at = ?
+             WHERE id = ?",
+            rusqlite::params![
+                input.priority.map(|p| p.to_string()),
+                input.expected_date.map(|d| d.to_rfc3339()),
+                input.promised_date.map(|d| d.to_rfc3339()),
+                input.source_location_id,
+                input.notes,
+                now.to_rfc3339(),
+                &id_str,
+            ],
+        )?;
+        if rows == 0 {
+            return Err(to_sql_err(CommerceError::NotFound));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "backorder.updated",
+                aggregate_type: "backorder",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "backorder_id": id_str,
+                    "priority": input.priority.map(|p| p.to_string()),
+                    "source_location_id": input.source_location_id,
+                }),
+            },
+        )?;
+        Self::read_backorder_on(tx, id)
+    }
+
+    fn read_backorder_on(conn: &rusqlite::Connection, id: Uuid) -> rusqlite::Result<Backorder> {
+        conn.query_row(
+            "SELECT id, backorder_number, order_id, order_line_id, customer_id, sku,
+                    quantity_ordered, quantity_fulfilled, quantity_remaining, status, priority,
+                    expected_date, promised_date, source_location_id, notes, created_at, updated_at
+             FROM backorders WHERE id = ?",
+            [id.to_string()],
+            row_to_backorder_row,
+        )
+    }
+
+    pub(super) fn auto_allocate_inventory_tx(
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+    ) -> rusqlite::Result<Vec<BackorderAllocation>> {
+        // Oldest/most urgent open backorders of this SKU get stock first,
+        // each up to what is still available at its source location. One
+        // transaction: the availability read and every reservation commit
+        // together, so a concurrent cart cannot slip between them.
+        let now = Utc::now();
+        let mut stmt = tx.prepare(
+            "SELECT id, quantity_remaining, source_location_id FROM backorders
+             WHERE sku = ? AND status IN ('pending', 'partially_fulfilled', 'allocated')
+             ORDER BY CASE priority WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END,
+                      created_at ASC, id ASC",
+        )?;
+        let candidates = stmt
+            .query_map([sku], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i32>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut created = Vec::new();
+        for (id, remaining, source_location_id) in candidates {
+            let backorder_id = parse_uuid(&id, "backorder", "id").map_err(to_sql_err)?;
+            let remaining = parse_decimal_strict(&remaining, "backorder", "quantity_remaining")
+                .map_err(to_sql_err)?;
+            let need = remaining - open_allocated_quantity_in_tx(tx, backorder_id)?;
+            if need <= Decimal::ZERO {
+                continue;
+            }
+            let location_id = source_location_id.unwrap_or(1);
+            let available: Option<String> = tx
+                .query_row(
+                    "SELECT b.quantity_available FROM inventory_balances b
+                     JOIN inventory_items i ON i.id = b.item_id
+                     WHERE i.sku = ? AND b.location_id = ?",
+                    rusqlite::params![sku, location_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(available) = available else { break };
+            let available =
+                parse_decimal_strict(&available, "inventory_balance", "quantity_available")
+                    .map_err(to_sql_err)?;
+            let take = need.min(available);
+            if take <= Decimal::ZERO {
+                continue;
+            }
+            // The read above happens inside a BEGIN IMMEDIATE write
+            // transaction, so no concurrent writer can take the units
+            // between it and the reserve. Skip rather than abort anyway,
+            // for parity with Postgres and because a legacy drifted
+            // balance can still refuse the reserve: one candidate losing
+            // its allocation must not cost every other backorder of this
+            // SKU theirs.
+            match allocate_in_tx(tx, backorder_id, sku, take, location_id, None, None, now) {
+                Ok(allocation) => created.push(allocation),
+                Err(e) if is_insufficient_stock(&e) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(created)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -642,20 +1137,7 @@ impl BackorderRepository for SqliteBackorderRepository {
 
     fn get_backorder(&self, id: Uuid) -> Result<Option<Backorder>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, backorder_number, order_id, order_line_id, customer_id, sku,
-                    quantity_ordered, quantity_fulfilled, quantity_remaining, status, priority,
-                    expected_date, promised_date, source_location_id, notes, created_at, updated_at
-             FROM backorders WHERE id = ?",
-            [id.to_string()],
-            |row| self.row_to_backorder(row),
-        );
-
-        match result {
-            Ok(bo) => Ok(Some(bo)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        Self::read_backorder_on(&conn, id).optional().map_err(map_db_error)
     }
 
     fn get_backorder_by_number(&self, number: &str) -> Result<Option<Backorder>> {
@@ -677,48 +1159,7 @@ impl BackorderRepository for SqliteBackorderRepository {
     }
 
     fn update_backorder(&self, id: Uuid, input: UpdateBackorder) -> Result<Backorder> {
-        let now = Utc::now();
-        with_immediate_transaction(&self.pool, |tx| {
-            let id_str = id.to_string();
-            let rows = tx.execute(
-                "UPDATE backorders SET
-                    priority = COALESCE(?, priority),
-                    expected_date = COALESCE(?, expected_date),
-                    promised_date = COALESCE(?, promised_date),
-                    source_location_id = COALESCE(?, source_location_id),
-                    notes = COALESCE(?, notes),
-                    updated_at = ?
-                 WHERE id = ?",
-                rusqlite::params![
-                    input.priority.map(|p| p.to_string()),
-                    input.expected_date.map(|d| d.to_rfc3339()),
-                    input.promised_date.map(|d| d.to_rfc3339()),
-                    input.source_location_id,
-                    input.notes,
-                    now.to_rfc3339(),
-                    &id_str,
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_sql_err(CommerceError::NotFound));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "backorder.updated",
-                    aggregate_type: "backorder",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "backorder_id": id_str,
-                        "priority": input.priority.map(|p| p.to_string()),
-                        "source_location_id": input.source_location_id,
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_backorder(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| Self::update_backorder_tx(tx, id, &input))
     }
 
     fn list_backorders(&self, filter: BackorderFilter) -> Result<Vec<Backorder>> {
@@ -774,51 +1215,7 @@ impl BackorderRepository for SqliteBackorderRepository {
     }
 
     fn cancel_backorder(&self, id: Uuid) -> Result<Backorder> {
-        // Status read, allocation release (inventory hand-back) and status
-        // flip in one IMMEDIATE transaction. Idempotent for an already
-        // cancelled backorder; a fulfilled one cannot be cancelled.
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now();
-            let status_str: String = tx
-                .query_row("SELECT status FROM backorders WHERE id = ?", [id.to_string()], |row| {
-                    row.get(0)
-                })
-                .optional()?
-                .ok_or_else(|| to_sql_err(CommerceError::NotFound))?;
-            let status: BackorderStatus = parse_enum_row(&status_str, "backorder", "status")?;
-            match status {
-                BackorderStatus::Cancelled => return Ok(()),
-                BackorderStatus::Fulfilled => {
-                    return Err(to_sql_err(CommerceError::ValidationError(
-                        "A fulfilled backorder cannot be cancelled".to_string(),
-                    )));
-                }
-                _ => {}
-            }
-
-            release_open_allocations_in_tx(tx, &[id])?;
-            let id_str = id.to_string();
-            tx.execute(
-                "UPDATE backorders SET status = 'cancelled', updated_at = ? WHERE id = ?",
-                [now.to_rfc3339(), id_str.clone()],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "backorder.cancelled",
-                    aggregate_type: "backorder",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "backorder_id": id_str,
-                        "previous_status": status.to_string(),
-                        "status": "cancelled",
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_backorder(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_backorder_tx(tx, id))
     }
 
     fn get_backorders_for_order(&self, order_id: Uuid) -> Result<Vec<Backorder>> {
@@ -837,123 +1234,7 @@ impl BackorderRepository for SqliteBackorderRepository {
     }
 
     fn fulfill_backorder(&self, input: FulfillBackorder) -> Result<Backorder> {
-        if input.quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Fulfillment quantity must be greater than zero".to_string(),
-            ));
-        }
-
-        let now = Utc::now();
-        let fulfillment_id = Uuid::new_v4();
-        let backorder_id_str = input.backorder_id.to_string();
-
-        // The status/quantity read, the guards, the fulfillment INSERT and the
-        // backorder UPDATE all run inside ONE `IMMEDIATE` transaction, so
-        // concurrent fulfillments serialize (no lost update / over-fulfill) and a
-        // failed UPDATE can't leave an orphaned fulfillment row.
-        with_immediate_transaction(&self.pool, |tx| {
-            let (status_str, remaining_str, fulfilled_str, sku, source_location_id): (
-                String,
-                String,
-                String,
-                String,
-                Option<i32>,
-            ) = tx
-                .query_row(
-                    "SELECT status, quantity_remaining, quantity_fulfilled, sku, source_location_id
-                     FROM backorders WHERE id = ?",
-                    [&backorder_id_str],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => {
-                        rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::NotFound))
-                    }
-                    other => other,
-                })?;
-            let status: BackorderStatus = parse_enum_row(&status_str, "backorder", "status")?;
-            let remaining = parse_decimal_row(&remaining_str, "backorder", "quantity_remaining")?;
-            let fulfilled = parse_decimal_row(&fulfilled_str, "backorder", "quantity_fulfilled")?;
-
-            // A cancelled or already-fulfilled backorder cannot be fulfilled.
-            if matches!(status, BackorderStatus::Cancelled | BackorderStatus::Fulfilled) {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError("Backorder cannot be fulfilled".to_string()),
-                )));
-            }
-            // Cannot fulfill more units than remain.
-            if input.quantity > remaining {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "Cannot fulfill {} - only {} remaining",
-                        input.quantity, remaining
-                    )),
-                )));
-            }
-
-            let new_fulfilled = fulfilled + input.quantity;
-            let new_remaining = remaining - input.quantity;
-            let new_status = if new_remaining <= Decimal::ZERO {
-                BackorderStatus::Fulfilled
-            } else {
-                BackorderStatus::PartiallyFulfilled
-            };
-
-            // Consume the stock: allocations first (their reservations leave
-            // on-hand and allocated together), then any remainder straight
-            // from available stock when fulfilling from inventory.
-            Self::consume_stock_for_fulfilment_in_tx(tx, &input, &sku, source_location_id, now)?;
-
-            tx.execute(
-                "INSERT INTO backorder_fulfillments (id, backorder_id, quantity, source_type,
-                    source_id, notes, fulfilled_at, fulfilled_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    fulfillment_id.to_string(),
-                    backorder_id_str,
-                    input.quantity.to_string(),
-                    input.source_type.to_string(),
-                    input.source_id.map(|id| id.to_string()),
-                    input.notes.as_deref(),
-                    now.to_rfc3339(),
-                    input.fulfilled_by.as_deref(),
-                ],
-            )?;
-
-            tx.execute(
-                "UPDATE backorders SET quantity_fulfilled = ?, quantity_remaining = ?, status = ?, updated_at = ?
-                 WHERE id = ?",
-                rusqlite::params![
-                    new_fulfilled.to_string(),
-                    new_remaining.to_string(),
-                    new_status.to_string(),
-                    now.to_rfc3339(),
-                    &backorder_id_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "backorder.fulfilled",
-                    aggregate_type: "backorder",
-                    aggregate_id: &backorder_id_str,
-                    payload: serde_json::json!({
-                        "backorder_id": backorder_id_str,
-                        "fulfillment_id": fulfillment_id.to_string(),
-                        "sku": sku,
-                        "quantity": input.quantity.to_string(),
-                        "quantity_fulfilled": new_fulfilled.to_string(),
-                        "quantity_remaining": new_remaining.to_string(),
-                        "status": new_status.to_string(),
-                        "source_type": input.source_type.to_string(),
-                        "source_id": input.source_id.map(|id| id.to_string()),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_backorder(input.backorder_id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| Self::fulfill_backorder_tx(tx, &input))
     }
 
     fn get_fulfillment_history(&self, backorder_id: Uuid) -> Result<Vec<BackorderFulfillment>> {
@@ -975,59 +1256,7 @@ impl BackorderRepository for SqliteBackorderRepository {
     }
 
     fn allocate_backorder(&self, input: AllocateBackorder) -> Result<BackorderAllocation> {
-        if input.quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Allocation quantity must be greater than zero".to_string(),
-            ));
-        }
-        if input.location_id.is_some_and(|id| id <= 0) {
-            return Err(CommerceError::ValidationError("location_id must be positive".into()));
-        }
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now();
-            let (status_str, remaining_str, sku, source_location_id): (
-                String,
-                String,
-                String,
-                Option<i32>,
-            ) = tx
-                .query_row(
-                    "SELECT status, quantity_remaining, sku, source_location_id
-                     FROM backorders WHERE id = ?",
-                    [input.backorder_id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )
-                .optional()?
-                .ok_or_else(|| to_sql_err(CommerceError::NotFound))?;
-            let status: BackorderStatus = parse_enum_row(&status_str, "backorder", "status")?;
-            if matches!(status, BackorderStatus::Cancelled | BackorderStatus::Fulfilled) {
-                return Err(to_sql_err(CommerceError::ValidationError(format!(
-                    "Backorder is {status} and cannot be allocated"
-                ))));
-            }
-            let remaining = parse_decimal_row(&remaining_str, "backorder", "quantity_remaining")?;
-            let already = open_allocated_quantity_in_tx(tx, input.backorder_id)?;
-            if input.quantity + already > remaining {
-                return Err(to_sql_err(CommerceError::ValidationError(format!(
-                    "Cannot allocate {} - only {} of the backorder remains unallocated",
-                    input.quantity,
-                    remaining - already
-                ))));
-            }
-
-            let location_id = input.location_id.or(source_location_id).unwrap_or(1);
-            allocate_in_tx(
-                tx,
-                input.backorder_id,
-                &sku,
-                input.quantity,
-                location_id,
-                input.lot_id,
-                input.expires_at,
-                now,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::allocate_backorder_tx(tx, &input))
     }
 
     fn get_allocations(&self, backorder_id: Uuid) -> Result<Vec<BackorderAllocation>> {
@@ -1051,218 +1280,19 @@ impl BackorderRepository for SqliteBackorderRepository {
     }
 
     fn release_allocation(&self, allocation_id: Uuid) -> Result<BackorderAllocation> {
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now();
-            let allocation = self.get_allocation_in_tx(tx, allocation_id)?;
-            if !allocation.status.is_open() {
-                // Already released / expired / fulfilled: idempotent.
-                return Ok(allocation);
-            }
-            if let Some(reservation_id) = allocation.reservation_id {
-                SqliteInventoryRepository::release_reservation_in_tx(tx, reservation_id)?;
-            }
-            tx.execute(
-                "UPDATE backorder_allocations SET status = 'released' WHERE id = ?",
-                [allocation_id.to_string()],
-            )?;
-            settle_backorder_allocation_status_in_tx(tx, allocation.backorder_id, now)?;
-            let alloc_id_str = allocation_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "backorder_allocation.released",
-                    aggregate_type: "backorder_allocation",
-                    aggregate_id: &alloc_id_str,
-                    payload: serde_json::json!({
-                        "allocation_id": alloc_id_str,
-                        "backorder_id": allocation.backorder_id.to_string(),
-                        "sku": allocation.sku,
-                        "quantity": allocation.quantity.to_string(),
-                        "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
-                        "status": "released",
-                    }),
-                },
-            )?;
-            self.get_allocation_in_tx(tx, allocation_id)
-        })
+        with_immediate_transaction(&self.pool, |tx| self.release_allocation_tx(tx, allocation_id))
     }
 
     fn confirm_allocation(&self, allocation_id: Uuid) -> Result<BackorderAllocation> {
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now();
-            let allocation = self.get_allocation_in_tx(tx, allocation_id)?;
-            match allocation.status {
-                AllocationStatus::Confirmed => return Ok(allocation),
-                AllocationStatus::Reserved => {}
-                other => {
-                    return Err(to_sql_err(CommerceError::Conflict(format!(
-                        "Backorder allocation {allocation_id} is {other} and cannot be confirmed"
-                    ))));
-                }
-            }
-            if let Some(reservation_id) = allocation.reservation_id {
-                match SqliteInventoryRepository::confirm_reservation_in_tx_with_now(
-                    tx,
-                    reservation_id,
-                    now,
-                )? {
-                    ReservationConfirmOutcome::Confirmed => {}
-                    ReservationConfirmOutcome::Expired => {
-                        tx.execute(
-                            "UPDATE backorder_allocations SET status = 'expired' WHERE id = ?",
-                            [allocation_id.to_string()],
-                        )?;
-                        settle_backorder_allocation_status_in_tx(tx, allocation.backorder_id, now)?;
-                        return Err(to_sql_err(CommerceError::ReservationExpired(reservation_id)));
-                    }
-                }
-            }
-            tx.execute(
-                "UPDATE backorder_allocations SET status = 'confirmed' WHERE id = ?",
-                [allocation_id.to_string()],
-            )?;
-            let alloc_id_str = allocation_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "backorder_allocation.confirmed",
-                    aggregate_type: "backorder_allocation",
-                    aggregate_id: &alloc_id_str,
-                    payload: serde_json::json!({
-                        "allocation_id": alloc_id_str,
-                        "backorder_id": allocation.backorder_id.to_string(),
-                        "sku": allocation.sku,
-                        "quantity": allocation.quantity.to_string(),
-                        "reservation_id": allocation.reservation_id.map(|v| v.to_string()),
-                        "status": "confirmed",
-                    }),
-                },
-            )?;
-            self.get_allocation_in_tx(tx, allocation_id)
-        })
+        with_immediate_transaction(&self.pool, |tx| self.confirm_allocation_tx(tx, allocation_id))
     }
 
     fn expire_allocations(&self) -> Result<u32> {
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now();
-            let mut stmt = tx.prepare(
-                "SELECT id, backorder_id, reservation_id FROM backorder_allocations
-                 WHERE status = 'reserved' AND expires_at IS NOT NULL AND expires_at < ?
-                 ORDER BY expires_at, id",
-            )?;
-            let rows = stmt
-                .query_map([now.to_rfc3339()], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-
-            let mut count = 0u32;
-            for (id, backorder_id, reservation_id) in rows {
-                let res_id_opt = reservation_id.clone();
-                if let Some(reservation_id) = reservation_id {
-                    let reservation_id =
-                        parse_uuid(&reservation_id, "backorder_allocation", "reservation_id")
-                            .map_err(to_sql_err)?;
-                    // Idempotent if the inventory sweeper already expired it.
-                    SqliteInventoryRepository::release_reservation_in_tx(tx, reservation_id)?;
-                }
-                tx.execute(
-                    "UPDATE backorder_allocations SET status = 'expired' WHERE id = ?",
-                    [&id],
-                )?;
-                let backorder_uuid =
-                    parse_uuid(&backorder_id, "backorder_allocation", "backorder_id")
-                        .map_err(to_sql_err)?;
-                settle_backorder_allocation_status_in_tx(tx, backorder_uuid, now)?;
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "backorder_allocation.expired",
-                        aggregate_type: "backorder_allocation",
-                        aggregate_id: &id,
-                        payload: serde_json::json!({
-                            "allocation_id": id,
-                            "backorder_id": backorder_id,
-                            "reservation_id": res_id_opt,
-                            "status": "expired",
-                        }),
-                    },
-                )?;
-                count += 1;
-            }
-            Ok(count)
-        })
+        with_immediate_transaction(&self.pool, Self::expire_allocations_tx)
     }
 
     fn auto_allocate_inventory(&self, sku: &str) -> Result<Vec<BackorderAllocation>> {
-        // Oldest/most urgent open backorders of this SKU get stock first,
-        // each up to what is still available at its source location. One
-        // transaction: the availability read and every reservation commit
-        // together, so a concurrent cart cannot slip between them.
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now();
-            let mut stmt = tx.prepare(
-                "SELECT id, quantity_remaining, source_location_id FROM backorders
-                 WHERE sku = ? AND status IN ('pending', 'partially_fulfilled', 'allocated')
-                 ORDER BY CASE priority WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END,
-                          created_at ASC, id ASC",
-            )?;
-            let candidates = stmt
-                .query_map([sku], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<i32>>(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-
-            let mut created = Vec::new();
-            for (id, remaining, source_location_id) in candidates {
-                let backorder_id = parse_uuid(&id, "backorder", "id").map_err(to_sql_err)?;
-                let remaining = parse_decimal_strict(&remaining, "backorder", "quantity_remaining")
-                    .map_err(to_sql_err)?;
-                let need = remaining - open_allocated_quantity_in_tx(tx, backorder_id)?;
-                if need <= Decimal::ZERO {
-                    continue;
-                }
-                let location_id = source_location_id.unwrap_or(1);
-                let available: Option<String> = tx
-                    .query_row(
-                        "SELECT b.quantity_available FROM inventory_balances b
-                         JOIN inventory_items i ON i.id = b.item_id
-                         WHERE i.sku = ? AND b.location_id = ?",
-                        rusqlite::params![sku, location_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let Some(available) = available else { break };
-                let available =
-                    parse_decimal_strict(&available, "inventory_balance", "quantity_available")
-                        .map_err(to_sql_err)?;
-                let take = need.min(available);
-                if take <= Decimal::ZERO {
-                    continue;
-                }
-                // The read above happens inside a BEGIN IMMEDIATE write
-                // transaction, so no concurrent writer can take the units
-                // between it and the reserve. Skip rather than abort anyway,
-                // for parity with Postgres and because a legacy drifted
-                // balance can still refuse the reserve: one candidate losing
-                // its allocation must not cost every other backorder of this
-                // SKU theirs.
-                match allocate_in_tx(tx, backorder_id, sku, take, location_id, None, None, now) {
-                    Ok(allocation) => created.push(allocation),
-                    Err(e) if is_insufficient_stock(&e) => continue,
-                    Err(e) => return Err(e),
-                }
-            }
-            Ok(created)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::auto_allocate_inventory_tx(tx, sku))
     }
 
     fn get_summary(&self) -> Result<BackorderSummary> {

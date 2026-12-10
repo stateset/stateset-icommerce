@@ -39,39 +39,29 @@ struct RatingDistRow {
 }
 
 impl PgReviewRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    async fn get_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Review>> {
+        let row = sqlx::query_as::<_, ReviewRow>(
+            "SELECT id, product_id, customer_id, rating, title, body, status, verified_purchase, helpful_count, report_count, created_at, updated_at
+             FROM reviews WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        match row {
+            Some(r) => Ok(Some(Self::row_to_review(r)?)),
+            None => Ok(None),
+        }
     }
-
-    fn row_to_review(row: ReviewRow) -> Result<Review> {
-        let status: ReviewStatus = row.status.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid review.status '{}': {}", row.status, e))
-        })?;
-
-        Ok(Review {
-            id: ReviewId::from(row.id),
-            product_id: ProductId::from(row.product_id),
-            customer_id: row.customer_id.into(),
-            rating: row.rating as u8,
-            title: row.title,
-            body: row.body,
-            status,
-            verified_purchase: row.verified_purchase,
-            helpful_count: row.helpful_count as u32,
-            reported_count: row.report_count as u32,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    // ---- async helpers ----
-
-    async fn create_async(&self, input: CreateReview) -> Result<Review> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateReview,
+    ) -> Result<Review> {
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO reviews (id, product_id, customer_id, rating, title, body, status, verified_purchase, helpful_count, report_count, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, 0, 0, $8, $9)",
@@ -107,27 +97,13 @@ impl PgReviewRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
-
-    async fn get_async(&self, id: Uuid) -> Result<Option<Review>> {
-        let row = sqlx::query_as::<_, ReviewRow>(
-            "SELECT id, product_id, customer_id, rating, title, body, status, verified_purchase, helpful_count, report_count, created_at, updated_at
-             FROM reviews WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(r) => Ok(Some(Self::row_to_review(r)?)),
-            None => Ok(None),
-        }
-    }
-
-    async fn update_async(&self, id: Uuid, input: UpdateReview) -> Result<Review> {
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateReview,
+    ) -> Result<Review> {
         let now = Utc::now();
 
         // Build dynamic SET clause
@@ -178,7 +154,6 @@ impl PgReviewRepository {
 
         q = q.bind(id);
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let res = q.execute(tx.as_mut()).await.map_err(map_db_error)?;
         if res.rows_affected() == 0 {
             return Err(CommerceError::NotFound);
@@ -211,8 +186,83 @@ impl PgReviewRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(review)
+    }
+    pub(super) async fn mark_reported_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let res = sqlx::query(
+            "UPDATE reviews SET report_count = report_count + 1, updated_at = $1 WHERE id = $2",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "review.marked_reported",
+                    aggregate_type: "review",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "review_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_review(row: ReviewRow) -> Result<Review> {
+        let status: ReviewStatus = row.status.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid review.status '{}': {}", row.status, e))
+        })?;
+
+        Ok(Review {
+            id: ReviewId::from(row.id),
+            product_id: ProductId::from(row.product_id),
+            customer_id: row.customer_id.into(),
+            rating: row.rating as u8,
+            title: row.title,
+            body: row.body,
+            status,
+            verified_purchase: row.verified_purchase,
+            helpful_count: row.helpful_count as u32,
+            reported_count: row.report_count as u32,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    // ---- async helpers ----
+
+    async fn create_async(&self, input: CreateReview) -> Result<Review> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    async fn get_async(&self, id: Uuid) -> Result<Option<Review>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
+    }
+
+    async fn update_async(&self, id: Uuid, input: UpdateReview) -> Result<Review> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     async fn list_async(&self, filter: ReviewFilter) -> Result<Vec<Review>> {
@@ -370,31 +420,8 @@ impl PgReviewRepository {
     }
 
     async fn mark_reported_async(&self, id: Uuid) -> Result<()> {
-        let now = Utc::now();
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let res = sqlx::query(
-            "UPDATE reviews SET report_count = report_count + 1, updated_at = $1 WHERE id = $2",
-        )
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if res.rows_affected() > 0 {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "review.marked_reported",
-                    aggregate_type: "review",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "review_id": &id_str,
-                    }),
-                },
-            )
-            .await?;
-        }
+        Self::mark_reported_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

@@ -33,6 +33,14 @@ import {
   normalizeToolResult,
 } from './tool-result-contract.js';
 
+// Keep the native receipt reference outside the depth-limited display result.
+function kernelReceiptReference(result) {
+  const value = result?.structuredContent?.result ?? result;
+  if (value?.kernel !== true || !value.receipt) return {};
+  const { status, receipt_id, idempotency_key, audit_hash } = value.receipt;
+  return { kernelReceipt: { status, receipt_id, idempotency_key, audit_hash } };
+}
+
 /**
  * Build the dispatch helpers for one server instance.
  *
@@ -154,6 +162,7 @@ export function createToolDispatch({
           params: compactReplayValue(payload?.params || args || {}),
           paramsHash: replayEventHash(payload?.params || args || {}),
           result: payload?.result,
+          ...payload?.kernelReceiptReference,
           resultHash: replayEventHash(payload?.result || {}),
           policy: compactReplayValue(payload?.policy || null),
           permission: compactReplayValue(payload?.permission || null),
@@ -272,6 +281,41 @@ export function createToolDispatch({
 
         permission = await checkPermission(name, nextArgs);
         if (!permission.allowed) {
+          if (permission.preview && executeGovernedTool) {
+            const preview = await executeGovernedTool(name, nextArgs, {
+              requestId: baseToolContext.requestId,
+              sessionId: baseToolContext.sessionId,
+              idempotencyKey:
+                extra?.kernelIdempotencyKey ?? extra?._meta?.['stateset.com/idempotency-key'],
+              forcePreview: true,
+            });
+            if (preview) {
+              const status = preview.success ? 'preview' : 'error';
+              const event = await logEvent(status, {
+                params: nextArgs,
+                permission,
+                policy,
+                result: compactReplayValue(preview),
+                kernelReceiptReference: kernelReceiptReference(preview),
+              });
+              return attachCommerceExecutionEvidence(
+                gateResponse(
+                  preview,
+                  status,
+                  startedAt,
+                  {
+                    requestId: baseToolContext.requestId,
+                    sessionId: baseToolContext.sessionId,
+                    policy,
+                    permission,
+                    name,
+                  },
+                  !preview.success,
+                ),
+                event,
+              );
+            }
+          }
           const payload = {
             error: permission.reason || 'Permission denied',
             tool: name,
@@ -443,6 +487,7 @@ export function createToolDispatch({
           permission,
           charge,
           result: compactReplayValue(result),
+          kernelReceiptReference: kernelReceiptReference(result),
           policy: {
             allowed: policy.allowed,
             domain: policy.domain,
@@ -547,6 +592,7 @@ export function createToolDispatch({
       params: compactReplayValue(outcome.params || params || {}),
       paramsHash: outcome.paramsHash || replayEventHash(outcome.params || params || {}),
       result: compactReplayValue(outcome.result || null),
+      ...kernelReceiptReference(outcome[RAW_TOOL_RESULT]),
       resultHash: outcome.resultHash || replayEventHash(outcome.result || null),
       policy: compactReplayValue(outcome.policy || null),
       permission: compactReplayValue(outcome.permission || null),
@@ -614,6 +660,8 @@ export function createToolDispatch({
               requestId: extra?.requestId,
               sessionId: extra?.sessionId,
               traceId: extra?.traceId,
+              idempotencyKey:
+                extra?.kernelIdempotencyKey ?? extra?._meta?.['stateset.com/idempotency-key'],
               requireGoverned: allowApply && isMutationPermission(toolDef.permission),
             })
           : null;

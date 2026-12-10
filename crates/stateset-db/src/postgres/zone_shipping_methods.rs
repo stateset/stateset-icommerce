@@ -36,6 +36,75 @@ struct ZoneShippingMethodRow {
 }
 
 impl PgZoneShippingMethodRepository {
+    async fn get_on(
+        conn: &mut sqlx::PgConnection,
+        id: ShippingMethodId,
+    ) -> Result<Option<ZoneShippingMethod>> {
+        let row = sqlx::query_as::<_, ZoneShippingMethodRow>(
+            "SELECT id, zone_id, name, carrier, method_type, base_rate, currency,
+             min_delivery_days, max_delivery_days, conditions, is_active, created_at, updated_at
+             FROM zone_shipping_methods WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_method).transpose()
+    }
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateZoneShippingMethod,
+    ) -> Result<ZoneShippingMethod> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        let conditions_json = serde_json::to_value(&input.conditions)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        sqlx::query(
+            "INSERT INTO zone_shipping_methods (id, zone_id, name, carrier, method_type, base_rate, currency,
+             min_delivery_days, max_delivery_days, conditions, is_active, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, $11, $12)",
+        )
+        .bind(id)
+        .bind(input.zone_id.into_uuid())
+        .bind(&input.name)
+        .bind(&input.carrier)
+        .bind(input.method_type.to_string())
+        .bind(input.base_rate)
+        .bind(input.currency)
+        .bind(input.min_delivery_days)
+        .bind(input.max_delivery_days)
+        .bind(&conditions_json)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "zone_shipping_method.created",
+                aggregate_type: "zone_shipping_method",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "method_id": &id_str,
+                    "zone_id": input.zone_id.to_string(),
+                    "method_type": input.method_type.to_string(),
+                    "base_rate": input.base_rate.to_string(),
+                    "currency": input.currency.as_str(),
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_on(tx.as_mut(), ShippingMethodId::from(id)).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -96,70 +165,16 @@ impl PgZoneShippingMethodRepository {
         &self,
         input: CreateZoneShippingMethod,
     ) -> Result<ZoneShippingMethod> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
-        let conditions_json = serde_json::to_value(&input.conditions)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            "INSERT INTO zone_shipping_methods (id, zone_id, name, carrier, method_type, base_rate, currency,
-             min_delivery_days, max_delivery_days, conditions, is_active, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, $11, $12)",
-        )
-        .bind(id)
-        .bind(input.zone_id.into_uuid())
-        .bind(&input.name)
-        .bind(&input.carrier)
-        .bind(input.method_type.to_string())
-        .bind(input.base_rate)
-        .bind(input.currency)
-        .bind(input.min_delivery_days)
-        .bind(input.max_delivery_days)
-        .bind(&conditions_json)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "zone_shipping_method.created",
-                aggregate_type: "zone_shipping_method",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "method_id": &id_str,
-                    "zone_id": input.zone_id.to_string(),
-                    "method_type": input.method_type.to_string(),
-                    "base_rate": input.base_rate.to_string(),
-                    "currency": input.currency.as_str(),
-                    "is_active": true,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(ShippingMethodId::from(id)).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get zone shipping method by ID (async)
     pub async fn get_async(&self, id: ShippingMethodId) -> Result<Option<ZoneShippingMethod>> {
-        let row = sqlx::query_as::<_, ZoneShippingMethodRow>(
-            "SELECT id, zone_id, name, carrier, method_type, base_rate, currency,
-             min_delivery_days, max_delivery_days, conditions, is_active, created_at, updated_at
-             FROM zone_shipping_methods WHERE id = $1",
-        )
-        .bind(id.into_uuid())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_method).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
     }
 
     /// List zone shipping methods with filter (async)

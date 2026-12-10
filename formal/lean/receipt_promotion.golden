@@ -6,6 +6,14 @@ previewed true false false tampered
 previewed true false true conflict
 previewed true true false tampered
 previewed true true true promote
+pending false false false tampered
+pending false false true conflict
+pending false true false tampered
+pending false true true replay
+pending true false false tampered
+pending true false true conflict
+pending true true false tampered
+pending true true true replay
 succeeded false false false tampered
 succeeded false false true conflict
 succeeded false true false tampered

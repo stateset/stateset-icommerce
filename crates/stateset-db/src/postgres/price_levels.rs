@@ -42,64 +42,15 @@ struct PriceLevelEntryRow {
 }
 
 impl PgPriceLevelRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_level(row: PriceLevelRow) -> Result<PriceLevel> {
-        let adjustment_type: PriceAdjustmentType = row.adjustment_type.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid price_level.adjustment_type '{}': {}",
-                row.adjustment_type, e
-            ))
-        })?;
-        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid price_level.currency '{}': {}",
-                row.currency, e
-            ))
-        })?;
-        Ok(PriceLevel {
-            id: row.id.into(),
-            name: row.name,
-            code: row.code,
-            description: row.description,
-            adjustment_type,
-            adjustment_value: row.adjustment_value,
-            currency,
-            is_active: row.is_active,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    const fn row_to_entry(row: PriceLevelEntryRow) -> PriceLevelEntry {
-        PriceLevelEntry {
-            price_level_id: PriceLevelId::from_uuid(row.price_level_id),
-            product_id: ProductId::from_uuid(row.product_id),
-            price: row.price,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<PriceLevel>> {
-        let row = sqlx::query_as::<_, PriceLevelRow>("SELECT * FROM price_levels WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-        row.map(Self::row_to_level).transpose()
-    }
-
-    /// Create a price level (async)
-    pub async fn create_async(&self, input: CreatePriceLevel) -> Result<PriceLevel> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreatePriceLevel,
+    ) -> Result<PriceLevel> {
         let id = PriceLevelId::new();
         let id_str = id.to_string();
         let now = Utc::now();
         let adj_type_str = input.adjustment_type.to_string();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
         let currency_str = currency.to_string();
 
@@ -142,26 +93,17 @@ impl PgPriceLevelRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_level(row)
     }
-
-    /// Get a price level by ID (async)
-    pub async fn get_async(&self, id: PriceLevelId) -> Result<Option<PriceLevel>> {
-        self.fetch_async(id.into()).await
-    }
-
-    /// Update a price level (async, partial)
-    pub async fn update_async(
-        &self,
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: PriceLevelId,
         input: UpdatePriceLevel,
     ) -> Result<PriceLevel> {
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing_row = sqlx::query_as::<_, PriceLevelRow>(
             "SELECT * FROM price_levels WHERE id = $1 FOR UPDATE",
         )
@@ -215,40 +157,14 @@ impl PgPriceLevelRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_level(row)
     }
-
-    /// List price levels (async)
-    pub async fn list_async(&self, filter: PriceLevelFilter) -> Result<Vec<PriceLevel>> {
-        let limit = super::effective_limit(filter.limit);
-        let offset = i64::from(filter.offset.unwrap_or(0));
-
-        let mut query = String::from("SELECT * FROM price_levels WHERE 1=1");
-        let mut param_idx = 1;
-        if filter.is_active.is_some() {
-            query.push_str(&format!(" AND is_active = ${param_idx}"));
-            param_idx += 1;
-        }
-        query.push_str(&format!(
-            " ORDER BY name ASC LIMIT ${} OFFSET ${}",
-            param_idx,
-            param_idx + 1
-        ));
-
-        let mut q = sqlx::query_as::<_, PriceLevelRow>(&query);
-        if let Some(active) = filter.is_active {
-            q = q.bind(active);
-        }
-        let rows = q.bind(limit).bind(offset).fetch_all(&self.pool).await.map_err(map_db_error)?;
-        rows.into_iter().map(Self::row_to_level).collect()
-    }
-
-    /// Delete a price level and its entries (async)
-    pub async fn delete_async(&self, id: PriceLevelId) -> Result<()> {
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PriceLevelId,
+    ) -> Result<()> {
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let entries_deleted =
             sqlx::query("DELETE FROM price_level_entries WHERE price_level_id = $1")
                 .bind(Uuid::from(id))
@@ -277,13 +193,10 @@ impl PgPriceLevelRepository {
             )
             .await?;
         }
-        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
-
-    /// Upsert a per-product fixed price entry (async)
-    pub async fn set_entry_async(
-        &self,
+    pub(super) async fn set_entry_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: PriceLevelId,
         product_id: ProductId,
         price: Decimal,
@@ -291,7 +204,6 @@ impl PgPriceLevelRepository {
         let id_str = id.to_string();
         let product_str = product_id.to_string();
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO price_level_entries (price_level_id, product_id, price, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $4)
@@ -331,15 +243,15 @@ impl PgPriceLevelRepository {
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_entry(row))
     }
-
-    /// Remove a per-product entry from a level (async)
-    pub async fn delete_entry_async(&self, id: PriceLevelId, product_id: ProductId) -> Result<()> {
+    pub(super) async fn delete_entry_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PriceLevelId,
+        product_id: ProductId,
+    ) -> Result<()> {
         let id_str = id.to_string();
         let product_str = product_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let deleted = sqlx::query(
             "DELETE FROM price_level_entries WHERE price_level_id = $1 AND product_id = $2",
         )
@@ -364,6 +276,134 @@ impl PgPriceLevelRepository {
             )
             .await?;
         }
+        Ok(())
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_level(row: PriceLevelRow) -> Result<PriceLevel> {
+        let adjustment_type: PriceAdjustmentType = row.adjustment_type.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid price_level.adjustment_type '{}': {}",
+                row.adjustment_type, e
+            ))
+        })?;
+        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid price_level.currency '{}': {}",
+                row.currency, e
+            ))
+        })?;
+        Ok(PriceLevel {
+            id: row.id.into(),
+            name: row.name,
+            code: row.code,
+            description: row.description,
+            adjustment_type,
+            adjustment_value: row.adjustment_value,
+            currency,
+            is_active: row.is_active,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    const fn row_to_entry(row: PriceLevelEntryRow) -> PriceLevelEntry {
+        PriceLevelEntry {
+            price_level_id: PriceLevelId::from_uuid(row.price_level_id),
+            product_id: ProductId::from_uuid(row.product_id),
+            price: row.price,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<PriceLevel>> {
+        let row = sqlx::query_as::<_, PriceLevelRow>("SELECT * FROM price_levels WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_db_error)?;
+        row.map(Self::row_to_level).transpose()
+    }
+
+    /// Create a price level (async)
+    pub async fn create_async(&self, input: CreatePriceLevel) -> Result<PriceLevel> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Get a price level by ID (async)
+    pub async fn get_async(&self, id: PriceLevelId) -> Result<Option<PriceLevel>> {
+        self.fetch_async(id.into()).await
+    }
+
+    /// Update a price level (async, partial)
+    pub async fn update_async(
+        &self,
+        id: PriceLevelId,
+        input: UpdatePriceLevel,
+    ) -> Result<PriceLevel> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// List price levels (async)
+    pub async fn list_async(&self, filter: PriceLevelFilter) -> Result<Vec<PriceLevel>> {
+        let limit = super::effective_limit(filter.limit);
+        let offset = i64::from(filter.offset.unwrap_or(0));
+
+        let mut query = String::from("SELECT * FROM price_levels WHERE 1=1");
+        let mut param_idx = 1;
+        if filter.is_active.is_some() {
+            query.push_str(&format!(" AND is_active = ${param_idx}"));
+            param_idx += 1;
+        }
+        query.push_str(&format!(
+            " ORDER BY name ASC LIMIT ${} OFFSET ${}",
+            param_idx,
+            param_idx + 1
+        ));
+
+        let mut q = sqlx::query_as::<_, PriceLevelRow>(&query);
+        if let Some(active) = filter.is_active {
+            q = q.bind(active);
+        }
+        let rows = q.bind(limit).bind(offset).fetch_all(&self.pool).await.map_err(map_db_error)?;
+        rows.into_iter().map(Self::row_to_level).collect()
+    }
+
+    /// Delete a price level and its entries (async)
+    pub async fn delete_async(&self, id: PriceLevelId) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::delete_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    /// Upsert a per-product fixed price entry (async)
+    pub async fn set_entry_async(
+        &self,
+        id: PriceLevelId,
+        product_id: ProductId,
+        price: Decimal,
+    ) -> Result<PriceLevelEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::set_entry_tx(&mut tx, id, product_id, price).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Remove a per-product entry from a level (async)
+    pub async fn delete_entry_async(&self, id: PriceLevelId, product_id: ProductId) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::delete_entry_tx(&mut tx, id, product_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

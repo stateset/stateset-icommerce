@@ -45,7 +45,7 @@ export const circuitBreakerTools = [
     handler: async ({ params, ...ctx }) => {
       try {
         const cb = await getCB(ctx);
-        const state = cb.getState(params.agentName);
+        const state = cb.getState(params.agentName, { readOnly: true });
         return { success: true, ...state };
       } catch (err) {
         return { success: false, error: err.message };

@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { positiveDecimalString } from '../utils/decimal-schema.js';
 import { applyRequired } from '../utils/apply-guard.js';
 
 const withPolicyDomain = (policyDomain, tools) => tools.map((tool) => ({ policyDomain, ...tool }));
@@ -47,7 +48,7 @@ export const backorderTools = withPolicyDomain('backorders', [
       orderId: z.string().min(1).describe('Order ID'),
       customerId: z.string().min(1).describe('Customer ID'),
       sku: z.string().min(1).describe('SKU'),
-      quantity: z.number().positive().describe('Quantity'),
+      quantity: z.union([positiveDecimalString, z.number().positive()]).describe('Quantity'),
       priority: z.string().min(1).optional().describe('Priority'),
       notes: z.string().max(2000).optional().describe('Optional notes'),
     },
@@ -61,7 +62,9 @@ export const backorderTools = withPolicyDomain('backorders', [
         orderId: params.orderId,
         customerId: params.customerId,
         sku: params.sku,
-        quantity: params.quantity,
+        ...(typeof params.quantity === 'string'
+          ? { quantityExact: params.quantity }
+          : { quantity: params.quantity }),
         priority: params.priority,
         notes: params.notes,
       });
@@ -153,7 +156,9 @@ export const backorderTools = withPolicyDomain('backorders', [
     description: 'Reserve a specific quantity of stock against one backorder.',
     inputSchema: {
       backorderId: z.string().min(1).describe('Backorder ID'),
-      quantity: z.number().positive().describe('Quantity to allocate'),
+      quantity: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Quantity to allocate'),
       locationId: z.number().int().optional().describe('Source location ID'),
       lotId: z.string().min(1).optional().describe('Lot ID'),
       expiresAt: z.string().min(1).optional().describe('Allocation expiry (RFC 3339)'),
@@ -165,7 +170,9 @@ export const backorderTools = withPolicyDomain('backorders', [
       }
       const allocation = await commerce.backorder.allocateBackorder({
         backorderId: params.backorderId,
-        quantity: params.quantity,
+        ...(typeof params.quantity === 'string'
+          ? { quantityExact: params.quantity }
+          : { quantity: params.quantity }),
         locationId: params.locationId,
         lotId: params.lotId,
         expiresAt: params.expiresAt,
@@ -234,7 +241,9 @@ export const backorderTools = withPolicyDomain('backorders', [
     description: 'Record a fulfilment against a backorder, drawing on the named source.',
     inputSchema: {
       backorderId: z.string().min(1).describe('Backorder ID'),
-      quantity: z.number().positive().describe('Quantity fulfilled'),
+      quantity: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Quantity fulfilled'),
       sourceType: z
         .enum(['inventory', 'purchase_order', 'transfer', 'production'])
         .describe('Where the stock came from'),
@@ -249,7 +258,9 @@ export const backorderTools = withPolicyDomain('backorders', [
       }
       const backorder = await commerce.backorder.fulfillBackorder({
         backorderId: params.backorderId,
-        quantity: params.quantity,
+        ...(typeof params.quantity === 'string'
+          ? { quantityExact: params.quantity }
+          : { quantity: params.quantity }),
         sourceType: params.sourceType,
         sourceId: params.sourceId,
         notes: params.notes,

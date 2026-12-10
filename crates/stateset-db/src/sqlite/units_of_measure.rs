@@ -21,6 +21,257 @@ pub struct SqliteUnitOfMeasureRepository {
 }
 
 impl SqliteUnitOfMeasureRepository {
+    pub(super) fn create_class_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateUnitClass,
+    ) -> rusqlite::Result<UnitClass> {
+        let id = UnitClassId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO unit_classes (id, name, description, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)",
+            rusqlite::params![&id_str, &input.name, &input.description, &now_str, &now_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_class.created",
+                aggregate_type: "unit_class",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "unit_class_id": &id_str,
+                    "name": &input.name,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM unit_classes WHERE id = ?", [&id_str], Self::row_to_class)
+    }
+    pub(super) fn delete_class_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: UnitClassId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let referenced: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM units_of_measure WHERE unit_class_id = ?",
+            [&id_str],
+            |r| r.get(0),
+        )?;
+        if referenced > 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict("unit class still has units of measure".into()),
+            )));
+        }
+        let deleted = tx.execute("DELETE FROM unit_classes WHERE id = ?", [&id_str])?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "unit_class.deleted",
+                    aggregate_type: "unit_class",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "unit_class_id": &id_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn create_uom_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateUnitOfMeasure,
+    ) -> rusqlite::Result<UnitOfMeasure> {
+        let id = UnitOfMeasureId::new();
+        let id_str = id.to_string();
+        let class_id_str = input.unit_class_id.to_string();
+        let factor_str = input.factor.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO units_of_measure (id, unit_class_id, name, abbreviation, factor, is_base, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &class_id_str,
+                &input.name,
+                &input.abbreviation,
+                &factor_str,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_of_measure.created",
+                aggregate_type: "unit_of_measure",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "uom_id": &id_str,
+                    "unit_class_id": &class_id_str,
+                    "abbreviation": &input.abbreviation,
+                    "factor": &factor_str,
+                    "is_base": false,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM units_of_measure WHERE id = ?", [&id_str], Self::row_to_uom)
+    }
+    pub(super) fn set_base_uom_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: UnitOfMeasureId,
+    ) -> rusqlite::Result<UnitOfMeasure> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let class_id: String = tx.query_row(
+            "SELECT unit_class_id FROM units_of_measure WHERE id = ?",
+            [&id_str],
+            |r| r.get(0),
+        )?;
+        // Unset any current base in the class, set the new one.
+        tx.execute(
+            "UPDATE units_of_measure SET is_base = 0, updated_at = ? WHERE unit_class_id = ?",
+            rusqlite::params![&now_str, &class_id],
+        )?;
+        tx.execute(
+            "UPDATE units_of_measure SET is_base = 1, updated_at = ? WHERE id = ?",
+            rusqlite::params![&now_str, &id_str],
+        )?;
+        tx.execute(
+            "UPDATE unit_classes SET base_uom_id = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![&id_str, &now_str, &class_id],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_of_measure.base_set",
+                aggregate_type: "unit_of_measure",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "uom_id": &id_str,
+                    "unit_class_id": &class_id,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM units_of_measure WHERE id = ?", [&id_str], Self::row_to_uom)
+    }
+    pub(super) fn delete_uom_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: UnitOfMeasureId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let referenced: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM unit_conversion_rules WHERE from_uom_id = ?1 OR to_uom_id = ?1",
+            [&id_str],
+            |r| r.get(0),
+        )?;
+        if referenced > 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict(
+                    "unit of measure is still referenced by a conversion rule".into(),
+                ),
+            )));
+        }
+        let deleted = tx.execute("DELETE FROM units_of_measure WHERE id = ?", [&id_str])?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "unit_of_measure.deleted",
+                    aggregate_type: "unit_of_measure",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "uom_id": &id_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn create_rule_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateUnitConversionRule,
+    ) -> rusqlite::Result<UnitConversionRule> {
+        // Enforce the rule_type / product_id invariant.
+        match input.rule_type {
+            ConversionRuleType::Sku if input.product_id.is_none() => {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "SKU conversion rules require a product_id".into(),
+                )));
+            }
+            ConversionRuleType::System if input.product_id.is_some() => {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "SYSTEM conversion rules must not carry a product_id".into(),
+                )));
+            }
+            _ => {}
+        }
+        let id = UnitConversionRuleId::new();
+        let id_str = id.to_string();
+        let rule_type_str = input.rule_type.to_string();
+        let product_id_str = input.product_id.map(|p| p.to_string());
+        let from_str = input.from_uom_id.to_string();
+        let to_str = input.to_uom_id.to_string();
+        let factor_str = input.factor.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO unit_conversion_rules (id, rule_type, product_id, from_uom_id, to_uom_id, factor, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &rule_type_str,
+                &product_id_str,
+                &from_str,
+                &to_str,
+                &factor_str,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "unit_conversion_rule.created",
+                aggregate_type: "unit_conversion_rule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rule_id": &id_str,
+                    "rule_type": &rule_type_str,
+                    "product_id": &product_id_str,
+                    "from_uom_id": &from_str,
+                    "to_uom_id": &to_str,
+                    "factor": &factor_str,
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM unit_conversion_rules WHERE id = ?",
+            [&id_str],
+            Self::row_to_rule,
+        )
+    }
+    pub(super) fn delete_rule_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: UnitConversionRuleId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let deleted = tx.execute("DELETE FROM unit_conversion_rules WHERE id = ?", [&id_str])?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "unit_conversion_rule.deleted",
+                    aggregate_type: "unit_conversion_rule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rule_id": &id_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -127,29 +378,7 @@ impl SqliteUnitOfMeasureRepository {
 
 impl UnitOfMeasureRepository for SqliteUnitOfMeasureRepository {
     fn create_class(&self, input: CreateUnitClass) -> Result<UnitClass> {
-        let id = UnitClassId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO unit_classes (id, name, description, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)",
-                rusqlite::params![&id_str, &input.name, &input.description, &now_str, &now_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "unit_class.created",
-                    aggregate_type: "unit_class",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "unit_class_id": &id_str,
-                        "name": &input.name,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM unit_classes WHERE id = ?", [&id_str], Self::row_to_class)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_class_tx(tx, &input))
     }
 
     fn list_classes(&self) -> Result<Vec<UnitClass>> {
@@ -165,73 +394,11 @@ impl UnitOfMeasureRepository for SqliteUnitOfMeasureRepository {
     }
 
     fn delete_class(&self, id: UnitClassId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let referenced: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM units_of_measure WHERE unit_class_id = ?",
-                [&id_str],
-                |r| r.get(0),
-            )?;
-            if referenced > 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict("unit class still has units of measure".into()),
-                )));
-            }
-            let deleted = tx.execute("DELETE FROM unit_classes WHERE id = ?", [&id_str])?;
-            if deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "unit_class.deleted",
-                        aggregate_type: "unit_class",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "unit_class_id": &id_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_class_tx(tx, id))
     }
 
     fn create_uom(&self, input: CreateUnitOfMeasure) -> Result<UnitOfMeasure> {
-        let id = UnitOfMeasureId::new();
-        let id_str = id.to_string();
-        let class_id_str = input.unit_class_id.to_string();
-        let factor_str = input.factor.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO units_of_measure (id, unit_class_id, name, abbreviation, factor, is_base, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &class_id_str,
-                    &input.name,
-                    &input.abbreviation,
-                    &factor_str,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "unit_of_measure.created",
-                    aggregate_type: "unit_of_measure",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "uom_id": &id_str,
-                        "unit_class_id": &class_id_str,
-                        "abbreviation": &input.abbreviation,
-                        "factor": &factor_str,
-                        "is_base": false,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM units_of_measure WHERE id = ?", [&id_str], Self::row_to_uom)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_uom_tx(tx, &input))
     }
 
     fn list_uoms(&self, filter: UnitOfMeasureFilter) -> Result<Vec<UnitOfMeasure>> {
@@ -257,136 +424,15 @@ impl UnitOfMeasureRepository for SqliteUnitOfMeasureRepository {
     }
 
     fn set_base_uom(&self, id: UnitOfMeasureId) -> Result<UnitOfMeasure> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let class_id: String = tx.query_row(
-                "SELECT unit_class_id FROM units_of_measure WHERE id = ?",
-                [&id_str],
-                |r| r.get(0),
-            )?;
-            // Unset any current base in the class, set the new one.
-            tx.execute(
-                "UPDATE units_of_measure SET is_base = 0, updated_at = ? WHERE unit_class_id = ?",
-                rusqlite::params![&now_str, &class_id],
-            )?;
-            tx.execute(
-                "UPDATE units_of_measure SET is_base = 1, updated_at = ? WHERE id = ?",
-                rusqlite::params![&now_str, &id_str],
-            )?;
-            tx.execute(
-                "UPDATE unit_classes SET base_uom_id = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![&id_str, &now_str, &class_id],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "unit_of_measure.base_set",
-                    aggregate_type: "unit_of_measure",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "uom_id": &id_str,
-                        "unit_class_id": &class_id,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM units_of_measure WHERE id = ?", [&id_str], Self::row_to_uom)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::set_base_uom_tx(tx, id))
     }
 
     fn delete_uom(&self, id: UnitOfMeasureId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let referenced: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM unit_conversion_rules WHERE from_uom_id = ?1 OR to_uom_id = ?1",
-                [&id_str],
-                |r| r.get(0),
-            )?;
-            if referenced > 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict(
-                        "unit of measure is still referenced by a conversion rule".into(),
-                    ),
-                )));
-            }
-            let deleted = tx.execute("DELETE FROM units_of_measure WHERE id = ?", [&id_str])?;
-            if deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "unit_of_measure.deleted",
-                        aggregate_type: "unit_of_measure",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "uom_id": &id_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_uom_tx(tx, id))
     }
 
     fn create_rule(&self, input: CreateUnitConversionRule) -> Result<UnitConversionRule> {
-        // Enforce the rule_type / product_id invariant.
-        match input.rule_type {
-            ConversionRuleType::Sku if input.product_id.is_none() => {
-                return Err(CommerceError::ValidationError(
-                    "SKU conversion rules require a product_id".into(),
-                ));
-            }
-            ConversionRuleType::System if input.product_id.is_some() => {
-                return Err(CommerceError::ValidationError(
-                    "SYSTEM conversion rules must not carry a product_id".into(),
-                ));
-            }
-            _ => {}
-        }
-        let id = UnitConversionRuleId::new();
-        let id_str = id.to_string();
-        let rule_type_str = input.rule_type.to_string();
-        let product_id_str = input.product_id.map(|p| p.to_string());
-        let from_str = input.from_uom_id.to_string();
-        let to_str = input.to_uom_id.to_string();
-        let factor_str = input.factor.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO unit_conversion_rules (id, rule_type, product_id, from_uom_id, to_uom_id, factor, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &rule_type_str,
-                    &product_id_str,
-                    &from_str,
-                    &to_str,
-                    &factor_str,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "unit_conversion_rule.created",
-                    aggregate_type: "unit_conversion_rule",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "rule_id": &id_str,
-                        "rule_type": &rule_type_str,
-                        "product_id": &product_id_str,
-                        "from_uom_id": &from_str,
-                        "to_uom_id": &to_str,
-                        "factor": &factor_str,
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM unit_conversion_rules WHERE id = ?",
-                [&id_str],
-                Self::row_to_rule,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_rule_tx(tx, &input))
     }
 
     fn list_rules(&self) -> Result<Vec<UnitConversionRule>> {
@@ -403,25 +449,7 @@ impl UnitOfMeasureRepository for SqliteUnitOfMeasureRepository {
     }
 
     fn delete_rule(&self, id: UnitConversionRuleId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let deleted =
-                tx.execute("DELETE FROM unit_conversion_rules WHERE id = ?", [&id_str])?;
-            if deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "unit_conversion_rule.deleted",
-                        aggregate_type: "unit_conversion_rule",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "rule_id": &id_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_rule_tx(tx, id))
     }
 }
 

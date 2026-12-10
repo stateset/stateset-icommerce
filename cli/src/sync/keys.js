@@ -147,7 +147,7 @@ export class AgentKeyManager {
   async _ensureAgentDir(agentId) {
     this._validateAgentId(agentId);
     const agentDir = path.join(this.keysDir, agentId);
-    await fs.mkdir(agentDir, { recursive: true });
+    await fs.mkdir(agentDir, { recursive: true, mode: 0o700 });
     return agentDir;
   }
 
@@ -201,11 +201,17 @@ export class AgentKeyManager {
       publicKeyBundle: serializeBundle(k.publicKeyBundle),
       privateKeyBundle: serializeBundle(k.privateKeyBundle),
     }));
-    await fs.writeFile(
-      this._keyFilePath(agentId, keyType),
-      JSON.stringify(serialized, null, 2),
-      { mode: 0o600 }, // Restrict permissions
-    );
+    const destination = this._keyFilePath(agentId, keyType);
+    const temporary = destination + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      await fs.writeFile(temporary, JSON.stringify(serialized, null, 2), {
+        mode: 0o600,
+        flag: 'wx',
+      });
+      await fs.rename(temporary, destination);
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
   }
 
   /**

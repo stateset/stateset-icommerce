@@ -33,7 +33,7 @@ stateset studio --db ./store.db --a2a-db ./a2a.db --approvals-dir ./.stateset/ap
 ## 2. Compact 9-Tool MCP Server (`stateset mcp-canonical`)
 
 For context-constrained AI agents that perform better with a small, high-level
-tool surface instead of 210–1,007 granular CRUD tools:
+tool surface instead of 210–1,009 granular CRUD tools:
 
 ```bash
 # Stdio (Claude Desktop, Cursor, Windsurf)

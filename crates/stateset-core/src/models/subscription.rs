@@ -738,7 +738,8 @@ pub struct SkipBillingCycle {
 
 /// Receipt for one externally collected membership period. The invoice key is
 /// provider-qualified and the native payment owns the captured amount.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PaidMembershipRenewal {
     pub subscription_id: SubscriptionId,
     pub payment_id: crate::PaymentId,

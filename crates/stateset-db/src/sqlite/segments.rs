@@ -18,6 +18,110 @@ pub struct SqliteSegmentRepository {
 }
 
 impl SqliteSegmentRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateSegment,
+    ) -> rusqlite::Result<Segment> {
+        let id = SegmentId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        let rules_json = serde_json::to_string(&input.rules)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+
+        tx.execute(
+            "INSERT INTO segments (id, name, description, segment_type, rules, member_count, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                &input.description,
+                input.segment_type.to_string(),
+                &rules_json,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let segment =
+            tx.query_row("SELECT * FROM segments WHERE id = ?", [&id_str], Self::row_to_segment)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "segment.created",
+                aggregate_type: "segment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "segment_id": &id_str,
+                    "segment_type": segment.segment_type.to_string(),
+                    "rule_count": segment.rules.len(),
+                }),
+            },
+        )?;
+
+        Ok(segment)
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: SegmentId,
+        input: &UpdateSegment,
+    ) -> rusqlite::Result<Segment> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(ref name) = input.name {
+            sets.push("name = ?".into());
+            params.push(Box::new(name.clone()));
+        }
+        if let Some(ref description) = input.description {
+            sets.push("description = ?".into());
+            params.push(Box::new(description.clone()));
+        }
+        if let Some(ref rules) = input.rules {
+            let rules_json = serde_json::to_string(rules).map_err(|e| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
+                    e.to_string(),
+                )))
+            })?;
+            sets.push("rules = ?".into());
+            params.push(Box::new(rules_json));
+        }
+
+        let sql = format!("UPDATE segments SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        let changed = tx.execute(&sql, param_refs.as_slice())?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let segment =
+            tx.query_row("SELECT * FROM segments WHERE id = ?", [&id_str], Self::row_to_segment)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "segment.updated",
+                aggregate_type: "segment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "segment_id": &id_str,
+                    "segment_type": segment.segment_type.to_string(),
+                    "rule_count": segment.rules.len(),
+                }),
+            },
+        )?;
+
+        Ok(segment)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -80,51 +184,7 @@ impl SqliteSegmentRepository {
 
 impl SegmentRepository for SqliteSegmentRepository {
     fn create(&self, input: CreateSegment) -> Result<Segment> {
-        let id = SegmentId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        let rules_json = serde_json::to_string(&input.rules)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO segments (id, name, description, segment_type, rules, member_count, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    &input.description,
-                    input.segment_type.to_string(),
-                    &rules_json,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let segment = tx.query_row(
-                "SELECT * FROM segments WHERE id = ?",
-                [&id_str],
-                Self::row_to_segment,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "segment.created",
-                    aggregate_type: "segment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "segment_id": &id_str,
-                        "segment_type": segment.segment_type.to_string(),
-                        "rule_count": segment.rules.len(),
-                    }),
-                },
-            )?;
-
-            Ok(segment)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: SegmentId) -> Result<Option<Segment>> {
@@ -141,63 +201,7 @@ impl SegmentRepository for SqliteSegmentRepository {
     }
 
     fn update(&self, id: SegmentId, input: UpdateSegment) -> Result<Segment> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(ref name) = input.name {
-                sets.push("name = ?".into());
-                params.push(Box::new(name.clone()));
-            }
-            if let Some(ref description) = input.description {
-                sets.push("description = ?".into());
-                params.push(Box::new(description.clone()));
-            }
-            if let Some(ref rules) = input.rules {
-                let rules_json = serde_json::to_string(rules).map_err(|e| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
-                        e.to_string(),
-                    )))
-                })?;
-                sets.push("rules = ?".into());
-                params.push(Box::new(rules_json));
-            }
-
-            let sql = format!("UPDATE segments SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let changed = tx.execute(&sql, param_refs.as_slice())?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let segment = tx.query_row(
-                "SELECT * FROM segments WHERE id = ?",
-                [&id_str],
-                Self::row_to_segment,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "segment.updated",
-                    aggregate_type: "segment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "segment_id": &id_str,
-                        "segment_type": segment.segment_type.to_string(),
-                        "rule_count": segment.rules.len(),
-                    }),
-                },
-            )?;
-
-            Ok(segment)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: SegmentFilter) -> Result<Vec<Segment>> {

@@ -63,10 +63,20 @@ export function parseEmbeddedAccessorModules(source = readFileSync(EMBEDDED_LIB_
   return [...modules].sort();
 }
 
+/** Read a top-level class body from the generated Node declarations. */
+export function getBindingClassBody(source, className) {
+  const escapedClassName = className.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const declaration = new RegExp(`^export declare class ${escapedClassName} \\{([\\s\\S]*?)^\\}`, 'm');
+  const match = declaration.exec(source);
+  if (!match) throw new Error(`Unable to locate Commerce binding class "${className}"`);
+  return match[1];
+}
+
 /** Getter names declared on the Commerce class in bindings/node/index.d.ts. */
 export function parseBindingGetters(source = readFileSync(BINDING_INDEX_DTS, 'utf8')) {
+  const body = getBindingClassBody(source, 'Commerce');
   const getters = new Set();
-  for (const [, name] of source.matchAll(/^\s*get ([A-Za-z0-9]+)\(\)/gm)) {
+  for (const [, name] of body.matchAll(/^[ \t]+get ([A-Za-z0-9]+)\(\)/gm)) {
     getters.add(name);
   }
   return [...getters].sort();

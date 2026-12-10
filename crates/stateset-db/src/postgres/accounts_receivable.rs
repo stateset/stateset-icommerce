@@ -924,6 +924,16 @@ impl PgAccountsReceivableRepository {
     }
 
     pub async fn create_write_off_async(&self, input: CreateWriteOff) -> Result<WriteOff> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_write_off_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn create_write_off_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateWriteOff,
+    ) -> Result<WriteOff> {
         if input.amount <= Decimal::ZERO {
             return Err(CommerceError::ValidationError(
                 "Write-off amount must be greater than zero".into(),
@@ -940,7 +950,6 @@ impl PgAccountsReceivableRepository {
         // in one transaction. Was two autocommit statements on the pool — no
         // atomicity (a failure between them left them inconsistent) and no guard
         // against double write-off.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         // Read the invoice under the row lock: a voided/cancelled invoice cannot
         // be written off, and the write-off cannot exceed the balance due. An
@@ -989,7 +998,7 @@ impl PgAccountsReceivableRepository {
         .await
         .map_err(map_db_error)?;
 
-        Self::recalculate_invoice_tx(&mut tx, input.invoice_id).await?;
+        Self::recalculate_invoice_tx(tx, input.invoice_id).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -1008,7 +1017,6 @@ impl PgAccountsReceivableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(WriteOff {
             id,
@@ -1028,13 +1036,21 @@ impl PgAccountsReceivableRepository {
     }
 
     pub async fn get_write_off_async(&self, id: Uuid) -> Result<Option<WriteOff>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_write_off_on(&mut conn, id).await
+    }
+
+    async fn read_write_off_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<WriteOff>> {
         let row = sqlx::query_as::<_, WriteOffRow>(
             "SELECT id, write_off_number, invoice_id, customer_id, amount, reason, notes,
                     write_off_date, approved_by, approved_at, reversed_at, gl_journal_entry_id, created_at
              FROM ar_write_offs WHERE id = $1",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn)
         .await
         .map_err(map_db_error)?;
 
@@ -1084,8 +1100,20 @@ impl PgAccountsReceivableRepository {
     }
 
     pub async fn reverse_write_off_async(&self, id: Uuid) -> Result<WriteOff> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self.reverse_write_off_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn reverse_write_off_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<WriteOff> {
         let now = Utc::now();
-        let write_off = self.get_write_off_async(id).await?.ok_or(CommerceError::NotFound)?;
+        let write_off =
+            Self::read_write_off_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)?;
 
         if write_off.reversed_at.is_some() {
             return Err(CommerceError::ValidationError("Write-off already reversed".into()));
@@ -1094,7 +1122,6 @@ impl PgAccountsReceivableRepository {
         // Atomic + guarded: mark reversed and restore the invoice in one
         // transaction; the reversed_at IS NULL guard makes a concurrent/duplicate
         // reversal a no-op conflict instead of a double restore.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let invoice_status: String =
             sqlx::query_scalar("SELECT status FROM invoices WHERE id=$1 FOR UPDATE")
                 .bind(write_off.invoice_id)
@@ -1130,7 +1157,7 @@ impl PgAccountsReceivableRepository {
             .await
             .map_err(map_db_error)?;
 
-        Self::recalculate_invoice_tx(&mut tx, write_off.invoice_id).await?;
+        Self::recalculate_invoice_tx(tx, write_off.invoice_id).await?;
 
         sqlx::query(
             "UPDATE invoices SET status = 'overdue'
@@ -1142,7 +1169,7 @@ impl PgAccountsReceivableRepository {
         .map_err(map_db_error)?;
 
         super::ledger_reversal::reverse_source(
-            &mut tx,
+            tx,
             &super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone()),
             "write_off",
             id,
@@ -1165,12 +1192,22 @@ impl PgAccountsReceivableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(WriteOff { reversed_at: Some(now), ..write_off })
     }
 
     pub async fn create_credit_memo_async(&self, input: CreateCreditMemo) -> Result<CreditMemo> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self.create_credit_memo_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn create_credit_memo_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCreditMemo,
+    ) -> Result<CreditMemo> {
         if input.amount <= Decimal::ZERO {
             return Err(CommerceError::ValidationError(
                 "Credit memo amount must be greater than zero".into(),
@@ -1179,17 +1216,16 @@ impl PgAccountsReceivableRepository {
 
         // `ar_credit_memos.customer_id` carries no FK, so an unknown customer
         // would otherwise yield an Open memo for nobody.
-        let customer_exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customers WHERE id = $1)")
+        let customer_exists: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM customers WHERE id = $1 FOR KEY SHARE")
                 .bind(input.customer_id)
-                .fetch_one(&self.pool)
+                .fetch_optional(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        if !customer_exists {
+        if customer_exists.is_none() {
             return Err(CommerceError::NotFound);
         }
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let id = Uuid::new_v4();
         let now = Utc::now();
         let credit_memo_number = generate_credit_memo_number();
@@ -1215,12 +1251,12 @@ impl PgAccountsReceivableRepository {
         .await
         .map_err(map_db_error)?;
 
-        if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(&mut tx)
+        if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
             .await?
             .is_some()
         {
             super::ledger_credit::post(
-                &mut tx,
+                tx,
                 &super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone()),
                 id,
             )
@@ -1245,11 +1281,18 @@ impl PgAccountsReceivableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        self.get_credit_memo_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::read_credit_memo_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_credit_memo_async(&self, id: Uuid) -> Result<Option<CreditMemo>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_credit_memo_on(&mut conn, id).await
+    }
+
+    async fn read_credit_memo_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<CreditMemo>> {
         let row = sqlx::query_as::<_, CreditMemoRow>(
             "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount,
                     applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id,
@@ -1257,7 +1300,7 @@ impl PgAccountsReceivableRepository {
              FROM ar_credit_memos WHERE id = $1",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn)
         .await
         .map_err(map_db_error)?;
 
@@ -1336,13 +1379,22 @@ impl PgAccountsReceivableRepository {
     }
 
     pub async fn apply_credit_memo_async(&self, input: ApplyCreditMemo) -> Result<CreditMemo> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::apply_credit_memo_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn apply_credit_memo_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: ApplyCreditMemo,
+    ) -> Result<CreditMemo> {
         if input.amount <= Decimal::ZERO {
             return Err(CommerceError::ValidationError(
                 "Credit memo application amount must be greater than zero".into(),
             ));
         }
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let cm_row = sqlx::query_as::<_, CreditMemoRow>(
             "SELECT * FROM ar_credit_memos WHERE id = $1 FOR UPDATE",
         )
@@ -1433,7 +1485,7 @@ impl PgAccountsReceivableRepository {
         .await
         .map_err(map_db_error)?;
 
-        Self::recalculate_invoice_tx(&mut tx, input.invoice_id).await?;
+        Self::recalculate_invoice_tx(tx, input.invoice_id).await?;
         let cm_id_str = input.credit_memo_id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -1453,7 +1505,6 @@ impl PgAccountsReceivableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CreditMemo {
             applied_amount: new_applied,
@@ -1466,7 +1517,16 @@ impl PgAccountsReceivableRepository {
 
     pub async fn void_credit_memo_async(&self, id: Uuid) -> Result<CreditMemo> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self.void_credit_memo_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
 
+    pub(super) async fn void_credit_memo_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<CreditMemo> {
         // Lock the memo row so a concurrent apply_credit_memo_async (which also
         // locks it FOR UPDATE) serializes; re-read the applied amount under the
         // lock instead of trusting a value read before the transaction.
@@ -1496,7 +1556,7 @@ impl PgAccountsReceivableRepository {
             .map_err(map_db_error)?;
 
         super::ledger_reversal::reverse_source(
-            &mut tx,
+            tx,
             &super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone()),
             "credit_memo",
             id,
@@ -1518,7 +1578,6 @@ impl PgAccountsReceivableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CreditMemo { status: CreditMemoStatus::Voided, updated_at: Utc::now(), ..cm })
     }

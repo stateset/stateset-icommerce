@@ -25,7 +25,7 @@ jobs:
   omarchy-integration:
     name: Omarchy Plugin Contract
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,9 +54,11 @@ jobs:
       - name: Install CLI dependencies
         working-directory: cli
         run: npm ci
-      - name: Gate finance and operations MCP profiles
+      - name: Gate strict kernel and ERP MCP workflows
         working-directory: cli
-        run: node --test test/integration/mcp-erp-profiles.test.js test/integration/mcp-erp-workflows.test.js
+        run: |
+          node --test --test-concurrency=2 test/integration/mcp-erp-*.test.js test/integration/mcp-kernel-*.test.js
+          node --test --test-name-pattern='strict kernel policy on /mcp' test/integration/icommerce-server.test.js
       - name: Check integration contracts and performance
         run: npm run check:omarchy
       - name: Build standalone plugin artifact
@@ -116,7 +118,7 @@ jobs:
         run: |
           cargo test --locked -p stateset-core kernel::tests
           cargo test --locked -p stateset-db --test sqlite_kernel_outbox --test sqlite_kernel_refund_completion
-          cargo test --locked -p stateset-db --features postgres --test postgres_kernel_executor --test postgres_kernel_refund_completion
+          cargo test --locked -p stateset-db --features postgres --test postgres_kernel_executor --test postgres_kernel_refund_completion --test kernel_host_effects --test capability_parity_gate
           cargo test --locked -p stateset-db --features postgres --test customer_audit_contract
           cargo test --locked -p stateset-db --test snapshot_migrations
 

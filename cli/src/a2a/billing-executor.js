@@ -228,10 +228,14 @@ export function createBillingExecutor(store, a2aService, notificationService, op
               asset: sub.asset || getDefaultAssetForNetwork(sub.network || DEFAULT_NETWORK),
               network: sub.network || DEFAULT_NETWORK,
               memo: `Subscription billing: ${sub.plan_name} (${sub.billing_interval})`,
-              idempotencyKey: `sub-${sub.id}-${nowIso}`,
+              idempotencyKey: `sub-${sub.id}-${sub.next_billing_date ?? sub.current_period_end ?? nowIso}`,
             });
 
-            if (payResult && payResult.success !== false) {
+            if (
+              payResult &&
+              payResult.success !== false &&
+              (!options.requireConfirmation || payResult.payment?.id)
+            ) {
               paymentSucceeded = true;
               paymentId = payResult.payment?.id || randomUUID();
               break;
@@ -239,6 +243,7 @@ export function createBillingExecutor(store, a2aService, notificationService, op
               lastError = payResult?.error || 'Payment returned unsuccessful';
             }
           } catch (err) {
+            if (options.requireConfirmation) throw err;
             lastError = err.message;
             // Wait before retry with exponential backoff
             if (attempt < maxRetries) {

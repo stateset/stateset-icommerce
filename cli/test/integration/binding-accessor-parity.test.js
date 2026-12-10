@@ -26,6 +26,19 @@ test('parses a non-trivial binding getter surface', () => {
   assert.ok(getters.includes('orders'), 'expected an `orders` getter in index.d.ts');
 });
 
+test('recognizes only getters declared on Commerce', () => {
+  const source = `export declare class EconomicAgentRuntime {
+  get identity(): EconomicAgent
+}
+export declare class Commerce {
+  get orders(): Orders
+}
+export declare class Customers {
+  get identity(): Customer
+}`;
+  assert.deepEqual(parseBindingGetters(source), ['orders']);
+});
+
 test('moduleToGetter converts snake_case to camelCase', () => {
   assert.equal(moduleToGetter('accounts_payable'), 'accountsPayable');
   assert.equal(moduleToGetter('x402'), 'x402');

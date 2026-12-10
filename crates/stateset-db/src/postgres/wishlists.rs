@@ -41,78 +41,47 @@ struct WishlistItemRow {
 }
 
 impl PgWishlistRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_wishlist(row: WishlistRow, items: Vec<WishlistItem>) -> Wishlist {
-        Wishlist {
-            id: WishlistId::from(row.id),
-            customer_id: row.customer_id.into(),
-            name: row.name,
-            is_public: row.is_public,
-            items,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-
-    fn row_to_item(row: WishlistItemRow) -> WishlistItem {
-        WishlistItem {
-            product_id: ProductId::from(row.product_id),
-            variant_id: row.variant_id,
-            added_at: row.added_at,
-            note: row.notes,
-            quantity: row.quantity.max(0) as u32,
-            priority: row.priority,
-        }
-    }
-
-    async fn load_items_async(&self, wishlist_id: Uuid) -> Result<Vec<WishlistItem>> {
+    async fn load_items_on(
+        conn: &mut sqlx::PgConnection,
+        wishlist_id: Uuid,
+    ) -> Result<Vec<WishlistItem>> {
         let rows = sqlx::query_as::<_, WishlistItemRow>(
             "SELECT id, wishlist_id, product_id, variant_id, priority, quantity, notes, added_at
              FROM wishlist_items WHERE wishlist_id = $1 ORDER BY added_at",
         )
         .bind(wishlist_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(map_db_error)?;
 
         Ok(rows.into_iter().map(Self::row_to_item).collect())
     }
-
-    async fn load_items_batch_async(
-        &self,
-        ids: &[Uuid],
-    ) -> Result<std::collections::HashMap<Uuid, Vec<WishlistItem>>> {
-        let mut map: std::collections::HashMap<Uuid, Vec<WishlistItem>> =
-            std::collections::HashMap::with_capacity(ids.len());
-        if ids.is_empty() {
-            return Ok(map);
-        }
-        let rows = sqlx::query_as::<_, WishlistItemRow>(
-            "SELECT id, wishlist_id, product_id, variant_id, priority, quantity, notes, added_at
-             FROM wishlist_items WHERE wishlist_id = ANY($1) ORDER BY added_at",
+    async fn get_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Wishlist>> {
+        let row = sqlx::query_as::<_, WishlistRow>(
+            "SELECT id, customer_id, name, is_public, created_at, updated_at
+             FROM wishlists WHERE id = $1",
         )
-        .bind(ids.to_vec())
-        .fetch_all(&self.pool)
+        .bind(id)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(map_db_error)?;
-        for row in rows {
-            let parent = row.wishlist_id;
-            map.entry(parent).or_default().push(Self::row_to_item(row));
+
+        match row {
+            Some(r) => {
+                let items = Self::load_items_on(conn, r.id).await?;
+                Ok(Some(Self::row_to_wishlist(r, items)))
+            }
+            None => Ok(None),
         }
-        Ok(map)
     }
-
-    // ---- async helpers ----
-
-    async fn create_async(&self, input: CreateWishlist) -> Result<Wishlist> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateWishlist,
+    ) -> Result<Wishlist> {
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO wishlists (id, customer_id, name, is_public, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -142,27 +111,187 @@ impl PgWishlistRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
+    pub(super) async fn add_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        wishlist_id: Uuid,
+        item: AddWishlistItem,
+    ) -> Result<WishlistItem> {
+        let item_id = Uuid::new_v4();
+        let now = Utc::now();
+        let wl_id_str = wishlist_id.to_string();
+        let product_id_str = item.product_id.to_string();
+        let quantity = item.quantity.unwrap_or(1);
 
-    async fn get_async(&self, id: Uuid) -> Result<Option<Wishlist>> {
-        let row = sqlx::query_as::<_, WishlistRow>(
-            "SELECT id, customer_id, name, is_public, created_at, updated_at
-             FROM wishlists WHERE id = $1",
+        // Verify wishlist exists
+        let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM wishlists WHERE id = $1")
+            .bind(wishlist_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        if exists.is_none() {
+            return Err(CommerceError::NotFound);
+        }
+
+        sqlx::query(
+            "INSERT INTO wishlist_items (id, wishlist_id, product_id, variant_id, priority, quantity, notes, added_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
-        .bind(id)
-        .fetch_optional(&self.pool)
+        .bind(item_id)
+        .bind(wishlist_id)
+        .bind(item.product_id.into_uuid())
+        .bind(&item.variant_id)
+        .bind(item.priority)
+        .bind(i32::try_from(quantity).unwrap_or(1))
+        .bind(&item.note)
+        .bind(now)
+        .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        match row {
-            Some(r) => {
-                let items = self.load_items_async(r.id).await?;
-                Ok(Some(Self::row_to_wishlist(r, items)))
-            }
-            None => Ok(None),
+        // Update wishlist updated_at
+        sqlx::query("UPDATE wishlists SET updated_at = $1 WHERE id = $2")
+            .bind(now)
+            .bind(wishlist_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wishlist.item_added",
+                aggregate_type: "wishlist",
+                aggregate_id: &wl_id_str,
+                payload: serde_json::json!({
+                    "wishlist_id": &wl_id_str,
+                    "product_id": &product_id_str,
+                    "variant_id": &item.variant_id,
+                    "quantity": quantity,
+                    "priority": item.priority,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(WishlistItem {
+            product_id: item.product_id,
+            variant_id: item.variant_id,
+            added_at: now,
+            note: item.note,
+            quantity,
+            priority: item.priority,
+        })
+    }
+    pub(super) async fn remove_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        wishlist_id: Uuid,
+        product_id: Uuid,
+    ) -> Result<()> {
+        let now = Utc::now();
+        let wl_id_str = wishlist_id.to_string();
+        let product_id_str = product_id.to_string();
+
+        let res =
+            sqlx::query("DELETE FROM wishlist_items WHERE wishlist_id = $1 AND product_id = $2")
+                .bind(wishlist_id)
+                .bind(product_id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+
+        // Update wishlist updated_at
+        sqlx::query("UPDATE wishlists SET updated_at = $1 WHERE id = $2")
+            .bind(now)
+            .bind(wishlist_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        if res.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wishlist.item_removed",
+                    aggregate_type: "wishlist",
+                    aggregate_id: &wl_id_str,
+                    payload: serde_json::json!({
+                        "wishlist_id": &wl_id_str,
+                        "product_id": &product_id_str,
+                    }),
+                },
+            )
+            .await?;
         }
+
+        Ok(())
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_wishlist(row: WishlistRow, items: Vec<WishlistItem>) -> Wishlist {
+        Wishlist {
+            id: WishlistId::from(row.id),
+            customer_id: row.customer_id.into(),
+            name: row.name,
+            is_public: row.is_public,
+            items,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+
+    fn row_to_item(row: WishlistItemRow) -> WishlistItem {
+        WishlistItem {
+            product_id: ProductId::from(row.product_id),
+            variant_id: row.variant_id,
+            added_at: row.added_at,
+            note: row.notes,
+            quantity: row.quantity.max(0) as u32,
+            priority: row.priority,
+        }
+    }
+
+    async fn load_items_batch_async(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<std::collections::HashMap<Uuid, Vec<WishlistItem>>> {
+        let mut map: std::collections::HashMap<Uuid, Vec<WishlistItem>> =
+            std::collections::HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(map);
+        }
+        let rows = sqlx::query_as::<_, WishlistItemRow>(
+            "SELECT id, wishlist_id, product_id, variant_id, priority, quantity, notes, added_at
+             FROM wishlist_items WHERE wishlist_id = ANY($1) ORDER BY added_at",
+        )
+        .bind(ids.to_vec())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+        for row in rows {
+            let parent = row.wishlist_id;
+            map.entry(parent).or_default().push(Self::row_to_item(row));
+        }
+        Ok(map)
+    }
+
+    // ---- async helpers ----
+
+    async fn create_async(&self, input: CreateWishlist) -> Result<Wishlist> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    async fn get_async(&self, id: Uuid) -> Result<Option<Wishlist>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
     }
 
     async fn update_async(&self, id: Uuid, input: UpdateWishlist) -> Result<Wishlist> {
@@ -329,116 +458,15 @@ impl PgWishlistRepository {
         wishlist_id: Uuid,
         item: AddWishlistItem,
     ) -> Result<WishlistItem> {
-        let item_id = Uuid::new_v4();
-        let now = Utc::now();
-        let wl_id_str = wishlist_id.to_string();
-        let product_id_str = item.product_id.to_string();
-        let quantity = item.quantity.unwrap_or(1);
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // Verify wishlist exists
-        let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM wishlists WHERE id = $1")
-            .bind(wishlist_id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        if exists.is_none() {
-            return Err(CommerceError::NotFound);
-        }
-
-        sqlx::query(
-            "INSERT INTO wishlist_items (id, wishlist_id, product_id, variant_id, priority, quantity, notes, added_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(item_id)
-        .bind(wishlist_id)
-        .bind(item.product_id.into_uuid())
-        .bind(&item.variant_id)
-        .bind(item.priority)
-        .bind(i32::try_from(quantity).unwrap_or(1))
-        .bind(&item.note)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        // Update wishlist updated_at
-        sqlx::query("UPDATE wishlists SET updated_at = $1 WHERE id = $2")
-            .bind(now)
-            .bind(wishlist_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "wishlist.item_added",
-                aggregate_type: "wishlist",
-                aggregate_id: &wl_id_str,
-                payload: serde_json::json!({
-                    "wishlist_id": &wl_id_str,
-                    "product_id": &product_id_str,
-                    "variant_id": &item.variant_id,
-                    "quantity": quantity,
-                    "priority": item.priority,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::add_item_tx(&mut tx, wishlist_id, item).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(WishlistItem {
-            product_id: item.product_id,
-            variant_id: item.variant_id,
-            added_at: now,
-            note: item.note,
-            quantity,
-            priority: item.priority,
-        })
+        Ok(result)
     }
 
     async fn remove_item_async(&self, wishlist_id: Uuid, product_id: Uuid) -> Result<()> {
-        let now = Utc::now();
-        let wl_id_str = wishlist_id.to_string();
-        let product_id_str = product_id.to_string();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let res =
-            sqlx::query("DELETE FROM wishlist_items WHERE wishlist_id = $1 AND product_id = $2")
-                .bind(wishlist_id)
-                .bind(product_id)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-
-        // Update wishlist updated_at
-        sqlx::query("UPDATE wishlists SET updated_at = $1 WHERE id = $2")
-            .bind(now)
-            .bind(wishlist_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        if res.rows_affected() > 0 {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "wishlist.item_removed",
-                    aggregate_type: "wishlist",
-                    aggregate_id: &wl_id_str,
-                    payload: serde_json::json!({
-                        "wishlist_id": &wl_id_str,
-                        "product_id": &product_id_str,
-                    }),
-                },
-            )
-            .await?;
-        }
-
+        Self::remove_item_tx(&mut tx, wishlist_id, product_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

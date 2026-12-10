@@ -27,6 +27,130 @@ pub struct SqliteSerialRepository {
 }
 
 impl SqliteSerialRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateSerialNumber,
+    ) -> stateset_core::Result<SerialNumber> {
+        let id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339();
+        let serial = input.serial.unwrap_or_else(|| Self::generate_serial(None));
+        let attributes = input.attributes.unwrap_or(serde_json::Value::Null);
+
+        let lot_id = resolve_lot_id(tx, input.lot_id, input.lot_number.as_deref())?;
+        let id_str = id.to_string();
+        tx.execute(
+            "INSERT INTO serial_numbers (
+                id, serial, sku, status, lot_id, lot_number, current_location_id,
+                manufactured_at, notes, attributes, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                &id_str,
+                &serial,
+                &input.sku,
+                SerialStatus::Available.to_string(),
+                lot_id.map(|id| id.to_string()),
+                input.lot_number,
+                input.location_id,
+                input.manufactured_at.map(|dt| dt.to_rfc3339()),
+                input.notes,
+                serde_json::to_string(&attributes).ok(),
+                now,
+                now,
+            ],
+        )
+        .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.created",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial,
+                    "sku": input.sku,
+                    "status": "available",
+                    "lot_id": lot_id.map(|v| v.to_string()),
+                    "location_id": input.location_id,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+    pub(super) fn quarantine_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        reason: &str,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+
+        let serial = Self::load_in_tx(tx, id)?;
+
+        Self::write_transition(tx, &serial, SerialStatus::Quarantined, &now, "", &[])?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Quarantined,
+            serial.status,
+            SerialStatus::Quarantined,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(reason),
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+    pub(super) fn mark_sold_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        customer_id: Uuid,
+        order_id: Option<Uuid>,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+
+        let serial = Self::load_in_tx(tx, id)?;
+        let customer = customer_id.to_string();
+
+        // Selling consumes the open reservation (write_transition closes it
+        // when leaving `Reserved`).
+        Self::write_transition(
+            tx,
+            &serial,
+            SerialStatus::Sold,
+            &now,
+            ", current_owner_id = ?, current_owner_type = 'customer', sold_at = ?",
+            &[&customer, &now],
+        )?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Sold,
+            serial.status,
+            SerialStatus::Sold,
+            order_id.map(|_| "order"),
+            order_id,
+            None,
+            None,
+            None,
+            Some(customer_id),
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -514,7 +638,7 @@ impl SqliteSerialRepository {
         Ok(count)
     }
 
-    fn generate_serial(&self, prefix: Option<&str>) -> String {
+    fn generate_serial(prefix: Option<&str>) -> String {
         let unique_part = Uuid::new_v4().to_string().replace('-', "").to_uppercase();
         let short = &unique_part[..12];
         match prefix {
@@ -551,59 +675,11 @@ fn resolve_lot_id(
 
 impl SerialRepository for SqliteSerialRepository {
     fn create(&self, input: CreateSerialNumber) -> stateset_core::Result<SerialNumber> {
-        let id = Uuid::new_v4();
-        let now = Utc::now().to_rfc3339();
-        let serial = input.serial.unwrap_or_else(|| self.generate_serial(None));
-        let attributes = input.attributes.unwrap_or(serde_json::Value::Null);
-
-        {
-            let mut conn =
-                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-            let lot_id = resolve_lot_id(&tx, input.lot_id, input.lot_number.as_deref())?;
-            let id_str = id.to_string();
-            tx.execute(
-                "INSERT INTO serial_numbers (
-                    id, serial, sku, status, lot_id, lot_number, current_location_id,
-                    manufactured_at, notes, attributes, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    &id_str,
-                    &serial,
-                    &input.sku,
-                    SerialStatus::Available.to_string(),
-                    lot_id.map(|id| id.to_string()),
-                    input.lot_number,
-                    input.location_id,
-                    input.manufactured_at.map(|dt| dt.to_rfc3339()),
-                    input.notes,
-                    serde_json::to_string(&attributes).ok(),
-                    now,
-                    now,
-                ],
-            )
-            .map_err(map_db_error)?;
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "serial.created",
-                    aggregate_type: "serial",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "serial_id": id_str,
-                        "serial": serial,
-                        "sku": input.sku,
-                        "status": "available",
-                        "lot_id": lot_id.map(|v| v.to_string()),
-                        "location_id": input.location_id,
-                    }),
-                },
-            )
-            .map_err(map_db_error)?;
-            tx.commit().map_err(map_db_error)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let result = Self::create_tx(&tx, input)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(result)
     }
 
     fn create_bulk(
@@ -621,7 +697,7 @@ impl SerialRepository for SqliteSerialRepository {
             let id = Uuid::new_v4();
             let serial_number = match &input.prefix {
                 Some(prefix) => format!("{}-{:06}", prefix, i + 1),
-                None => self.generate_serial(None),
+                None => Self::generate_serial(None),
             };
 
             tx.execute(
@@ -1488,46 +1564,11 @@ impl SerialRepository for SqliteSerialRepository {
         customer_id: Uuid,
         order_id: Option<Uuid>,
     ) -> stateset_core::Result<SerialNumber> {
-        {
-            let mut conn =
-                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-            let now = Utc::now().to_rfc3339();
-
-            let serial = Self::load_in_tx(&tx, id)?;
-            let customer = customer_id.to_string();
-
-            // Selling consumes the open reservation (write_transition closes it
-            // when leaving `Reserved`).
-            Self::write_transition(
-                &tx,
-                &serial,
-                SerialStatus::Sold,
-                &now,
-                ", current_owner_id = ?, current_owner_type = 'customer', sold_at = ?",
-                &[&customer, &now],
-            )?;
-
-            Self::record_history(
-                &tx,
-                &serial,
-                SerialEventType::Sold,
-                serial.status,
-                SerialStatus::Sold,
-                order_id.map(|_| "order"),
-                order_id,
-                None,
-                None,
-                None,
-                Some(customer_id),
-                None,
-                None,
-            )
-            .map_err(map_db_error)?;
-
-            tx.commit().map_err(map_db_error)?;
-        }
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let result = Self::mark_sold_tx(&tx, id, customer_id, order_id)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(result)
     }
 
     fn mark_shipped(&self, id: Uuid, shipment_id: Uuid) -> stateset_core::Result<SerialNumber> {
@@ -1677,31 +1718,9 @@ impl SerialRepository for SqliteSerialRepository {
     fn quarantine(&self, id: Uuid, reason: &str) -> stateset_core::Result<SerialNumber> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now().to_rfc3339();
-
-        let serial = Self::load_in_tx(&tx, id)?;
-
-        Self::write_transition(&tx, &serial, SerialStatus::Quarantined, &now, "", &[])?;
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::Quarantined,
-            serial.status,
-            SerialStatus::Quarantined,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(reason),
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::quarantine_tx(&tx, id, reason)?;
         tx.commit().map_err(map_db_error)?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn release_quarantine(&self, id: Uuid) -> stateset_core::Result<SerialNumber> {

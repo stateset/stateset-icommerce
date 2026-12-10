@@ -1,5 +1,11 @@
 //! Envelope-aware execution for high-risk SQLite commerce commands.
 
+mod catalog;
+mod host_effect;
+mod month_close;
+mod repository;
+mod wishlist_conversion;
+
 use super::backorder::cancel_backorders_for_order_in_tx;
 use super::carts::SqliteCartRepository;
 use super::customers::SqliteCustomerRepository;
@@ -4390,7 +4396,12 @@ impl SqliteKernelExecutor {
                         "subtotal": cart.subtotal.to_string(),
                         "grand_total": cart.grand_total.to_string(),
                     });
-                    outcome(cart, input.cart_id.to_string(), "carts.item_added.v1", payload)
+                    outcome(
+                        redact_payment_token(cart),
+                        input.cart_id.to_string(),
+                        "carts.item_added.v1",
+                        payload,
+                    )
                 },
             )
         })
@@ -4435,7 +4446,7 @@ impl SqliteKernelExecutor {
                         "postal_code": &input.address.postal_code,
                     });
                     outcome(
-                        cart,
+                        redact_payment_token(cart),
                         input.cart_id.to_string(),
                         "carts.shipping_address_set.v1",
                         payload,
@@ -4525,7 +4536,12 @@ impl SqliteKernelExecutor {
                         "discount_amount": cart.discount_amount.to_string(),
                         "grand_total": cart.grand_total.to_string(),
                     });
-                    outcome(cart, input.cart_id.to_string(), "carts.coupon_applied.v1", payload)
+                    outcome(
+                        redact_payment_token(cart),
+                        input.cart_id.to_string(),
+                        "carts.coupon_applied.v1",
+                        payload,
+                    )
                 },
             )
         })

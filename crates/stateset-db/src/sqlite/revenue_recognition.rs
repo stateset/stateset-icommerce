@@ -23,6 +23,270 @@ pub struct SqliteRevenueRecognitionRepository {
 }
 
 impl SqliteRevenueRecognitionRepository {
+    pub(super) fn create_contract_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateRevenueContract,
+    ) -> rusqlite::Result<RevenueContract> {
+        input.validate().map_err(super::bins::smuggle)?;
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let contract_number =
+            input.contract_number.clone().unwrap_or_else(generate_revenue_contract_number);
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        if let Some(invoice) = input.invoice_id {
+            super::revenue_invoice::validate_link(
+                tx,
+                id,
+                invoice,
+                input.customer_id,
+                input.transaction_price,
+                currency.as_str(),
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO revenue_contracts (id, contract_number, customer_id, order_id, invoice_id, transaction_price, currency, status, effective_date, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &contract_number,
+                input.customer_id.to_string(),
+                input.order_id.map(|u| u.to_string()),
+                input.invoice_id.map(|u| u.to_string()),
+                input.transaction_price.to_string(),
+                currency.to_string(),
+                input.effective_date.to_string(),
+                &now,
+                &now,
+            ],
+        )?;
+        for ob in &input.obligations {
+            let method_json = serde_json::to_string(&ob.recognition_method).map_err(|e| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
+                    e.to_string(),
+                )))
+            })?;
+            tx.execute(
+                "INSERT INTO performance_obligations (id, contract_id, description, standalone_selling_price, allocated_amount, recognition_method, recognized_amount, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, '0', ?, ?)",
+                rusqlite::params![
+                    Uuid::new_v4().to_string(),
+                    &id_str,
+                    &ob.description,
+                    ob.standalone_selling_price.map(|d| d.to_string()),
+                    ob.allocated_amount.to_string(),
+                    &method_json,
+                    &now,
+                    &now,
+                ],
+            )?;
+        }
+        let saved = Self::load_full(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_contract.created",
+                aggregate_type: "revenue_contract",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "contract_id": &id_str,
+                    "contract_number": &saved.contract_number,
+                    "customer_id": saved.customer_id.to_string(),
+                    "order_id": saved.order_id.map(|u| u.to_string()),
+                    "invoice_id": saved.invoice_id.map(|u| u.to_string()),
+                    "transaction_price": saved.transaction_price.to_string(),
+                    "currency": saved.currency.as_str(),
+                    "obligation_count": saved.obligations.len(),
+                    "status": saved.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(saved)
+    }
+    pub(super) fn generate_schedule_tx(
+        tx: &rusqlite::Transaction<'_>,
+        obligation_id: Uuid,
+    ) -> rusqlite::Result<RevenueSchedule> {
+        let ob_str = obligation_id.to_string();
+        let obligation = Self::load_obligation(tx, &ob_str)?;
+        // A cancelled contract is dead: generating (or regenerating) a
+        // recognition schedule for it would tee up revenue that must
+        // never be recognized.
+        let contract_status: String = tx.query_row(
+            "SELECT status FROM revenue_contracts WHERE id = ?",
+            rusqlite::params![obligation.contract_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if contract_status == "cancelled" {
+            return Err(Self::conflict(
+                "cannot generate a revenue schedule for a cancelled contract",
+            ));
+        }
+        let recognized: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM revenue_schedule_entries WHERE obligation_id = ? AND status = 'recognized'",
+            [&ob_str],
+            |r| r.get(0),
+        )?;
+        if recognized > 0 {
+            return Err(Self::conflict(
+                "cannot regenerate a schedule with recognized revenue entries",
+            ));
+        }
+        let effective_date: String = tx.query_row(
+            "SELECT effective_date FROM revenue_contracts WHERE id = ?",
+            [obligation.contract_id.to_string()],
+            |r| r.get(0),
+        )?;
+        let recognition_date =
+            parse_date_row(&effective_date, "revenue_contract", "effective_date")?;
+        let currency: CurrencyCode = tx
+            .query_row(
+                "SELECT currency FROM revenue_contracts WHERE id = ?1",
+                rusqlite::params![(obligation.contract_id).to_string()],
+                |r| r.get::<_, String>(0),
+            )?
+            .parse()
+            .map_err(|_| {
+                super::bins::smuggle(CommerceError::ValidationError(
+                    "Invalid contract currency".into(),
+                ))
+            })?;
+        let entries = generate_revenue_schedule_for_currency(
+            obligation.recognition_method,
+            obligation.allocated_amount,
+            recognition_date,
+            currency,
+        );
+        if entries.is_empty() {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(
+                    "cannot generate a time-based revenue schedule for this obligation".into(),
+                ),
+            )));
+        }
+        tx.execute("DELETE FROM revenue_schedule_entries WHERE obligation_id = ?", [&ob_str])?;
+        for e in &entries {
+            tx.execute(
+                "INSERT INTO revenue_schedule_entries (obligation_id, period, period_start, amount, status)
+                 VALUES (?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &ob_str,
+                    i64::from(e.period),
+                    e.period_start.to_string(),
+                    e.amount.to_string(),
+                    e.status.to_string(),
+                ],
+            )?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_schedule.generated",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": obligation.contract_id.to_string(),
+                    "total_amount": obligation.allocated_amount.to_string(),
+                    "period_count": entries.len(),
+                }),
+            },
+        )?;
+        Ok(RevenueSchedule {
+            obligation_id,
+            method: obligation.recognition_method,
+            total_amount: obligation.allocated_amount,
+            entries,
+        })
+    }
+    pub(super) fn recognize_period_tx(
+        tx: &rusqlite::Transaction<'_>,
+        obligation_id: Uuid,
+        through: NaiveDate,
+    ) -> rusqlite::Result<RevenueSchedule> {
+        let ob_str = obligation_id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let through_str = through.to_string();
+        let obligation = Self::load_obligation(tx, &ob_str)?;
+        // Revenue may only be recognized on a live contract: a draft has
+        // not been agreed and a cancelled contract is dead — a scheduled
+        // recognition job must not flip their deferred entries or post
+        // revenue to the GL. Completed stays allowed so a retry after a
+        // final recognition remains an idempotent no-op.
+        let contract_status: String = tx.query_row(
+            "SELECT status FROM revenue_contracts WHERE id = ?",
+            rusqlite::params![obligation.contract_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if matches!(contract_status.as_str(), "draft" | "cancelled") {
+            return Err(Self::conflict(&format!(
+                "cannot recognize revenue on a {contract_status} contract"
+            )));
+        }
+        let entries = Self::load_entries(tx, &ob_str)?;
+        if entries.is_empty() {
+            return Err(Self::conflict(
+                "no revenue schedule has been generated for this obligation",
+            ));
+        }
+        let newly_recognized: Decimal = entries
+            .iter()
+            .filter(|e| e.status == RevenueEntryStatus::Deferred && e.period_start <= through)
+            .map(|e| e.amount)
+            .sum();
+        let entries_recognized = tx.execute(
+            "UPDATE revenue_schedule_entries SET status = 'recognized'
+             WHERE obligation_id = ? AND status = 'deferred' AND period_start <= ?",
+            rusqlite::params![&ob_str, &through_str],
+        )?;
+        let recognized_amount = obligation.recognized_amount + newly_recognized;
+        tx.execute(
+            "UPDATE performance_obligations SET recognized_amount = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![recognized_amount.to_string(), &now, &ob_str],
+        )?;
+        // Complete the contract when every obligation is fully recognized.
+        let contract_str = obligation.contract_id.to_string();
+        let contract = Self::load_full(tx, &contract_str)?;
+        let contract_completed =
+            if contract.status == RevenueContractStatus::Active && contract.is_fully_recognized() {
+                tx.execute(
+                "UPDATE revenue_contracts SET status = 'completed', updated_at = ? WHERE id = ?",
+                rusqlite::params![&now, &contract_str],
+            )? > 0
+            } else {
+                false
+            };
+        // The GL entry posts on THIS transaction: the subledger
+        // recognition and its journal entry are one atomic fact — a
+        // GL failure rolls back the recognition, so a retry
+        // recognizes and posts the full amount.
+        Self::auto_post_recognition_entry_with_conn(tx, obligation_id, newly_recognized, through)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_period.recognized",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": &contract_str,
+                    "through": &through_str,
+                    "newly_recognized": newly_recognized.to_string(),
+                    "total_recognized": recognized_amount.to_string(),
+                    "entries_recognized": entries_recognized,
+                    "contract_completed": contract_completed,
+                }),
+            },
+        )?;
+        let entries = Self::load_entries(tx, &ob_str)?;
+        Ok(RevenueSchedule {
+            obligation_id,
+            method: obligation.recognition_method,
+            total_amount: entries.iter().map(|e| e.amount).sum(),
+            entries,
+        })
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -224,83 +488,7 @@ impl SqliteRevenueRecognitionRepository {
 
 impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRepository {
     fn create_contract(&self, input: CreateRevenueContract) -> Result<RevenueContract> {
-        input.validate()?;
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let contract_number =
-            input.contract_number.clone().unwrap_or_else(generate_revenue_contract_number);
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            if let Some(invoice) = input.invoice_id {
-                super::revenue_invoice::validate_link(
-                    tx,
-                    id,
-                    invoice,
-                    input.customer_id,
-                    input.transaction_price,
-                    currency.as_str(),
-                )?;
-            }
-            tx.execute(
-                "INSERT INTO revenue_contracts (id, contract_number, customer_id, order_id, invoice_id, transaction_price, currency, status, effective_date, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &contract_number,
-                    input.customer_id.to_string(),
-                    input.order_id.map(|u| u.to_string()),
-                    input.invoice_id.map(|u| u.to_string()),
-                    input.transaction_price.to_string(),
-                    currency.to_string(),
-                    input.effective_date.to_string(),
-                    &now,
-                    &now,
-                ],
-            )?;
-            for ob in &input.obligations {
-                let method_json = serde_json::to_string(&ob.recognition_method).map_err(|e| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::DatabaseError(
-                        e.to_string(),
-                    )))
-                })?;
-                tx.execute(
-                    "INSERT INTO performance_obligations (id, contract_id, description, standalone_selling_price, allocated_amount, recognition_method, recognized_amount, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, '0', ?, ?)",
-                    rusqlite::params![
-                        Uuid::new_v4().to_string(),
-                        &id_str,
-                        &ob.description,
-                        ob.standalone_selling_price.map(|d| d.to_string()),
-                        ob.allocated_amount.to_string(),
-                        &method_json,
-                        &now,
-                        &now,
-                    ],
-                )?;
-            }
-            let saved = Self::load_full(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "revenue_contract.created",
-                    aggregate_type: "revenue_contract",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "contract_id": &id_str,
-                        "contract_number": &saved.contract_number,
-                        "customer_id": saved.customer_id.to_string(),
-                        "order_id": saved.order_id.map(|u| u.to_string()),
-                        "invoice_id": saved.invoice_id.map(|u| u.to_string()),
-                        "transaction_price": saved.transaction_price.to_string(),
-                        "currency": saved.currency.as_str(),
-                        "obligation_count": saved.obligations.len(),
-                        "status": saved.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(saved)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_contract_tx(tx, &input))
     }
 
     fn get_contract(&self, id: Uuid) -> Result<Option<RevenueContract>> {
@@ -449,99 +637,7 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
     }
 
     fn generate_schedule(&self, obligation_id: Uuid) -> Result<RevenueSchedule> {
-        let ob_str = obligation_id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let obligation = Self::load_obligation(tx, &ob_str)?;
-            // A cancelled contract is dead: generating (or regenerating) a
-            // recognition schedule for it would tee up revenue that must
-            // never be recognized.
-            let contract_status: String = tx.query_row(
-                "SELECT status FROM revenue_contracts WHERE id = ?",
-                rusqlite::params![obligation.contract_id.to_string()],
-                |row| row.get(0),
-            )?;
-            if contract_status == "cancelled" {
-                return Err(Self::conflict(
-                    "cannot generate a revenue schedule for a cancelled contract",
-                ));
-            }
-            let recognized: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM revenue_schedule_entries WHERE obligation_id = ? AND status = 'recognized'",
-                [&ob_str],
-                |r| r.get(0),
-            )?;
-            if recognized > 0 {
-                return Err(Self::conflict(
-                    "cannot regenerate a schedule with recognized revenue entries",
-                ));
-            }
-            let effective_date: String = tx.query_row(
-                "SELECT effective_date FROM revenue_contracts WHERE id = ?",
-                [obligation.contract_id.to_string()],
-                |r| r.get(0),
-            )?;
-            let recognition_date =
-                parse_date_row(&effective_date, "revenue_contract", "effective_date")?;
-            let currency: CurrencyCode = tx
-                .query_row(
-                    "SELECT currency FROM revenue_contracts WHERE id = ?1",
-                    rusqlite::params![(obligation.contract_id).to_string()],
-                    |r| r.get::<_, String>(0),
-                )?
-                .parse()
-                .map_err(|_| {
-                    super::bins::smuggle(CommerceError::ValidationError(
-                        "Invalid contract currency".into(),
-                    ))
-                })?;
-            let entries = generate_revenue_schedule_for_currency(
-                obligation.recognition_method,
-                obligation.allocated_amount,
-                recognition_date,
-                currency,
-            );
-            if entries.is_empty() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(
-                        "cannot generate a time-based revenue schedule for this obligation".into(),
-                    ),
-                )));
-            }
-            tx.execute("DELETE FROM revenue_schedule_entries WHERE obligation_id = ?", [&ob_str])?;
-            for e in &entries {
-                tx.execute(
-                    "INSERT INTO revenue_schedule_entries (obligation_id, period, period_start, amount, status)
-                     VALUES (?, ?, ?, ?, ?)",
-                    rusqlite::params![
-                        &ob_str,
-                        i64::from(e.period),
-                        e.period_start.to_string(),
-                        e.amount.to_string(),
-                        e.status.to_string(),
-                    ],
-                )?;
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "revenue_schedule.generated",
-                    aggregate_type: "revenue_obligation",
-                    aggregate_id: &ob_str,
-                    payload: serde_json::json!({
-                        "obligation_id": &ob_str,
-                        "contract_id": obligation.contract_id.to_string(),
-                        "total_amount": obligation.allocated_amount.to_string(),
-                        "period_count": entries.len(),
-                    }),
-                },
-            )?;
-            Ok(RevenueSchedule {
-                obligation_id,
-                method: obligation.recognition_method,
-                total_amount: obligation.allocated_amount,
-                entries,
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::generate_schedule_tx(tx, obligation_id))
     }
 
     fn get_schedule(&self, obligation_id: Uuid) -> Result<Option<RevenueSchedule>> {
@@ -565,94 +661,8 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
     }
 
     fn recognize_period(&self, obligation_id: Uuid, through: NaiveDate) -> Result<RevenueSchedule> {
-        let ob_str = obligation_id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let through_str = through.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            let obligation = Self::load_obligation(tx, &ob_str)?;
-            // Revenue may only be recognized on a live contract: a draft has
-            // not been agreed and a cancelled contract is dead — a scheduled
-            // recognition job must not flip their deferred entries or post
-            // revenue to the GL. Completed stays allowed so a retry after a
-            // final recognition remains an idempotent no-op.
-            let contract_status: String = tx.query_row(
-                "SELECT status FROM revenue_contracts WHERE id = ?",
-                rusqlite::params![obligation.contract_id.to_string()],
-                |row| row.get(0),
-            )?;
-            if matches!(contract_status.as_str(), "draft" | "cancelled") {
-                return Err(Self::conflict(&format!(
-                    "cannot recognize revenue on a {contract_status} contract"
-                )));
-            }
-            let entries = Self::load_entries(tx, &ob_str)?;
-            if entries.is_empty() {
-                return Err(Self::conflict(
-                    "no revenue schedule has been generated for this obligation",
-                ));
-            }
-            let newly_recognized: Decimal = entries
-                .iter()
-                .filter(|e| e.status == RevenueEntryStatus::Deferred && e.period_start <= through)
-                .map(|e| e.amount)
-                .sum();
-            let entries_recognized = tx.execute(
-                "UPDATE revenue_schedule_entries SET status = 'recognized'
-                 WHERE obligation_id = ? AND status = 'deferred' AND period_start <= ?",
-                rusqlite::params![&ob_str, &through_str],
-            )?;
-            let recognized_amount = obligation.recognized_amount + newly_recognized;
-            tx.execute(
-                "UPDATE performance_obligations SET recognized_amount = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![recognized_amount.to_string(), &now, &ob_str],
-            )?;
-            // Complete the contract when every obligation is fully recognized.
-            let contract_str = obligation.contract_id.to_string();
-            let contract = Self::load_full(tx, &contract_str)?;
-            let contract_completed = if contract.status == RevenueContractStatus::Active
-                && contract.is_fully_recognized()
-            {
-                tx.execute(
-                    "UPDATE revenue_contracts SET status = 'completed', updated_at = ? WHERE id = ?",
-                    rusqlite::params![&now, &contract_str],
-                )? > 0
-            } else {
-                false
-            };
-            // The GL entry posts on THIS transaction: the subledger
-            // recognition and its journal entry are one atomic fact — a
-            // GL failure rolls back the recognition, so a retry
-            // recognizes and posts the full amount.
-            Self::auto_post_recognition_entry_with_conn(
-                tx,
-                obligation_id,
-                newly_recognized,
-                through,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "revenue_period.recognized",
-                    aggregate_type: "revenue_obligation",
-                    aggregate_id: &ob_str,
-                    payload: serde_json::json!({
-                        "obligation_id": &ob_str,
-                        "contract_id": &contract_str,
-                        "through": &through_str,
-                        "newly_recognized": newly_recognized.to_string(),
-                        "total_recognized": recognized_amount.to_string(),
-                        "entries_recognized": entries_recognized,
-                        "contract_completed": contract_completed,
-                    }),
-                },
-            )?;
-            let entries = Self::load_entries(tx, &ob_str)?;
-            Ok(RevenueSchedule {
-                obligation_id,
-                method: obligation.recognition_method,
-                total_amount: entries.iter().map(|e| e.amount).sum(),
-                entries,
-            })
+            Self::recognize_period_tx(tx, obligation_id, through)
         })
     }
 }

@@ -1,4 +1,5 @@
-import { KERNEL_CAPABILITY_BY_TOOL } from '../kernel-tool-execution.js';
+import { repositoryCommands } from '../kernel-repository-commands.js';
+import { KERNEL_CAPABILITY_BY_TOOL, kernelCapabilityForCall } from '../kernel-tool-execution.js';
 import { normalizeToolName } from './policy-helpers.js';
 
 /** Operator-supplied capabilities constrain discovery and every execution path. */
@@ -10,7 +11,7 @@ export function normalizeToolCapabilities(capabilities) {
   return new Set(capabilities.map((capability) => String(capability).trim()).filter(Boolean));
 }
 
-export function capabilityAllowsTool(tool, capabilities) {
+export function capabilityAllowsTool(tool, capabilities, params) {
   if (!capabilities) return true;
   const name = normalizeToolName(tool?.name);
   const permission = String(tool?.permission || 'read');
@@ -21,6 +22,9 @@ export function capabilityAllowsTool(tool, capabilities) {
     capabilities.has(`permission:${permission}`) ||
     (permission === 'read' && capabilities.has('read:*')) ||
     (domain && capabilities.has(`${domain}.*`)) ||
-    capabilities.has(KERNEL_CAPABILITY_BY_TOOL[name])
+    (params === undefined
+      ? capabilities.has(KERNEL_CAPABILITY_BY_TOOL[name]) ||
+        capabilities.has(repositoryCommands[name]?.variant?.capability)
+      : capabilities.has(kernelCapabilityForCall(name, params)))
   );
 }

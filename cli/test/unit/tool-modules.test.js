@@ -12,19 +12,10 @@ import assert from 'node:assert';
 import { readdir } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOOL_SUPPORT_FILES } from '../../src/coverage/tool-module-files.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const TOOLS_DIR = join(__dirname, '..', '..', 'src', 'tools');
-
-// Files to skip: registry modules aggregate tool arrays, but are not tool modules.
-// tool-tiers.js (the tier table) and scoped-store.js (a helper) are not tool modules.
-const SKIP_FILES = new Set([
-  'index.js',
-  'domain-registry.js',
-  'tool-tiers.js',
-  'scoped-store.js',
-  'fulfillment-recovery.js',
-]);
 
 /** @type {Map<string, Array<Object>>} filename -> tool array */
 const toolModules = new Map();
@@ -34,7 +25,7 @@ let allTools = [];
 
 before(async () => {
   const files = await readdir(TOOLS_DIR);
-  const jsFiles = files.filter((f) => f.endsWith('.js') && !SKIP_FILES.has(f));
+  const jsFiles = files.filter((f) => f.endsWith('.js') && !TOOL_SUPPORT_FILES.includes(f));
 
   for (const file of jsFiles) {
     const fullPath = join(TOOLS_DIR, file);

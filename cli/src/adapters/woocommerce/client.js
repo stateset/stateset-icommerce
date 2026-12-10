@@ -147,6 +147,7 @@ export class WooCommerceClient {
     const response = await fetch(urlObj.toString(), {
       method: 'GET',
       headers: this.headers,
+      redirect: 'error',
     });
 
     if (!response.ok) {
@@ -175,7 +176,8 @@ export class WooCommerceClient {
       const queryParams = { ...params, page, per_page: perPage };
       const { data, headers } = await this.get(endpoint, queryParams);
 
-      const records = Array.isArray(data) ? data : [];
+      if (!Array.isArray(data)) throw new Error('Invalid WooCommerce collection response');
+      const records = data;
       if (records.length > 0) {
         yield records;
       }

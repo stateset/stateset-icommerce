@@ -93,120 +93,32 @@ fn escape_like(input: &str) -> String {
 }
 
 impl PgCompanyRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_company(row: CompanyRow) -> Result<Company> {
-        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid company.currency '{}': {}",
-                row.currency, e
-            ))
-        })?;
-        let status: CompanyStatus = row.status.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid company.status '{}': {}", row.status, e))
-        })?;
-        let tags: Vec<String> = serde_json::from_value(row.tags)
-            .map_err(|e| CommerceError::DatabaseError(format!("Invalid company.tags: {e}")))?;
-        Ok(Company {
-            id: row.id.into(),
-            name: row.name,
-            reference: row.reference,
-            email: row.email,
-            phone: row.phone,
-            currency,
-            payment_terms_days: row.payment_terms_days,
-            status,
-            tags,
-            metadata: row.metadata,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_address(row: AddressRow) -> CompanyShippingAddress {
-        CompanyShippingAddress {
-            id: row.id.into(),
-            company_id: row.company_id.into(),
-            label: row.label,
-            name: row.name,
-            line1: row.line1,
-            line2: row.line2,
-            city: row.city,
-            region: row.region,
-            postal_code: row.postal_code,
-            country: row.country,
-            is_default: row.is_default,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-
-    fn row_to_contact(row: ContactRow) -> Result<Contact> {
-        let company_ids: Vec<stateset_core::CompanyId> = serde_json::from_value(row.company_ids)
-            .map_err(|e| {
-                CommerceError::DatabaseError(format!("Invalid contact.company_ids: {e}"))
-            })?;
-        Ok(Contact {
-            id: row.id.into(),
-            first_name: row.first_name,
-            last_name: row.last_name,
-            email: row.email,
-            phone: row.phone,
-            title: row.title,
-            company_ids,
-            portal_enabled: row.portal_enabled,
-            is_active: row.is_active,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_override(row: PriceOverrideRow) -> Result<CompanyPriceOverride> {
-        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid company_price_override.currency '{}': {}",
-                row.currency, e
-            ))
-        })?;
-        Ok(CompanyPriceOverride {
-            company_id: row.company_id.into(),
-            product_id: row.product_id.into(),
-            price: row.price,
-            currency,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<Company>> {
+    async fn fetch_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Company>> {
         let row = sqlx::query_as::<_, CompanyRow>("SELECT * FROM companies WHERE id = $1")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(map_db_error)?;
         row.map(Self::row_to_company).transpose()
     }
-
-    async fn fetch_contact_async(&self, id: Uuid) -> Result<Option<Contact>> {
+    async fn fetch_contact_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Contact>> {
         let row = sqlx::query_as::<_, ContactRow>("SELECT * FROM contacts WHERE id = $1")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(map_db_error)?;
         row.map(Self::row_to_contact).transpose()
     }
-
-    /// Create a company (async)
-    pub async fn create_async(&self, input: CreateCompany) -> Result<Company> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCompany,
+    ) -> Result<Company> {
         let id = CompanyId::new();
         let id_str = id.to_string();
         let now = Utc::now();
         let tags = serde_json::to_value(&input.tags)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
         sqlx::query(
             "INSERT INTO companies (id, name, reference, email, phone, currency, payment_terms_days, status, tags, metadata, created_at, updated_at)
@@ -243,19 +155,14 @@ impl PgCompanyRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Self::fetch_on(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
     }
-
-    /// Get a company by ID (async)
-    pub async fn get_async(&self, id: CompanyId) -> Result<Option<Company>> {
-        self.fetch_async(id.into()).await
-    }
-
-    /// Update a company (async, partial)
-    pub async fn update_async(&self, id: CompanyId, input: UpdateCompany) -> Result<Company> {
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: CompanyId,
+        input: UpdateCompany,
+    ) -> Result<Company> {
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing_row =
             sqlx::query_as::<_, CompanyRow>("SELECT * FROM companies WHERE id = $1 FOR UPDATE")
                 .bind(Uuid::from(id))
@@ -344,8 +251,199 @@ impl PgCompanyRepository {
         )
         .await?;
 
+        Self::fetch_on(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: CompanyId,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let deleted = sqlx::query("DELETE FROM companies WHERE id = $1")
+            .bind(Uuid::from(id))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if deleted.rows_affected() > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "company.deleted",
+                    aggregate_type: "company",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    pub(super) async fn create_contact_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateContact,
+    ) -> Result<Contact> {
+        if input.company_ids.is_empty() {
+            return Err(CommerceError::ValidationError(
+                "a contact must be linked to at least one company".into(),
+            ));
+        }
+        let id = ContactId::new();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let company_ids = serde_json::to_value(&input.company_ids)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        sqlx::query(
+            "INSERT INTO contacts (id, first_name, last_name, email, phone, title, company_ids, portal_enabled, is_active, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, TRUE, $8, $8)",
+        )
+        .bind(Uuid::from(id))
+        .bind(&input.first_name)
+        .bind(&input.last_name)
+        .bind(&input.email)
+        .bind(&input.phone)
+        .bind(&input.title)
+        .bind(company_ids)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "contact.created",
+                aggregate_type: "contact",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "company_ids": input.company_ids,
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        Self::fetch_contact_on(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_company(row: CompanyRow) -> Result<Company> {
+        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid company.currency '{}': {}",
+                row.currency, e
+            ))
+        })?;
+        let status: CompanyStatus = row.status.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid company.status '{}': {}", row.status, e))
+        })?;
+        let tags: Vec<String> = serde_json::from_value(row.tags)
+            .map_err(|e| CommerceError::DatabaseError(format!("Invalid company.tags: {e}")))?;
+        Ok(Company {
+            id: row.id.into(),
+            name: row.name,
+            reference: row.reference,
+            email: row.email,
+            phone: row.phone,
+            currency,
+            payment_terms_days: row.payment_terms_days,
+            status,
+            tags,
+            metadata: row.metadata,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_address(row: AddressRow) -> CompanyShippingAddress {
+        CompanyShippingAddress {
+            id: row.id.into(),
+            company_id: row.company_id.into(),
+            label: row.label,
+            name: row.name,
+            line1: row.line1,
+            line2: row.line2,
+            city: row.city,
+            region: row.region,
+            postal_code: row.postal_code,
+            country: row.country,
+            is_default: row.is_default,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+
+    fn row_to_contact(row: ContactRow) -> Result<Contact> {
+        let company_ids: Vec<stateset_core::CompanyId> = serde_json::from_value(row.company_ids)
+            .map_err(|e| {
+                CommerceError::DatabaseError(format!("Invalid contact.company_ids: {e}"))
+            })?;
+        Ok(Contact {
+            id: row.id.into(),
+            first_name: row.first_name,
+            last_name: row.last_name,
+            email: row.email,
+            phone: row.phone,
+            title: row.title,
+            company_ids,
+            portal_enabled: row.portal_enabled,
+            is_active: row.is_active,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_override(row: PriceOverrideRow) -> Result<CompanyPriceOverride> {
+        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid company_price_override.currency '{}': {}",
+                row.currency, e
+            ))
+        })?;
+        Ok(CompanyPriceOverride {
+            company_id: row.company_id.into(),
+            product_id: row.product_id.into(),
+            price: row.price,
+            currency,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<Company>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::fetch_on(&mut conn, id).await
+    }
+
+    async fn fetch_contact_async(&self, id: Uuid) -> Result<Option<Contact>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::fetch_contact_on(&mut conn, id).await
+    }
+
+    /// Create a company (async)
+    pub async fn create_async(&self, input: CreateCompany) -> Result<Company> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
+    }
+
+    /// Get a company by ID (async)
+    pub async fn get_async(&self, id: CompanyId) -> Result<Option<Company>> {
+        self.fetch_async(id.into()).await
+    }
+
+    /// Update a company (async, partial)
+    pub async fn update_async(&self, id: CompanyId, input: UpdateCompany) -> Result<Company> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     /// List companies (async), ordered by name ascending.
@@ -384,27 +482,8 @@ impl PgCompanyRepository {
 
     /// Delete a company (async, hard delete)
     pub async fn delete_async(&self, id: CompanyId) -> Result<()> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let deleted = sqlx::query("DELETE FROM companies WHERE id = $1")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        if deleted.rows_affected() > 0 {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "company.deleted",
-                    aggregate_type: "company",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                    }),
-                },
-            )
-            .await?;
-        }
+        Self::delete_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -438,51 +517,10 @@ impl PgCompanyRepository {
 
     /// Create a contact linked to at least one company (async)
     pub async fn create_contact_async(&self, input: CreateContact) -> Result<Contact> {
-        if input.company_ids.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "a contact must be linked to at least one company".into(),
-            ));
-        }
-        let id = ContactId::new();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let company_ids = serde_json::to_value(&input.company_ids)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            "INSERT INTO contacts (id, first_name, last_name, email, phone, title, company_ids, portal_enabled, is_active, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, TRUE, $8, $8)",
-        )
-        .bind(Uuid::from(id))
-        .bind(&input.first_name)
-        .bind(&input.last_name)
-        .bind(&input.email)
-        .bind(&input.phone)
-        .bind(&input.title)
-        .bind(company_ids)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "contact.created",
-                aggregate_type: "contact",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "company_ids": input.company_ids,
-                    "is_active": true,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_contact_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.fetch_contact_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get a contact by ID (async)

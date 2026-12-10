@@ -18,6 +18,7 @@ pub struct CreateSupplierInput {
     pub supplier_code: Option<String>,
     pub email: Option<String>,
     pub phone: Option<String>,
+    pub address: Option<String>,
 }
 
 #[napi(object)]
@@ -227,6 +228,7 @@ impl PurchaseOrders {
                 supplier_code: input.supplier_code,
                 email: input.email,
                 phone: input.phone,
+                address: input.address,
                 ..Default::default()
             })
             .map_err(|e| wrap(ErrCode::Internal, "Failed to create supplier", e))?;

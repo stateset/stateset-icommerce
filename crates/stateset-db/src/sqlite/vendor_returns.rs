@@ -19,6 +19,156 @@ pub struct SqliteVendorReturnRepository {
 }
 
 impl SqliteVendorReturnRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateVendorReturn,
+    ) -> rusqlite::Result<VendorReturn> {
+        if input.items.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "a vendor return requires at least one item".into(),
+            )));
+        }
+        let id = VendorReturnId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let number = format!("VR-{}", &id_str[..8]);
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        super::vendor_return_stock::validate_create(tx, input, currency, &now_str)?;
+        tx.execute(
+            "INSERT INTO vendor_returns (id, number, supplier_id, purchase_order_id, status, currency, credit_generated, notes, created_at, updated_at, warehouse_id)
+             VALUES (?, ?, ?, ?, 'draft', ?, 0, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &number,
+                input.supplier_id.to_string(),
+                input.purchase_order_id.map(|p| p.to_string()),
+                currency.to_string(),
+                &input.notes,
+                &now_str,
+                &now_str,
+                input.warehouse_id,
+            ],
+        )?;
+        for item in &input.items {
+            tx.execute(
+                "INSERT INTO vendor_return_items (id, vendor_return_id, product_id, sku, quantity, unit_cost, reason, source_location_id, lot_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    VendorReturnItemId::new().to_string(),
+                    &id_str,
+                    item.product_id.to_string(),
+                    &item.sku,
+                    item.quantity.to_string(),
+                    item.unit_cost.to_string(),
+                    item.reason.to_string(),
+                    item.source_location_id,
+                    item.lot_id.map(|id| id.to_string()),
+                ],
+            )?;
+        }
+        let created = Self::load_full(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.created",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": created.number,
+                    "supplier_id": created.supplier_id,
+                    "purchase_order_id": created.purchase_order_id,
+                    "warehouse_id": created.warehouse_id,
+                    "currency": created.currency.to_string(),
+                    "item_count": created.items.len(),
+                    "status": created.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(created)
+    }
+    pub(super) fn submit_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: VendorReturnId,
+    ) -> rusqlite::Result<VendorReturn> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        if Self::current_status(tx, &id_str)? != VendorReturnStatus::Draft {
+            return Err(Self::conflict("only draft vendor returns can be submitted"));
+        }
+        let rows = tx.execute(
+            "UPDATE vendor_returns SET status = 'pending', updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let submitted = Self::load_full(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.submitted",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": submitted.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(submitted)
+    }
+    pub(super) fn process_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: VendorReturnId,
+        generate_credit: bool,
+    ) -> rusqlite::Result<VendorReturn> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        if !generate_credit {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Processing a vendor return requires its linked credit; enable generate_credit"
+                    .into(),
+            )));
+        }
+        if Self::current_status(tx, &id_str)? != VendorReturnStatus::Pending {
+            return Err(Self::conflict("Only submitted vendor returns can be processed"));
+        }
+        super::vendor_return_stock::process(tx, id.into(), &now)?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn cancel_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: VendorReturnId,
+    ) -> rusqlite::Result<VendorReturn> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        if Self::current_status(tx, &id_str)? == VendorReturnStatus::Processed {
+            return Err(Self::conflict("processed vendor returns cannot be cancelled"));
+        }
+        let rows = tx.execute(
+            "UPDATE vendor_returns SET status = 'cancelled', updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let cancelled = Self::load_full(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_return.cancelled",
+                aggregate_type: "vendor_return",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": cancelled.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(cancelled)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -168,71 +318,7 @@ impl SqliteVendorReturnRepository {
 
 impl stateset_core::VendorReturnRepository for SqliteVendorReturnRepository {
     fn create(&self, input: CreateVendorReturn) -> Result<VendorReturn> {
-        if input.items.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "a vendor return requires at least one item".into(),
-            ));
-        }
-        let id = VendorReturnId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let number = format!("VR-{}", &id_str[..8]);
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            super::vendor_return_stock::validate_create(tx, &input, currency, &now_str)?;
-            tx.execute(
-                "INSERT INTO vendor_returns (id, number, supplier_id, purchase_order_id, status, currency, credit_generated, notes, created_at, updated_at, warehouse_id)
-                 VALUES (?, ?, ?, ?, 'draft', ?, 0, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &number,
-                    input.supplier_id.to_string(),
-                    input.purchase_order_id.map(|p| p.to_string()),
-                    currency.to_string(),
-                    &input.notes,
-                    &now_str,
-                    &now_str,
-                    input.warehouse_id,
-                ],
-            )?;
-            for item in &input.items {
-                tx.execute(
-                    "INSERT INTO vendor_return_items (id, vendor_return_id, product_id, sku, quantity, unit_cost, reason, source_location_id, lot_id)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    rusqlite::params![
-                        VendorReturnItemId::new().to_string(),
-                        &id_str,
-                        item.product_id.to_string(),
-                        &item.sku,
-                        item.quantity.to_string(),
-                        item.unit_cost.to_string(),
-                        item.reason.to_string(),
-                        item.source_location_id,
-                        item.lot_id.map(|id| id.to_string()),
-                    ],
-                )?;
-            }
-            let created = Self::load_full(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "vendor_return.created",
-                    aggregate_type: "vendor_return",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "number": created.number,
-                        "supplier_id": created.supplier_id,
-                        "purchase_order_id": created.purchase_order_id,
-                        "warehouse_id": created.warehouse_id,
-                        "currency": created.currency.to_string(),
-                        "item_count": created.items.len(),
-                        "status": created.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(created)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: VendorReturnId) -> Result<Option<VendorReturn>> {
@@ -277,83 +363,15 @@ impl stateset_core::VendorReturnRepository for SqliteVendorReturnRepository {
     }
 
     fn submit(&self, id: VendorReturnId) -> Result<VendorReturn> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            if Self::current_status(tx, &id_str)? != VendorReturnStatus::Draft {
-                return Err(Self::conflict("only draft vendor returns can be submitted"));
-            }
-            let rows = tx.execute(
-                "UPDATE vendor_returns SET status = 'pending', updated_at = ? WHERE id = ?",
-                rusqlite::params![&now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let submitted = Self::load_full(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "vendor_return.submitted",
-                    aggregate_type: "vendor_return",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": submitted.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(submitted)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::submit_tx(tx, id))
     }
 
     fn process(&self, id: VendorReturnId, generate_credit: bool) -> Result<VendorReturn> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            if !generate_credit {
-                return Err(super::bins::smuggle(CommerceError::ValidationError(
-                    "Processing a vendor return requires its linked credit; enable generate_credit"
-                        .into(),
-                )));
-            }
-            if Self::current_status(tx, &id_str)? != VendorReturnStatus::Pending {
-                return Err(Self::conflict("Only submitted vendor returns can be processed"));
-            }
-            super::vendor_return_stock::process(tx, id.into(), &now)?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::process_tx(tx, id, generate_credit))
     }
 
     fn cancel(&self, id: VendorReturnId) -> Result<VendorReturn> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            if Self::current_status(tx, &id_str)? == VendorReturnStatus::Processed {
-                return Err(Self::conflict("processed vendor returns cannot be cancelled"));
-            }
-            let rows = tx.execute(
-                "UPDATE vendor_returns SET status = 'cancelled', updated_at = ? WHERE id = ?",
-                rusqlite::params![&now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let cancelled = Self::load_full(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "vendor_return.cancelled",
-                    aggregate_type: "vendor_return",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": cancelled.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(cancelled)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_tx(tx, id))
     }
 }
 

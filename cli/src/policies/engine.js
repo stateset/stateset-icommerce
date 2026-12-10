@@ -594,10 +594,16 @@ export class PolicyEngine extends EventEmitter {
   /**
    * @param {Object} options
    * @param {string|null} [options.storePath=null]
+   * @param {string[]} [options.inheritedStorePaths=[]] - Read-only legacy policy roots
    * @param {Function|null} [options.executor=null] - Function to execute actions
    * @param {'allow'|'deny'} [options.unknownDomainMode='deny'] - Behavior when no policies match a domain
    */
-  constructor({ storePath = null, executor = null, unknownDomainMode = 'deny' } = {}) {
+  constructor({
+    storePath = null,
+    inheritedStorePaths = [],
+    executor = null,
+    unknownDomainMode = 'deny',
+  } = {}) {
     super();
 
     if (unknownDomainMode !== 'allow' && unknownDomainMode !== 'deny') {
@@ -605,6 +611,8 @@ export class PolicyEngine extends EventEmitter {
     }
 
     this.storePath = storePath;
+    this.inheritedStorePaths = inheritedStorePaths;
+    this.inheritedPolicyIds = new Set();
     this.executor = executor;
     this.unknownDomainMode = unknownDomainMode;
     this.policySets = new Map();
@@ -615,65 +623,110 @@ export class PolicyEngine extends EventEmitter {
    * Load policies from storage
    */
   async load() {
-    if (!this.storePath) return;
+    if (!this.storePath && !this.inheritedStorePaths.length) return;
 
     try {
-      const policiesDir = path.join(this.storePath, 'policies');
-      if (!fs.existsSync(policiesDir)) return;
-
-      const files = fs.readdirSync(policiesDir);
-
-      for (const file of files) {
-        if (!file.endsWith('.yaml') && !file.endsWith('.yml') && !file.endsWith('.json')) {
-          continue;
+      const inheritedDirectories = new Set();
+      for (const source of this.inheritedStorePaths) {
+        const policiesDir = path.join(source, 'policies');
+        try {
+          inheritedDirectories.add(fs.realpathSync(policiesDir));
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
         }
-
-        const filePath = path.join(policiesDir, file);
-        const content = fs.readFileSync(filePath, 'utf-8');
-
-        let data;
-        if (file.endsWith('.json')) {
-          data = JSON.parse(content);
-        } else {
-          data = parseYAML(content);
-        }
-
-        const policySet = new PolicySet(data);
-        this.policySets.set(policySet.id, policySet);
-
-        // Also index by domain
-        if (!this.policySets.has(`domain:${policySet.domain}`)) {
-          this.policySets.set(`domain:${policySet.domain}`, []);
-        }
-        this.policySets.get(`domain:${policySet.domain}`).push(policySet);
       }
-
+      for (const dir of inheritedDirectories) this.loadPolicyDirectory(dir, true);
+      if (this.storePath) this.loadPolicyDirectory(path.join(this.storePath, 'policies'), false);
       this.emit('loaded', { policySetCount: this.policySets.size });
     } catch (error) {
       this.emit('error', { type: 'load', error });
+      if (this.inheritedStorePaths.length) throw error;
     }
   }
 
-  /**
-   * Save policies to storage
-   */
-  async save() {
-    if (!this.storePath) return;
-
+  loadPolicyDirectory(policiesDir, inherited) {
+    let files;
     try {
-      const policiesDir = path.join(this.storePath, 'policies');
-      fs.mkdirSync(policiesDir, { recursive: true });
-
-      for (const [id, policySet] of this.policySets) {
-        if (id.startsWith('domain:')) continue; // Skip domain indexes
-
-        const filePath = path.join(
-          policiesDir,
-          `${policySet.domain}-${policySet.id.slice(0, 8)}.json`,
-        );
-        fs.writeFileSync(filePath, JSON.stringify(policySet.toJSON(), null, 2));
+      files = fs.readdirSync(policiesDir);
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    for (const file of files) {
+      if (!file.endsWith('.yaml') && !file.endsWith('.yml') && !file.endsWith('.json')) {
+        continue;
       }
 
+      const filePath = path.join(policiesDir, file);
+      const content = fs.readFileSync(filePath, 'utf-8');
+
+      let data;
+      if (file.endsWith('.json')) {
+        data = JSON.parse(content);
+      } else {
+        data = parseYAML(content);
+      }
+
+      const policySet = new PolicySet(data);
+      if (!inherited && this.inheritedPolicyIds.has(policySet.id))
+        throw new Error('Scoped policy conflicts with an inherited policy ID');
+      if (inherited) this.inheritedPolicyIds.add(policySet.id);
+      this.policySets.set(policySet.id, policySet);
+
+      // Also index by domain
+      if (!this.policySets.has(`domain:${policySet.domain}`)) {
+        this.policySets.set(`domain:${policySet.domain}`, []);
+      }
+      this.policySets.get(`domain:${policySet.domain}`).push(policySet);
+    }
+  }
+
+  persistPolicySet(policySet) {
+    if (this.inheritedPolicyIds.has(policySet.id))
+      throw new Error('Inherited policies are read-only');
+    if (!this.storePath) return;
+    const root = path.resolve(this.storePath);
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (fs.realpathSync(root) !== root)
+      throw new Error('Policy storage cannot use a symlinked root');
+    const dir = path.join(root, 'policies');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (fs.realpathSync(dir) !== dir)
+      throw new Error('Policy storage cannot use a symlinked directory');
+    // IDs and domains are policy data. Neither may supply a filesystem component.
+    if (
+      ![policySet.id, policySet.domain].every(
+        (value) => typeof value === 'string' && /^[a-zA-Z0-9_@.:-]+$/.test(value),
+      )
+    )
+      throw new Error('Policy ID and domain must be simple identifiers');
+    const file = path.join(dir, policySet.domain + '-' + policySet.id.slice(0, 8) + '.json');
+    if (fs.existsSync(file)) {
+      const st = fs.lstatSync(file);
+      if (!st.isFile() || st.nlink !== 1) throw new Error('Invalid policy storage file');
+      const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (current.id !== policySet.id)
+        throw new Error('A different policy already owns this filename');
+    }
+    const temp = path.join(dir, '.' + randomUUID() + '.tmp');
+    try {
+      fs.writeFileSync(temp, JSON.stringify(policySet.toJSON(), null, 2), {
+        mode: 0o600,
+        flag: 'wx',
+      });
+      fs.renameSync(temp, file);
+    } finally {
+      if (fs.existsSync(temp)) fs.unlinkSync(temp);
+    }
+  }
+
+  /** Save all registered policies explicitly. */
+  async save() {
+    if (!this.storePath) return;
+    try {
+      for (const [id, policySet] of this.policySets)
+        if (!id.startsWith('domain:') && !this.inheritedPolicyIds.has(id))
+          this.persistPolicySet(policySet);
       this.emit('saved');
     } catch (error) {
       this.emit('error', { type: 'save', error });
@@ -686,6 +739,7 @@ export class PolicyEngine extends EventEmitter {
   registerPolicySet(config) {
     const policySet = config instanceof PolicySet ? config : new PolicySet(config);
 
+    this.persistPolicySet(policySet);
     this.policySets.set(policySet.id, policySet);
 
     // Index by domain
@@ -702,8 +756,7 @@ export class PolicyEngine extends EventEmitter {
     }
 
     this.emit('policySet:registered', { policySet: policySet.toJSON() });
-    this.save();
-
+    if (this.storePath) this.emit('saved');
     return policySet;
   }
 

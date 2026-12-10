@@ -162,6 +162,274 @@ struct AddressRow {
 }
 
 impl PgCustomerRepository {
+    pub(super) async fn add_address_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCustomerAddress,
+    ) -> Result<CustomerAddress> {
+        Self::validate_address_input(&input)?;
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let address_type = input.address_type.unwrap_or_default();
+        let is_default = input.is_default.unwrap_or(false);
+
+        Self::lock_customer_for_addresses(tx.as_mut(), input.customer_id, false).await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO customer_addresses (id, customer_id, address_type, first_name, last_name,
+                                            company, line1, line2, city, state, postal_code,
+                                            country, phone, is_default, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, $14, $15)
+            "#,
+        )
+        .bind(id)
+        .bind(input.customer_id.into_uuid())
+        .bind(address_type.to_string())
+        .bind(&input.first_name)
+        .bind(&input.last_name)
+        .bind(&input.company)
+        .bind(&input.line1)
+        .bind(&input.line2)
+        .bind(&input.city)
+        .bind(&input.state)
+        .bind(&input.postal_code)
+        .bind(&input.country)
+        .bind(&input.phone)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        if is_default {
+            Self::set_default_pointer_tx(
+                tx.as_mut(),
+                input.customer_id,
+                id,
+                address_type,
+                address_type,
+            )
+            .await?;
+        }
+
+        let row = sqlx::query_as::<_, AddressRow>("SELECT * FROM customer_addresses WHERE id = $1")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        let address = Self::row_to_address(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer_address.created",
+                aggregate_type: "customer_address",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({ "id": id, "customer_id": input.customer_id,
+                    "address_type": address.address_type, "is_default": address.is_default }),
+            },
+        )
+        .await?;
+        Ok(address)
+    }
+    pub(super) async fn update_address_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        address_id: Uuid,
+        input: CreateCustomerAddress,
+    ) -> Result<CustomerAddress> {
+        Self::validate_address_input(&input)?;
+
+        let now = Utc::now();
+
+        Self::lock_address_owner_for_update(
+            tx.as_mut(),
+            address_id,
+            Some(input.customer_id),
+            false,
+        )
+        .await?;
+
+        let current: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT customer_id, address_type FROM customer_addresses WHERE id = $1 FOR UPDATE",
+        )
+        .bind(address_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let Some((owner, current_type)) = current else {
+            return Err(CommerceError::NotFound);
+        };
+        if owner != input.customer_id.into_uuid() {
+            return Err(CommerceError::ValidationError(
+                "Address does not belong to customer".into(),
+            ));
+        }
+        let current_type: AddressType = current_type.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid customer_address.address_type '{current_type}': {e}"
+            ))
+        })?;
+        let new_type = input.address_type.unwrap_or(current_type);
+
+        sqlx::query(
+            r#"
+            UPDATE customer_addresses
+            SET address_type = $1, first_name = $2, last_name = $3, company = $4,
+                line1 = $5, line2 = $6, city = $7, state = $8,
+                postal_code = $9, country = $10, phone = $11, updated_at = $12
+            WHERE id = $13
+            "#,
+        )
+        .bind(new_type.to_string())
+        .bind(&input.first_name)
+        .bind(&input.last_name)
+        .bind(&input.company)
+        .bind(&input.line1)
+        .bind(&input.line2)
+        .bind(&input.city)
+        .bind(&input.state)
+        .bind(&input.postal_code)
+        .bind(&input.country)
+        .bind(&input.phone)
+        .bind(now)
+        .bind(address_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        Self::clear_pointers_to_tx(
+            tx.as_mut(),
+            input.customer_id,
+            address_id,
+            !new_type.covers_shipping(),
+            !new_type.covers_billing(),
+        )
+        .await?;
+        match input.is_default {
+            Some(true) => {
+                Self::set_default_pointer_tx(
+                    tx.as_mut(),
+                    input.customer_id,
+                    address_id,
+                    new_type,
+                    new_type,
+                )
+                .await?;
+            }
+            Some(false) => {
+                Self::clear_pointers_to_tx(tx.as_mut(), input.customer_id, address_id, true, true)
+                    .await?;
+                Self::sync_default_flags(tx.as_mut(), input.customer_id).await?;
+            }
+            None => Self::sync_default_flags(tx.as_mut(), input.customer_id).await?,
+        }
+
+        let row = sqlx::query_as::<_, AddressRow>("SELECT * FROM customer_addresses WHERE id = $1")
+            .bind(address_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let address = Self::row_to_address(row)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer_address.updated",
+                aggregate_type: "customer_address",
+                aggregate_id: &address_id.to_string(),
+                payload: serde_json::json!({ "id": address_id, "customer_id": input.customer_id,
+                    "address_type": address.address_type, "is_default": address.is_default }),
+            },
+        )
+        .await?;
+        Ok(address)
+    }
+    pub(super) async fn delete_address_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        address_id: Uuid,
+    ) -> Result<()> {
+        Self::lock_address_owner_for_update(tx.as_mut(), address_id, None, true).await?;
+
+        let owner: Option<Uuid> = sqlx::query_scalar(
+            "SELECT customer_id FROM customer_addresses WHERE id = $1 FOR UPDATE",
+        )
+        .bind(address_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let Some(owner) = owner else {
+            return Err(CommerceError::NotFound);
+        };
+        let customer_id = CustomerId::from(owner);
+
+        Self::clear_pointers_to_tx(tx.as_mut(), customer_id, address_id, true, true).await?;
+        sqlx::query("DELETE FROM customer_addresses WHERE id = $1")
+            .bind(address_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        Self::sync_default_flags(tx.as_mut(), customer_id).await?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer_address.deleted",
+                aggregate_type: "customer_address",
+                aggregate_id: &address_id.to_string(),
+                payload: serde_json::json!({ "id": address_id, "customer_id": customer_id }),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+    pub(super) async fn set_default_address_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: CustomerId,
+        address_id: Uuid,
+        address_type: AddressType,
+    ) -> Result<()> {
+        Self::lock_address_owner_for_update(tx.as_mut(), address_id, Some(customer_id), false)
+            .await?;
+
+        let row: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT customer_id, address_type FROM customer_addresses WHERE id = $1 FOR UPDATE",
+        )
+        .bind(address_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let Some((owner, row_type)) = row else {
+            return Err(CommerceError::NotFound);
+        };
+        if owner != customer_id.into_uuid() {
+            return Err(CommerceError::ValidationError(
+                "Address does not belong to customer".into(),
+            ));
+        }
+        let row_type: AddressType = row_type.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid customer_address.address_type '{row_type}': {e}"
+            ))
+        })?;
+
+        Self::set_default_pointer_tx(tx.as_mut(), customer_id, address_id, row_type, address_type)
+            .await?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "customer.default_address_changed",
+                aggregate_type: "customer",
+                aggregate_id: &customer_id.to_string(),
+                payload: serde_json::json!({ "id": customer_id, "address_id": address_id,
+                    "address_type": address_type }),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -375,7 +643,7 @@ impl PgCustomerRepository {
     /// `FOR UPDATE`). Only supplied fields are written (parity with SQLite)
     /// and the [`CustomerStatus`] state machine is enforced: a deleted account
     /// can neither change status nor be edited.
-    async fn update_customer_tx(
+    pub(super) async fn update_customer_tx(
         conn: &mut PgConnection,
         id: CustomerId,
         input: &UpdateCustomer,
@@ -472,7 +740,10 @@ impl PgCustomerRepository {
     /// Soft-delete one customer on an open transaction: status `deleted`,
     /// e-mail replaced by a tombstone, `email_key` cleared. Refuses while open
     /// orders exist; unknown / already-deleted rows are a no-op (`Ok(false)`).
-    async fn delete_customer_tx(conn: &mut PgConnection, id: CustomerId) -> Result<bool> {
+    pub(super) async fn delete_customer_tx(
+        conn: &mut PgConnection,
+        id: CustomerId,
+    ) -> Result<bool> {
         let status: Option<String> =
             sqlx::query_scalar("SELECT status FROM customers WHERE id = $1 FOR UPDATE")
                 .bind(id.into_uuid())
@@ -862,74 +1133,10 @@ impl PgCustomerRepository {
 
     /// Add a customer address (async)
     pub async fn add_address_async(&self, input: CreateCustomerAddress) -> Result<CustomerAddress> {
-        Self::validate_address_input(&input)?;
-
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let address_type = input.address_type.unwrap_or_default();
-        let is_default = input.is_default.unwrap_or(false);
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        Self::lock_customer_for_addresses(tx.as_mut(), input.customer_id, false).await?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO customer_addresses (id, customer_id, address_type, first_name, last_name,
-                                            company, line1, line2, city, state, postal_code,
-                                            country, phone, is_default, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, $14, $15)
-            "#,
-        )
-        .bind(id)
-        .bind(input.customer_id.into_uuid())
-        .bind(address_type.to_string())
-        .bind(&input.first_name)
-        .bind(&input.last_name)
-        .bind(&input.company)
-        .bind(&input.line1)
-        .bind(&input.line2)
-        .bind(&input.city)
-        .bind(&input.state)
-        .bind(&input.postal_code)
-        .bind(&input.country)
-        .bind(&input.phone)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        if is_default {
-            Self::set_default_pointer_tx(
-                tx.as_mut(),
-                input.customer_id,
-                id,
-                address_type,
-                address_type,
-            )
-            .await?;
-        }
-
-        let row = sqlx::query_as::<_, AddressRow>("SELECT * FROM customer_addresses WHERE id = $1")
-            .bind(id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        let address = Self::row_to_address(row)?;
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer_address.created",
-                aggregate_type: "customer_address",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({ "id": id, "customer_id": input.customer_id,
-                    "address_type": address.address_type, "is_default": address.is_default }),
-            },
-        )
-        .await?;
+        let result = Self::add_address_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(address)
+        Ok(result)
     }
 
     /// Get customer addresses (async)
@@ -955,152 +1162,16 @@ impl PgCustomerRepository {
         address_id: Uuid,
         input: CreateCustomerAddress,
     ) -> Result<CustomerAddress> {
-        Self::validate_address_input(&input)?;
-
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        Self::lock_address_owner_for_update(
-            tx.as_mut(),
-            address_id,
-            Some(input.customer_id),
-            false,
-        )
-        .await?;
-
-        let current: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT customer_id, address_type FROM customer_addresses WHERE id = $1 FOR UPDATE",
-        )
-        .bind(address_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let Some((owner, current_type)) = current else {
-            return Err(CommerceError::NotFound);
-        };
-        if owner != input.customer_id.into_uuid() {
-            return Err(CommerceError::ValidationError(
-                "Address does not belong to customer".into(),
-            ));
-        }
-        let current_type: AddressType = current_type.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid customer_address.address_type '{current_type}': {e}"
-            ))
-        })?;
-        let new_type = input.address_type.unwrap_or(current_type);
-
-        sqlx::query(
-            r#"
-            UPDATE customer_addresses
-            SET address_type = $1, first_name = $2, last_name = $3, company = $4,
-                line1 = $5, line2 = $6, city = $7, state = $8,
-                postal_code = $9, country = $10, phone = $11, updated_at = $12
-            WHERE id = $13
-            "#,
-        )
-        .bind(new_type.to_string())
-        .bind(&input.first_name)
-        .bind(&input.last_name)
-        .bind(&input.company)
-        .bind(&input.line1)
-        .bind(&input.line2)
-        .bind(&input.city)
-        .bind(&input.state)
-        .bind(&input.postal_code)
-        .bind(&input.country)
-        .bind(&input.phone)
-        .bind(now)
-        .bind(address_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        Self::clear_pointers_to_tx(
-            tx.as_mut(),
-            input.customer_id,
-            address_id,
-            !new_type.covers_shipping(),
-            !new_type.covers_billing(),
-        )
-        .await?;
-        match input.is_default {
-            Some(true) => {
-                Self::set_default_pointer_tx(
-                    tx.as_mut(),
-                    input.customer_id,
-                    address_id,
-                    new_type,
-                    new_type,
-                )
-                .await?;
-            }
-            Some(false) => {
-                Self::clear_pointers_to_tx(tx.as_mut(), input.customer_id, address_id, true, true)
-                    .await?;
-                Self::sync_default_flags(tx.as_mut(), input.customer_id).await?;
-            }
-            None => Self::sync_default_flags(tx.as_mut(), input.customer_id).await?,
-        }
-
-        let row = sqlx::query_as::<_, AddressRow>("SELECT * FROM customer_addresses WHERE id = $1")
-            .bind(address_id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::NotFound)?;
-        let address = Self::row_to_address(row)?;
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer_address.updated",
-                aggregate_type: "customer_address",
-                aggregate_id: &address_id.to_string(),
-                payload: serde_json::json!({ "id": address_id, "customer_id": input.customer_id,
-                    "address_type": address.address_type, "is_default": address.is_default }),
-            },
-        )
-        .await?;
+        let result = Self::update_address_tx(&mut tx, address_id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(address)
+        Ok(result)
     }
 
     /// Delete a customer address (async)
     pub async fn delete_address_async(&self, address_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        Self::lock_address_owner_for_update(tx.as_mut(), address_id, None, true).await?;
-
-        let owner: Option<Uuid> = sqlx::query_scalar(
-            "SELECT customer_id FROM customer_addresses WHERE id = $1 FOR UPDATE",
-        )
-        .bind(address_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let Some(owner) = owner else {
-            return Err(CommerceError::NotFound);
-        };
-        let customer_id = CustomerId::from(owner);
-
-        Self::clear_pointers_to_tx(tx.as_mut(), customer_id, address_id, true, true).await?;
-        sqlx::query("DELETE FROM customer_addresses WHERE id = $1")
-            .bind(address_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        Self::sync_default_flags(tx.as_mut(), customer_id).await?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer_address.deleted",
-                aggregate_type: "customer_address",
-                aggregate_id: &address_id.to_string(),
-                payload: serde_json::json!({ "id": address_id, "customer_id": customer_id }),
-            },
-        )
-        .await?;
+        Self::delete_address_tx(&mut tx, address_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -1113,45 +1184,7 @@ impl PgCustomerRepository {
         address_type: AddressType,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        Self::lock_address_owner_for_update(tx.as_mut(), address_id, Some(customer_id), false)
-            .await?;
-
-        let row: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT customer_id, address_type FROM customer_addresses WHERE id = $1 FOR UPDATE",
-        )
-        .bind(address_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let Some((owner, row_type)) = row else {
-            return Err(CommerceError::NotFound);
-        };
-        if owner != customer_id.into_uuid() {
-            return Err(CommerceError::ValidationError(
-                "Address does not belong to customer".into(),
-            ));
-        }
-        let row_type: AddressType = row_type.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid customer_address.address_type '{row_type}': {e}"
-            ))
-        })?;
-
-        Self::set_default_pointer_tx(tx.as_mut(), customer_id, address_id, row_type, address_type)
-            .await?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "customer.default_address_changed",
-                aggregate_type: "customer",
-                aggregate_id: &customer_id.to_string(),
-                payload: serde_json::json!({ "id": customer_id, "address_id": address_id,
-                    "address_type": address_type }),
-            },
-        )
-        .await?;
+        Self::set_default_address_tx(&mut tx, customer_id, address_id, address_type).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

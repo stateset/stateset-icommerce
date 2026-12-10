@@ -13,15 +13,15 @@ Machine-readable output lives at `artifacts/compatibility/api-command-coverage.j
 
 | Metric | Value |
 | --- | --- |
-| Tool modules | 93 |
+| Tool modules | 89 |
 | Command modules on disk | 89 |
 | Command modules in registry | 89 |
 | Tool-backed command modules | 8 |
-| Uncovered tool modules | 4 |
+| Uncovered tool modules | 0 |
 | Uncovered tool-backed actions | 0 |
 | Command-only modules | 0 |
 | Registry mismatches | 0 |
-| Fully covered | no |
+| Fully covered | yes |
 
 ## Module Coverage
 
@@ -121,10 +121,7 @@ Machine-readable output lives at `artifacts/compatibility/api-command-coverage.j
 
 | Module | Status | Actions | Aliases |
 | --- | --- | --- | --- |
-| `fulfillment-recovery` | missing command coverage | - | - |
-| `scoped-store` | missing command coverage | - | - |
-| `structured-errors` | missing command coverage | - | - |
-| `tool-tiers` | missing command coverage | - | - |
+| None | - | - | - |
 
 ## Uncovered Tool-Backed Actions
 

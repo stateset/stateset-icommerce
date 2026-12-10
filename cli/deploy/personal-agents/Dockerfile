@@ -18,7 +18,7 @@ ENV NODE_ENV=production \
     MCP_PROFILE=core \
     STORE_NAME="StateSet iCommerce Personal Agent Sandbox"
 
-RUN npm install -g @stateset/cli@2.0.0 && mkdir -p /data
+RUN npm install -g @stateset/cli@2.1.0 && mkdir -p /data
 
 COPY sandbox-gateway.mjs /app/sandbox-gateway.mjs
 

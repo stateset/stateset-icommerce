@@ -6,7 +6,14 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-10
+
+[Release notes and upgrade instructions](docs/releases/2.1.0.md)
+
 ### Added
+
+- **Trust Kernel coverage for all 524 MCP write tools.** Strict agents can post General Ledger entries, settle AP and AR balances, adjust inventory, manage subscriptions, and run warehouse and manufacturing operations. Native commands on SQLite and PostgreSQL commit domain changes, receipts, and audit events in one transaction. The mutation inventory gate fails if a write has no governed route.
+- **Governed external effects.** Scoped host commands check policy and record a durable claim before invoking an operator-configured adapter. Signed provider acknowledgements bind confirmed results to the original command. An uncertain outcome requires reconciliation before it can receive a completion receipt.
 
 - **Operator Dashboard Omnichannel Control Tower & OpenAPI 3.1.0 Parity**:
   - Upgraded the 18-language + Arabic RTL Operator Dashboard (`GET /`) with 1-click **Wholesale B2B**, **Barcode Labels**, and **API Docs** launchers, a 7-format Regional E-Invoice selector + 80mm thermal receipt button on every order card, and live Control Tower cards for **POS Shifts & 80mm Z-Reports + BOPIS Pickups**, **Multi-Location Stores & Stock Transfers** (add locations, 1-click Receive/Cancel transfers), and **B2B Wholesale Quotes** (Pro-Forma PDF, 1-click Approve & Convert to Order).

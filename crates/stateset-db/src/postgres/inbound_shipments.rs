@@ -46,6 +46,233 @@ struct ItemRow {
 }
 
 impl PgInboundShipmentRepository {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: &CreateInboundShipment,
+    ) -> Result<InboundShipment> {
+        if input.items.is_empty() {
+            return Err(CommerceError::ValidationError(
+                "an inbound shipment requires at least one item".into(),
+            ));
+        }
+        let id = InboundShipmentId::new();
+        let now = Utc::now();
+        let number = format!("ASN-{}", &id.to_string()[..8]);
+
+        sqlx::query(
+            "INSERT INTO inbound_shipments (id, number, supplier_id, purchase_order_id, warehouse_id, carrier, tracking_number, status, expected_at, notes, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, $10)",
+        )
+        .bind(id)
+        .bind(&number)
+        .bind(input.supplier_id)
+        .bind(input.purchase_order_id)
+        .bind(input.warehouse_id.map(|w| *w.as_uuid()))
+        .bind(&input.carrier)
+        .bind(&input.tracking_number)
+        .bind(input.expected_at)
+        .bind(&input.notes)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        for item in &input.items {
+            sqlx::query(
+                "INSERT INTO inbound_shipment_items (id, inbound_shipment_id, product_id, sku, quantity_expected, quantity_received)
+                 VALUES ($1, $2, $3, $4, $5, 0)",
+            )
+            .bind(InboundShipmentItemId::new())
+            .bind(id)
+            .bind(*item.product_id.as_uuid())
+            .bind(&item.sku)
+            .bind(item.quantity_expected)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.created",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "number": &number,
+                    "supplier_id": input.supplier_id.to_string(),
+                    "purchase_order_id": input.purchase_order_id.map(|p| p.to_string()),
+                    "warehouse_id": input.warehouse_id.map(|w| w.to_string()),
+                    "status": "pending",
+                    "item_count": input.items.len(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::load_full_tx(tx, id).await
+    }
+    pub(super) async fn advance_status_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: InboundShipmentId,
+        status: InboundShipmentStatus,
+    ) -> Result<InboundShipment> {
+        let updated = sqlx::query(
+            "UPDATE inbound_shipments SET status = $1, updated_at = $2
+             WHERE id = $3 AND status <> 'cancelled'",
+        )
+        .bind(status.to_string())
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() == 0 {
+            let exists: Option<(uuid::Uuid,)> =
+                sqlx::query_as("SELECT id FROM inbound_shipments WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists.is_some() {
+                CommerceError::Conflict(
+                    "Cannot change the status of a cancelled inbound shipment".into(),
+                )
+            } else {
+                CommerceError::NotFound
+            });
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.status_changed",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        let shipment = Self::load_full_tx(tx, id).await?;
+        Ok(shipment)
+    }
+    pub(super) async fn receive_line_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: InboundShipmentId,
+        item_id: InboundShipmentItemId,
+        quantity: Decimal,
+    ) -> Result<InboundShipment> {
+        if quantity <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError("receive quantity must be positive".into()));
+        }
+        let now = Utc::now();
+
+        let status = Self::lock_shipment(tx, id).await?;
+        if status == InboundShipmentStatus::Cancelled {
+            return Err(CommerceError::ValidationError(
+                "Cannot receive against a cancelled inbound shipment".into(),
+            ));
+        }
+
+        let row: Option<(Decimal, Decimal)> = sqlx::query_as(
+            "SELECT quantity_expected, quantity_received FROM inbound_shipment_items WHERE id = $1 AND inbound_shipment_id = $2 FOR UPDATE",
+        )
+        .bind(item_id)
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let Some((expected, current)) = row else {
+            return Err(CommerceError::NotFound);
+        };
+        let new_received = current + quantity;
+        if new_received > expected {
+            return Err(CommerceError::ValidationError(format!(
+                "receiving {quantity} would exceed the {expected} expected on this line ({current} already received)"
+            )));
+        }
+        sqlx::query(
+            "UPDATE inbound_shipment_items SET quantity_received = quantity_received + $1 WHERE id = $2",
+        )
+        .bind(quantity)
+        .bind(item_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        // Recompute the head status from line receipts, still under the same
+        // locks and reading this transaction's own write.
+        let shipment = Self::load_full_tx(tx, id).await?;
+        let derived = shipment.derive_receipt_status();
+        let received_at = if derived == InboundShipmentStatus::Received { Some(now) } else { None };
+        sqlx::query(
+            "UPDATE inbound_shipments SET status = $1, received_at = COALESCE($2, received_at), updated_at = $3 WHERE id = $4",
+        )
+        .bind(derived.to_string())
+        .bind(received_at)
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.line_received",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "item_id": item_id.to_string(),
+                    "quantity": quantity.to_string(),
+                    "new_received": new_received.to_string(),
+                    "status": derived.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::load_full_tx(tx, id).await
+    }
+    pub(super) async fn cancel_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: InboundShipmentId,
+    ) -> Result<InboundShipment> {
+        let status = Self::lock_shipment(tx, id).await?;
+        if status.is_terminal() {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot cancel an inbound shipment in status {status}"
+            )));
+        }
+        sqlx::query(
+            "UPDATE inbound_shipments SET status = 'cancelled', updated_at = $1 WHERE id = $2",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.cancelled",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "previous_status": status.to_string(),
+                    "status": "cancelled",
+                }),
+            },
+        )
+        .await?;
+        Self::load_full_tx(tx, id).await
+    }
+
     /// Create a new repository over the given pool.
     #[must_use]
     pub const fn new(pool: PgPool) -> Self {
@@ -137,10 +364,6 @@ impl PgInboundShipmentRepository {
         Ok(Some(head))
     }
 
-    async fn require_full(&self, id: InboundShipmentId) -> Result<InboundShipment> {
-        self.load_full(id).await?.ok_or(CommerceError::NotFound)
-    }
-
     /// Lock the inbound-shipment head row for the rest of the transaction and
     /// return its current status.
     ///
@@ -208,118 +431,17 @@ impl PgInboundShipmentRepository {
         status: InboundShipmentStatus,
     ) -> Result<InboundShipment> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let updated = sqlx::query(
-            "UPDATE inbound_shipments SET status = $1, updated_at = $2
-             WHERE id = $3 AND status <> 'cancelled'",
-        )
-        .bind(status.to_string())
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() == 0 {
-            let exists: Option<(uuid::Uuid,)> =
-                sqlx::query_as("SELECT id FROM inbound_shipments WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-            tx.rollback().await.map_err(map_db_error)?;
-            return Err(if exists.is_some() {
-                CommerceError::Conflict(
-                    "Cannot change the status of a cancelled inbound shipment".into(),
-                )
-            } else {
-                CommerceError::NotFound
-            });
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inbound_shipment.status_changed",
-                aggregate_type: "inbound_shipment",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "status": status.to_string(),
-                }),
-            },
-        )
-        .await?;
-        let shipment = Self::load_full_tx(&mut tx, id).await?;
+        let shipment = Self::advance_status_tx(&mut tx, id, status).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(shipment)
     }
 
     /// Create a new inbound shipment.
     pub async fn create_async(&self, input: CreateInboundShipment) -> Result<InboundShipment> {
-        if input.items.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "an inbound shipment requires at least one item".into(),
-            ));
-        }
-        let id = InboundShipmentId::new();
-        let now = Utc::now();
-        let number = format!("ASN-{}", &id.to_string()[..8]);
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        sqlx::query(
-            "INSERT INTO inbound_shipments (id, number, supplier_id, purchase_order_id, warehouse_id, carrier, tracking_number, status, expected_at, notes, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, $10)",
-        )
-        .bind(id)
-        .bind(&number)
-        .bind(input.supplier_id)
-        .bind(input.purchase_order_id)
-        .bind(input.warehouse_id.map(|w| *w.as_uuid()))
-        .bind(&input.carrier)
-        .bind(&input.tracking_number)
-        .bind(input.expected_at)
-        .bind(&input.notes)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        for item in &input.items {
-            sqlx::query(
-                "INSERT INTO inbound_shipment_items (id, inbound_shipment_id, product_id, sku, quantity_expected, quantity_received)
-                 VALUES ($1, $2, $3, $4, $5, 0)",
-            )
-            .bind(InboundShipmentItemId::new())
-            .bind(id)
-            .bind(*item.product_id.as_uuid())
-            .bind(&item.sku)
-            .bind(item.quantity_expected)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inbound_shipment.created",
-                aggregate_type: "inbound_shipment",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "number": &number,
-                    "supplier_id": input.supplier_id.to_string(),
-                    "purchase_order_id": input.purchase_order_id.map(|p| p.to_string()),
-                    "warehouse_id": input.warehouse_id.map(|w| w.to_string()),
-                    "status": "pending",
-                    "item_count": input.items.len(),
-                }),
-            },
-        )
-        .await?;
-
+        let shipment = Self::create_tx(&mut tx, &input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.require_full(id).await
+        Ok(shipment)
     }
 
     /// Get an inbound shipment by ID (with line items).
@@ -398,81 +520,10 @@ impl PgInboundShipmentRepository {
         item_id: InboundShipmentItemId,
         quantity: Decimal,
     ) -> Result<InboundShipment> {
-        if quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError("receive quantity must be positive".into()));
-        }
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let status = Self::lock_shipment(&mut tx, id).await?;
-        if status == InboundShipmentStatus::Cancelled {
-            return Err(CommerceError::ValidationError(
-                "Cannot receive against a cancelled inbound shipment".into(),
-            ));
-        }
-
-        let row: Option<(Decimal, Decimal)> = sqlx::query_as(
-            "SELECT quantity_expected, quantity_received FROM inbound_shipment_items WHERE id = $1 AND inbound_shipment_id = $2 FOR UPDATE",
-        )
-        .bind(item_id)
-        .bind(id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let Some((expected, current)) = row else {
-            return Err(CommerceError::NotFound);
-        };
-        let new_received = current + quantity;
-        if new_received > expected {
-            return Err(CommerceError::ValidationError(format!(
-                "receiving {quantity} would exceed the {expected} expected on this line ({current} already received)"
-            )));
-        }
-        sqlx::query(
-            "UPDATE inbound_shipment_items SET quantity_received = quantity_received + $1 WHERE id = $2",
-        )
-        .bind(quantity)
-        .bind(item_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        // Recompute the head status from line receipts, still under the same
-        // locks and reading this transaction's own write.
-        let shipment = Self::load_full_tx(&mut tx, id).await?;
-        let derived = shipment.derive_receipt_status();
-        let received_at = if derived == InboundShipmentStatus::Received { Some(now) } else { None };
-        sqlx::query(
-            "UPDATE inbound_shipments SET status = $1, received_at = COALESCE($2, received_at), updated_at = $3 WHERE id = $4",
-        )
-        .bind(derived.to_string())
-        .bind(received_at)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inbound_shipment.line_received",
-                aggregate_type: "inbound_shipment",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "item_id": item_id.to_string(),
-                    "quantity": quantity.to_string(),
-                    "new_received": new_received.to_string(),
-                    "status": derived.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let shipment = Self::receive_line_tx(&mut tx, id, item_id, quantity).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.require_full(id).await
+        Ok(shipment)
     }
 
     /// Cancel an inbound shipment.
@@ -485,36 +536,9 @@ impl PgInboundShipmentRepository {
     /// check — leaving a cancelled ASN holding received stock.
     pub async fn cancel_async(&self, id: InboundShipmentId) -> Result<InboundShipment> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let status = Self::lock_shipment(&mut tx, id).await?;
-        if status.is_terminal() {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot cancel an inbound shipment in status {status}"
-            )));
-        }
-        sqlx::query(
-            "UPDATE inbound_shipments SET status = 'cancelled', updated_at = $1 WHERE id = $2",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inbound_shipment.cancelled",
-                aggregate_type: "inbound_shipment",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "previous_status": status.to_string(),
-                    "status": "cancelled",
-                }),
-            },
-        )
-        .await?;
+        let shipment = Self::cancel_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.require_full(id).await
+        Ok(shipment)
     }
 }
 

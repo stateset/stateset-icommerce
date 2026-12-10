@@ -46,6 +46,7 @@ pub enum StorefrontAggregate {
     Refund,
     Shipment,
     Return,
+    Repository(&'static str),
 }
 
 impl StorefrontAggregate {
@@ -59,6 +60,7 @@ impl StorefrontAggregate {
             Self::Refund => "refund",
             Self::Shipment => "shipment",
             Self::Return => "return",
+            Self::Repository(label) => label,
         }
     }
 
@@ -71,6 +73,7 @@ impl StorefrontAggregate {
             // A shipment is created against an order; the missing thing is the order.
             Self::Shipment => "commerce.order_not_found",
             Self::Return => "commerce.return_not_found",
+            Self::Repository(_) => "commerce.not_found",
         }
     }
 
@@ -82,6 +85,7 @@ impl StorefrontAggregate {
             Self::Refund => "commerce.refund.rejected",
             Self::Shipment => "commerce.shipment.rejected",
             Self::Return => "commerce.return.rejected",
+            Self::Repository(_) => "commerce.rejected",
         }
     }
 }

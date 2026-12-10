@@ -53,6 +53,201 @@ fn ensure_consumable(lot: &Lot, now: chrono::DateTime<Utc>, operation: &str) -> 
 }
 
 impl SqliteLotRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateLot,
+    ) -> stateset_core::Result<Lot> {
+        if input.quantity <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(format!(
+                "Lot quantity must be greater than zero, got {}",
+                input.quantity
+            )));
+        }
+
+        let id = Uuid::new_v4();
+        let lot_number = input.lot_number.unwrap_or_else(|| generate_lot_number(&input.sku));
+        let now = Utc::now();
+        let production_date = input.production_date.unwrap_or(now);
+        let attributes_json = input
+            .attributes
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?
+            .unwrap_or_else(|| "{}".to_string());
+
+        tx.execute(
+            "INSERT INTO lots (id, lot_number, sku, status, quantity_produced, quantity_remaining,
+                               quantity_reserved, quantity_quarantined, production_date,
+                               expiration_date, best_before_date, supplier_lot, supplier_id,
+                               work_order_id, purchase_order_id, cost_per_unit, attributes, notes,
+                               created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '0', '0', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                id.to_string(),
+                &lot_number,
+                &input.sku,
+                LotStatus::Active.to_string(),
+                input.quantity.to_string(),
+                input.quantity.to_string(),
+                production_date.to_rfc3339(),
+                input.expiration_date.map(|d| d.to_rfc3339()),
+                input.best_before_date.map(|d| d.to_rfc3339()),
+                &input.supplier_lot,
+                input.supplier_id.map(|i| i.to_string()),
+                input.work_order_id.map(|i| i.to_string()),
+                input.purchase_order_id.map(|i| i.to_string()),
+                input.cost_per_unit.map(|c| c.to_string()),
+                &attributes_json,
+                &input.notes,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        // Record initial transaction
+        let tx_id = Uuid::new_v4();
+        let reference_id = input.work_order_id.or(input.purchase_order_id).unwrap_or(id);
+        let reference_type = if input.work_order_id.is_some() {
+            "work_order"
+        } else if input.purchase_order_id.is_some() {
+            "purchase_order"
+        } else {
+            "lot_creation"
+        };
+
+        tx.execute(
+            "INSERT INTO lot_transactions (id, lot_id, transaction_type, quantity, reference_type,
+                                           reference_id, to_location_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                tx_id.to_string(),
+                id.to_string(),
+                LotTransactionType::Received.to_string(),
+                input.quantity.to_string(),
+                reference_type,
+                reference_id.to_string(),
+                input.initial_location_id,
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        // If initial location specified, create lot_location entry
+        if let Some(location_id) = input.initial_location_id {
+            tx.execute(
+                "INSERT INTO lot_locations (lot_id, location_id, quantity, updated_at)
+                 VALUES (?, ?, ?, ?)",
+                rusqlite::params![
+                    id.to_string(),
+                    location_id,
+                    input.quantity.to_string(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        }
+
+        let lot = Lot {
+            id,
+            lot_number,
+            sku: input.sku,
+            status: LotStatus::Active,
+            quantity_produced: input.quantity,
+            quantity_remaining: input.quantity,
+            quantity_reserved: Decimal::ZERO,
+            quantity_quarantined: Decimal::ZERO,
+            production_date,
+            expiration_date: input.expiration_date,
+            best_before_date: input.best_before_date,
+            supplier_lot: input.supplier_lot,
+            supplier_id: input.supplier_id,
+            work_order_id: input.work_order_id,
+            purchase_order_id: input.purchase_order_id,
+            cost_per_unit: input.cost_per_unit,
+            attributes: input.attributes.unwrap_or(serde_json::json!({})),
+            notes: input.notes,
+            created_at: now,
+            updated_at: now,
+        };
+        // A placed lot is a receipt into the linked inventory balance.
+        super::stock_lot::change(
+            tx,
+            &lot,
+            input.initial_location_id,
+            lot.quantity_produced,
+            true,
+            &format!("Lot {} received ({reference_type} {reference_id})", lot.lot_number),
+            &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.created",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity_produced": lot.quantity_produced.to_string(),
+                    "initial_location_id": input.initial_location_id,
+                    "supplier_id": lot.supplier_id.map(|v| v.to_string()),
+                    "work_order_id": lot.work_order_id.map(|v| v.to_string()),
+                    "purchase_order_id": lot.purchase_order_id.map(|v| v.to_string()),
+                    "status": "active",
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(lot)
+    }
+    pub(super) fn quarantine_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        reason: &str,
+    ) -> stateset_core::Result<Lot> {
+        let now = Utc::now();
+
+        let lot = Self::load_lot_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+
+        // Only Active / OnHold lots enter quarantine; a second quarantine
+        // would otherwise zero the quarantined count, and terminal lots have
+        // nothing to hold.
+        ensure_transition(&lot, LotStatus::Quarantine, "quarantine")?;
+
+        // Lot, serials and inventory move together in this transaction.
+        Self::quarantine_lot_on(tx, &lot, reason, now)?;
+
+        Self::load_lot_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) fn release_quarantine_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> stateset_core::Result<Lot> {
+        let now = Utc::now();
+
+        let lot = Self::load_lot_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+
+        // Only a quarantined lot can be released back to Active; anything else
+        // (scrapped, recalled, consumed, expired…) must not be resurrected.
+        if lot.status != LotStatus::Quarantine {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot release quarantine on lot {} ({}): status is {} (not quarantine)",
+                lot.lot_number, lot.id, lot.status
+            )));
+        }
+        ensure_transition(&lot, LotStatus::Active, "release quarantine on")?;
+
+        Self::release_quarantine_on(tx, &lot, now)?;
+
+        Self::load_lot_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
     /// Hop budget for [`Self::ancestor_lots_on`]: deep enough for any real
     /// split/merge history, small enough that a corrupt table cannot turn a
     /// `trace` into an unbounded walk.
@@ -725,158 +920,11 @@ impl SqliteLotRepository {
 
 impl LotRepository for SqliteLotRepository {
     fn create(&self, input: CreateLot) -> Result<Lot> {
-        if input.quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(format!(
-                "Lot quantity must be greater than zero, got {}",
-                input.quantity
-            )));
-        }
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        let id = Uuid::new_v4();
-        let lot_number = input.lot_number.unwrap_or_else(|| generate_lot_number(&input.sku));
-        let now = Utc::now();
-        let production_date = input.production_date.unwrap_or(now);
-        let attributes_json = input
-            .attributes
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?
-            .unwrap_or_else(|| "{}".to_string());
-
-        tx.execute(
-            "INSERT INTO lots (id, lot_number, sku, status, quantity_produced, quantity_remaining,
-                               quantity_reserved, quantity_quarantined, production_date,
-                               expiration_date, best_before_date, supplier_lot, supplier_id,
-                               work_order_id, purchase_order_id, cost_per_unit, attributes, notes,
-                               created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, '0', '0', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                &lot_number,
-                &input.sku,
-                LotStatus::Active.to_string(),
-                input.quantity.to_string(),
-                input.quantity.to_string(),
-                production_date.to_rfc3339(),
-                input.expiration_date.map(|d| d.to_rfc3339()),
-                input.best_before_date.map(|d| d.to_rfc3339()),
-                &input.supplier_lot,
-                input.supplier_id.map(|i| i.to_string()),
-                input.work_order_id.map(|i| i.to_string()),
-                input.purchase_order_id.map(|i| i.to_string()),
-                input.cost_per_unit.map(|c| c.to_string()),
-                &attributes_json,
-                &input.notes,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Record initial transaction
-        let tx_id = Uuid::new_v4();
-        let reference_id = input.work_order_id.or(input.purchase_order_id).unwrap_or(id);
-        let reference_type = if input.work_order_id.is_some() {
-            "work_order"
-        } else if input.purchase_order_id.is_some() {
-            "purchase_order"
-        } else {
-            "lot_creation"
-        };
-
-        tx.execute(
-            "INSERT INTO lot_transactions (id, lot_id, transaction_type, quantity, reference_type,
-                                           reference_id, to_location_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                tx_id.to_string(),
-                id.to_string(),
-                LotTransactionType::Received.to_string(),
-                input.quantity.to_string(),
-                reference_type,
-                reference_id.to_string(),
-                input.initial_location_id,
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // If initial location specified, create lot_location entry
-        if let Some(location_id) = input.initial_location_id {
-            tx.execute(
-                "INSERT INTO lot_locations (lot_id, location_id, quantity, updated_at)
-                 VALUES (?, ?, ?, ?)",
-                rusqlite::params![
-                    id.to_string(),
-                    location_id,
-                    input.quantity.to_string(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        }
-
-        let lot = Lot {
-            id,
-            lot_number,
-            sku: input.sku,
-            status: LotStatus::Active,
-            quantity_produced: input.quantity,
-            quantity_remaining: input.quantity,
-            quantity_reserved: Decimal::ZERO,
-            quantity_quarantined: Decimal::ZERO,
-            production_date,
-            expiration_date: input.expiration_date,
-            best_before_date: input.best_before_date,
-            supplier_lot: input.supplier_lot,
-            supplier_id: input.supplier_id,
-            work_order_id: input.work_order_id,
-            purchase_order_id: input.purchase_order_id,
-            cost_per_unit: input.cost_per_unit,
-            attributes: input.attributes.unwrap_or(serde_json::json!({})),
-            notes: input.notes,
-            created_at: now,
-            updated_at: now,
-        };
-        // A placed lot is a receipt into the linked inventory balance.
-        super::stock_lot::change(
-            &tx,
-            &lot,
-            input.initial_location_id,
-            lot.quantity_produced,
-            true,
-            &format!("Lot {} received ({reference_type} {reference_id})", lot.lot_number),
-            &(now).to_rfc3339(),
-        )
-        .map_err(map_db_error)?;
-        let lot_id_str = lot.id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.created",
-                aggregate_type: "lot",
-                aggregate_id: &lot_id_str,
-                payload: serde_json::json!({
-                    "lot_id": lot_id_str,
-                    "lot_number": lot.lot_number,
-                    "sku": lot.sku,
-                    "quantity_produced": lot.quantity_produced.to_string(),
-                    "initial_location_id": input.initial_location_id,
-                    "supplier_id": lot.supplier_id.map(|v| v.to_string()),
-                    "work_order_id": lot.work_order_id.map(|v| v.to_string()),
-                    "purchase_order_id": lot.purchase_order_id.map(|v| v.to_string()),
-                    "status": "active",
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::create_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(lot)
+        Ok(result)
     }
 
     fn get(&self, id: Uuid) -> Result<Option<Lot>> {
@@ -1955,45 +2003,17 @@ impl LotRepository for SqliteLotRepository {
     fn quarantine(&self, id: Uuid, reason: &str) -> Result<Lot> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let lot = Self::load_lot_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-
-        // Only Active / OnHold lots enter quarantine; a second quarantine
-        // would otherwise zero the quarantined count, and terminal lots have
-        // nothing to hold.
-        ensure_transition(&lot, LotStatus::Quarantine, "quarantine")?;
-
-        // Lot, serials and inventory move together in this transaction.
-        Self::quarantine_lot_on(&tx, &lot, reason, now)?;
-
+        let result = Self::quarantine_tx(&tx, id, reason)?;
         tx.commit().map_err(map_db_error)?;
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn release_quarantine(&self, id: Uuid) -> Result<Lot> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let lot = Self::load_lot_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-
-        // Only a quarantined lot can be released back to Active; anything else
-        // (scrapped, recalled, consumed, expired…) must not be resurrected.
-        if lot.status != LotStatus::Quarantine {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot release quarantine on lot {} ({}): status is {} (not quarantine)",
-                lot.lot_number, lot.id, lot.status
-            )));
-        }
-        ensure_transition(&lot, LotStatus::Active, "release quarantine on")?;
-
-        Self::release_quarantine_on(&tx, &lot, now)?;
-
+        let result = Self::release_quarantine_tx(&tx, id)?;
         tx.commit().map_err(map_db_error)?;
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn get_transactions(&self, lot_id: Uuid, limit: u32) -> Result<Vec<LotTransaction>> {

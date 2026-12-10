@@ -16,7 +16,9 @@ use super::*;
 pub struct CreateLotInput {
     pub lot_number: Option<String>,
     pub sku: String,
-    pub quantity_produced: f64,
+    pub quantity_produced: Option<f64>,
+    /// Exact decimal quantity, preferred when present.
+    pub quantity_produced_exact: Option<String>,
     pub production_date: Option<String>,
     pub expiration_date: Option<String>,
     pub best_before_date: Option<String>,
@@ -199,7 +201,11 @@ fn create_lot_from_input(input: CreateLotInput) -> Result<stateset_core::CreateL
     Ok(stateset_core::CreateLot {
         lot_number: input.lot_number,
         sku: input.sku,
-        quantity: decimal_from_f64(input.quantity_produced, "lot quantity produced")?,
+        quantity: money_input(
+            input.quantity_produced_exact.as_deref(),
+            input.quantity_produced,
+            "lot quantity produced",
+        )?,
         production_date: parse_optional_datetime(input.production_date, "production date")?,
         expiration_date: parse_optional_datetime(input.expiration_date, "expiration date")?,
         best_before_date: parse_optional_datetime(input.best_before_date, "best before date")?,

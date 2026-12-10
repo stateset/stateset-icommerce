@@ -6,6 +6,8 @@
  */
 
 import { z } from 'zod';
+import { addDecimals } from '../utils/exact-decimal.js';
+import { decimalString } from '../utils/decimal-schema.js';
 import { applyRequired } from '../utils/apply-guard.js';
 
 /**
@@ -110,8 +112,7 @@ export const inventoryTools = [
     inputSchema: {
       sku: z.string().min(1).describe('Product SKU'),
       quantity: z
-        .number()
-        .int()
+        .union([decimalString, z.number().int().safe()])
         .describe('Quantity adjustment (positive to add, negative to subtract)'),
       reason: z
         .string()
@@ -132,13 +133,18 @@ export const inventoryTools = [
             sku,
             currentOnHand: stock?.totalOnHand || 0,
             adjustment: quantity,
-            newOnHand: (stock?.totalOnHand || 0) + quantity,
+            newOnHand:
+              typeof quantity === 'string' || typeof stock?.totalOnHand === 'string'
+                ? addDecimals(stock?.totalOnHand || 0, quantity)
+                : (stock?.totalOnHand || 0) + quantity,
             reason,
           },
         };
       }
 
-      await commerce.inventory.adjust(sku, quantity, reason);
+      if (typeof quantity === 'string')
+        await commerce.inventory.adjustAtLocation(sku, 1, quantity, reason);
+      else await commerce.inventory.adjust(sku, quantity, reason);
       const stock = await commerce.inventory.getStock(sku);
       return {
         success: true,

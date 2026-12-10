@@ -111,7 +111,11 @@ export class IdMapStore {
    * @returns {Array<{ externalId: string, statesetId: string, entityType: string, importedAt: string }>}
    */
   listByPlatform(platform, entityType = null) {
-    this.init();
+    if (
+      !this._initialized &&
+      !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='id_map'").get()
+    )
+      return [];
     if (entityType) {
       return this.db
         .prepare(

@@ -47,6 +47,265 @@ fn to_rusqlite(e: CommerceError) -> rusqlite::Error {
 }
 
 impl SqlitePurchaseOrderRepository {
+    pub(super) fn create_supplier_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateSupplier,
+    ) -> Result<Supplier> {
+        let id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+        let supplier_code = input.supplier_code.unwrap_or_else(generate_supplier_code);
+        let currency = resolve_currency_with_conn(input.currency, tx)?;
+
+        tx.execute(
+            "INSERT INTO suppliers (id, supplier_code, name, contact_name, email, phone, website,
+             address, city, state, postal_code, country, tax_id, payment_terms, currency,
+             lead_time_days, minimum_order, is_active, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                id.to_string(),
+                &supplier_code,
+                input.name,
+                input.contact_name,
+                input.email,
+                input.phone,
+                input.website,
+                input.address,
+                input.city,
+                input.state,
+                input.postal_code,
+                input.country,
+                input.tax_id,
+                input.payment_terms.unwrap_or_default().to_string(),
+                &currency,
+                input.lead_time_days,
+                input.minimum_order.map(|d| d.to_string()),
+                1,
+                input.notes,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier.created",
+                aggregate_type: "supplier",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "supplier_code": &supplier_code,
+                    "currency": &currency,
+                    "is_active": true,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::get_supplier_with_conn(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreatePurchaseOrder,
+    ) -> Result<PurchaseOrder> {
+        // Get supplier for defaults
+        let supplier =
+            Self::get_supplier_with_conn(tx, input.supplier_id)?.ok_or(CommerceError::NotFound)?;
+
+        let id = PurchaseOrderId::new();
+        let now = chrono::Utc::now();
+        let po_number = generate_po_number();
+        let order_date = input.order_date.unwrap_or(now);
+
+        tx.execute(
+            "INSERT INTO purchase_orders (id, po_number, supplier_id, status, order_date,
+             expected_date, ship_to_address, ship_to_city, ship_to_state, ship_to_postal_code,
+             ship_to_country, payment_terms, currency, subtotal, tax_amount, shipping_cost,
+             discount_amount, total, amount_paid, notes, supplier_notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                id.to_string(),
+                po_number,
+                input.supplier_id.to_string(),
+                PurchaseOrderStatus::Draft.to_string(),
+                order_date.to_rfc3339(),
+                input.expected_date.map(|d| d.to_rfc3339()),
+                input.ship_to_address,
+                input.ship_to_city,
+                input.ship_to_state,
+                input.ship_to_postal_code,
+                input.ship_to_country,
+                input.payment_terms.unwrap_or(supplier.payment_terms).to_string(),
+                input.currency.unwrap_or(supplier.currency),
+                "0",
+                input.tax_amount.unwrap_or_default().to_string(),
+                input.shipping_cost.unwrap_or_default().to_string(),
+                input.discount_amount.unwrap_or_default().to_string(),
+                "0",
+                "0",
+                input.notes,
+                input.supplier_notes,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        // Add items
+        let item_count = input.items.len();
+        for item in input.items {
+            let item_id = Uuid::new_v4();
+            let line_total = item.quantity * item.unit_cost
+                - item.discount_amount.unwrap_or_default()
+                + item.tax_amount.unwrap_or_default();
+
+            tx.execute(
+                "INSERT INTO purchase_order_items (id, purchase_order_id, product_id, sku, name,
+                 supplier_sku, quantity_ordered, quantity_received, unit_of_measure, unit_cost,
+                 line_total, tax_amount, discount_amount, expected_date, notes, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    item_id.to_string(),
+                    id.to_string(),
+                    item.product_id.map(|id| id.to_string()),
+                    item.sku,
+                    item.name,
+                    item.supplier_sku,
+                    item.quantity.to_string(),
+                    "0",
+                    item.unit_of_measure,
+                    item.unit_cost.to_string(),
+                    line_total.to_string(),
+                    item.tax_amount.unwrap_or_default().to_string(),
+                    item.discount_amount.unwrap_or_default().to_string(),
+                    item.expected_date.map(|d| d.to_rfc3339()),
+                    item.notes,
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        }
+
+        // Recalculate totals
+        Self::recalculate_totals_with_conn(tx, id)?;
+        let created = Self::get_po_with_conn(tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.created",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "po_number": &created.po_number,
+                    "supplier_id": created.supplier_id.to_string(),
+                    "status": created.status.to_string(),
+                    "currency": &created.currency,
+                    "total": created.total.to_string(),
+                    "item_count": item_count,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(created)
+    }
+    fn transition_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurchaseOrderId,
+        target: PurchaseOrderStatus,
+        extra_set: &str,
+        extra_params: &[&dyn rusqlite::ToSql],
+    ) -> rusqlite::Result<PurchaseOrder> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let target_str = target.to_string();
+        let id_str = id.to_string();
+        let sql = format!(
+            "UPDATE purchase_orders SET status = ?1, updated_at = ?2{extra_set}
+             WHERE id = ?3 AND status = ?4"
+        );
+
+        let current = Self::current_status(tx, id).map_err(to_rusqlite)?;
+        if !current.can_transition_to(target) {
+            return Err(to_rusqlite(CommerceError::Conflict(format!(
+                "Cannot transition purchase order {id} from '{current}' to '{target}'"
+            ))));
+        }
+
+        let current_str = current.to_string();
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&target_str, &now, &id_str, &current_str];
+        params.extend_from_slice(extra_params);
+
+        if tx.execute(&sql, params.as_slice())? == 0 {
+            return Err(to_rusqlite(CommerceError::Conflict(format!(
+                "Purchase order {id} changed concurrently; expected status '{current}'"
+            ))));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "from_status": current.to_string(),
+                    "to_status": target.to_string(),
+                }),
+            },
+        )?;
+
+        Self::get_po_with_conn(tx, id)
+            .map_err(to_rusqlite)?
+            .ok_or_else(|| to_rusqlite(CommerceError::NotFound))
+    }
+    pub(super) fn submit_for_approval_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurchaseOrderId,
+    ) -> rusqlite::Result<PurchaseOrder> {
+        Self::transition_tx(tx, id, PurchaseOrderStatus::PendingApproval, "", &[])
+    }
+    pub(super) fn approve_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurchaseOrderId,
+        approved_by: &str,
+    ) -> rusqlite::Result<PurchaseOrder> {
+        // `approved_by`/`approved_at` are stamped by the same guarded UPDATE, so
+        // a refused approval never leaves an approver on an unapproved PO.
+        let approved_at = chrono::Utc::now().to_rfc3339();
+        Self::transition_tx(
+            tx,
+            id,
+            PurchaseOrderStatus::Approved,
+            ", approved_by = ?5, approved_at = ?6",
+            &[&approved_by, &approved_at],
+        )
+    }
+    pub(super) fn send_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurchaseOrderId,
+    ) -> rusqlite::Result<PurchaseOrder> {
+        let sent_at = chrono::Utc::now().to_rfc3339();
+        Self::transition_tx(tx, id, PurchaseOrderStatus::Sent, ", sent_at = ?5", &[&sent_at])
+    }
+    pub(super) fn cancel_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurchaseOrderId,
+    ) -> rusqlite::Result<PurchaseOrder> {
+        Self::transition_tx(tx, id, PurchaseOrderStatus::Cancelled, "", &[])
+    }
+    pub(super) fn receive_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurchaseOrderId,
+        input: &ReceivePurchaseOrderItems,
+    ) -> rusqlite::Result<PurchaseOrder> {
+        super::receiving::SqliteReceivingRepository::receive_po_tx(tx, id.into(), input.clone())?;
+        Self::get_po_with_conn(tx, id)
+            .map_err(to_rusqlite)?
+            .ok_or_else(|| to_rusqlite(CommerceError::NotFound))
+    }
+
     pub(super) fn receive_quantities_tx(
         tx: &rusqlite::Transaction<'_>,
         id: PurchaseOrderId,
@@ -485,49 +744,8 @@ impl SqlitePurchaseOrderRepository {
         extra_set: &str,
         extra_params: &[&dyn rusqlite::ToSql],
     ) -> Result<PurchaseOrder> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let target_str = target.to_string();
-        let id_str = id.to_string();
-        let sql = format!(
-            "UPDATE purchase_orders SET status = ?1, updated_at = ?2{extra_set}
-             WHERE id = ?3 AND status = ?4"
-        );
-
         with_immediate_transaction(&self.pool, |tx| {
-            let current = Self::current_status(tx, id).map_err(to_rusqlite)?;
-            if !current.can_transition_to(target) {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Cannot transition purchase order {id} from '{current}' to '{target}'"
-                ))));
-            }
-
-            let current_str = current.to_string();
-            let mut params: Vec<&dyn rusqlite::ToSql> =
-                vec![&target_str, &now, &id_str, &current_str];
-            params.extend_from_slice(extra_params);
-
-            if tx.execute(&sql, params.as_slice())? == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Purchase order {id} changed concurrently; expected status '{current}'"
-                ))));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "purchase_order.status_changed",
-                    aggregate_type: "purchase_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "from_status": current.to_string(),
-                        "to_status": target.to_string(),
-                    }),
-                },
-            )?;
-
-            Self::get_po_with_conn(tx, id)
-                .map_err(to_rusqlite)?
-                .ok_or_else(|| to_rusqlite(CommerceError::NotFound))
+            Self::transition_tx(tx, id, target, extra_set, extra_params)
         })
     }
 
@@ -602,59 +820,9 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     fn create_supplier(&self, input: CreateSupplier) -> Result<Supplier> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let now = chrono::Utc::now();
-        let supplier_code = input.supplier_code.unwrap_or_else(generate_supplier_code);
-        let currency = resolve_currency_with_conn(input.currency, &tx)?;
-
-        tx.execute(
-            "INSERT INTO suppliers (id, supplier_code, name, contact_name, email, phone, website,
-             address, city, state, postal_code, country, tax_id, payment_terms, currency,
-             lead_time_days, minimum_order, is_active, notes, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                id.to_string(),
-                &supplier_code,
-                input.name,
-                input.contact_name,
-                input.email,
-                input.phone,
-                input.website,
-                input.address,
-                input.city,
-                input.state,
-                input.postal_code,
-                input.country,
-                input.tax_id,
-                input.payment_terms.unwrap_or_default().to_string(),
-                &currency,
-                input.lead_time_days,
-                input.minimum_order.map(|d| d.to_string()),
-                1,
-                input.notes,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "supplier.created",
-                aggregate_type: "supplier",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "supplier_code": &supplier_code,
-                    "currency": &currency,
-                    "is_active": true,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::create_supplier_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Self::get_supplier_with_conn(&conn, id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn get_supplier(&self, id: Uuid) -> Result<Option<Supplier>> {
@@ -813,111 +981,9 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     fn create(&self, input: CreatePurchaseOrder) -> Result<PurchaseOrder> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        // Get supplier for defaults
-        let supplier =
-            Self::get_supplier_with_conn(&tx, input.supplier_id)?.ok_or(CommerceError::NotFound)?;
-
-        let id = PurchaseOrderId::new();
-        let now = chrono::Utc::now();
-        let po_number = generate_po_number();
-        let order_date = input.order_date.unwrap_or(now);
-
-        tx.execute(
-            "INSERT INTO purchase_orders (id, po_number, supplier_id, status, order_date,
-             expected_date, ship_to_address, ship_to_city, ship_to_state, ship_to_postal_code,
-             ship_to_country, payment_terms, currency, subtotal, tax_amount, shipping_cost,
-             discount_amount, total, amount_paid, notes, supplier_notes, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                id.to_string(),
-                po_number,
-                input.supplier_id.to_string(),
-                PurchaseOrderStatus::Draft.to_string(),
-                order_date.to_rfc3339(),
-                input.expected_date.map(|d| d.to_rfc3339()),
-                input.ship_to_address,
-                input.ship_to_city,
-                input.ship_to_state,
-                input.ship_to_postal_code,
-                input.ship_to_country,
-                input.payment_terms.unwrap_or(supplier.payment_terms).to_string(),
-                input.currency.unwrap_or(supplier.currency),
-                "0",
-                input.tax_amount.unwrap_or_default().to_string(),
-                input.shipping_cost.unwrap_or_default().to_string(),
-                input.discount_amount.unwrap_or_default().to_string(),
-                "0",
-                "0",
-                input.notes,
-                input.supplier_notes,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Add items
-        let item_count = input.items.len();
-        for item in input.items {
-            let item_id = Uuid::new_v4();
-            let line_total = item.quantity * item.unit_cost
-                - item.discount_amount.unwrap_or_default()
-                + item.tax_amount.unwrap_or_default();
-
-            tx.execute(
-                "INSERT INTO purchase_order_items (id, purchase_order_id, product_id, sku, name,
-                 supplier_sku, quantity_ordered, quantity_received, unit_of_measure, unit_cost,
-                 line_total, tax_amount, discount_amount, expected_date, notes, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    item_id.to_string(),
-                    id.to_string(),
-                    item.product_id.map(|id| id.to_string()),
-                    item.sku,
-                    item.name,
-                    item.supplier_sku,
-                    item.quantity.to_string(),
-                    "0",
-                    item.unit_of_measure,
-                    item.unit_cost.to_string(),
-                    line_total.to_string(),
-                    item.tax_amount.unwrap_or_default().to_string(),
-                    item.discount_amount.unwrap_or_default().to_string(),
-                    item.expected_date.map(|d| d.to_rfc3339()),
-                    item.notes,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        }
-
-        // Recalculate totals
-        Self::recalculate_totals_with_conn(&tx, id)?;
-        let created = Self::get_po_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "purchase_order.created",
-                aggregate_type: "purchase_order",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "po_number": &created.po_number,
-                    "supplier_id": created.supplier_id.to_string(),
-                    "status": created.status.to_string(),
-                    "currency": &created.currency,
-                    "total": created.total.to_string(),
-                    "item_count": item_count,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::create_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(created)
+        Ok(result)
     }
 
     fn get(&self, id: PurchaseOrderId) -> Result<Option<PurchaseOrder>> {
@@ -1119,24 +1185,15 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     }
 
     fn submit_for_approval(&self, id: PurchaseOrderId) -> Result<PurchaseOrder> {
-        self.transition(id, PurchaseOrderStatus::PendingApproval, "", &[])
+        with_immediate_transaction(&self.pool, |tx| Self::submit_for_approval_tx(tx, id))
     }
 
     fn approve(&self, id: PurchaseOrderId, approved_by: &str) -> Result<PurchaseOrder> {
-        // `approved_by`/`approved_at` are stamped by the same guarded UPDATE, so
-        // a refused approval never leaves an approver on an unapproved PO.
-        let approved_at = chrono::Utc::now().to_rfc3339();
-        self.transition(
-            id,
-            PurchaseOrderStatus::Approved,
-            ", approved_by = ?5, approved_at = ?6",
-            &[&approved_by, &approved_at],
-        )
+        with_immediate_transaction(&self.pool, |tx| Self::approve_tx(tx, id, approved_by))
     }
 
     fn send(&self, id: PurchaseOrderId) -> Result<PurchaseOrder> {
-        let sent_at = chrono::Utc::now().to_rfc3339();
-        self.transition(id, PurchaseOrderStatus::Sent, ", sent_at = ?5", &[&sent_at])
+        with_immediate_transaction(&self.pool, |tx| Self::send_tx(tx, id))
     }
 
     fn acknowledge(
@@ -1157,7 +1214,7 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     }
 
     fn cancel(&self, id: PurchaseOrderId) -> Result<PurchaseOrder> {
-        self.transition(id, PurchaseOrderStatus::Cancelled, "", &[])
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_tx(tx, id))
     }
 
     fn receive(
@@ -1165,16 +1222,7 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
         id: PurchaseOrderId,
         input: ReceivePurchaseOrderItems,
     ) -> Result<PurchaseOrder> {
-        with_immediate_transaction(&self.pool, |tx| {
-            super::receiving::SqliteReceivingRepository::receive_po_tx(
-                tx,
-                id.into(),
-                input.clone(),
-            )?;
-            Self::get_po_with_conn(tx, id)
-                .map_err(to_rusqlite)?
-                .ok_or_else(|| to_rusqlite(CommerceError::NotFound))
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::receive_tx(tx, id, &input))
     }
 
     fn complete(&self, id: PurchaseOrderId) -> Result<PurchaseOrder> {

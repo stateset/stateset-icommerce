@@ -42,7 +42,7 @@ const SEGMENT_PAGE_SIZE = 1000;
  * strings in the engine (JSON-encoded for non-string values). Returns an error
  * string for anything the engine cannot represent rather than dropping it.
  */
-function toEngineRules(conditions, conditionLogic) {
+export function toEngineRules(conditions, conditionLogic) {
   if (conditionLogic === 'any') {
     return { error: "conditionLogic 'any' is not supported by the engine; rules are all-of" };
   }

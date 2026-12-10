@@ -48,7 +48,7 @@
       "readmePath": "bindings/dotnet/README.md",
       "coverageLevel": "detailed",
       "packageName": "StateSet.Embedded",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "sourceFiles": [
         "bindings/dotnet/dotnet/StateSet/StateSetCommerce.cs",
         "bindings/dotnet/dotnet/StateSet/APIs.cs",
@@ -7211,7 +7211,7 @@
       "readmePath": "bindings/java/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "com.stateset:embedded",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "targetJava": "11"
     },
     {
@@ -7222,7 +7222,7 @@
       "readmePath": null,
       "coverageLevel": "package-manifest",
       "packageName": "com.stateset:embedded-kotlin",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "targetJava": "11"
     },
     {
@@ -7233,7 +7233,7 @@
       "readmePath": "bindings/node/README.md",
       "coverageLevel": "detailed",
       "packageName": "@stateset/embedded",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "runtime": "napi-rs",
       "entrypointCount": 12,
       "packedFilePatternCount": 12,
@@ -7311,7 +7311,7 @@
       "readmePath": "bindings/php/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "stateset/embedded",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "requiresPhp": ">=8.1",
       "autoloadFiles": [
         "stubs/StateSet.php"
@@ -7328,7 +7328,7 @@
       "readmePath": "bindings/python/README.md",
       "coverageLevel": "detailed",
       "packageName": "stateset-embedded",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "requiresPython": ">=3.9",
       "optionalDependencyGroups": [
         "agents",
@@ -7752,7 +7752,7 @@
       "readmePath": "bindings/ruby/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "stateset_embedded",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "requiredVersion": ">= 3.0",
       "nativeExtensions": [
         "ext/stateset_embedded/extconf.rb"
@@ -8313,7 +8313,7 @@
       "readmePath": "bindings/wasm/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "@stateset/embedded-wasm",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "entrypoints": {
         "main": "pkg/stateset_embedded.js",
         "module": "pkg/stateset_embedded.js",

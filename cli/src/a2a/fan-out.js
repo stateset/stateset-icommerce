@@ -156,7 +156,7 @@ function aggregateResponses(taskType, responses, strategy) {
  *
  * @returns {Object} Coordinator API
  */
-export function createFanOutCoordinator() {
+export function createFanOutCoordinator(saved) {
   /** @type {Map<string, Object>} */
   const _coordinations = new Map();
 
@@ -451,7 +451,23 @@ export function createFanOutCoordinator() {
     }
   }
 
+  if (saved) {
+    const coord = { ...saved, _waiters: [], _timeoutHandle: null };
+    _coordinations.set(coord.id, coord);
+    if (coord.status === 'pending') {
+      const remaining = Date.parse(coord.createdAt) + coord.timeoutMs - Date.now();
+      if (remaining <= 0) _handleTimeout(coord.id);
+      else coord._timeoutHandle = setTimeout(() => _handleTimeout(coord.id), remaining);
+    }
+  }
+
   return {
+    snapshot(id) {
+      const coord = _coordinations.get(id);
+      if (!coord) return null;
+      const { _waiters, _timeoutHandle, ...persistent } = coord;
+      return structuredClone(persistent);
+    },
     scatter,
     registerResponse,
     getStatus,

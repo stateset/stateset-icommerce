@@ -43,59 +43,10 @@ struct MappingRow {
 }
 
 impl PgChannelRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_channel(row: ChannelRow) -> Result<Channel> {
-        let channel_type: ChannelType = row.channel_type.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid channel.channel_type '{}': {}",
-                row.channel_type, e
-            ))
-        })?;
-        let status: ChannelStatus = row.status.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid channel.status '{}': {}", row.status, e))
-        })?;
-        let tags: Vec<String> = serde_json::from_value(row.tags)
-            .map_err(|e| CommerceError::DatabaseError(format!("Invalid channel.tags: {e}")))?;
-        Ok(Channel {
-            id: row.id.into(),
-            name: row.name,
-            channel_type,
-            integration: row.integration,
-            status,
-            api_locked: row.api_locked,
-            default_warehouse_id: row.default_warehouse_id.map(Into::into),
-            tags,
-            metadata: row.metadata,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_mapping(row: MappingRow) -> ChannelProductMapping {
-        ChannelProductMapping {
-            channel_id: row.channel_id.into(),
-            channel_sku: row.channel_sku,
-            product_id: row.product_id.into(),
-            internal_sku: row.internal_sku,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<Channel>> {
-        let row = sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-        row.map(Self::row_to_channel).transpose()
-    }
-
-    /// Create a channel (async)
-    pub async fn create_async(&self, input: CreateChannel) -> Result<Channel> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateChannel,
+    ) -> Result<Channel> {
         let id = ChannelId::new();
         let id_str = id.to_string();
         let now = Utc::now();
@@ -104,7 +55,6 @@ impl PgChannelRepository {
         let tags = serde_json::to_value(&input.tags)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO channels (id, name, channel_type, integration, status, api_locked, default_warehouse_id, tags, metadata, created_at, updated_at)
              VALUES ($1, $2, $3, $4, 'active', FALSE, $5, $6, $7, $8, $8)",
@@ -142,64 +92,15 @@ impl PgChannelRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_channel(row)
     }
-
-    /// Get a channel by ID (async)
-    pub async fn get_async(&self, id: ChannelId) -> Result<Option<Channel>> {
-        self.fetch_async(id.into()).await
-    }
-
-    /// Load a channel for update, holding its row for the rest of `tx`.
-    ///
-    /// Every merge-semantics write reads the whole row and writes the whole row
-    /// back, so the read and the write have to be one step: otherwise a
-    /// concurrent `set_lock` / `delete` / `update` that lands between them is
-    /// silently overwritten by this call's stale copy.
-    /// Read a channel on the caller's transaction holding `FOR SHARE`, or
-    /// `None` when it does not exist: for write paths in other modules that
-    /// decide on the channel's type (e.g. purgatory ingest's `can_ingest`).
-    pub(crate) async fn load_channel_for_share_in_tx(
+    pub(super) async fn update_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        id: Uuid,
-    ) -> Result<Option<Channel>> {
-        sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1 FOR SHARE")
-            .bind(id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .map(Self::row_to_channel)
-            .transpose()
-    }
-
-    async fn lock_channel_in_tx(
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        id: Uuid,
+        id: ChannelId,
+        input: UpdateChannel,
     ) -> Result<Channel> {
-        let row =
-            sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        Self::row_to_channel(row)
-    }
-
-    /// Update a channel with PATCH/merge semantics (async).
-    ///
-    /// Rejects mutations on API-locked channels with `Conflict`, mirroring
-    /// the SQLite implementation. The lock check, the merge and the write share
-    /// one transaction with the row held `FOR UPDATE`, and the write is guarded
-    /// on `api_locked = false` as well: read on the pool and written
-    /// unconditionally, a `set_lock` committing in between was ignored (the
-    /// locked channel was mutated anyway) and a concurrent `delete` was undone,
-    /// because the merge wrote back every column from a stale snapshot.
-    pub async fn update_async(&self, id: ChannelId, input: UpdateChannel) -> Result<Channel> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let existing = Self::lock_channel_in_tx(&mut tx, id.into()).await?;
+        let existing = Self::lock_channel_in_tx(tx, id.into()).await?;
         if existing.api_locked {
             return Err(CommerceError::Conflict("channel is API-locked".into()));
         }
@@ -256,9 +157,193 @@ impl PgChannelRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_channel(row)
+    }
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: ChannelId,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let existing = Self::lock_channel_in_tx(tx, id.into()).await?;
+        if existing.api_locked {
+            return Err(CommerceError::Conflict("channel is API-locked".into()));
+        }
+        sqlx::query("UPDATE channels SET status = 'deleted' WHERE id = $1 AND api_locked = false")
+            .bind(Uuid::from(id))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if existing.status != ChannelStatus::Deleted {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "channel.deleted",
+                    aggregate_type: "channel",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "channel_id": &id_str,
+                        "status": "deleted",
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    pub(super) async fn set_lock_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: ChannelId,
+        locked: bool,
+    ) -> Result<Channel> {
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let updated =
+            sqlx::query("UPDATE channels SET api_locked = $1, updated_at = $2 WHERE id = $3")
+                .bind(locked)
+                .bind(now)
+                .bind(Uuid::from(id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if updated.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "channel.lock_changed",
+                aggregate_type: "channel",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "channel_id": &id_str,
+                    "api_locked": locked,
+                }),
+            },
+        )
+        .await?;
+        let row = sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1")
+            .bind(Uuid::from(id))
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        Self::row_to_channel(row)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_channel(row: ChannelRow) -> Result<Channel> {
+        let channel_type: ChannelType = row.channel_type.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid channel.channel_type '{}': {}",
+                row.channel_type, e
+            ))
+        })?;
+        let status: ChannelStatus = row.status.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid channel.status '{}': {}", row.status, e))
+        })?;
+        let tags: Vec<String> = serde_json::from_value(row.tags)
+            .map_err(|e| CommerceError::DatabaseError(format!("Invalid channel.tags: {e}")))?;
+        Ok(Channel {
+            id: row.id.into(),
+            name: row.name,
+            channel_type,
+            integration: row.integration,
+            status,
+            api_locked: row.api_locked,
+            default_warehouse_id: row.default_warehouse_id.map(Into::into),
+            tags,
+            metadata: row.metadata,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_mapping(row: MappingRow) -> ChannelProductMapping {
+        ChannelProductMapping {
+            channel_id: row.channel_id.into(),
+            channel_sku: row.channel_sku,
+            product_id: row.product_id.into(),
+            internal_sku: row.internal_sku,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<Channel>> {
+        let row = sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_db_error)?;
+        row.map(Self::row_to_channel).transpose()
+    }
+
+    /// Create a channel (async)
+    pub async fn create_async(&self, input: CreateChannel) -> Result<Channel> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Get a channel by ID (async)
+    pub async fn get_async(&self, id: ChannelId) -> Result<Option<Channel>> {
+        self.fetch_async(id.into()).await
+    }
+
+    /// Load a channel for update, holding its row for the rest of `tx`.
+    ///
+    /// Every merge-semantics write reads the whole row and writes the whole row
+    /// back, so the read and the write have to be one step: otherwise a
+    /// concurrent `set_lock` / `delete` / `update` that lands between them is
+    /// silently overwritten by this call's stale copy.
+    /// Read a channel on the caller's transaction holding `FOR SHARE`, or
+    /// `None` when it does not exist: for write paths in other modules that
+    /// decide on the channel's type (e.g. purgatory ingest's `can_ingest`).
+    pub(crate) async fn load_channel_for_share_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<Channel>> {
+        sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1 FOR SHARE")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .map(Self::row_to_channel)
+            .transpose()
+    }
+
+    async fn lock_channel_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Channel> {
+        let row =
+            sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        Self::row_to_channel(row)
+    }
+
+    /// Update a channel with PATCH/merge semantics (async).
+    ///
+    /// Rejects mutations on API-locked channels with `Conflict`, mirroring
+    /// the SQLite implementation. The lock check, the merge and the write share
+    /// one transaction with the row held `FOR UPDATE`, and the write is guarded
+    /// on `api_locked = false` as well: read on the pool and written
+    /// unconditionally, a `set_lock` committing in between was ignored (the
+    /// locked channel was mutated anyway) and a concurrent `delete` was undone,
+    /// because the merge wrote back every column from a stale snapshot.
+    pub async fn update_async(&self, id: ChannelId, input: UpdateChannel) -> Result<Channel> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     /// List channels (async). Soft-deleted channels are always excluded.
@@ -315,72 +400,18 @@ impl PgChannelRepository {
     /// probe runs only when the guard matched nothing, and only to tell
     /// "gone" from "locked".
     pub async fn delete_async(&self, id: ChannelId) -> Result<()> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let existing = Self::lock_channel_in_tx(&mut tx, id.into()).await?;
-        if existing.api_locked {
-            return Err(CommerceError::Conflict("channel is API-locked".into()));
-        }
-        sqlx::query("UPDATE channels SET status = 'deleted' WHERE id = $1 AND api_locked = false")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        if existing.status != ChannelStatus::Deleted {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "channel.deleted",
-                    aggregate_type: "channel",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "channel_id": &id_str,
-                        "status": "deleted",
-                    }),
-                },
-            )
-            .await?;
-        }
+        Self::delete_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
     /// Set the channel's lock state (async). Lock changes bypass the lock check.
     pub async fn set_lock_async(&self, id: ChannelId, locked: bool) -> Result<Channel> {
-        let id_str = id.to_string();
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let updated =
-            sqlx::query("UPDATE channels SET api_locked = $1, updated_at = $2 WHERE id = $3")
-                .bind(locked)
-                .bind(now)
-                .bind(Uuid::from(id))
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        if updated.rows_affected() == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "channel.lock_changed",
-                aggregate_type: "channel",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "channel_id": &id_str,
-                    "api_locked": locked,
-                }),
-            },
-        )
-        .await?;
-        let row = sqlx::query_as::<_, ChannelRow>("SELECT * FROM channels WHERE id = $1")
-            .bind(Uuid::from(id))
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+        let result = Self::set_lock_tx(&mut tx, id, locked).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Self::row_to_channel(row)
+        Ok(result)
     }
 
     /// Bulk upsert/delete channel SKU mappings (async). Returns affected count.

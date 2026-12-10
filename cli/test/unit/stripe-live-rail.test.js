@@ -12,6 +12,7 @@ import {
 } from '../../src/adapters/stripe/index.js';
 import { toMinorUnits, fromMinorUnits, fromSignedMinorUnits } from '../../src/tools/providers/money.js';
 import { WebhookSource, WebhookServer, WebhookSourceTemplates } from '../../src/webhooks/server.js';
+import { stripeHostOperations } from '../../src/kernel-host/provider-handler.js';
 
 const require = createRequire(import.meta.url);
 const { Commerce } = require('@stateset/embedded');
@@ -381,6 +382,14 @@ describe('StripeLiveRail end-to-end lifecycle + double-entry GL reconciliation',
         signedPayout.signatureHeader,
       );
       assert.equal(payoutReplay.duplicate, true);
+      const webhook = stripeHostOperations(rail).ingest_payment_provider_webhook;
+      const args = {
+        eventType: payoutEvt.type, eventId: payoutEvt.id,
+        payload: { rawBody: signedPayout.rawBody, signature: signedPayout.signatureHeader },
+      };
+      assert.equal((await webhook({args, commandId: 'webhook-retry'})).reference, payoutEvt.id);
+      await assert.rejects(webhook({ args: {...args, eventType: 'charge.refunded'} }), /scope/);
+      await assert.rejects(webhook({ args: {...args, payload: {...args.payload, signature: 'unverified'}} }), /signature/);
 
       // Tampered payload with same event ID must throw conflict
       const tampered = makeSignedWebhook(
@@ -646,6 +655,37 @@ describe('StripeLiveRail end-to-end lifecycle + double-entry GL reconciliation',
       assert.equal(claim2.claimed, false);
       assert.equal(claim2.duplicate, true);
       assert.deepEqual(claim2.result, { ok: true });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('records exact scoped payout items once across pagination and rejects overlapping batches', async () => {
+    const store = new StripeRailStore(':memory:');
+    const adapter = {
+      config: { stripeAccountId: 'acct_test' },
+      retrievePayout: async id => ({id, status: 'paid', currency: 'usd', arrival_date: 1796083200}),
+      async listBalanceTransactions(params) {
+        assert.equal(params.payout, 'po_sample');
+        assert.deepEqual(params.expand, ['data.source']);
+        const second = Boolean(params.starting_after);
+        return {has_more: !second, data: [{
+          id: second ? 'txn_2' : 'txn_1', net: second ? -123 : 1045, currency: 'usd',
+          source: {payment_intent: second ? 'pi_2' : 'pi_1'},
+        }]};
+      },
+    };
+    try {
+      const settle = stripeHostOperations({store, adapter}).create_payment_settlement_batch;
+      const args = {providerId: 'stripe', payoutReference: 'po_sample'};
+      const first = await settle({args});
+      assert.equal(first.result.totalSettledAmount, '9.22');
+      assert.equal(first.result.count, 2);
+      assert.deepEqual(await settle({args}), first);
+      await assert.rejects(settle({args: {...args, intentIds: ['pi_other']}}), /matching/);
+      await assert.rejects(settle({args: {...args, intentIds: ['pi_1']}}), /unique/i);
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM kernel_stripe_settlement_batches').get().n, 1);
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM kernel_stripe_settlement_items').get().n, 2);
     } finally {
       store.close();
     }

@@ -275,15 +275,15 @@ impl PgInvoiceRepository {
     /// `guard_sql`, so the check and the write cannot be separated by a
     /// concurrent writer; 0 affected rows is reported as a
     /// [`CommerceError::Conflict`] naming the blocking status.
-    async fn guarded_status_change_async(
+    async fn guarded_status_change_tx(
         &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
         new_status: InvoiceStatus,
         guard_sql: &str,
         timestamp_column: Option<&str>,
         action: &str,
     ) -> Result<Invoice> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let now = Utc::now();
 
         let current: String =
@@ -325,7 +325,7 @@ impl PgInvoiceRepository {
         }
 
         if new_status == InvoiceStatus::Sent {
-            super::credit_control::check_invoice(&mut tx, id).await?;
+            super::credit_control::check_invoice(tx, id).await?;
         }
         if new_status == InvoiceStatus::Voided {
             let (total, balance) = sqlx::query_as::<_, (Decimal, Decimal)>(
@@ -348,7 +348,7 @@ impl PgInvoiceRepository {
                 ));
             }
             super::ledger_reversal::reverse_source(
-                &mut tx,
+                tx,
                 &super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone()),
                 "invoice",
                 id,
@@ -359,7 +359,7 @@ impl PgInvoiceRepository {
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.status_changed",
                 aggregate_type: "invoice",
@@ -376,7 +376,6 @@ impl PgInvoiceRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
     }
 
@@ -424,6 +423,16 @@ impl PgInvoiceRepository {
 
     // Async implementations
     pub async fn create_async(&self, input: CreateInvoice) -> Result<Invoice> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let invoice = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateInvoice,
+    ) -> Result<Invoice> {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let invoice_number = generate_invoice_number();
@@ -432,8 +441,6 @@ impl PgInvoiceRepository {
             invoice_date + chrono::Duration::days(input.days_until_due.unwrap_or(30) as i64)
         });
 
-        // Start transaction
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
 
         sqlx::query(
@@ -548,7 +555,7 @@ impl PgInvoiceRepository {
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.created",
                 aggregate_type: "invoice",
@@ -567,8 +574,6 @@ impl PgInvoiceRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(invoice)
     }
@@ -859,11 +864,23 @@ impl PgInvoiceRepository {
     }
 
     pub async fn send_async(&self, id: Uuid) -> Result<Invoice> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let invoice = self.send_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) async fn send_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Invoice> {
         // `send` was an unguarded status flip too: sending a voided or
         // written-off invoice pushed it back to `sent`, which puts its full
         // balance back into AR aging and the collection reports, and sending a
         // paid invoice discarded the `paid` status while leaving `paid_at` set.
-        self.guarded_status_change_async(
+        self.guarded_status_change_tx(
+            tx,
             id,
             InvoiceStatus::Sent,
             "status IN ('draft','sent','viewed')",
@@ -921,6 +938,17 @@ impl PgInvoiceRepository {
         id: Uuid,
         payment: RecordInvoicePayment,
     ) -> Result<Invoice> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let invoice = Self::record_payment_tx(&mut tx, id, payment).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) async fn record_payment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        payment: RecordInvoicePayment,
+    ) -> Result<Invoice> {
         if payment.payment_id.is_some_and(|id| id.is_nil()) {
             return Err(CommerceError::ValidationError("Payment ID cannot be nil".to_string()));
         }
@@ -930,7 +958,6 @@ impl PgInvoiceRepository {
             ));
         }
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let now = Utc::now();
 
         // Lock the invoice row for the duration of the transaction so concurrent
@@ -975,7 +1002,7 @@ impl PgInvoiceRepository {
                 }
                 // Return the invoice unchanged: the payment already landed.
                 let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
-                tx.commit().await.map_err(map_db_error)?;
+
                 return Ok(invoice);
             }
         }
@@ -1056,14 +1083,12 @@ impl PgInvoiceRepository {
         // read that could fail after the payment already committed — which would
         // surface an error for a payment that actually landed and tempt the
         // caller to retry and double-pay.
-        super::accounts_receivable::PgAccountsReceivableRepository::recalculate_invoice_tx(
-            &mut tx, id,
-        )
-        .await?;
+        super::accounts_receivable::PgAccountsReceivableRepository::recalculate_invoice_tx(tx, id)
+            .await?;
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.payment_recorded",
                 aggregate_type: "invoice",
@@ -1082,15 +1107,26 @@ impl PgInvoiceRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
     }
 
     pub async fn void_async(&self, id: Uuid) -> Result<Invoice> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let invoice = self.void_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) async fn void_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Invoice> {
         // Voiding a *paid* invoice silently erases recognized receivable, and
         // re-voiding an already terminal invoice is a no-op that reads as
         // success; both are rejected.
-        self.guarded_status_change_async(
+        self.guarded_status_change_tx(
+            tx,
             id,
             InvoiceStatus::Voided,
             &format!("status IN {OPEN_STATUS_SQL_LIST}"),
@@ -1124,11 +1160,23 @@ impl PgInvoiceRepository {
     }
 
     pub async fn dispute_async(&self, id: Uuid) -> Result<Invoice> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let invoice = self.dispute_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) async fn dispute_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Invoice> {
         // A paid invoice may legitimately be disputed (chargeback), so only the
         // terminal set is rejected: flipping a voided or written-off invoice to
         // `disputed` would resurrect its balance into AR aging, which excludes
         // only paid/voided/written_off.
-        self.guarded_status_change_async(
+        self.guarded_status_change_tx(
+            tx,
             id,
             InvoiceStatus::Disputed,
             "status NOT IN ('voided', 'cancelled', 'written_off')",

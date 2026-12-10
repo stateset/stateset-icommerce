@@ -48,6 +48,317 @@ struct BomComponentRow {
 }
 
 impl PgBomRepository {
+    async fn get_components_on(
+        conn: &mut sqlx::PgConnection,
+        bom_id: Uuid,
+    ) -> Result<Vec<BomComponent>> {
+        let rows = sqlx::query_as::<_, BomComponentRow>(
+            "SELECT * FROM manufacturing_bom_components WHERE bom_id = $1 ORDER BY position, created_at",
+        )
+        .bind(bom_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        Ok(rows.into_iter().map(Self::row_to_component).collect())
+    }
+    pub(super) async fn create_batch_atomic_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        inputs: Vec<CreateBom>,
+    ) -> Result<Vec<BillOfMaterials>> {
+        validate_batch_size(&inputs)?;
+
+        super::bom_integrity::lock_graph(tx).await?;
+        let mut boms = Vec::with_capacity(inputs.len());
+
+        for input in inputs {
+            let id = Uuid::new_v4();
+            let bom_number = BillOfMaterials::generate_bom_number();
+            let now = Utc::now();
+            let revision = input.revision.unwrap_or_else(|| "A".to_string());
+
+            sqlx::query(
+                r#"
+                INSERT INTO manufacturing_boms (id, bom_number, product_id, name, description, revision, status, created_by, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9)
+                "#,
+            )
+            .bind(id)
+            .bind(&bom_number)
+            .bind(input.product_id)
+            .bind(&input.name)
+            .bind(&input.description)
+            .bind(&revision)
+            .bind(input.created_by)
+            .bind(now)
+            .bind(now)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            super::bom_integrity::validate_revision(tx, id, now).await?;
+
+            // Create components if provided
+            let mut components = Vec::new();
+            if let Some(comp_inputs) = input.components {
+                for comp_input in comp_inputs {
+                    crate::bom_integrity::component(&comp_input)?;
+                    let comp_id = Uuid::new_v4();
+                    let uom =
+                        comp_input.unit_of_measure.clone().unwrap_or_else(|| "each".to_string());
+
+                    sqlx::query(
+                        r#"
+                        INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                        "#,
+                    )
+                    .bind(comp_id)
+                    .bind(id)
+                    .bind(comp_input.component_product_id)
+                    .bind(&comp_input.component_sku)
+                    .bind(&comp_input.name)
+                    .bind(comp_input.quantity)
+                    .bind(&uom)
+                    .bind(&comp_input.position)
+                    .bind(&comp_input.notes)
+                    .bind(now)
+                    .bind(now)
+                    .execute(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+
+                    components.push(BomComponent {
+                        id: comp_id,
+                        bom_id: id,
+                        component_product_id: comp_input.component_product_id,
+                        component_sku: comp_input.component_sku,
+                        name: comp_input.name,
+                        quantity: comp_input.quantity,
+                        unit_of_measure: uom,
+                        position: comp_input.position,
+                        notes: comp_input.notes,
+                        created_at: now,
+                        updated_at: now,
+                    });
+                }
+            }
+
+            boms.push(BillOfMaterials {
+                id,
+                bom_number,
+                product_id: input.product_id,
+                name: input.name,
+                description: input.description,
+                revision,
+                status: BomStatus::Draft,
+                components,
+                created_by: input.created_by,
+                updated_by: None,
+                created_at: now,
+                updated_at: now,
+            });
+        }
+
+        for bom in &boms {
+            super::bom_integrity::validate_graph(tx, bom.id, Utc::now()).await?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.created",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                        "component_count": bom.components.len(),
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(boms)
+    }
+    pub(super) async fn update_batch_atomic_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        updates: Vec<(Uuid, UpdateBom)>,
+    ) -> Result<Vec<BillOfMaterials>> {
+        validate_batch_size(&updates)?;
+
+        super::bom_integrity::lock_graph(tx).await?;
+        let mut boms = Vec::with_capacity(updates.len());
+
+        for (id, input) in updates {
+            let now = Utc::now();
+            super::bom_integrity::prepare_update(tx, id, &input, now).await?;
+
+            // Fetch existing BOM
+            let existing_row =
+                sqlx::query_as::<_, BomRow>("SELECT * FROM manufacturing_boms WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?
+                    .ok_or(CommerceError::NotFound)?;
+
+            let existing_components = sqlx::query_as::<_, BomComponentRow>(
+                "SELECT * FROM manufacturing_bom_components WHERE bom_id = $1 ORDER BY position, created_at"
+            )
+            .bind(id)
+            .fetch_all(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            let existing = Self::row_to_bom(
+                existing_row,
+                existing_components.into_iter().map(Self::row_to_component).collect(),
+            )?;
+
+            let new_name = input.name.unwrap_or(existing.name);
+            let new_description = input.description.or(existing.description);
+            let new_revision = input.revision.unwrap_or(existing.revision);
+            let new_status = input.status.unwrap_or(existing.status);
+
+            sqlx::query(
+                "UPDATE manufacturing_boms SET name = $1, description = $2, revision = $3, status = $4, updated_by = $5, updated_at = $6 WHERE id = $7",
+            )
+            .bind(&new_name)
+            .bind(&new_description)
+            .bind(&new_revision)
+            .bind(new_status.to_string())
+            .bind(input.updated_by)
+            .bind(now)
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            super::bom_integrity::validate_revision(tx, id, now).await?;
+            super::bom_integrity::validate_graph(tx, id, now).await?;
+
+            // Fetch updated BOM
+            let updated_row =
+                sqlx::query_as::<_, BomRow>("SELECT * FROM manufacturing_boms WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+
+            let updated_components = sqlx::query_as::<_, BomComponentRow>(
+                "SELECT * FROM manufacturing_bom_components WHERE bom_id = $1 ORDER BY position, created_at"
+            )
+            .bind(id)
+            .fetch_all(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            boms.push(Self::row_to_bom(
+                updated_row,
+                updated_components.into_iter().map(Self::row_to_component).collect(),
+            )?);
+        }
+
+        // A later activation may have retired an earlier result in this batch.
+        for bom in &mut boms {
+            let row = sqlx::query_as::<_, BomRow>("SELECT * FROM manufacturing_boms WHERE id = $1")
+                .bind(bom.id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+            *bom = Self::row_to_bom(row, std::mem::take(&mut bom.components))?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.updated",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
+
+        Ok(boms)
+    }
+    pub(super) async fn add_component_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        bom_id: Uuid,
+        component: CreateBomComponent,
+    ) -> Result<BomComponent> {
+        super::bom_integrity::lock_graph(tx).await?;
+
+        super::bom_integrity::editable(tx, bom_id, Utc::now()).await?;
+        crate::bom_integrity::component(&component)?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
+
+        sqlx::query(
+            r#"
+            INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            "#,
+        )
+        .bind(id)
+        .bind(bom_id)
+        .bind(component.component_product_id)
+        .bind(&component.component_sku)
+        .bind(&component.name)
+        .bind(component.quantity)
+        .bind(&uom)
+        .bind(&component.position)
+        .bind(&component.notes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::bom_integrity::validate_graph(tx, bom_id, Utc::now()).await?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.added",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .await?;
+        Ok(BomComponent {
+            id,
+            bom_id,
+            component_product_id: component.component_product_id,
+            component_sku: component.component_sku,
+            name: component.name,
+            quantity: component.quantity,
+            unit_of_measure: uom,
+            position: component.position,
+            notes: component.notes,
+            created_at: now,
+            updated_at: now,
+        })
+    }
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -104,15 +415,8 @@ impl PgBomRepository {
     }
 
     async fn get_components_async(&self, bom_id: Uuid) -> Result<Vec<BomComponent>> {
-        let rows = sqlx::query_as::<_, BomComponentRow>(
-            "SELECT * FROM manufacturing_bom_components WHERE bom_id = $1 ORDER BY position, created_at",
-        )
-        .bind(bom_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        Ok(rows.into_iter().map(Self::row_to_component).collect())
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_components_on(&mut conn, bom_id).await
     }
 
     async fn get_components_batch_async(
@@ -261,69 +565,9 @@ impl PgBomRepository {
         component: CreateBomComponent,
     ) -> Result<BomComponent> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::bom_integrity::lock_graph(&mut tx).await?;
-
-        super::bom_integrity::editable(&mut tx, bom_id, Utc::now()).await?;
-        crate::bom_integrity::component(&component)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
-
-        sqlx::query(
-            r#"
-            INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            "#,
-        )
-        .bind(id)
-        .bind(bom_id)
-        .bind(component.component_product_id)
-        .bind(&component.component_sku)
-        .bind(&component.name)
-        .bind(component.quantity)
-        .bind(&uom)
-        .bind(&component.position)
-        .bind(&component.notes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::bom_integrity::validate_graph(&mut tx, bom_id, Utc::now()).await?;
-        let bom_id_str = bom_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "bom_component.added",
-                aggregate_type: "bom",
-                aggregate_id: &bom_id_str,
-                payload: serde_json::json!({
-                    "bom_id": bom_id_str,
-                    "component_id": id.to_string(),
-                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
-                    "component_sku": component.component_sku,
-                    "quantity": component.quantity.to_string(),
-                    "unit_of_measure": uom,
-                    "position": component.position,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::add_component_in_tx(&mut tx, bom_id, component).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(BomComponent {
-            id,
-            bom_id,
-            component_product_id: component.component_product_id,
-            component_sku: component.component_sku,
-            name: component.name,
-            quantity: component.quantity,
-            unit_of_measure: uom,
-            position: component.position,
-            notes: component.notes,
-            created_at: now,
-            updated_at: now,
-        })
+        Ok(result)
     }
 
     /// Update component (async)
@@ -504,124 +748,10 @@ impl PgBomRepository {
         &self,
         inputs: Vec<CreateBom>,
     ) -> Result<Vec<BillOfMaterials>> {
-        validate_batch_size(&inputs)?;
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::bom_integrity::lock_graph(&mut tx).await?;
-        let mut boms = Vec::with_capacity(inputs.len());
-
-        for input in inputs {
-            let id = Uuid::new_v4();
-            let bom_number = BillOfMaterials::generate_bom_number();
-            let now = Utc::now();
-            let revision = input.revision.unwrap_or_else(|| "A".to_string());
-
-            sqlx::query(
-                r#"
-                INSERT INTO manufacturing_boms (id, bom_number, product_id, name, description, revision, status, created_by, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9)
-                "#,
-            )
-            .bind(id)
-            .bind(&bom_number)
-            .bind(input.product_id)
-            .bind(&input.name)
-            .bind(&input.description)
-            .bind(&revision)
-            .bind(input.created_by)
-            .bind(now)
-            .bind(now)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            super::bom_integrity::validate_revision(&mut tx, id, now).await?;
-
-            // Create components if provided
-            let mut components = Vec::new();
-            if let Some(comp_inputs) = input.components {
-                for comp_input in comp_inputs {
-                    crate::bom_integrity::component(&comp_input)?;
-                    let comp_id = Uuid::new_v4();
-                    let uom =
-                        comp_input.unit_of_measure.clone().unwrap_or_else(|| "each".to_string());
-
-                    sqlx::query(
-                        r#"
-                        INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                        "#,
-                    )
-                    .bind(comp_id)
-                    .bind(id)
-                    .bind(comp_input.component_product_id)
-                    .bind(&comp_input.component_sku)
-                    .bind(&comp_input.name)
-                    .bind(comp_input.quantity)
-                    .bind(&uom)
-                    .bind(&comp_input.position)
-                    .bind(&comp_input.notes)
-                    .bind(now)
-                    .bind(now)
-                    .execute(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-
-                    components.push(BomComponent {
-                        id: comp_id,
-                        bom_id: id,
-                        component_product_id: comp_input.component_product_id,
-                        component_sku: comp_input.component_sku,
-                        name: comp_input.name,
-                        quantity: comp_input.quantity,
-                        unit_of_measure: uom,
-                        position: comp_input.position,
-                        notes: comp_input.notes,
-                        created_at: now,
-                        updated_at: now,
-                    });
-                }
-            }
-
-            boms.push(BillOfMaterials {
-                id,
-                bom_number,
-                product_id: input.product_id,
-                name: input.name,
-                description: input.description,
-                revision,
-                status: BomStatus::Draft,
-                components,
-                created_by: input.created_by,
-                updated_by: None,
-                created_at: now,
-                updated_at: now,
-            });
-        }
-
-        for bom in &boms {
-            super::bom_integrity::validate_graph(&mut tx, bom.id, Utc::now()).await?;
-            let bom_id_str = bom.id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bom.created",
-                    aggregate_type: "bom",
-                    aggregate_id: &bom_id_str,
-                    payload: serde_json::json!({
-                        "bom_id": bom_id_str,
-                        "bom_number": bom.bom_number,
-                        "product_id": bom.product_id.to_string(),
-                        "revision": bom.revision,
-                        "status": bom.status.to_string(),
-                        "component_count": bom.components.len(),
-                    }),
-                },
-            )
-            .await?;
-        }
+        let result = Self::create_batch_atomic_in_tx(&mut tx, inputs).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(boms)
+        Ok(result)
     }
 
     /// Update multiple BOMs - partial success allowed (async)
@@ -648,111 +778,10 @@ impl PgBomRepository {
         &self,
         updates: Vec<(Uuid, UpdateBom)>,
     ) -> Result<Vec<BillOfMaterials>> {
-        validate_batch_size(&updates)?;
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::bom_integrity::lock_graph(&mut tx).await?;
-        let mut boms = Vec::with_capacity(updates.len());
-
-        for (id, input) in updates {
-            let now = Utc::now();
-            super::bom_integrity::prepare_update(&mut tx, id, &input, now).await?;
-
-            // Fetch existing BOM
-            let existing_row =
-                sqlx::query_as::<_, BomRow>("SELECT * FROM manufacturing_boms WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?
-                    .ok_or(CommerceError::NotFound)?;
-
-            let existing_components = sqlx::query_as::<_, BomComponentRow>(
-                "SELECT * FROM manufacturing_bom_components WHERE bom_id = $1 ORDER BY position, created_at"
-            )
-            .bind(id)
-            .fetch_all(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            let existing = Self::row_to_bom(
-                existing_row,
-                existing_components.into_iter().map(Self::row_to_component).collect(),
-            )?;
-
-            let new_name = input.name.unwrap_or(existing.name);
-            let new_description = input.description.or(existing.description);
-            let new_revision = input.revision.unwrap_or(existing.revision);
-            let new_status = input.status.unwrap_or(existing.status);
-
-            sqlx::query(
-                "UPDATE manufacturing_boms SET name = $1, description = $2, revision = $3, status = $4, updated_by = $5, updated_at = $6 WHERE id = $7",
-            )
-            .bind(&new_name)
-            .bind(&new_description)
-            .bind(&new_revision)
-            .bind(new_status.to_string())
-            .bind(input.updated_by)
-            .bind(now)
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            super::bom_integrity::validate_revision(&mut tx, id, now).await?;
-            super::bom_integrity::validate_graph(&mut tx, id, now).await?;
-
-            // Fetch updated BOM
-            let updated_row =
-                sqlx::query_as::<_, BomRow>("SELECT * FROM manufacturing_boms WHERE id = $1")
-                    .bind(id)
-                    .fetch_one(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-
-            let updated_components = sqlx::query_as::<_, BomComponentRow>(
-                "SELECT * FROM manufacturing_bom_components WHERE bom_id = $1 ORDER BY position, created_at"
-            )
-            .bind(id)
-            .fetch_all(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            boms.push(Self::row_to_bom(
-                updated_row,
-                updated_components.into_iter().map(Self::row_to_component).collect(),
-            )?);
-        }
-
-        // A later activation may have retired an earlier result in this batch.
-        for bom in &mut boms {
-            let row = sqlx::query_as::<_, BomRow>("SELECT * FROM manufacturing_boms WHERE id = $1")
-                .bind(bom.id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-            *bom = Self::row_to_bom(row, std::mem::take(&mut bom.components))?;
-            let bom_id_str = bom.id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bom.updated",
-                    aggregate_type: "bom",
-                    aggregate_id: &bom_id_str,
-                    payload: serde_json::json!({
-                        "bom_id": bom_id_str,
-                        "bom_number": bom.bom_number,
-                        "product_id": bom.product_id.to_string(),
-                        "revision": bom.revision,
-                        "status": bom.status.to_string(),
-                    }),
-                },
-            )
-            .await?;
-        }
-
+        let result = Self::update_batch_atomic_in_tx(&mut tx, updates).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(boms)
+        Ok(result)
     }
 
     /// Delete multiple BOMs - partial success allowed (async)

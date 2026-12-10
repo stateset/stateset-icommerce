@@ -8,6 +8,7 @@
  * as exact decimal strings.
  */
 
+import { positiveDecimalString } from '../utils/decimal-schema.js';
 import { z } from 'zod';
 import { applyRequired } from '../utils/apply-guard.js';
 
@@ -66,7 +67,9 @@ export const giftCardTools = [
     name: 'create_gift_card',
     description: 'Create a new gift card with an initial balance.',
     inputSchema: {
-      initialBalance: z.number().positive().describe('Initial balance in store currency'),
+      initialBalance: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Initial balance in store currency'),
       currency: z
         .string()
         .min(1)
@@ -164,7 +167,7 @@ export const giftCardTools = [
     description: 'Charge (deduct) an amount from a gift card balance.',
     inputSchema: {
       giftCardId: z.string().min(1).describe('Gift card ID'),
-      amount: z.number().positive().describe('Amount to charge'),
+      amount: z.union([positiveDecimalString, z.number().positive()]).describe('Amount to charge'),
       orderId: z
         .string()
         .min(1)
@@ -191,7 +194,7 @@ export const giftCardTools = [
     description: 'Refund an amount back to a gift card.',
     inputSchema: {
       giftCardId: z.string().min(1).describe('Gift card ID'),
-      amount: z.number().positive().describe('Amount to refund'),
+      amount: z.union([positiveDecimalString, z.number().positive()]).describe('Amount to refund'),
       orderId: z
         .string()
         .min(1)

@@ -111,6 +111,7 @@ export const stablecoinTools = [
       allowApply,
       resolveTreasuryAgentId,
       treasuryContextOptions,
+      kernelChainConfig,
       buildAuditContext,
       buildTreasuryIdentityMetadata,
       extra,
@@ -145,7 +146,7 @@ export const stablecoinTools = [
           },
         },
         {
-          configDir: '.stateset',
+          configDir: kernelChainConfig?.configDir ?? '.stateset',
           simulate: false,
         },
       );
@@ -182,6 +183,7 @@ export const stablecoinTools = [
             ctx,
           );
         } catch (auditError) {
+          if (kernelChainConfig) throw new Error('Treasury withdrawal projection is unconfirmed');
           console.warn(`[Treasury] Failed to record stablecoin payment: ${auditError.message}`);
         }
         return {

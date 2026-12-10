@@ -15,8 +15,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 992 |
-| Commerce getters | 69 |
+| Domain tools | 994 |
+| Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
 | Audited methods | 875 |
@@ -50,7 +50,6 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `fulfillment` | `fulfillment` | 14 |
 | `generalLedger` | `general-ledger` | 26 |
 | `giftCards` | `gift-cards` | 7 |
-| `identity` | missing | 0 |
 | `inboundShipments` | `inbound-shipments` | 8 |
 | `integrationFieldMappings` | `integration-field-mappings` | 8 |
 | `integrationMappings` | `integration-mappings` | 7 |
@@ -136,7 +135,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 
 ## Uncovered Commerce Getters
 
-- `identity`
+None.
 
 ## Stale Getter Mappings
 

@@ -36,6 +36,214 @@ struct PaymentObligationRow {
 }
 
 impl PgPaymentObligationRepository {
+    async fn fetch_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<PaymentObligation>> {
+        let row = sqlx::query_as::<_, PaymentObligationRow>(
+            "SELECT * FROM payment_obligations WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+        row.map(Self::row_to_obligation).transpose()
+    }
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreatePaymentObligation,
+    ) -> Result<PaymentObligation> {
+        if input.amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "payment obligation amount must be positive".into(),
+            ));
+        }
+        let id = PaymentObligationId::new();
+        let id_str = id.to_string();
+        let number = format!("OBL-{}", &id_str[..8]);
+        let now = Utc::now();
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+
+        sqlx::query(
+            "INSERT INTO payment_obligations (id, number, supplier_id, purchase_order_id, amount, amount_paid, currency, due_date, status, linked_bill_ids, notes, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, 0, $6, $7, 'pending', '[]'::jsonb, $8, $9, $9)",
+        )
+        .bind(Uuid::from(id))
+        .bind(&number)
+        .bind(input.supplier_id)
+        .bind(input.purchase_order_id)
+        .bind(input.amount)
+        .bind(currency.to_string())
+        .bind(input.due_date)
+        .bind(&input.notes)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "payment_obligation.created",
+                aggregate_type: "payment_obligation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": number,
+                    "supplier_id": input.supplier_id,
+                    "purchase_order_id": input.purchase_order_id,
+                    "amount": input.amount.to_string(),
+                    "currency": currency.to_string(),
+                    "due_date": input.due_date.to_string(),
+                    "status": PaymentObligationStatus::Pending.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::fetch_on(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn record_payment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PaymentObligationId,
+        amount: Decimal,
+    ) -> Result<PaymentObligation> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError("payment amount must be positive".into()));
+        }
+        let mut obligation = Self::fetch_in_tx(tx, id.into()).await?;
+        if obligation.status == PaymentObligationStatus::Cancelled {
+            return Err(CommerceError::Conflict("cannot pay a cancelled obligation".into()));
+        }
+        if amount > obligation.outstanding() {
+            return Err(CommerceError::ValidationError(format!(
+                "payment {amount} exceeds outstanding balance {}",
+                obligation.outstanding()
+            )));
+        }
+        let id_str = id.to_string();
+        obligation.amount_paid += amount;
+        let new_status = obligation.derive_status();
+        let now = Utc::now();
+        let updated = sqlx::query(
+            "UPDATE payment_obligations SET amount_paid = $1, status = $2, updated_at = $3 WHERE id = $4",
+        )
+        .bind(obligation.amount_paid)
+        .bind(new_status.to_string())
+        .bind(now)
+        .bind(Uuid::from(id))
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "payment_obligation.payment_recorded",
+                aggregate_type: "payment_obligation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "amount": amount.to_string(),
+                    "amount_paid": obligation.amount_paid.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::fetch_on(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn set_status_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PaymentObligationId,
+        status: PaymentObligationStatus,
+    ) -> Result<PaymentObligation> {
+        let id_str = id.to_string();
+        let current = Self::fetch_in_tx(tx, id.into()).await?;
+        if !current.status.allows_manual_transition(status) {
+            return Err(CommerceError::Conflict(format!(
+                "cannot set payment obligation status from {} to {}",
+                current.status, status
+            )));
+        }
+        let now = Utc::now();
+        let updated = sqlx::query(
+            "UPDATE payment_obligations SET status = $1, updated_at = $2 WHERE id = $3",
+        )
+        .bind(status.to_string())
+        .bind(now)
+        .bind(Uuid::from(id))
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "payment_obligation.status_changed",
+                aggregate_type: "payment_obligation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": current.status.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::fetch_on(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn link_bill_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PaymentObligationId,
+        bill_id: Uuid,
+    ) -> Result<PaymentObligation> {
+        let id_str = id.to_string();
+        let obligation = Self::fetch_in_tx(tx, id.into()).await?;
+        let mut ids = obligation.linked_bill_ids;
+        let newly_linked = !ids.contains(&bill_id);
+        if newly_linked {
+            ids.push(bill_id);
+        }
+        let linked_bill_count = ids.len();
+        let json =
+            serde_json::to_value(&ids).map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let now = Utc::now();
+        let updated = sqlx::query(
+            "UPDATE payment_obligations SET linked_bill_ids = $1, updated_at = $2 WHERE id = $3",
+        )
+        .bind(json)
+        .bind(now)
+        .bind(Uuid::from(id))
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::NotFound);
+        }
+        if newly_linked {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "payment_obligation.bill_linked",
+                    aggregate_type: "payment_obligation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "bill_id": bill_id,
+                        "linked_bill_count": linked_bill_count,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Self::fetch_on(tx.as_mut(), id.into()).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -77,14 +285,8 @@ impl PgPaymentObligationRepository {
     }
 
     async fn fetch_async(&self, id: Uuid) -> Result<Option<PaymentObligation>> {
-        let row = sqlx::query_as::<_, PaymentObligationRow>(
-            "SELECT * FROM payment_obligations WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-        row.map(Self::row_to_obligation).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::fetch_on(&mut conn, id).await
     }
 
     async fn fetch_in_tx(
@@ -104,57 +306,10 @@ impl PgPaymentObligationRepository {
 
     /// Create a payment obligation (async)
     pub async fn create_async(&self, input: CreatePaymentObligation) -> Result<PaymentObligation> {
-        if input.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "payment obligation amount must be positive".into(),
-            ));
-        }
-        let id = PaymentObligationId::new();
-        let id_str = id.to_string();
-        let number = format!("OBL-{}", &id_str[..8]);
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
-
-        sqlx::query(
-            "INSERT INTO payment_obligations (id, number, supplier_id, purchase_order_id, amount, amount_paid, currency, due_date, status, linked_bill_ids, notes, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, 0, $6, $7, 'pending', '[]'::jsonb, $8, $9, $9)",
-        )
-        .bind(Uuid::from(id))
-        .bind(&number)
-        .bind(input.supplier_id)
-        .bind(input.purchase_order_id)
-        .bind(input.amount)
-        .bind(currency.to_string())
-        .bind(input.due_date)
-        .bind(&input.notes)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "payment_obligation.created",
-                aggregate_type: "payment_obligation",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "number": number,
-                    "supplier_id": input.supplier_id,
-                    "purchase_order_id": input.purchase_order_id,
-                    "amount": input.amount.to_string(),
-                    "currency": currency.to_string(),
-                    "due_date": input.due_date.to_string(),
-                    "status": PaymentObligationStatus::Pending.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get a payment obligation by ID (async)
@@ -210,54 +365,10 @@ impl PgPaymentObligationRepository {
         id: PaymentObligationId,
         amount: Decimal,
     ) -> Result<PaymentObligation> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError("payment amount must be positive".into()));
-        }
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let mut obligation = Self::fetch_in_tx(&mut tx, id.into()).await?;
-        if obligation.status == PaymentObligationStatus::Cancelled {
-            return Err(CommerceError::Conflict("cannot pay a cancelled obligation".into()));
-        }
-        if amount > obligation.outstanding() {
-            return Err(CommerceError::ValidationError(format!(
-                "payment {amount} exceeds outstanding balance {}",
-                obligation.outstanding()
-            )));
-        }
-        let id_str = id.to_string();
-        obligation.amount_paid += amount;
-        let new_status = obligation.derive_status();
-        let now = Utc::now();
-        let updated = sqlx::query(
-            "UPDATE payment_obligations SET amount_paid = $1, status = $2, updated_at = $3 WHERE id = $4",
-        )
-        .bind(obligation.amount_paid)
-        .bind(new_status.to_string())
-        .bind(now)
-        .bind(Uuid::from(id))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::NotFound);
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "payment_obligation.payment_recorded",
-                aggregate_type: "payment_obligation",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "amount": amount.to_string(),
-                    "amount_paid": obligation.amount_paid.to_string(),
-                    "status": new_status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::record_payment_tx(&mut tx, id, amount).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Set the obligation status explicitly (async)
@@ -266,44 +377,10 @@ impl PgPaymentObligationRepository {
         id: PaymentObligationId,
         status: PaymentObligationStatus,
     ) -> Result<PaymentObligation> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::fetch_in_tx(&mut tx, id.into()).await?;
-        if !current.status.allows_manual_transition(status) {
-            return Err(CommerceError::Conflict(format!(
-                "cannot set payment obligation status from {} to {}",
-                current.status, status
-            )));
-        }
-        let now = Utc::now();
-        let updated = sqlx::query(
-            "UPDATE payment_obligations SET status = $1, updated_at = $2 WHERE id = $3",
-        )
-        .bind(status.to_string())
-        .bind(now)
-        .bind(Uuid::from(id))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::NotFound);
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "payment_obligation.status_changed",
-                aggregate_type: "payment_obligation",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "previous_status": current.status.to_string(),
-                    "status": status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::set_status_tx(&mut tx, id, status).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Link an AP bill to an obligation, idempotently (async)
@@ -312,48 +389,10 @@ impl PgPaymentObligationRepository {
         id: PaymentObligationId,
         bill_id: Uuid,
     ) -> Result<PaymentObligation> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let obligation = Self::fetch_in_tx(&mut tx, id.into()).await?;
-        let mut ids = obligation.linked_bill_ids;
-        let newly_linked = !ids.contains(&bill_id);
-        if newly_linked {
-            ids.push(bill_id);
-        }
-        let linked_bill_count = ids.len();
-        let json =
-            serde_json::to_value(&ids).map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let now = Utc::now();
-        let updated = sqlx::query(
-            "UPDATE payment_obligations SET linked_bill_ids = $1, updated_at = $2 WHERE id = $3",
-        )
-        .bind(json)
-        .bind(now)
-        .bind(Uuid::from(id))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::NotFound);
-        }
-        if newly_linked {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "payment_obligation.bill_linked",
-                    aggregate_type: "payment_obligation",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "bill_id": bill_id,
-                        "linked_bill_count": linked_bill_count,
-                    }),
-                },
-            )
-            .await?;
-        }
+        let result = Self::link_bill_tx(&mut tx, id, bill_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.fetch_async(id.into()).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Aggregate dashboard summary as of the given date (async)

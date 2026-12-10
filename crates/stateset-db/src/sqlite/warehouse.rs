@@ -53,6 +53,451 @@ pub struct SqliteWarehouseRepository {
 }
 
 impl SqliteWarehouseRepository {
+    pub(super) fn transition_cycle_count_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        next: CycleCountStatus,
+        set_completed_at: bool,
+    ) -> rusqlite::Result<CycleCount> {
+        let current = Self::get_cycle_count_on(tx, id)
+            .map_err(Self::smuggle)?
+            .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+        if !current.status.can_transition_to(next) {
+            return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                "cannot transition cycle count from {} to {next}",
+                current.status
+            ))));
+        }
+        let now = Utc::now().to_rfc3339();
+        let changed = tx.execute(
+            "UPDATE cycle_counts SET status = ?1, updated_at = ?2,
+                 completed_at = CASE WHEN ?3 THEN ?2 ELSE completed_at END
+             WHERE id = ?4 AND status = ?5",
+            params![
+                next.to_string(),
+                now,
+                set_completed_at,
+                id.to_string(),
+                current.status.to_string(),
+            ],
+        )?;
+        if changed == 0 {
+            return Err(Self::smuggle(CommerceError::Conflict(format!(
+                "cycle count {id} is no longer in status {}",
+                current.status
+            ))));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.status_changed",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.status.to_string(),
+                    "to_status": next.to_string(),
+                }),
+            },
+        )?;
+        Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError(
+                "Failed to retrieve updated cycle count".into(),
+            ))
+        })
+    }
+
+    pub(super) fn complete_cycle_count_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<CycleCount> {
+        // Completion applies every non-zero variance as an inventory adjustment
+        // plus a `cycle_count` movement, then flips the status — all atomically.
+        let existing = Self::get_cycle_count_on(tx, id)
+            .map_err(Self::smuggle)?
+            .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+        if !existing.status.can_transition_to(CycleCountStatus::Completed) {
+            return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                "cannot complete cycle count in status {}",
+                existing.status
+            ))));
+        }
+
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        for line in &existing.lines {
+            let counted = line.counted_quantity.ok_or_else(|| {
+                Self::smuggle(CommerceError::ValidationError(format!(
+                    "cycle count line for sku {} has no recorded count",
+                    line.sku
+                )))
+            })?;
+            let location_id = existing.location_id.ok_or_else(|| {
+                Self::smuggle(CommerceError::ValidationError(
+                    "Completing a cycle count requires a single location".into(),
+                ))
+            })?;
+            if warehouse_of_location_tx(tx, location_id)? != existing.warehouse_id {
+                return Err(Self::smuggle(CommerceError::ValidationError(
+                    "Cycle count location belongs to another warehouse".into(),
+                )));
+            }
+            let current: Option<String> = tx.query_row(
+                "SELECT quantity_on_hand FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND COALESCE(lot_id, '') = ?3",
+                params![location_id, line.sku, location_lot_key(line.lot_id)], |r| r.get(0)
+            ).optional()?;
+            let current = current
+                .map(|v| parse_decimal_strict(&v, "location_inventory", "quantity_on_hand"))
+                .transpose()
+                .map_err(Self::smuggle)?
+                .unwrap_or(Decimal::ZERO);
+            let variance = counted - current;
+            tx.execute(
+                "UPDATE cycle_count_lines SET variance = ?1 WHERE id = ?2",
+                params![variance.to_string(), line.id.to_string()],
+            )?;
+            if variance.is_zero() {
+                continue;
+            }
+            super::stock_move::post(
+                tx,
+                &crate::stock_move::StockMove {
+                    id: Uuid::new_v4(),
+                    sku: &line.sku,
+                    lot_id: line.lot_id,
+                    from: (variance < Decimal::ZERO).then_some(location_id),
+                    to: (variance > Decimal::ZERO).then_some(location_id),
+                    quantity: variance.abs(),
+                    release_reserved: Decimal::ZERO,
+                    reserve_received: Decimal::ZERO,
+                    movement_type: stateset_core::MovementType::CycleCount,
+                    lot_effect: crate::stock_move::LotEffect::Track,
+                    check_sellable: false,
+                    reference_type: Some("cycle_count"),
+                    reference_id: Some(id),
+                    reference_label: None,
+                    reason: Some("Cycle count variance"),
+                    performed_by: existing.counted_by.as_deref(),
+                },
+                &now_str,
+            )?;
+        }
+
+        // Re-assert the status observed at the top of the transaction, so
+        // the completion invariant is local to this statement rather than
+        // relying only on the enclosing write lock.
+        let changed = tx.execute(
+            "UPDATE cycle_counts SET status = ?1, updated_at = ?2, completed_at = ?2
+             WHERE id = ?3 AND status = ?4",
+            params![
+                CycleCountStatus::Completed.to_string(),
+                now_str,
+                id.to_string(),
+                existing.status.to_string(),
+            ],
+        )?;
+        if changed == 0 {
+            return Err(Self::smuggle(CommerceError::Conflict(format!(
+                "cycle count {id} is no longer in status {}",
+                existing.status
+            ))));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.completed",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "warehouse_id": existing.warehouse_id,
+                    "location_id": existing.location_id,
+                    "status": CycleCountStatus::Completed.to_string(),
+                    "line_count": existing.lines.len(),
+                }),
+            },
+        )?;
+
+        Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError(
+                "Failed to retrieve completed cycle count".into(),
+            ))
+        })
+    }
+
+    pub(super) fn record_cycle_counts_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        counts: &[RecordCycleCountLine],
+    ) -> rusqlite::Result<CycleCount> {
+        for count in counts {
+            count.validate().map_err(Self::smuggle)?;
+        }
+
+        // The status guard, the per-line writes and the header touch all share
+        // one IMMEDIATE transaction, and the header `UPDATE` re-asserts
+        // `in_progress`: reading the status on a pooled connection and then
+        // writing let a concurrent `complete_cycle_count` land in between, so
+        // counts were recorded onto an already-completed count (whose variances
+        // had already been applied to stock) and half the lines could be
+        // written before an error aborted the rest.
+        let existing = Self::get_cycle_count_on(tx, id)
+            .map_err(Self::smuggle)?
+            .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+        if existing.status != CycleCountStatus::InProgress {
+            return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                "counts can only be recorded on an in_progress cycle count (status: {})",
+                existing.status
+            ))));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        for count in counts {
+            let lot_key = count.lot_id.map(|l| l.to_string()).unwrap_or_default();
+            let line = existing
+                .lines
+                .iter()
+                .find(|l| l.sku == count.sku && l.lot_id == count.lot_id)
+                .ok_or_else(|| {
+                    Self::smuggle(CommerceError::ValidationError(format!(
+                        "cycle count has no line for sku {} (lot: {lot_key:?})",
+                        count.sku
+                    )))
+                })?;
+            let variance = count.counted_quantity - line.expected_quantity;
+            tx.execute(
+                "UPDATE cycle_count_lines SET counted_quantity = ?1, variance = ?2
+                 WHERE cycle_count_id = ?3 AND sku = ?4 AND lot_id = ?5",
+                params![
+                    count.counted_quantity.to_string(),
+                    variance.to_string(),
+                    id.to_string(),
+                    count.sku,
+                    lot_key,
+                ],
+            )?;
+        }
+        let changed = tx.execute(
+            "UPDATE cycle_counts SET updated_at = ?1 WHERE id = ?2 AND status = ?3",
+            params![now, id.to_string(), CycleCountStatus::InProgress.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(Self::smuggle(CommerceError::Conflict(format!(
+                "cycle count {id} is no longer in status {}",
+                CycleCountStatus::InProgress
+            ))));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.counts_recorded",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "line_count": counts.len(),
+                }),
+            },
+        )?;
+
+        Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError(
+                "Failed to retrieve updated cycle count".into(),
+            ))
+        })
+    }
+
+    pub(super) fn create_cycle_count_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateCycleCount,
+    ) -> rusqlite::Result<CycleCount> {
+        input.validate().map_err(Self::smuggle)?;
+        let id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339();
+
+        // The header and every line commit together: a line insert that failed
+        // (bad SKU length, disk error) previously left a persisted header with
+        // a partial set of lines, which `complete_cycle_count` would then
+        // happily apply as if it were the whole count. Postgres already wrapped
+        // this in a transaction.
+        tx.execute(
+            "INSERT INTO cycle_counts (id, warehouse_id, location_id, status, scheduled_date, counted_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                id.to_string(),
+                input.warehouse_id,
+                input.location_id,
+                CycleCountStatus::Draft.to_string(),
+                input.scheduled_date.map(|d| d.to_rfc3339()),
+                input.counted_by,
+                now,
+            ],
+        )?;
+
+        if let Some(location) = input.location_id {
+            if warehouse_of_location_tx(tx, location)? != input.warehouse_id {
+                return Err(Self::smuggle(CommerceError::ValidationError(
+                    "Cycle count location belongs to another warehouse".into(),
+                )));
+            }
+        }
+        for line in &input.lines {
+            let expected: String = tx.query_row(
+                "SELECT decimal_sum(li.quantity_on_hand) FROM location_inventory li
+                 JOIN locations l ON l.id = li.location_id
+                 WHERE l.warehouse_id = ?1 AND (?2 IS NULL OR li.location_id = ?2)
+                   AND li.sku = ?3 AND COALESCE(li.lot_id, '') = ?4",
+                params![
+                    input.warehouse_id,
+                    input.location_id,
+                    line.sku,
+                    location_lot_key(line.lot_id)
+                ],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO cycle_count_lines (id, cycle_count_id, sku, lot_id, expected_quantity)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    id.to_string(),
+                    line.sku,
+                    line.lot_id.map(|l| l.to_string()).unwrap_or_default(),
+                    expected,
+                ],
+            )?;
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cycle_count.created",
+                aggregate_type: "cycle_count",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "warehouse_id": input.warehouse_id,
+                    "location_id": input.location_id,
+                    "status": CycleCountStatus::Draft.to_string(),
+                    "line_count": input.lines.len(),
+                }),
+            },
+        )?;
+
+        Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError(
+                "Failed to retrieve created cycle count".into(),
+            ))
+        })
+    }
+
+    pub(super) fn create_location_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateLocation,
+    ) -> rusqlite::Result<Location> {
+        let now = Utc::now().to_rfc3339();
+        let code = input.code.clone().unwrap_or_else(|| Self::generate_location_code(input));
+
+        // Insert and read back on one connection inside one transaction (see
+        // `create_zone`).
+        tx.execute(
+            "INSERT INTO locations (warehouse_id, code, location_type, zone, aisle, rack, level, bin,
+                max_weight_kg, max_volume_m3, is_pickable, is_receivable, is_active, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)",
+            params![
+                input.warehouse_id,
+                code,
+                input.location_type.to_string(),
+                input.zone,
+                input.aisle,
+                input.rack,
+                input.level,
+                input.bin,
+                input.max_weight_kg.map(|d| d.to_string()),
+                input.max_volume_m3.map(|d| d.to_string()),
+                i32::from(input.is_pickable.unwrap_or(true)),
+                i32::from(input.is_receivable.unwrap_or(true)),
+                now,
+            ],
+        )?;
+
+        let id = tx.last_insert_rowid() as i32;
+        let location = Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError(
+                "Failed to retrieve created location".into(),
+            ))
+        })?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_location.created",
+                aggregate_type: "warehouse_location",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": location.id,
+                    "warehouse_id": location.warehouse_id,
+                    "code": &location.code,
+                    "location_type": location.location_type.to_string(),
+                    "is_pickable": location.is_pickable,
+                    "is_receivable": location.is_receivable,
+                }),
+            },
+        )?;
+        Ok(location)
+    }
+
+    pub(super) fn create_warehouse_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateWarehouse,
+    ) -> rusqlite::Result<Warehouse> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let address = input.address.clone();
+        let address_json = serde_json::to_string(&address).unwrap_or_else(|_| "{}".to_string());
+
+        tx.execute(
+            "INSERT INTO warehouses (code, name, warehouse_type, address_json, timezone, is_active, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)",
+            params![
+                &input.code,
+                &input.name,
+                input.warehouse_type.to_string(),
+                &address_json,
+                &input.timezone,
+                &now_str,
+            ],
+        )?;
+
+        let id = tx.last_insert_rowid() as i32;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse.created",
+                aggregate_type: "warehouse",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id,
+                    "code": &input.code,
+                    "warehouse_type": input.warehouse_type.to_string(),
+                    "is_active": true,
+                }),
+            },
+        )?;
+
+        Ok(Warehouse {
+            id,
+            code: input.code.clone(),
+            name: input.name.clone(),
+            warehouse_type: input.warehouse_type,
+            address,
+            timezone: input.timezone.clone(),
+            is_active: true,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -420,52 +865,7 @@ impl SqliteWarehouseRepository {
         set_completed_at: bool,
     ) -> Result<CycleCount> {
         with_immediate_transaction(&self.pool, |tx| {
-            let current = Self::get_cycle_count_on(tx, id)
-                .map_err(Self::smuggle)?
-                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
-            if !current.status.can_transition_to(next) {
-                return Err(Self::smuggle(CommerceError::ValidationError(format!(
-                    "cannot transition cycle count from {} to {next}",
-                    current.status
-                ))));
-            }
-            let now = Utc::now().to_rfc3339();
-            let changed = tx.execute(
-                "UPDATE cycle_counts SET status = ?1, updated_at = ?2,
-                     completed_at = CASE WHEN ?3 THEN ?2 ELSE completed_at END
-                 WHERE id = ?4 AND status = ?5",
-                params![
-                    next.to_string(),
-                    now,
-                    set_completed_at,
-                    id.to_string(),
-                    current.status.to_string(),
-                ],
-            )?;
-            if changed == 0 {
-                return Err(Self::smuggle(CommerceError::Conflict(format!(
-                    "cycle count {id} is no longer in status {}",
-                    current.status
-                ))));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cycle_count.status_changed",
-                    aggregate_type: "cycle_count",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": id.to_string(),
-                        "from_status": current.status.to_string(),
-                        "to_status": next.to_string(),
-                    }),
-                },
-            )?;
-            Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve updated cycle count".into(),
-                ))
-            })
+            Self::transition_cycle_count_tx(tx, id, next, set_completed_at)
         })
     }
 
@@ -496,53 +896,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     // ========================================================================
 
     fn create_warehouse(&self, input: CreateWarehouse) -> Result<Warehouse> {
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let address = input.address.clone();
-        let address_json = serde_json::to_string(&address).unwrap_or_else(|_| "{}".to_string());
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO warehouses (code, name, warehouse_type, address_json, timezone, is_active, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)",
-                params![
-                    &input.code,
-                    &input.name,
-                    input.warehouse_type.to_string(),
-                    &address_json,
-                    &input.timezone,
-                    &now_str,
-                ],
-            )?;
-
-            let id = tx.last_insert_rowid() as i32;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse.created",
-                    aggregate_type: "warehouse",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": id,
-                        "code": &input.code,
-                        "warehouse_type": input.warehouse_type.to_string(),
-                        "is_active": true,
-                    }),
-                },
-            )?;
-
-            Ok(Warehouse {
-                id,
-                code: input.code.clone(),
-                name: input.name.clone(),
-                warehouse_type: input.warehouse_type,
-                address: address.clone(),
-                timezone: input.timezone.clone(),
-                is_active: true,
-                created_at: now,
-                updated_at: now,
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_warehouse_tx(tx, &input))
     }
 
     fn get_warehouse(&self, id: i32) -> Result<Option<Warehouse>> {
@@ -873,58 +1227,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     // ========================================================================
 
     fn create_location(&self, input: CreateLocation) -> Result<Location> {
-        let now = Utc::now().to_rfc3339();
-        let code = input.code.clone().unwrap_or_else(|| Self::generate_location_code(&input));
-
-        // Insert and read back on one connection inside one transaction (see
-        // `create_zone`).
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO locations (warehouse_id, code, location_type, zone, aisle, rack, level, bin,
-                    max_weight_kg, max_volume_m3, is_pickable, is_receivable, is_active, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)",
-                params![
-                    input.warehouse_id,
-                    code,
-                    input.location_type.to_string(),
-                    input.zone,
-                    input.aisle,
-                    input.rack,
-                    input.level,
-                    input.bin,
-                    input.max_weight_kg.map(|d| d.to_string()),
-                    input.max_volume_m3.map(|d| d.to_string()),
-                    i32::from(input.is_pickable.unwrap_or(true)),
-                    i32::from(input.is_receivable.unwrap_or(true)),
-                    now,
-                ],
-            )?;
-
-            let id = tx.last_insert_rowid() as i32;
-            let location =
-                Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                    Self::smuggle(CommerceError::DatabaseError(
-                        "Failed to retrieve created location".into(),
-                    ))
-                })?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_location.created",
-                    aggregate_type: "warehouse_location",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": location.id,
-                        "warehouse_id": location.warehouse_id,
-                        "code": &location.code,
-                        "location_type": location.location_type.to_string(),
-                        "is_pickable": location.is_pickable,
-                        "is_receivable": location.is_receivable,
-                    }),
-                },
-            )?;
-            Ok(location)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_location_tx(tx, &input))
     }
 
     fn get_location(&self, id: i32) -> Result<Option<Location>> {
@@ -1676,86 +1979,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     // ========================================================================
 
     fn create_cycle_count(&self, input: CreateCycleCount) -> Result<CycleCount> {
-        input.validate()?;
-        let id = Uuid::new_v4();
-        let now = Utc::now().to_rfc3339();
-
-        // The header and every line commit together: a line insert that failed
-        // (bad SKU length, disk error) previously left a persisted header with
-        // a partial set of lines, which `complete_cycle_count` would then
-        // happily apply as if it were the whole count. Postgres already wrapped
-        // this in a transaction.
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO cycle_counts (id, warehouse_id, location_id, status, scheduled_date, counted_by, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![
-                    id.to_string(),
-                    input.warehouse_id,
-                    input.location_id,
-                    CycleCountStatus::Draft.to_string(),
-                    input.scheduled_date.map(|d| d.to_rfc3339()),
-                    input.counted_by,
-                    now,
-                ],
-            )?;
-
-            if let Some(location) = input.location_id {
-                if warehouse_of_location_tx(tx, location)? != input.warehouse_id {
-                    return Err(Self::smuggle(CommerceError::ValidationError(
-                        "Cycle count location belongs to another warehouse".into(),
-                    )));
-                }
-            }
-            for line in &input.lines {
-                let expected: String = tx.query_row(
-                    "SELECT decimal_sum(li.quantity_on_hand) FROM location_inventory li
-                     JOIN locations l ON l.id = li.location_id
-                     WHERE l.warehouse_id = ?1 AND (?2 IS NULL OR li.location_id = ?2)
-                       AND li.sku = ?3 AND COALESCE(li.lot_id, '') = ?4",
-                    params![
-                        input.warehouse_id,
-                        input.location_id,
-                        line.sku,
-                        location_lot_key(line.lot_id)
-                    ],
-                    |r| r.get(0),
-                )?;
-                tx.execute(
-                    "INSERT INTO cycle_count_lines (id, cycle_count_id, sku, lot_id, expected_quantity)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![
-                        Uuid::new_v4().to_string(),
-                        id.to_string(),
-                        line.sku,
-                        line.lot_id.map(|l| l.to_string()).unwrap_or_default(),
-                        expected,
-                    ],
-                )?;
-            }
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cycle_count.created",
-                    aggregate_type: "cycle_count",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": id.to_string(),
-                        "warehouse_id": input.warehouse_id,
-                        "location_id": input.location_id,
-                        "status": CycleCountStatus::Draft.to_string(),
-                        "line_count": input.lines.len(),
-                    }),
-                },
-            )?;
-
-            Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve created cycle count".into(),
-                ))
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_cycle_count_tx(tx, &input))
     }
 
     fn get_cycle_count(&self, id: Uuid) -> Result<Option<CycleCount>> {
@@ -1823,201 +2047,11 @@ impl WarehouseRepository for SqliteWarehouseRepository {
         id: Uuid,
         counts: Vec<RecordCycleCountLine>,
     ) -> Result<CycleCount> {
-        for count in &counts {
-            count.validate()?;
-        }
-
-        // The status guard, the per-line writes and the header touch all share
-        // one IMMEDIATE transaction, and the header `UPDATE` re-asserts
-        // `in_progress`: reading the status on a pooled connection and then
-        // writing let a concurrent `complete_cycle_count` land in between, so
-        // counts were recorded onto an already-completed count (whose variances
-        // had already been applied to stock) and half the lines could be
-        // written before an error aborted the rest.
-        with_immediate_transaction(&self.pool, |tx| {
-            let existing = Self::get_cycle_count_on(tx, id)
-                .map_err(Self::smuggle)?
-                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
-            if existing.status != CycleCountStatus::InProgress {
-                return Err(Self::smuggle(CommerceError::ValidationError(format!(
-                    "counts can only be recorded on an in_progress cycle count (status: {})",
-                    existing.status
-                ))));
-            }
-
-            let now = Utc::now().to_rfc3339();
-            for count in &counts {
-                let lot_key = count.lot_id.map(|l| l.to_string()).unwrap_or_default();
-                let line = existing
-                    .lines
-                    .iter()
-                    .find(|l| l.sku == count.sku && l.lot_id == count.lot_id)
-                    .ok_or_else(|| {
-                        Self::smuggle(CommerceError::ValidationError(format!(
-                            "cycle count has no line for sku {} (lot: {lot_key:?})",
-                            count.sku
-                        )))
-                    })?;
-                let variance = count.counted_quantity - line.expected_quantity;
-                tx.execute(
-                    "UPDATE cycle_count_lines SET counted_quantity = ?1, variance = ?2
-                     WHERE cycle_count_id = ?3 AND sku = ?4 AND lot_id = ?5",
-                    params![
-                        count.counted_quantity.to_string(),
-                        variance.to_string(),
-                        id.to_string(),
-                        count.sku,
-                        lot_key,
-                    ],
-                )?;
-            }
-            let changed = tx.execute(
-                "UPDATE cycle_counts SET updated_at = ?1 WHERE id = ?2 AND status = ?3",
-                params![now, id.to_string(), CycleCountStatus::InProgress.to_string()],
-            )?;
-            if changed == 0 {
-                return Err(Self::smuggle(CommerceError::Conflict(format!(
-                    "cycle count {id} is no longer in status {}",
-                    CycleCountStatus::InProgress
-                ))));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cycle_count.counts_recorded",
-                    aggregate_type: "cycle_count",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": id.to_string(),
-                        "line_count": counts.len(),
-                    }),
-                },
-            )?;
-
-            Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve updated cycle count".into(),
-                ))
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::record_cycle_counts_tx(tx, id, &counts))
     }
 
     fn complete_cycle_count(&self, id: Uuid) -> Result<CycleCount> {
-        // Completion applies every non-zero variance as an inventory adjustment
-        // plus a `cycle_count` movement, then flips the status — all atomically.
-        with_immediate_transaction(&self.pool, |tx| {
-            let existing = Self::get_cycle_count_on(tx, id)
-                .map_err(Self::smuggle)?
-                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
-            if !existing.status.can_transition_to(CycleCountStatus::Completed) {
-                return Err(Self::smuggle(CommerceError::ValidationError(format!(
-                    "cannot complete cycle count in status {}",
-                    existing.status
-                ))));
-            }
-
-            let now = Utc::now();
-            let now_str = now.to_rfc3339();
-
-            for line in &existing.lines {
-                let counted = line.counted_quantity.ok_or_else(|| {
-                    Self::smuggle(CommerceError::ValidationError(format!(
-                        "cycle count line for sku {} has no recorded count",
-                        line.sku
-                    )))
-                })?;
-                let location_id = existing.location_id.ok_or_else(|| {
-                    Self::smuggle(CommerceError::ValidationError(
-                        "Completing a cycle count requires a single location".into(),
-                    ))
-                })?;
-                if warehouse_of_location_tx(tx, location_id)? != existing.warehouse_id {
-                    return Err(Self::smuggle(CommerceError::ValidationError(
-                        "Cycle count location belongs to another warehouse".into(),
-                    )));
-                }
-                let current: Option<String> = tx.query_row(
-                    "SELECT quantity_on_hand FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND COALESCE(lot_id, '') = ?3",
-                    params![location_id, line.sku, location_lot_key(line.lot_id)], |r| r.get(0)
-                ).optional()?;
-                let current = current
-                    .map(|v| parse_decimal_strict(&v, "location_inventory", "quantity_on_hand"))
-                    .transpose()
-                    .map_err(Self::smuggle)?
-                    .unwrap_or(Decimal::ZERO);
-                let variance = counted - current;
-                tx.execute(
-                    "UPDATE cycle_count_lines SET variance = ?1 WHERE id = ?2",
-                    params![variance.to_string(), line.id.to_string()],
-                )?;
-                if variance.is_zero() {
-                    continue;
-                }
-                super::stock_move::post(
-                    tx,
-                    &crate::stock_move::StockMove {
-                        id: Uuid::new_v4(),
-                        sku: &line.sku,
-                        lot_id: line.lot_id,
-                        from: (variance < Decimal::ZERO).then_some(location_id),
-                        to: (variance > Decimal::ZERO).then_some(location_id),
-                        quantity: variance.abs(),
-                        release_reserved: Decimal::ZERO,
-                        reserve_received: Decimal::ZERO,
-                        movement_type: stateset_core::MovementType::CycleCount,
-                        lot_effect: crate::stock_move::LotEffect::Track,
-                        check_sellable: false,
-                        reference_type: Some("cycle_count"),
-                        reference_id: Some(id),
-                        reference_label: None,
-                        reason: Some("Cycle count variance"),
-                        performed_by: existing.counted_by.as_deref(),
-                    },
-                    &now_str,
-                )?;
-            }
-
-            // Re-assert the status observed at the top of the transaction, so
-            // the completion invariant is local to this statement rather than
-            // relying only on the enclosing write lock.
-            let changed = tx.execute(
-                "UPDATE cycle_counts SET status = ?1, updated_at = ?2, completed_at = ?2
-                 WHERE id = ?3 AND status = ?4",
-                params![
-                    CycleCountStatus::Completed.to_string(),
-                    now_str,
-                    id.to_string(),
-                    existing.status.to_string(),
-                ],
-            )?;
-            if changed == 0 {
-                return Err(Self::smuggle(CommerceError::Conflict(format!(
-                    "cycle count {id} is no longer in status {}",
-                    existing.status
-                ))));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cycle_count.completed",
-                    aggregate_type: "cycle_count",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": id.to_string(),
-                        "warehouse_id": existing.warehouse_id,
-                        "location_id": existing.location_id,
-                        "status": CycleCountStatus::Completed.to_string(),
-                        "line_count": existing.lines.len(),
-                    }),
-                },
-            )?;
-
-            Self::get_cycle_count_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve completed cycle count".into(),
-                ))
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::complete_cycle_count_tx(tx, id))
     }
 
     fn cancel_cycle_count(&self, id: Uuid) -> Result<CycleCount> {

@@ -14,6 +14,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { hostToolDomains } from '../kernel-host/tools.js';
 import { replayEventHash } from './audit-envelope.js';
 import { normalizeToolName } from './policy-helpers.js';
 
@@ -74,6 +75,7 @@ export function createEventStreamPublisher(mcpEventStream) {
 export function createReplayLog({
   logPath,
   bufferSize = DEFAULT_REPLAY_BUFFER_SIZE,
+  protectKernelEffects = false,
   telemetry = null,
   signAuditArtifact,
   mcpEventStream = null,
@@ -95,8 +97,15 @@ export function createReplayLog({
         console.debug('replay log append failed:', err.message);
       })
       .then(async () => {
-        await fs.mkdir(path.dirname(logPath), { recursive: true });
-        await fs.appendFile(logPath, `${JSON.stringify(event)}\n`);
+        await fs.mkdir(path.dirname(logPath), {
+          recursive: true,
+          ...(protectKernelEffects && { mode: 0o700 }),
+        });
+        await fs.appendFile(
+          logPath,
+          `${JSON.stringify(event)}\n`,
+          protectKernelEffects ? { mode: 0o600 } : {},
+        );
       });
     return pendingAppend;
   };
@@ -115,6 +124,7 @@ export function createReplayLog({
       paramsHash,
       resultHash,
       source: event.source || null,
+      ...(event.kernelReceipt && { kernelReceipt: event.kernelReceipt }),
     };
     const sanitized = {
       ...event,
@@ -122,6 +132,27 @@ export function createReplayLog({
       resultHash,
       eventSignature: event.eventSignature || signAuditArtifact(signaturePayload).signature,
     };
+    // A plan or simulation can contain an arbitrary host request (imports, provider
+    // events, financial reports). Its durable replay record carries hashes and the
+    // receipt reference. Raw payloads belong only to the authorized caller.
+    const privateTool =
+      Object.hasOwn(hostToolDomains, event.tool) || event.tool === 'pair_print_station';
+    const nestedPrivate =
+      event.tool?.startsWith('agentic_') &&
+      (event.tool === 'agentic_replay_mutation' ||
+        event.tool === 'agentic_execute_plan' ||
+        event.tool === 'agentic_simulate_plan' ||
+        event.tool === 'agentic_simulate_mutation');
+    if (protectKernelEffects && (privateTool || nestedPrivate)) {
+      sanitized.params = {};
+      sanitized.argumentsRedacted = true;
+      sanitized.result = null;
+      sanitized.policy = null;
+      sanitized.permission = null;
+      sanitized.charge = null;
+      sanitized.notes = null;
+      if (sanitized.error) sanitized.error = 'The governed operation did not complete';
+    }
     ringBuffer.push(sanitized);
     if (ringBuffer.length > bufferSize) {
       ringBuffer.shift();

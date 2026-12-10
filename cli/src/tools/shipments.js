@@ -668,7 +668,7 @@ export const shipmentTools = [
       details: z.record(z.string(), z.any()).optional().describe('Workflow-specific metadata'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, allowApply }) => {
+    handler: async ({ commerce, params, allowApply, runKernelChild }) => {
       const workflowPlan = buildExceptionPlan(params);
 
       if (!allowApply) {
@@ -685,7 +685,9 @@ export const shipmentTools = [
 
       if (params.exceptionType === 'carrier_failure') {
         if (params.labelId) {
-          const tracking = trackShippingLabel({ labelId: params.labelId });
+          const tracking = runKernelChild
+            ? await runKernelChild('track_shipping_label', { labelId: params.labelId })
+            : trackShippingLabel({ labelId: params.labelId });
           artifacts.tracking = tracking.label;
           execution.push({
             action: 'inspect_tracking',
@@ -698,7 +700,7 @@ export const shipmentTools = [
         if (autoExecute) {
           const replacementParcels = parcelsFromInputs(details.parcels, details.items);
           if (replacementParcels.length > 0 && (details.destinationAddress || details.rateId)) {
-            const replacement = createShippingLabel({
+            const input = {
               providerId: params.providerId || details.providerId,
               rateId: details.rateId,
               serviceCode: details.serviceCode,
@@ -713,7 +715,10 @@ export const shipmentTools = [
                 exceptionType: params.exceptionType,
               },
               idempotencyKey: details.idempotencyKey,
-            });
+            };
+            const replacement = runKernelChild
+              ? await runKernelChild('create_shipping_label', input)
+              : createShippingLabel(input);
             artifacts.replacementLabel = replacement.label;
             execution.push({
               action: 'create_replacement_label',
@@ -732,11 +737,14 @@ export const shipmentTools = [
       }
 
       if (params.exceptionType === 'partial_shipment') {
-        const recoveryPlan = await planPartialShipment(commerce, {
+        const recoveryInput = {
           orderId: params.orderId,
           shipmentId: params.shipmentId,
           remainingItems: details.remainingItems,
-        });
+        };
+        const recoveryPlan = runKernelChild
+          ? (await runKernelChild('plan_partial_shipment', recoveryInput)).plan
+          : await planPartialShipment(commerce, recoveryInput);
         artifacts.recoveryPlan = recoveryPlan;
         execution.push({
           action: 'create_follow_up_shipment',
@@ -748,12 +756,15 @@ export const shipmentTools = [
       if (params.exceptionType === 'split_tender_failure') {
         if (autoExecute && params.paymentIntentId) {
           if (details.refundAmount !== null && details.refundAmount !== undefined) {
-            const paymentCompensation = refundPaymentIntent({
+            const input = {
               intentId: params.paymentIntentId,
               amount: details.refundAmount,
               reason: details.reason || 'split_tender_failure',
               idempotencyKey: details.idempotencyKey,
-            });
+            };
+            const paymentCompensation = runKernelChild
+              ? await runKernelChild('refund_payment_intent', input)
+              : refundPaymentIntent(input);
             artifacts.paymentCompensation = paymentCompensation;
             execution.push({
               action: 'refund_payment_intent',
@@ -761,10 +772,13 @@ export const shipmentTools = [
               intentId: params.paymentIntentId,
             });
           } else {
-            const paymentCompensation = cancelPaymentIntent({
+            const input = {
               intentId: params.paymentIntentId,
               reason: details.reason || 'split_tender_failure',
-            });
+            };
+            const paymentCompensation = runKernelChild
+              ? await runKernelChild('cancel_payment_intent', input)
+              : cancelPaymentIntent(input);
             artifacts.paymentCompensation = paymentCompensation;
             execution.push({
               action: 'cancel_payment_intent',
@@ -782,12 +796,22 @@ export const shipmentTools = [
       }
 
       if (params.exceptionType === 'returns_arbitration') {
-        if (autoExecute && commerce?.returns?.create && details.returnRequest) {
-          const returnCase = await commerce.returns.create({
+        if (autoExecute && (runKernelChild || commerce?.returns?.create) && details.returnRequest) {
+          const input = {
             ...details.returnRequest,
             orderId: params.orderId,
             arbitrationReason: details.reason || 'returns_arbitration',
-          });
+          };
+          const returnCase = runKernelChild
+            ? (
+                await runKernelChild('create_return', {
+                  orderId: params.orderId,
+                  reason: input.reason,
+                  reasonDetails: input.reasonDetails ?? input.arbitrationReason,
+                  items: input.items,
+                })
+              ).return
+            : await commerce.returns.create(input);
           artifacts.returnCase = returnCase;
           execution.push({
             action: 'create_return_arbitration_case',

@@ -32,6 +32,497 @@ pub struct SqliteAccountsReceivableRepository {
 }
 
 impl SqliteAccountsReceivableRepository {
+    pub(super) fn void_credit_memo_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<CreditMemo> {
+        let cm = Self::read_credit_memo_on(tx, id)?;
+
+        // Atomic + guarded: re-read the applied amount under the write lock so a
+        // concurrent apply_credit_memo (also an immediate txn) cannot slip an
+        // application in between the check and the void; the status guard blocks a
+        // double void.
+        let to_rusqlite =
+            |e: stateset_core::CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        let applied_str: String = tx.query_row(
+            "SELECT applied_amount FROM ar_credit_memos WHERE id = ?1",
+            params![id.to_string()],
+            |row| row.get(0),
+        )?;
+        let applied = parse_decimal_safe(&applied_str, "credit_memo", "applied_amount")
+            .map_err(to_rusqlite)?;
+        if applied > Decimal::ZERO {
+            return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(
+                "Cannot void credit memo with applications".into(),
+            )));
+        }
+
+        let rows = tx.execute(
+            "UPDATE ar_credit_memos SET status = 'voided' WHERE id = ?1 AND status != 'voided'",
+            params![id.to_string()],
+        )?;
+        if rows == 0 {
+            return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
+                "Credit memo not found or already voided".into(),
+            )));
+        }
+        super::ledger_reversal::reverse_source(
+            tx,
+            "credit_memo",
+            id,
+            chrono::Utc::now().date_naive(),
+        )?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_credit_memo.voided",
+                aggregate_type: "ar_credit_memo",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "customer_id": cm.customer_id,
+                    "status": CreditMemoStatus::Voided.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(CreditMemo { status: CreditMemoStatus::Voided, updated_at: Utc::now(), ..cm })
+    }
+
+    pub(super) fn apply_credit_memo_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &ApplyCreditMemo,
+    ) -> rusqlite::Result<CreditMemo> {
+        if input.amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Credit memo application amount must be greater than zero".into(),
+            )));
+        }
+
+        let cm = Self::read_credit_memo_on(tx, input.credit_memo_id)?;
+
+        if !cm.can_apply() {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Credit memo cannot be applied".into(),
+            )));
+        }
+
+        if input.amount > cm.unapplied_amount {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Amount exceeds unapplied balance".into(),
+            )));
+        }
+
+        let invoice_customer_id = Self::invoice_customer_on(tx, input.invoice_id)?;
+        if invoice_customer_id != cm.customer_id {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Credit memo and invoice customer must match".into(),
+            )));
+        }
+
+        let now = Utc::now();
+        let app_id = Uuid::new_v4();
+        let cm_id_str = input.credit_memo_id.to_string();
+        let invoice_id_str = input.invoice_id.to_string();
+
+        let to_rusqlite =
+            |e: stateset_core::CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        // Re-read the memo's current amounts AND status under the write
+        // lock: a concurrent void_credit_memo (also an immediate txn) may
+        // have voided it since the pre-transaction can_apply() check.
+        let (applied_str, unapplied_str, status_str): (String, String, String) = tx.query_row(
+            "SELECT applied_amount, unapplied_amount, status FROM ar_credit_memos WHERE id = ?1",
+            params![cm_id_str],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        if status_str == "voided" {
+            return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
+                "Credit memo was voided concurrently".into(),
+            )));
+        }
+        let cur_applied = parse_decimal_safe(&applied_str, "credit_memo", "applied_amount")
+            .map_err(to_rusqlite)?;
+        let cur_unapplied = parse_decimal_safe(&unapplied_str, "credit_memo", "unapplied_amount")
+            .map_err(to_rusqlite)?;
+
+        if input.amount > cur_unapplied {
+            return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(
+                "Amount exceeds unapplied balance".into(),
+            )));
+        }
+
+        // Re-read the invoice balance and status under the same lock: a
+        // credit memo must not be applied to a terminal invoice.
+        let (balance_str, invoice_status): (String, String) = tx.query_row(
+            "SELECT balance_due, status FROM invoices WHERE id = ?1",
+            params![invoice_id_str],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if matches!(invoice_status.as_str(), "voided" | "cancelled" | "written_off") {
+            return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(format!(
+                "Cannot apply credit memo to invoice {} with status {invoice_status}",
+                input.invoice_id
+            ))));
+        }
+        let balance_due =
+            parse_decimal_safe(&balance_str, "invoice", "balance_due").map_err(to_rusqlite)?;
+        if input.amount > balance_due {
+            return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(
+                "Credit amount exceeds invoice balance due".into(),
+            )));
+        }
+
+        let new_applied = cur_applied + input.amount;
+        let new_unapplied = cur_unapplied - input.amount;
+        let new_status = if new_unapplied <= Decimal::ZERO {
+            CreditMemoStatus::FullyApplied
+        } else {
+            CreditMemoStatus::PartiallyApplied
+        };
+
+        tx.execute(
+            "INSERT INTO ar_credit_memo_applications (id, credit_memo_id, invoice_id, applied_amount, applied_date, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                app_id.to_string(),
+                cm_id_str,
+                invoice_id_str,
+                input.amount.to_string(),
+                now.to_rfc3339(),
+                now.to_rfc3339()
+            ],
+        )?;
+
+        // Guard on the unapplied amount we just read: if a concurrent
+        // writer already moved it, this affects 0 rows -> conflict.
+        let rows = tx.execute(
+            "UPDATE ar_credit_memos SET applied_amount = ?1, unapplied_amount = ?2, status = ?3
+             WHERE id = ?4 AND unapplied_amount = ?5",
+            params![
+                new_applied.to_string(),
+                new_unapplied.to_string(),
+                new_status.to_string(),
+                cm_id_str,
+                unapplied_str
+            ],
+        )?;
+        if rows == 0 {
+            return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
+                "Credit memo was modified concurrently".into(),
+            )));
+        }
+
+        Self::recalculate_invoice_with_conn(tx, input.invoice_id.into()).map_err(to_rusqlite)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_credit_memo.applied",
+                aggregate_type: "ar_credit_memo",
+                aggregate_id: &cm_id_str,
+                payload: serde_json::json!({
+                    "credit_memo_id": cm_id_str,
+                    "application_id": app_id,
+                    "invoice_id": input.invoice_id,
+                    "amount": input.amount.to_string(),
+                    "applied_amount": new_applied.to_string(),
+                    "unapplied_amount": new_unapplied.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(CreditMemo {
+            applied_amount: new_applied,
+            unapplied_amount: new_unapplied,
+            status: new_status,
+            updated_at: now,
+            ..cm
+        })
+    }
+
+    pub(super) fn create_credit_memo_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateCreditMemo,
+    ) -> Result<CreditMemo> {
+        if input.amount <= Decimal::ZERO {
+            return Err(stateset_core::CommerceError::ValidationError(
+                "Credit memo amount must be greater than zero".into(),
+            ));
+        }
+
+        // `ar_credit_memos.customer_id` carries no FK, so an unknown customer
+        // would otherwise yield an Open memo for nobody.
+        let customer_exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM customers WHERE id = ?1",
+                params![input.customer_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_db_error)?;
+        if customer_exists.is_none() {
+            return Err(stateset_core::CommerceError::NotFound);
+        }
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let credit_memo_number = generate_credit_memo_number();
+
+        tx.execute(
+            "INSERT INTO ar_credit_memos (id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '0', ?7, 'open', ?8, ?9, ?10, ?11)",
+            params![
+                id.to_string(),
+                credit_memo_number,
+                input.customer_id.to_string(),
+                input.original_invoice_id.map(|i| i.to_string()),
+                input.reason.to_string(),
+                input.amount.to_string(),
+                input.amount.to_string(), // unapplied = full amount initially
+                input.notes,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+                now.to_rfc3339()
+            ],
+        ).map_err(map_db_error)?;
+
+        if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
+            tx,
+        )
+        .map_err(map_db_error)?
+        .is_some()
+        {
+            super::ledger_credit::post(tx, id).map_err(map_db_error)?;
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_credit_memo.created",
+                aggregate_type: "ar_credit_memo",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "credit_memo_number": credit_memo_number,
+                    "customer_id": input.customer_id,
+                    "original_invoice_id": input.original_invoice_id,
+                    "amount": input.amount.to_string(),
+                    "reason": input.reason.to_string(),
+                    "status": CreditMemoStatus::Open.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Self::read_credit_memo_on(tx, id).map_err(map_db_error)
+    }
+
+    pub(super) fn reverse_write_off_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<WriteOff> {
+        let now = Utc::now();
+
+        // Get the write-off (cheap early-out; re-checked under the lock below).
+        let wo = Self::read_write_off_on(tx, id)?;
+
+        if wo.reversed_at.is_some() {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Write-off already reversed".into(),
+            )));
+        }
+
+        // Atomic + guarded: mark reversed and restore the invoice in one immediate
+        // transaction. The guard (reversed_at IS NULL) makes a concurrent/duplicate
+        // reversal a no-op conflict instead of a double restore.
+        let to_rusqlite =
+            |e: stateset_core::CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        let invoice_status: String = tx.query_row(
+            "SELECT status FROM invoices WHERE id=?1",
+            [wo.invoice_id.to_string()],
+            |r| r.get(0),
+        )?;
+        if matches!(invoice_status.as_str(), "voided" | "cancelled") {
+            return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
+                "Cannot reverse a write-off on a terminal invoice".into(),
+            )));
+        }
+        let rows = tx.execute(
+            "UPDATE ar_write_offs SET reversed_at = ?1 WHERE id = ?2 AND reversed_at IS NULL",
+            params![now.to_rfc3339(), id.to_string()],
+        )?;
+        if rows == 0 {
+            return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
+                "Write-off not found or already reversed".into(),
+            )));
+        }
+
+        // Restore the invoice from written_off via the single recalculation
+        // source of truth (amount_paid / balance_due / status), then apply
+        // the standard overdue rule (due_date < now and still open) rather
+        // than unconditionally forcing 'overdue' — the invoice may not be
+        // due yet, or payments/credits may cover part (or all) of it.
+        tx.execute(
+            "UPDATE invoices SET collection_status = 'none' WHERE id = ?1",
+            params![wo.invoice_id.to_string()],
+        )?;
+        Self::recalculate_invoice_with_conn(tx, wo.invoice_id.into()).map_err(to_rusqlite)?;
+        tx.execute(
+            "UPDATE invoices SET status = 'overdue'
+             WHERE id = ?1 AND due_date < datetime('now') AND status NOT IN ('paid', 'voided', 'written_off', 'cancelled')",
+            params![wo.invoice_id.to_string()],
+        )?;
+
+        super::ledger_reversal::reverse_source(
+            tx,
+            "write_off",
+            id,
+            chrono::Utc::now().date_naive(),
+        )?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_write_off.reversed",
+                aggregate_type: "ar_write_off",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "invoice_id": wo.invoice_id,
+                    "customer_id": wo.customer_id,
+                    "amount": wo.amount.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(WriteOff { reversed_at: Some(now), ..wo })
+    }
+
+    pub(super) fn create_write_off_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateWriteOff,
+    ) -> rusqlite::Result<WriteOff> {
+        if input.amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Write-off amount must be greater than zero".into(),
+            )));
+        }
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let write_off_number = generate_write_off_number();
+
+        // Atomic: mark the invoice written-off and insert the write-off row in one
+        // immediate transaction. Previously two autocommit statements — a crash
+        // between them left the write-off and the invoice status inconsistent. The
+        // guarded status flip also refuses to double-write-off an invoice.
+        let to_rusqlite =
+            |e: stateset_core::CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        let (customer_str, invoice_status, balance_str): (String, String, String) = tx.query_row(
+            "SELECT customer_id, status, balance_due FROM invoices WHERE id = ?1",
+            params![input.invoice_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let customer_id = parse_uuid_row(&customer_str, "invoice", "customer_id")?;
+
+        // A voided/cancelled invoice cannot be written off; an already
+        // written-off invoice is rejected by the guarded UPDATE below.
+        if !matches!(
+            invoice_status.as_str(),
+            "sent" | "viewed" | "overdue" | "disputed" | "partially_paid"
+        ) {
+            return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(format!(
+                "Cannot write off invoice {} with status {invoice_status}",
+                input.invoice_id
+            ))));
+        }
+
+        let balance_due =
+            parse_decimal_safe(&balance_str, "invoice", "balance_due").map_err(to_rusqlite)?;
+        if input.amount > balance_due {
+            return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(format!(
+                "Write-off amount ({}) exceeds invoice balance due ({balance_due})",
+                input.amount
+            ))));
+        }
+
+        tx.execute(
+            "INSERT INTO ar_write_offs (id, write_off_number, invoice_id, customer_id, amount, reason, notes, write_off_date, approved_by, approved_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                id.to_string(),
+                write_off_number,
+                input.invoice_id.to_string(),
+                customer_id.to_string(),
+                input.amount.to_string(),
+                input.reason.to_string(),
+                &input.notes,
+                now.to_rfc3339(),
+                &input.approved_by,
+                input.approved_by.as_ref().map(|_| now.to_rfc3339()),
+                now.to_rfc3339()
+            ],
+        )?;
+
+        Self::recalculate_invoice_with_conn(tx, input.invoice_id.into()).map_err(to_rusqlite)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_write_off.created",
+                aggregate_type: "ar_write_off",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "write_off_number": write_off_number,
+                    "invoice_id": input.invoice_id,
+                    "customer_id": customer_id,
+                    "amount": input.amount.to_string(),
+                    "reason": input.reason.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(WriteOff {
+            id,
+            write_off_number,
+            invoice_id: input.invoice_id,
+            customer_id,
+            amount: input.amount,
+            reason: input.reason,
+            notes: input.notes.clone(),
+            write_off_date: now,
+            approved_by: input.approved_by.clone(),
+            approved_at: input.approved_by.as_ref().map(|_| now),
+            reversed_at: None,
+            gl_journal_entry_id: None,
+            created_at: now,
+        })
+    }
+
+    fn read_credit_memo_on(conn: &rusqlite::Connection, id: Uuid) -> rusqlite::Result<CreditMemo> {
+        conn.query_row(
+            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at
+             FROM ar_credit_memos WHERE id = ?1",
+            params![id.to_string()],
+            Self::map_credit_memo_row,
+        )
+    }
+
+    fn read_write_off_on(conn: &rusqlite::Connection, id: Uuid) -> rusqlite::Result<WriteOff> {
+        conn.query_row(
+            "SELECT id, write_off_number, invoice_id, customer_id, amount, reason, notes, write_off_date, approved_by, approved_at, reversed_at, gl_journal_entry_id, created_at
+             FROM ar_write_offs WHERE id = ?1",
+            params![id.to_string()],
+            Self::map_write_off_row,
+        )
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -206,19 +697,15 @@ impl SqliteAccountsReceivableRepository {
         })
     }
 
-    fn get_invoice_customer_id(&self, invoice_id: InvoiceId) -> Result<Uuid> {
-        let conn = self
-            .pool
-            .get()
-            .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
-        let customer_id: String = conn
-            .query_row(
-                "SELECT customer_id FROM invoices WHERE id = ?1",
-                params![invoice_id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(map_db_error)?;
-        parse_uuid_row(&customer_id, "invoice", "customer_id").map_err(map_db_error)
+    fn invoice_customer_on(
+        conn: &rusqlite::Connection,
+        invoice_id: Uuid,
+    ) -> rusqlite::Result<Uuid> {
+        conn.query_row(
+            "SELECT customer_id FROM invoices WHERE id = ?1",
+            [invoice_id.to_string()],
+            |row| parse_uuid_row(&row.get::<_, String>(0)?, "invoice", "customer_id"),
+        )
     }
 
     pub(super) fn recalculate_invoice_with_conn(
@@ -1027,109 +1514,7 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
     }
 
     fn create_write_off(&self, input: CreateWriteOff) -> Result<WriteOff> {
-        if input.amount <= Decimal::ZERO {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Write-off amount must be greater than zero".into(),
-            ));
-        }
-
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let write_off_number = generate_write_off_number();
-
-        // Atomic: mark the invoice written-off and insert the write-off row in one
-        // immediate transaction. Previously two autocommit statements — a crash
-        // between them left the write-off and the invoice status inconsistent. The
-        // guarded status flip also refuses to double-write-off an invoice.
-        let customer_id = with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite = |e: stateset_core::CommerceError| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-            };
-
-            let (customer_str, invoice_status, balance_str): (String, String, String) = tx
-                .query_row(
-                    "SELECT customer_id, status, balance_due FROM invoices WHERE id = ?1",
-                    params![input.invoice_id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )?;
-            let customer_id = parse_uuid_row(&customer_str, "invoice", "customer_id")?;
-
-            // A voided/cancelled invoice cannot be written off; an already
-            // written-off invoice is rejected by the guarded UPDATE below.
-            if !matches!(
-                invoice_status.as_str(),
-                "sent" | "viewed" | "overdue" | "disputed" | "partially_paid"
-            ) {
-                return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(format!(
-                    "Cannot write off invoice {} with status {invoice_status}",
-                    input.invoice_id
-                ))));
-            }
-
-            let balance_due =
-                parse_decimal_safe(&balance_str, "invoice", "balance_due").map_err(to_rusqlite)?;
-            if input.amount > balance_due {
-                return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(format!(
-                    "Write-off amount ({}) exceeds invoice balance due ({balance_due})",
-                    input.amount
-                ))));
-            }
-
-            tx.execute(
-                "INSERT INTO ar_write_offs (id, write_off_number, invoice_id, customer_id, amount, reason, notes, write_off_date, approved_by, approved_at, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    id.to_string(),
-                    write_off_number,
-                    input.invoice_id.to_string(),
-                    customer_id.to_string(),
-                    input.amount.to_string(),
-                    input.reason.to_string(),
-                    &input.notes,
-                    now.to_rfc3339(),
-                    &input.approved_by,
-                    input.approved_by.as_ref().map(|_| now.to_rfc3339()),
-                    now.to_rfc3339()
-                ],
-            )?;
-
-            Self::recalculate_invoice_with_conn(tx, input.invoice_id.into())
-                .map_err(to_rusqlite)?;
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ar_write_off.created",
-                    aggregate_type: "ar_write_off",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "write_off_number": write_off_number,
-                        "invoice_id": input.invoice_id,
-                        "customer_id": customer_id,
-                        "amount": input.amount.to_string(),
-                        "reason": input.reason.to_string(),
-                    }),
-                },
-            )?;
-            Ok(customer_id)
-        })?;
-
-        Ok(WriteOff {
-            id,
-            write_off_number,
-            invoice_id: input.invoice_id,
-            customer_id,
-            amount: input.amount,
-            reason: input.reason,
-            notes: input.notes,
-            write_off_date: now,
-            approved_by: input.approved_by.clone(),
-            approved_at: input.approved_by.map(|_| now),
-            reversed_at: None,
-            gl_journal_entry_id: None,
-            created_at: now,
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_write_off_tx(tx, &input))
     }
 
     fn get_write_off(&self, id: Uuid) -> Result<Option<WriteOff>> {
@@ -1138,18 +1523,7 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             .get()
             .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
 
-        let result = conn.query_row(
-            "SELECT id, write_off_number, invoice_id, customer_id, amount, reason, notes, write_off_date, approved_by, approved_at, reversed_at, gl_journal_entry_id, created_at
-             FROM ar_write_offs WHERE id = ?1",
-            params![id.to_string()],
-            Self::map_write_off_row,
-        );
-
-        match result {
-            Ok(wo) => Ok(Some(wo)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        Self::read_write_off_on(&conn, id).optional().map_err(map_db_error)
     }
 
     fn list_write_offs(&self, filter: WriteOffFilter) -> Result<Vec<WriteOff>> {
@@ -1191,166 +1565,13 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
     }
 
     fn reverse_write_off(&self, id: Uuid) -> Result<WriteOff> {
-        let now = Utc::now();
-
-        // Get the write-off (cheap early-out; re-checked under the lock below).
-        let wo = self.get_write_off(id)?.ok_or(stateset_core::CommerceError::NotFound)?;
-
-        if wo.reversed_at.is_some() {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Write-off already reversed".into(),
-            ));
-        }
-
-        // Atomic + guarded: mark reversed and restore the invoice in one immediate
-        // transaction. The guard (reversed_at IS NULL) makes a concurrent/duplicate
-        // reversal a no-op conflict instead of a double restore.
-        with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite = |e: stateset_core::CommerceError| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-            };
-
-            let invoice_status: String = tx.query_row(
-                "SELECT status FROM invoices WHERE id=?1",
-                [wo.invoice_id.to_string()],
-                |r| r.get(0),
-            )?;
-            if matches!(invoice_status.as_str(), "voided" | "cancelled") {
-                return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
-                    "Cannot reverse a write-off on a terminal invoice".into(),
-                )));
-            }
-            let rows = tx.execute(
-                "UPDATE ar_write_offs SET reversed_at = ?1 WHERE id = ?2 AND reversed_at IS NULL",
-                params![now.to_rfc3339(), id.to_string()],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
-                    "Write-off not found or already reversed".into(),
-                )));
-            }
-
-            // Restore the invoice from written_off via the single recalculation
-            // source of truth (amount_paid / balance_due / status), then apply
-            // the standard overdue rule (due_date < now and still open) rather
-            // than unconditionally forcing 'overdue' — the invoice may not be
-            // due yet, or payments/credits may cover part (or all) of it.
-            tx.execute(
-                "UPDATE invoices SET collection_status = 'none' WHERE id = ?1",
-                params![wo.invoice_id.to_string()],
-            )?;
-            Self::recalculate_invoice_with_conn(tx, wo.invoice_id.into()).map_err(to_rusqlite)?;
-            tx.execute(
-                "UPDATE invoices SET status = 'overdue'
-                 WHERE id = ?1 AND due_date < datetime('now') AND status NOT IN ('paid', 'voided', 'written_off', 'cancelled')",
-                params![wo.invoice_id.to_string()],
-            )?;
-
-            super::ledger_reversal::reverse_source(
-                tx,
-                "write_off",
-                id,
-                chrono::Utc::now().date_naive(),
-            )?;
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ar_write_off.reversed",
-                    aggregate_type: "ar_write_off",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "invoice_id": wo.invoice_id,
-                        "customer_id": wo.customer_id,
-                        "amount": wo.amount.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        Ok(WriteOff { reversed_at: Some(now), ..wo })
+        with_immediate_transaction(&self.pool, |tx| Self::reverse_write_off_tx(tx, id))
     }
 
     fn create_credit_memo(&self, input: CreateCreditMemo) -> Result<CreditMemo> {
-        if input.amount <= Decimal::ZERO {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Credit memo amount must be greater than zero".into(),
-            ));
-        }
-
-        let mut conn = self
-            .pool
-            .get()
-            .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
-
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        // `ar_credit_memos.customer_id` carries no FK, so an unknown customer
-        // would otherwise yield an Open memo for nobody.
-        let customer_exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM customers WHERE id = ?1",
-                params![input.customer_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(map_db_error)?;
-        if customer_exists.is_none() {
-            return Err(stateset_core::CommerceError::NotFound);
-        }
-
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let credit_memo_number = generate_credit_memo_number();
-
-        tx.execute(
-            "INSERT INTO ar_credit_memos (id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '0', ?7, 'open', ?8, ?9, ?10, ?11)",
-            params![
-                id.to_string(),
-                credit_memo_number,
-                input.customer_id.to_string(),
-                input.original_invoice_id.map(|i| i.to_string()),
-                input.reason.to_string(),
-                input.amount.to_string(),
-                input.amount.to_string(), // unapplied = full amount initially
-                input.notes,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-                now.to_rfc3339()
-            ],
-        ).map_err(map_db_error)?;
-
-        if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
-            &tx,
-        )
-        .map_err(map_db_error)?
-        .is_some()
-        {
-            super::ledger_credit::post(&tx, id).map_err(map_db_error)?;
-        }
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ar_credit_memo.created",
-                aggregate_type: "ar_credit_memo",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "credit_memo_number": credit_memo_number,
-                    "customer_id": input.customer_id,
-                    "original_invoice_id": input.original_invoice_id,
-                    "amount": input.amount.to_string(),
-                    "reason": input.reason.to_string(),
-                    "status": CreditMemoStatus::Open.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-        tx.commit().map_err(map_db_error)?;
-        self.get_credit_memo(id)?.ok_or(stateset_core::CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::create_credit_memo_tx(tx, &input).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_credit_memo(&self, id: Uuid) -> Result<Option<CreditMemo>> {
@@ -1359,18 +1580,7 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             .get()
             .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
 
-        let result = conn.query_row(
-            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at
-             FROM ar_credit_memos WHERE id = ?1",
-            params![id.to_string()],
-            Self::map_credit_memo_row,
-        );
-
-        match result {
-            Ok(cm) => Ok(Some(cm)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        Self::read_credit_memo_on(&conn, id).optional().map_err(map_db_error)
     }
 
     fn get_credit_memo_by_number(&self, number: &str) -> Result<Option<CreditMemo>> {
@@ -1466,234 +1676,11 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
     }
 
     fn apply_credit_memo(&self, input: ApplyCreditMemo) -> Result<CreditMemo> {
-        if input.amount <= Decimal::ZERO {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Credit memo application amount must be greater than zero".into(),
-            ));
-        }
-
-        let cm = self
-            .get_credit_memo(input.credit_memo_id)?
-            .ok_or(stateset_core::CommerceError::NotFound)?;
-
-        if !cm.can_apply() {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Credit memo cannot be applied".into(),
-            ));
-        }
-
-        if input.amount > cm.unapplied_amount {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Amount exceeds unapplied balance".into(),
-            ));
-        }
-
-        let invoice_customer_id = self.get_invoice_customer_id(input.invoice_id.into())?;
-        if invoice_customer_id != cm.customer_id {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Credit memo and invoice customer must match".into(),
-            ));
-        }
-
-        let now = Utc::now();
-        let app_id = Uuid::new_v4();
-        let cm_id_str = input.credit_memo_id.to_string();
-        let invoice_id_str = input.invoice_id.to_string();
-
-        // Apply atomically. The authoritative unapplied balance and the invoice
-        // balance are re-read INSIDE the immediate (write-locked) transaction and
-        // the memo update is guarded on the re-read unapplied amount, so two
-        // concurrent applications of the same memo cannot both validate against a
-        // stale balance and double-apply (the pre-transaction checks above stay as
-        // cheap early-outs). Mirrors the pattern used by orders/inventory/GL.
-        let (new_applied, new_unapplied, new_status) = with_immediate_transaction(
-            &self.pool,
-            |tx| {
-                let to_rusqlite = |e: stateset_core::CommerceError| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-                };
-
-                // Re-read the memo's current amounts AND status under the write
-                // lock: a concurrent void_credit_memo (also an immediate txn) may
-                // have voided it since the pre-transaction can_apply() check.
-                let (applied_str, unapplied_str, status_str): (String, String, String) = tx
-                    .query_row(
-                        "SELECT applied_amount, unapplied_amount, status FROM ar_credit_memos WHERE id = ?1",
-                        params![cm_id_str],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )?;
-                if status_str == "voided" {
-                    return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
-                        "Credit memo was voided concurrently".into(),
-                    )));
-                }
-                let cur_applied = parse_decimal_safe(&applied_str, "credit_memo", "applied_amount")
-                    .map_err(to_rusqlite)?;
-                let cur_unapplied =
-                    parse_decimal_safe(&unapplied_str, "credit_memo", "unapplied_amount")
-                        .map_err(to_rusqlite)?;
-
-                if input.amount > cur_unapplied {
-                    return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(
-                        "Amount exceeds unapplied balance".into(),
-                    )));
-                }
-
-                // Re-read the invoice balance and status under the same lock: a
-                // credit memo must not be applied to a terminal invoice.
-                let (balance_str, invoice_status): (String, String) = tx.query_row(
-                    "SELECT balance_due, status FROM invoices WHERE id = ?1",
-                    params![invoice_id_str],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                if matches!(invoice_status.as_str(), "voided" | "cancelled" | "written_off") {
-                    return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(
-                        format!(
-                            "Cannot apply credit memo to invoice {} with status {invoice_status}",
-                            input.invoice_id
-                        ),
-                    )));
-                }
-                let balance_due = parse_decimal_safe(&balance_str, "invoice", "balance_due")
-                    .map_err(to_rusqlite)?;
-                if input.amount > balance_due {
-                    return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(
-                        "Credit amount exceeds invoice balance due".into(),
-                    )));
-                }
-
-                let new_applied = cur_applied + input.amount;
-                let new_unapplied = cur_unapplied - input.amount;
-                let new_status = if new_unapplied <= Decimal::ZERO {
-                    CreditMemoStatus::FullyApplied
-                } else {
-                    CreditMemoStatus::PartiallyApplied
-                };
-
-                tx.execute(
-                    "INSERT INTO ar_credit_memo_applications (id, credit_memo_id, invoice_id, applied_amount, applied_date, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        app_id.to_string(),
-                        cm_id_str,
-                        invoice_id_str,
-                        input.amount.to_string(),
-                        now.to_rfc3339(),
-                        now.to_rfc3339()
-                    ],
-                )?;
-
-                // Guard on the unapplied amount we just read: if a concurrent
-                // writer already moved it, this affects 0 rows -> conflict.
-                let rows = tx.execute(
-                    "UPDATE ar_credit_memos SET applied_amount = ?1, unapplied_amount = ?2, status = ?3
-                     WHERE id = ?4 AND unapplied_amount = ?5",
-                    params![
-                        new_applied.to_string(),
-                        new_unapplied.to_string(),
-                        new_status.to_string(),
-                        cm_id_str,
-                        unapplied_str
-                    ],
-                )?;
-                if rows == 0 {
-                    return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
-                        "Credit memo was modified concurrently".into(),
-                    )));
-                }
-
-                Self::recalculate_invoice_with_conn(tx, input.invoice_id.into())
-                    .map_err(to_rusqlite)?;
-
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "ar_credit_memo.applied",
-                        aggregate_type: "ar_credit_memo",
-                        aggregate_id: &cm_id_str,
-                        payload: serde_json::json!({
-                            "credit_memo_id": cm_id_str,
-                            "application_id": app_id,
-                            "invoice_id": input.invoice_id,
-                            "amount": input.amount.to_string(),
-                            "applied_amount": new_applied.to_string(),
-                            "unapplied_amount": new_unapplied.to_string(),
-                            "status": new_status.to_string(),
-                        }),
-                    },
-                )?;
-
-                Ok((new_applied, new_unapplied, new_status))
-            },
-        )?;
-
-        Ok(CreditMemo {
-            applied_amount: new_applied,
-            unapplied_amount: new_unapplied,
-            status: new_status,
-            updated_at: now,
-            ..cm
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::apply_credit_memo_tx(tx, &input))
     }
 
     fn void_credit_memo(&self, id: Uuid) -> Result<CreditMemo> {
-        let cm = self.get_credit_memo(id)?.ok_or(stateset_core::CommerceError::NotFound)?;
-
-        // Atomic + guarded: re-read the applied amount under the write lock so a
-        // concurrent apply_credit_memo (also an immediate txn) cannot slip an
-        // application in between the check and the void; the status guard blocks a
-        // double void.
-        with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite = |e: stateset_core::CommerceError| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-            };
-
-            let applied_str: String = tx.query_row(
-                "SELECT applied_amount FROM ar_credit_memos WHERE id = ?1",
-                params![id.to_string()],
-                |row| row.get(0),
-            )?;
-            let applied = parse_decimal_safe(&applied_str, "credit_memo", "applied_amount")
-                .map_err(to_rusqlite)?;
-            if applied > Decimal::ZERO {
-                return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(
-                    "Cannot void credit memo with applications".into(),
-                )));
-            }
-
-            let rows = tx.execute(
-                "UPDATE ar_credit_memos SET status = 'voided' WHERE id = ?1 AND status != 'voided'",
-                params![id.to_string()],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(stateset_core::CommerceError::Conflict(
-                    "Credit memo not found or already voided".into(),
-                )));
-            }
-            super::ledger_reversal::reverse_source(
-                tx,
-                "credit_memo",
-                id,
-                chrono::Utc::now().date_naive(),
-            )?;
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ar_credit_memo.voided",
-                    aggregate_type: "ar_credit_memo",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "customer_id": cm.customer_id,
-                        "status": CreditMemoStatus::Voided.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        Ok(CreditMemo { status: CreditMemoStatus::Voided, updated_at: Utc::now(), ..cm })
+        with_immediate_transaction(&self.pool, |tx| Self::void_credit_memo_tx(tx, id))
     }
 
     fn get_unapplied_credits(&self, customer_id: Uuid) -> Result<Vec<CreditMemo>> {

@@ -37,7 +37,7 @@ export function renderOperatorDashboard({
   const L = i18n.labels;
   const title = escapeHtml(serverName || 'StateSet iCommerce Server');
   const safeId = escapeHtml(serverId || '');
-  const safeVersion = escapeHtml(version || '2.0.0');
+  const safeVersion = escapeHtml(version || '2.1.0');
   const langOptionsHtml = SUPPORTED_DASHBOARD_LANGS.map((code) => {
     const label = resolveDashboardLanguage({ lang: code }).labels.langName;
     const selected = code === i18n.lang ? ' selected' : '';

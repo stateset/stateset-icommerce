@@ -12,6 +12,7 @@
  */
 
 import { randomUUID, randomBytes } from 'node:crypto';
+import { addDecimals, multiplyDecimals } from '../utils/exact-decimal.js';
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -114,7 +115,14 @@ function validateItems(items) {
     ) {
       throw new Error(`items[${i}].quantity must be a positive integer`);
     }
-    if (typeof item.unitPrice !== 'number' || item.unitPrice < 0) {
+    if (
+      !(
+        (typeof item.unitPrice === 'number' &&
+          Number.isFinite(item.unitPrice) &&
+          item.unitPrice >= 0) ||
+        (typeof item.unitPrice === 'string' && /^\d+(?:\.\d+)?$/.test(item.unitPrice))
+      )
+    ) {
       throw new Error(`items[${i}].unitPrice must be a non-negative number`);
     }
   }
@@ -144,7 +152,14 @@ export function createExpressCheckout(store) {
   const db = store.db;
 
   // Ensure tables exist
-  db.exec(CHECKOUT_SCHEMA);
+  db.transaction(() => {
+    db.exec(CHECKOUT_SCHEMA);
+    const cols = db.prepare('PRAGMA table_info(payment_links)').all();
+    if (!cols.some((c) => c.name === 'total_exact'))
+      db.exec('ALTER TABLE payment_links ADD COLUMN total_exact TEXT');
+    if (!cols.some((c) => c.name === 'conversion_command'))
+      db.exec('ALTER TABLE payment_links ADD COLUMN conversion_command TEXT');
+  }).immediate();
 
   // -------------------------------------------------------------------
   // Prepared statements (lazily cached)
@@ -152,9 +167,9 @@ export function createExpressCheckout(store) {
 
   const stmtInsert = db.prepare(`
     INSERT INTO payment_links
-      (id, short_code, items, currency, total, status, customer_id, metadata, views, conversions, expires_at, created_at, updated_at)
+      (id, short_code, items, currency, total, total_exact, status, customer_id, metadata, views, conversions, expires_at, created_at, updated_at)
     VALUES
-      (@id, @short_code, @items, @currency, @total, @status, @customer_id, @metadata, 0, 0, @expires_at, @created_at, @updated_at)
+      (@id, @short_code, @items, @currency, @total, @total_exact, @status, @customer_id, @metadata, 0, 0, @expires_at, @created_at, @updated_at)
   `);
 
   const stmtById = db.prepare('SELECT * FROM payment_links WHERE id = ?');
@@ -176,7 +191,7 @@ export function createExpressCheckout(store) {
         payment_id = @payment_id,
         customer_id = COALESCE(@customer_id, customer_id),
         updated_at = @updated_at
-    WHERE id = @id
+    WHERE id = @id AND status = 'active'
   `);
 
   const stmtRevoke = db.prepare(`
@@ -184,7 +199,7 @@ export function createExpressCheckout(store) {
     SET status = 'revoked',
         revoked_at = @revoked_at,
         updated_at = @updated_at
-    WHERE id = @id
+    WHERE id = @id AND status = 'active'
   `);
 
   // -------------------------------------------------------------------
@@ -243,7 +258,13 @@ export function createExpressCheckout(store) {
       throw new Error(`Unsupported currency: ${currency}`);
     }
 
-    const total = calculateTotal(items);
+    const exact = items.some((item) => typeof item.unitPrice === 'string');
+    const totalExact = exact
+      ? addDecimals(
+          items.map((item) => multiplyDecimals(String(item.unitPrice), String(item.quantity))),
+        )
+      : String(calculateTotal(items));
+    const total = exact ? totalExact : Number(totalExact);
     const linkId = randomUUID();
     const shortCode = generateShortCode();
     const now = new Date().toISOString();
@@ -258,6 +279,7 @@ export function createExpressCheckout(store) {
       items: JSON.stringify(items),
       currency: upperCurrency,
       total,
+      total_exact: totalExact,
       status: 'active',
       customer_id: customerId || null,
       metadata: metadata ? JSON.stringify(metadata) : null,
@@ -326,6 +348,7 @@ export function createExpressCheckout(store) {
     const link = _parseRow(row);
     if (row.status === 'revoked') throw new Error('Payment link has been revoked');
     if (row.status === 'converted') throw new Error('Payment link has already been converted');
+    if (row.status !== 'active') throw new Error('Payment link conversion is already in progress');
 
     if (link.expires_at && new Date(link.expires_at) < new Date()) {
       throw new Error('Payment link has expired');
@@ -335,7 +358,7 @@ export function createExpressCheckout(store) {
     const paymentId = randomUUID();
     const now = new Date().toISOString();
 
-    stmtConvert.run({
+    const changed = stmtConvert.run({
       id: row.id,
       converted_at: now,
       order_id: orderId,
@@ -343,6 +366,8 @@ export function createExpressCheckout(store) {
       customer_id: customerId || null,
       updated_at: now,
     });
+
+    if (!changed.changes) throw new Error('Payment link is no longer active');
 
     return {
       orderId,
@@ -459,8 +484,10 @@ export function createExpressCheckout(store) {
     if (row.status === 'revoked') throw new Error('Payment link is already revoked');
     if (row.status === 'converted') throw new Error('Cannot revoke a converted payment link');
 
+    if (row.status === 'converting') throw new Error('A checkout is already in progress');
     const now = new Date().toISOString();
-    stmtRevoke.run({ id: row.id, revoked_at: now, updated_at: now });
+    if (!stmtRevoke.run({ id: row.id, revoked_at: now, updated_at: now }).changes)
+      throw new Error('Payment link is no longer active');
 
     const updated = stmtById.get(row.id);
     return {
@@ -473,7 +500,49 @@ export function createExpressCheckout(store) {
   // Return public API
   // -------------------------------------------------------------------
 
+  function claimConversion(linkId, commandId, customerId, expected) {
+    return db
+      .transaction(() => {
+        const row = _findLink(linkId);
+        if (
+          !row ||
+          row.status !== 'active' ||
+          (row.expires_at && Date.parse(row.expires_at) <= Date.now())
+        )
+          throw new Error('Payment link is expired or unavailable');
+        if (row.customer_id && row.customer_id !== customerId)
+          throw new Error('Payment link belongs to another customer');
+        if (
+          expected &&
+          (row.items !== expected.items ||
+            row.currency !== expected.currency ||
+            (row.total_exact ?? null) !== (expected.total_exact ?? null) ||
+            row.customer_id !== expected.customer_id)
+        )
+          throw new Error('The payment link changed after authorization');
+        const changed = db
+          .prepare(
+            "UPDATE payment_links SET status='converting',conversion_command=? WHERE id=? AND status='active'",
+          )
+          .run(commandId, row.id);
+        if (changed.changes !== 1) throw new Error('Payment link already claimed');
+        return row;
+      })
+      .immediate();
+  }
+  function finishConversion(row, commandId, orderId, paymentId, customerId) {
+    const now = new Date().toISOString();
+    const changed = db
+      .prepare(
+        "UPDATE payment_links SET status='converted', conversions=conversions+1, converted_at=?, updated_at=?, order_id=?, payment_id=?, customer_id=? WHERE id=? AND status='converting' AND conversion_command=?",
+      )
+      .run(now, now, orderId, paymentId, customerId, row.id, commandId);
+    if (changed.changes !== 1) throw new Error('Cannot complete the claimed payment link');
+  }
   return {
+    inspectConversion: _findLink,
+    claimConversion,
+    finishConversion,
     createPaymentLink,
     resolvePaymentLink,
     expressCheckout,

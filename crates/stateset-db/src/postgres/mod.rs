@@ -674,6 +674,14 @@ impl PostgresDatabase {
             "132_refunded_billing_cycles",
             include_str!("migrations/132_refunded_billing_cycles.sql"),
         ));
+        migrations.push((
+            "133_kernel_receipt_key_history",
+            include_str!("migrations/133_kernel_receipt_key_history.sql"),
+        ));
+        migrations.push((
+            "134_catalog_exact_decimals",
+            include_str!("migrations/134_catalog_exact_decimals.sql"),
+        ));
         migrations
     }
 

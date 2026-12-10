@@ -13,11 +13,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1025 |
+| Total tools | 1027 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 496 |
-| Write tools | 407 |
+| Read tools | 494 |
+| Write tools | 411 |
 | Delete tools | 20 |
 | Admin tools | 102 |
 | Unknown permission | 0 |
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1007 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1009 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -71,7 +71,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | fulfillment | 14 |
 | general_ledger | 26 |
 | gift_cards | 7 |
-| import | 10 |
+| import | 12 |
 | inbound_shipments | 8 |
 | integration-field-mappings | 8 |
 | integration-mappings | 7 |
@@ -132,8 +132,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | --- | --- |
 | admin | 102 |
 | delete | 20 |
-| read | 496 |
-| write | 407 |
+| read | 494 |
+| write | 411 |
 
 ## Tool Registry
 
@@ -355,7 +355,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `agentic_plan` | `stateset-commerce` | `agentic` | `read` |
 | `agentic_prepare_payment` | `stateset-commerce` | `agentic` | `read` |
 | `agentic_replay` | `stateset-commerce` | `agentic` | `read` |
-| `agentic_replay_mutation` | `stateset-commerce` | `agentic` | `read` |
+| `agentic_replay_mutation` | `stateset-commerce` | `agentic` | `write` |
 | `agentic_runtime_contract` | `stateset-commerce` | `agentic` | `read` |
 | `agentic_simulate_mutation` | `stateset-commerce` | `agentic` | `read` |
 | `agentic_subscribe_events` | `stateset-commerce` | `agentic` | `read` |
@@ -466,6 +466,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `complete_warranty_claim` | `stateset-commerce` | `warranties` | `write` |
 | `complete_work_order` | `stateset-commerce` | `manufacturing` | `write` |
 | `compliance_summary` | `stateset-commerce` | `compliance` | `read` |
+| `configure_adyen_webhooks` | `stateset-commerce` | `import` | `write` |
+| `configure_checkout_com_webhooks` | `stateset-commerce` | `import` | `write` |
 | `configure_stripe_webhooks` | `stateset-commerce` | `import` | `write` |
 | `configure_woocommerce_webhooks` | `stateset-commerce` | `import` | `write` |
 | `configure_work_order_stock` | `stateset-commerce` | `manufacturing` | `write` |
@@ -623,7 +625,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `export_audit_trail` | `stateset-commerce` | `compliance` | `admin` |
 | `export_compliance_package` | `stateset-commerce` | `proofs` | `read` |
 | `export_data` | `stateset-commerce` | `import` | `read` |
-| `export_full_data` | `stateset-commerce` | `maintenance` | `read` |
+| `export_full_data` | `stateset-commerce` | `maintenance` | `write` |
 | `export_gdpr_data` | `stateset-commerce` | `compliance` | `admin` |
 | `express_checkout` | `stateset-commerce` | `checkout` | `write` |
 | `find_or_create_customer` | `stateset-commerce` | `customers` | `write` |

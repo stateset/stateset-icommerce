@@ -155,8 +155,10 @@ export function createReplayMutationToolCall({
   executeToolStepInPlan,
   addAgenticReplayEvent,
   listAgenticReplayEvents,
+  requiresKernelReceipt = () => false,
 }) {
   return async function replayMutationToolCall({
+    originalParams,
     eventId = null,
     requestId = null,
     tool = null,
@@ -189,11 +191,45 @@ export function createReplayMutationToolCall({
       };
     }
 
+    if (
+      sourceEvent.argumentsRedacted &&
+      (!originalParams || typeof originalParams !== 'object' || Array.isArray(originalParams))
+    ) {
+      return {
+        success: false,
+        error: 'The original arguments are private. Supply originalParams to verify this replay.',
+      };
+    }
+    const recorded =
+      sourceEvent.kernelReceipt ??
+      sourceEvent.result?.receipt ??
+      sourceEvent.result?.structuredContent?.result?.receipt;
+    const governed =
+      sourceEvent.kernelReceipt ||
+      requiresKernelReceipt(sourceEvent.tool) ||
+      sourceEvent.result?.kernel ||
+      sourceEvent.result?.structuredContent?.result?.kernel;
+    const replayOf = dryRun === false && governed ? recorded : null;
+    if (
+      dryRun === false &&
+      governed &&
+      (!replayOf ||
+        replayOf.status !== 'succeeded' ||
+        !replayOf.receipt_id ||
+        !replayOf.idempotency_key ||
+        !replayOf.audit_hash)
+    ) {
+      return {
+        success: false,
+        error: 'A live governed replay requires the original successful kernel receipt.',
+      };
+    }
     const replayRequestId = randomUUID();
     const replaySessionId = sessionId || replayRequestId;
     const replayOutcome = await executeToolStepInPlan({
       toolName: sourceEvent.tool,
-      params: sourceEvent.params || {},
+      extra: replayOf ? { replayOf } : {},
+      params: sourceEvent.argumentsRedacted ? originalParams : sourceEvent.params || {},
       policyDomain: inferPolicyDomain(sourceEvent.tool),
       requestId: replayRequestId,
       sessionId: replaySessionId,

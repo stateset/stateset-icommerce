@@ -2,7 +2,7 @@
 
 **The SQLite of commerce — CLI, self-hosted iCommerce server, MCP servers, local Studio UI, Shopify migrator, and offline receipt verifier.**
 
-**Version:** 2.0.0
+**Version:** 2.1.0
 
 [![npm version](https://img.shields.io/npm/v/@stateset/cli.svg)](https://www.npmjs.com/package/@stateset/cli)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)

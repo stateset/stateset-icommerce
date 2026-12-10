@@ -856,13 +856,21 @@ describe('agent-toolkit', () => {
     assert.match(result.error, /apply mode requires trusted kernel configuration/);
   });
 
-  it('strict kernel mode hides and rejects every unmapped mutation tool', async () => {
-    mockCommerce.executeKernelCommand = async (command) => ({
-      status: 'succeeded',
-      receipt_id: 'strict-receipt-1',
-      command_type: command.command_type,
-      result: { id: 'payment-1' },
-    });
+  it('strict kernel mode routes registered writes through the authenticated principal and operator policy', async () => {
+    const executed = [];
+    mockCommerce.executeKernelCommand = async (command, policy) => {
+      executed.push(command.command_type);
+      assert.equal(command.principal.id, 'agent-1');
+      const granted =
+        command.principal.capabilities.includes(command.command_type) &&
+        policy.commands[command.command_type];
+      return {
+        status: granted ? 'succeeded' : 'rejected',
+        receipt_id: 'strict-receipt-1',
+        command_type: command.command_type,
+        result: granted ? { id: 'payment-1' } : null,
+      };
+    };
     const toolkit = createEmbeddedAgentToolkit({
       commerce: mockCommerce,
       allowApply: true,
@@ -898,14 +906,20 @@ describe('agent-toolkit', () => {
     assert.ok(names.includes('create_payment'));
     // The storefront journey is governed: customer creation is a typed command.
     assert.ok(names.includes('create_customer'));
-    assert.ok(!names.includes('update_customer'));
-    assert.ok(!names.includes('delete_customer'));
-    assert.ok(!names.includes('backup_database'));
-    assert.ok(!names.includes('set_exchange_rate'));
-    await assert.rejects(
-      toolkit.executeTool('update_customer', { customerId: 'cust_test_1', firstName: 'Blocked' }),
-      /outside this toolkit's capability scope/,
-    );
+    for (const name of [
+      'update_customer',
+      'delete_customer',
+      'backup_database',
+      'set_exchange_rate',
+    ])
+      assert.ok(names.includes(name));
+    const denied = await toolkit.executeTool('update_customer', {
+      customerId: 'cust_test_1',
+      firstName: 'Blocked',
+    });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.result.receipt.status, 'rejected');
+    assert.deepEqual(executed, ['customers.update']);
   });
 
   it('discovers payable tools through the embedded toolkit', async () => {

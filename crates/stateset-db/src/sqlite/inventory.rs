@@ -84,6 +84,400 @@ where
 }
 
 impl SqliteInventoryRepository {
+    pub(super) fn fulfill_order_stock_tx(
+        tx: &rusqlite::Transaction<'_>,
+        order_id: Uuid,
+    ) -> rusqlite::Result<()> {
+        let smuggle = |error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
+        let status: Option<String> = tx
+            .query_row("SELECT status FROM orders WHERE id = ?", [order_id.to_string()], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let status = status.ok_or_else(|| smuggle(CommerceError::OrderNotFound(order_id)))?;
+        if !matches!(status.as_str(), "shipped" | "delivered") {
+            return Err(smuggle(CommerceError::Conflict(
+                "Physical stock posting requires a fully shipped or delivered order".into(),
+            )));
+        }
+        let holds = {
+            let mut statement = tx.prepare("SELECT id, quantity FROM inventory_reservations WHERE reference_type = 'order' AND reference_id = ? AND status = 'confirmed' ORDER BY item_id, location_id, id")?;
+            let rows = statement.query_map([order_id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let now = Utc::now();
+        for (id, quantity) in holds {
+            let id = id.parse().map_err(|_| {
+                smuggle(CommerceError::DatabaseError("Invalid reservation UUID".into()))
+            })?;
+            let quantity = parse_decimal_strict(&quantity, "inventory_reservation", "quantity")
+                .map_err(smuggle)?;
+            Self::fulfil_reservation_in_tx(
+                tx,
+                id,
+                quantity,
+                "Physical shipment stock posting",
+                now,
+            )
+            .map_err(smuggle)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn get_stock_with_conn(
+        conn: &rusqlite::Connection,
+        sku: &str,
+    ) -> rusqlite::Result<Option<StockLevel>> {
+        // Get item directly with this connection
+        let item_result =
+            conn.query_row("SELECT * FROM inventory_items WHERE sku = ?", [sku], |row| {
+                Ok(InventoryItem {
+                    id: row.get("id")?,
+                    sku: row.get("sku")?,
+                    name: row.get("name")?,
+                    description: row.get("description")?,
+                    unit_of_measure: row.get("unit_of_measure")?,
+                    is_active: row.get::<_, i32>("is_active")? != 0,
+                    created_at: parse_datetime_row(
+                        &row.get::<_, String>("created_at")?,
+                        "inventory_item",
+                        "created_at",
+                    )?,
+                    updated_at: parse_datetime_row(
+                        &row.get::<_, String>("updated_at")?,
+                        "inventory_item",
+                        "updated_at",
+                    )?,
+                })
+            });
+
+        let item = match item_result {
+            Ok(item) => item,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+
+        // Get all balances for item
+        let mut stmt = conn.prepare(
+            "SELECT b.*, l.name as location_name
+         FROM inventory_balances b
+         LEFT JOIN inventory_locations l ON b.location_id = l.id
+         WHERE b.item_id = ?",
+        )?;
+
+        let locations: Vec<LocationStock> = stmt
+            .query_map([item.id], |row| {
+                Ok(LocationStock {
+                    location_id: row.get("location_id")?,
+                    location_name: row.get("location_name")?,
+                    on_hand: parse_decimal_row(
+                        &row.get::<_, String>("quantity_on_hand")?,
+                        "inventory_balance",
+                        "quantity_on_hand",
+                    )?,
+                    allocated: parse_decimal_row(
+                        &row.get::<_, String>("quantity_allocated")?,
+                        "inventory_balance",
+                        "quantity_allocated",
+                    )?,
+                    available: parse_decimal_row(
+                        &row.get::<_, String>("quantity_available")?,
+                        "inventory_balance",
+                        "quantity_available",
+                    )?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let total_on_hand: Decimal = locations.iter().map(|l| l.on_hand).sum();
+        let total_allocated: Decimal = locations.iter().map(|l| l.allocated).sum();
+        let total_available: Decimal = locations.iter().map(|l| l.available).sum();
+
+        Ok(Some(StockLevel {
+            sku: item.sku,
+            name: item.name,
+            total_on_hand,
+            total_allocated,
+            total_available,
+            locations,
+        }))
+    }
+
+    pub(super) fn adjust_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &AdjustInventory,
+    ) -> rusqlite::Result<InventoryTransaction> {
+        input.validate().map_err(super::bins::smuggle)?;
+        let sku = &input.sku;
+        let quantity = input.quantity;
+        let location_id = input.location_id.unwrap_or(1);
+        let reason = &input.reason;
+        let reference_type = &input.reference_type;
+        let reference_id = &input.reference_id;
+        let now = Utc::now();
+        super::stock_placement::ensure_warehouse(tx, location_id, &now.to_rfc3339())?;
+
+        // Get item directly with this connection
+        let item = tx.query_row("SELECT * FROM inventory_items WHERE sku = ?", [sku], |row| {
+            Ok(InventoryItem {
+                id: row.get("id")?,
+                sku: row.get("sku")?,
+                name: row.get("name")?,
+                description: row.get("description")?,
+                unit_of_measure: row.get("unit_of_measure")?,
+                is_active: row.get::<_, i32>("is_active")? != 0,
+                created_at: parse_datetime_row(
+                    &row.get::<_, String>("created_at")?,
+                    "inventory_item",
+                    "created_at",
+                )?,
+                updated_at: parse_datetime_row(
+                    &row.get::<_, String>("updated_at")?,
+                    "inventory_item",
+                    "updated_at",
+                )?,
+            })
+        })?;
+
+        // Get or create balance directly with this connection
+        let balance_result = tx.query_row(
+            "SELECT * FROM inventory_balances WHERE item_id = ? AND location_id = ?",
+            rusqlite::params![item.id, location_id],
+            |row| {
+                Ok(InventoryBalance {
+                    id: row.get("id")?,
+                    item_id: row.get("item_id")?,
+                    location_id: row.get("location_id")?,
+                    quantity_on_hand: parse_decimal_row(
+                        &row.get::<_, String>("quantity_on_hand")?,
+                        "inventory_balance",
+                        "quantity_on_hand",
+                    )?,
+                    quantity_allocated: parse_decimal_row(
+                        &row.get::<_, String>("quantity_allocated")?,
+                        "inventory_balance",
+                        "quantity_allocated",
+                    )?,
+                    quantity_available: parse_decimal_row(
+                        &row.get::<_, String>("quantity_available")?,
+                        "inventory_balance",
+                        "quantity_available",
+                    )?,
+                    reorder_point: parse_decimal_opt_row(
+                        row.get::<_, Option<String>>("reorder_point")?,
+                        "inventory_balance",
+                        "reorder_point",
+                    )?,
+                    safety_stock: parse_decimal_opt_row(
+                        row.get::<_, Option<String>>("safety_stock")?,
+                        "inventory_balance",
+                        "safety_stock",
+                    )?,
+                    version: row.get("version")?,
+                    last_counted_at: parse_datetime_opt_row(
+                        row.get::<_, Option<String>>("last_counted_at")?,
+                        "inventory_balance",
+                        "last_counted_at",
+                    )?,
+                    updated_at: parse_datetime_row(
+                        &row.get::<_, String>("updated_at")?,
+                        "inventory_balance",
+                        "updated_at",
+                    )?,
+                })
+            },
+        );
+
+        let balance = match balance_result {
+            Ok(b) => b,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                tx.execute(
+                    "INSERT INTO inventory_balances (item_id, location_id, quantity_on_hand, quantity_allocated, quantity_available, updated_at)
+                     VALUES (?, ?, '0', '0', '0', ?)",
+                    rusqlite::params![item.id, location_id, now.to_rfc3339()],
+                )?;
+
+                // Query the newly created balance
+                tx.query_row(
+                    "SELECT * FROM inventory_balances WHERE item_id = ? AND location_id = ?",
+                    rusqlite::params![item.id, location_id],
+                    |row| {
+                        Ok(InventoryBalance {
+                            id: row.get("id")?,
+                            item_id: row.get("item_id")?,
+                            location_id: row.get("location_id")?,
+                            quantity_on_hand: parse_decimal_row(
+                                &row.get::<_, String>("quantity_on_hand")?,
+                                "inventory_balance",
+                                "quantity_on_hand",
+                            )?,
+                            quantity_allocated: parse_decimal_row(
+                                &row.get::<_, String>("quantity_allocated")?,
+                                "inventory_balance",
+                                "quantity_allocated",
+                            )?,
+                            quantity_available: parse_decimal_row(
+                                &row.get::<_, String>("quantity_available")?,
+                                "inventory_balance",
+                                "quantity_available",
+                            )?,
+                            reorder_point: parse_decimal_opt_row(
+                                row.get::<_, Option<String>>("reorder_point")?,
+                                "inventory_balance",
+                                "reorder_point",
+                            )?,
+                            safety_stock: parse_decimal_opt_row(
+                                row.get::<_, Option<String>>("safety_stock")?,
+                                "inventory_balance",
+                                "safety_stock",
+                            )?,
+                            version: row.get("version")?,
+                            last_counted_at: parse_datetime_opt_row(
+                                row.get::<_, Option<String>>("last_counted_at")?,
+                                "inventory_balance",
+                                "last_counted_at",
+                            )?,
+                            updated_at: parse_datetime_row(
+                                &row.get::<_, String>("updated_at")?,
+                                "inventory_balance",
+                                "updated_at",
+                            )?,
+                        })
+                    },
+                )?
+            }
+            Err(e) => return Err(e),
+        };
+
+        // Calculate new quantities
+        let new_on_hand = balance.quantity_on_hand + quantity;
+        let new_available = new_on_hand - balance.quantity_allocated;
+
+        if new_on_hand < Decimal::ZERO {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::InsufficientStock {
+                    sku: sku.clone(),
+                    requested: quantity.abs().to_string(),
+                    available: balance.quantity_on_hand.to_string(),
+                },
+            )));
+        }
+        if new_available < Decimal::ZERO {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::InsufficientStock {
+                    sku: sku.clone(),
+                    requested: quantity.abs().to_string(),
+                    available: balance.quantity_available.to_string(),
+                },
+            )));
+        }
+
+        super::stock_placement::adjust(
+            tx,
+            sku,
+            location_id,
+            quantity,
+            if quantity > Decimal::ZERO {
+                stateset_core::MovementType::Receipt
+            } else {
+                stateset_core::MovementType::Adjustment
+            },
+            reference_type.as_deref(),
+            reference_id.as_deref(),
+            reason,
+            true,
+            &now.to_rfc3339(),
+        )?;
+        // Update balance with optimistic locking
+        let current_version = balance.version;
+        let rows_affected = tx.execute(
+            "UPDATE inventory_balances SET quantity_on_hand = ?, quantity_available = ?, version = version + 1, updated_at = ?
+             WHERE item_id = ? AND location_id = ? AND version = ?",
+            rusqlite::params![
+                new_on_hand.to_string(),
+                new_available.to_string(),
+                now.to_rfc3339(),
+                item.id,
+                location_id,
+                current_version
+            ],
+        )?;
+
+        if rows_affected == 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::VersionConflict {
+                    entity: "inventory_balance".to_string(),
+                    id: format!("{}:{}", item.id, location_id),
+                    expected_version: current_version,
+                },
+            )));
+        }
+
+        // Record transaction
+        let tx_type = if quantity >= Decimal::ZERO { "receipt" } else { "adjustment" };
+        let tx_inserted = tx.execute(
+            "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                item.id,
+                location_id,
+                tx_type,
+                quantity.to_string(),
+                &reference_type,
+                &reference_id,
+                &reason,
+                now.to_rfc3339(),
+            ],
+        )?;
+        if tx_inserted != 1 {
+            return Err(super::bins::smuggle(CommerceError::DatabaseError(format!(
+                "inventory adjust transaction insert affected {tx_inserted} rows, expected 1"
+            ))));
+        }
+
+        let tx_id = tx.last_insert_rowid();
+        let item_id_str = item.id.to_string();
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "inventory.adjusted",
+                aggregate_type: "inventory_item",
+                aggregate_id: &item_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": tx_id,
+                    "item_id": item.id,
+                    "sku": sku,
+                    "location_id": location_id,
+                    "transaction_type": tx_type,
+                    "quantity": quantity.to_string(),
+                    "quantity_on_hand": new_on_hand.to_string(),
+                    "quantity_available": new_available.to_string(),
+                    "balance_version": current_version + 1,
+                    "reference_type": reference_type,
+                    "reference_id": reference_id,
+                }),
+            },
+        )?;
+        Ok(InventoryTransaction {
+            id: tx_id,
+            item_id: item.id,
+            location_id,
+            transaction_type: if quantity >= Decimal::ZERO {
+                TransactionType::Receipt
+            } else {
+                TransactionType::Adjustment
+            },
+            quantity,
+            reference_type: reference_type.clone(),
+            reference_id: reference_id.clone(),
+            reason: Some(reason.clone()),
+            created_by: None,
+            created_at: now,
+        })
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -1537,79 +1931,7 @@ impl InventoryRepository for SqliteInventoryRepository {
                     )
                 })?;
 
-                // Get item directly with this connection
-                let item_result =
-                    conn.query_row("SELECT * FROM inventory_items WHERE sku = ?", [sku], |row| {
-                        Ok(InventoryItem {
-                            id: row.get("id")?,
-                            sku: row.get("sku")?,
-                            name: row.get("name")?,
-                            description: row.get("description")?,
-                            unit_of_measure: row.get("unit_of_measure")?,
-                            is_active: row.get::<_, i32>("is_active")? != 0,
-                            created_at: parse_datetime_row(
-                                &row.get::<_, String>("created_at")?,
-                                "inventory_item",
-                                "created_at",
-                            )?,
-                            updated_at: parse_datetime_row(
-                                &row.get::<_, String>("updated_at")?,
-                                "inventory_item",
-                                "updated_at",
-                            )?,
-                        })
-                    });
-
-                let item = match item_result {
-                    Ok(item) => item,
-                    Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
-                    Err(e) => return Err(e),
-                };
-
-                // Get all balances for item
-                let mut stmt = conn.prepare(
-                    "SELECT b.*, l.name as location_name
-                 FROM inventory_balances b
-                 LEFT JOIN inventory_locations l ON b.location_id = l.id
-                 WHERE b.item_id = ?",
-                )?;
-
-                let locations: Vec<LocationStock> = stmt
-                    .query_map([item.id], |row| {
-                        Ok(LocationStock {
-                            location_id: row.get("location_id")?,
-                            location_name: row.get("location_name")?,
-                            on_hand: parse_decimal_row(
-                                &row.get::<_, String>("quantity_on_hand")?,
-                                "inventory_balance",
-                                "quantity_on_hand",
-                            )?,
-                            allocated: parse_decimal_row(
-                                &row.get::<_, String>("quantity_allocated")?,
-                                "inventory_balance",
-                                "quantity_allocated",
-                            )?,
-                            available: parse_decimal_row(
-                                &row.get::<_, String>("quantity_available")?,
-                                "inventory_balance",
-                                "quantity_available",
-                            )?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-
-                let total_on_hand: Decimal = locations.iter().map(|l| l.on_hand).sum();
-                let total_allocated: Decimal = locations.iter().map(|l| l.allocated).sum();
-                let total_available: Decimal = locations.iter().map(|l| l.available).sum();
-
-                Ok(Some(StockLevel {
-                    sku: item.sku,
-                    name: item.name,
-                    total_on_hand,
-                    total_allocated,
-                    total_available,
-                    locations,
-                }))
+                Self::get_stock_with_conn(&conn, sku)
             },
             MAX_RETRIES,
         )
@@ -1674,209 +1996,10 @@ impl InventoryRepository for SqliteInventoryRepository {
     }
 
     fn adjust(&self, input: AdjustInventory) -> Result<InventoryTransaction> {
-        // SKU format, non-zero quantity, non-blank reason, positive location.
-        input.validate()?;
-
-        // Clone values needed in the closure
-        let sku = input.sku.clone();
-        let quantity = input.quantity;
-        let location_id = input.location_id.unwrap_or(1);
-        let reference_type = input.reference_type.clone();
-        let reference_id = input.reference_id.clone();
-        let reason = input.reason;
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now();
-            super::stock_placement::ensure_warehouse(tx, location_id, &now.to_rfc3339())?;
-
-            // Get item directly with this connection
-            let item = tx.query_row(
-                "SELECT * FROM inventory_items WHERE sku = ?",
-                [&sku],
-                |row| {
-                    Ok(InventoryItem {
-                        id: row.get("id")?,
-                        sku: row.get("sku")?,
-                        name: row.get("name")?,
-                        description: row.get("description")?,
-                        unit_of_measure: row.get("unit_of_measure")?,
-                        is_active: row.get::<_, i32>("is_active")? != 0,
-                        created_at: parse_datetime_row(&row.get::<_, String>("created_at")?, "inventory_item", "created_at")?,
-                        updated_at: parse_datetime_row(&row.get::<_, String>("updated_at")?, "inventory_item", "updated_at")?,
-                    })
-                },
-            )?;
-
-            // Get or create balance directly with this connection
-            let balance_result = tx.query_row(
-                "SELECT * FROM inventory_balances WHERE item_id = ? AND location_id = ?",
-                rusqlite::params![item.id, location_id],
-                |row| {
-                    Ok(InventoryBalance {
-                        id: row.get("id")?,
-                        item_id: row.get("item_id")?,
-                        location_id: row.get("location_id")?,
-                        quantity_on_hand: parse_decimal_row(&row.get::<_, String>("quantity_on_hand")?, "inventory_balance", "quantity_on_hand")?,
-                        quantity_allocated: parse_decimal_row(&row.get::<_, String>("quantity_allocated")?, "inventory_balance", "quantity_allocated")?,
-                        quantity_available: parse_decimal_row(&row.get::<_, String>("quantity_available")?, "inventory_balance", "quantity_available")?,
-                        reorder_point: parse_decimal_opt_row(row.get::<_, Option<String>>("reorder_point")?, "inventory_balance", "reorder_point")?,
-                        safety_stock: parse_decimal_opt_row(row.get::<_, Option<String>>("safety_stock")?, "inventory_balance", "safety_stock")?,
-                        version: row.get("version")?,
-                        last_counted_at: parse_datetime_opt_row(row.get::<_, Option<String>>("last_counted_at")?, "inventory_balance", "last_counted_at")?,
-                        updated_at: parse_datetime_row(&row.get::<_, String>("updated_at")?, "inventory_balance", "updated_at")?,
-                    })
-                },
-            );
-
-            let balance = match balance_result {
-                Ok(b) => b,
-                Err(rusqlite::Error::QueryReturnedNoRows) => {
-                    tx.execute(
-                        "INSERT INTO inventory_balances (item_id, location_id, quantity_on_hand, quantity_allocated, quantity_available, updated_at)
-                         VALUES (?, ?, '0', '0', '0', ?)",
-                        rusqlite::params![item.id, location_id, now.to_rfc3339()],
-                    )?;
-
-                    // Query the newly created balance
-                    tx.query_row(
-                        "SELECT * FROM inventory_balances WHERE item_id = ? AND location_id = ?",
-                        rusqlite::params![item.id, location_id],
-                        |row| {
-                            Ok(InventoryBalance {
-                                id: row.get("id")?,
-                                item_id: row.get("item_id")?,
-                                location_id: row.get("location_id")?,
-                                quantity_on_hand: parse_decimal_row(&row.get::<_, String>("quantity_on_hand")?, "inventory_balance", "quantity_on_hand")?,
-                                quantity_allocated: parse_decimal_row(&row.get::<_, String>("quantity_allocated")?, "inventory_balance", "quantity_allocated")?,
-                                quantity_available: parse_decimal_row(&row.get::<_, String>("quantity_available")?, "inventory_balance", "quantity_available")?,
-                                reorder_point: parse_decimal_opt_row(row.get::<_, Option<String>>("reorder_point")?, "inventory_balance", "reorder_point")?,
-                                safety_stock: parse_decimal_opt_row(row.get::<_, Option<String>>("safety_stock")?, "inventory_balance", "safety_stock")?,
-                                version: row.get("version")?,
-                                last_counted_at: parse_datetime_opt_row(row.get::<_, Option<String>>("last_counted_at")?, "inventory_balance", "last_counted_at")?,
-                                updated_at: parse_datetime_row(&row.get::<_, String>("updated_at")?, "inventory_balance", "updated_at")?,
-                            })
-                        },
-                    )?
-                }
-                Err(e) => return Err(e),
-            };
-
-            // Calculate new quantities
-            let new_on_hand = balance.quantity_on_hand + quantity;
-            let new_available = new_on_hand - balance.quantity_allocated;
-
-            if new_on_hand < Decimal::ZERO {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::InsufficientStock {
-                        sku: sku.clone(),
-                        requested: quantity.abs().to_string(),
-                        available: balance.quantity_on_hand.to_string(),
-                    },
-                )));
-            }
-            if new_available < Decimal::ZERO {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::InsufficientStock {
-                        sku: sku.clone(),
-                        requested: quantity.abs().to_string(),
-                        available: balance.quantity_available.to_string(),
-                    },
-                )));
-            }
-
-            super::stock_placement::adjust(tx, &sku, location_id, quantity, if quantity > Decimal::ZERO { stateset_core::MovementType::Receipt } else { stateset_core::MovementType::Adjustment }, reference_type.as_deref(), reference_id.as_deref(), &reason, true, &now.to_rfc3339())?;
-            // Update balance with optimistic locking
-            let current_version = balance.version;
-            let rows_affected = tx.execute(
-                "UPDATE inventory_balances SET quantity_on_hand = ?, quantity_available = ?, version = version + 1, updated_at = ?
-                 WHERE item_id = ? AND location_id = ? AND version = ?",
-                rusqlite::params![
-                    new_on_hand.to_string(),
-                    new_available.to_string(),
-                    now.to_rfc3339(),
-                    item.id,
-                    location_id,
-                    current_version
-                ],
-            )?;
-
-            if rows_affected == 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::VersionConflict {
-                        entity: "inventory_balance".to_string(),
-                        id: format!("{}:{}", item.id, location_id),
-                        expected_version: current_version,
-                    },
-                )));
-            }
-
-            // Record transaction
-            let tx_type = if quantity >= Decimal::ZERO { "receipt" } else { "adjustment" };
-            let tx_inserted = tx.execute(
-                "INSERT INTO inventory_transactions (item_id, location_id, transaction_type, quantity, reference_type, reference_id, reason, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    item.id,
-                    location_id,
-                    tx_type,
-                    quantity.to_string(),
-                    &reference_type,
-                    &reference_id,
-                    &reason,
-                    now.to_rfc3339(),
-                ],
-            )?;
-            if tx_inserted != 1 {
-                return Err(super::bins::smuggle(CommerceError::DatabaseError(format!(
-                    "inventory adjust transaction insert affected {tx_inserted} rows, expected 1"
-                ))));
-            }
-
-            let tx_id = tx.last_insert_rowid();
-            let item_id_str = item.id.to_string();
-            record_outbox_fact(
-                tx,
-                RecordedFact {
-                    event_type: "inventory.adjusted",
-                    aggregate_type: "inventory_item",
-                    aggregate_id: &item_id_str,
-                    payload: serde_json::json!({
-                        "transaction_id": tx_id,
-                        "item_id": item.id,
-                        "sku": sku,
-                        "location_id": location_id,
-                        "transaction_type": tx_type,
-                        "quantity": quantity.to_string(),
-                        "quantity_on_hand": new_on_hand.to_string(),
-                        "quantity_available": new_available.to_string(),
-                        "balance_version": current_version + 1,
-                        "reference_type": reference_type,
-                        "reference_id": reference_id,
-                    }),
-                },
-            )?;
-            // Clone values for the return since Fn closure may be called multiple times
-            Ok(InventoryTransaction {
-                id: tx_id,
-                item_id: item.id,
-                location_id,
-                transaction_type: if quantity >= Decimal::ZERO {
-                    TransactionType::Receipt
-                } else {
-                    TransactionType::Adjustment
-                },
-                quantity,
-                reference_type: reference_type.clone(),
-                reference_id: reference_id.clone(),
-                reason: Some(reason.clone()),
-                created_by: None,
-                created_at: now,
-            })
-        })
-        .map_err(|e| {
+        with_immediate_transaction(&self.pool, |tx| Self::adjust_in_tx(tx, &input)).map_err(|e| {
             // Check if it's not found
             if e.is_not_found() {
-                return CommerceError::InventoryItemNotFound(sku.clone());
+                return CommerceError::InventoryItemNotFound(input.sku.clone());
             }
             e
         })
@@ -1966,48 +2089,7 @@ impl InventoryRepository for SqliteInventoryRepository {
 
     fn fulfill_order_stock(&self, order_id: Uuid) -> Result<()> {
         with_inventory_retry(|| {
-            with_immediate_transaction(&self.pool, |tx| {
-                let smuggle = |error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
-                let status: Option<String> = tx
-                    .query_row(
-                        "SELECT status FROM orders WHERE id = ?",
-                        [order_id.to_string()],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let status =
-                    status.ok_or_else(|| smuggle(CommerceError::OrderNotFound(order_id)))?;
-                if !matches!(status.as_str(), "shipped" | "delivered") {
-                    return Err(smuggle(CommerceError::Conflict(
-                        "Physical stock posting requires a fully shipped or delivered order".into(),
-                    )));
-                }
-                let holds = {
-                    let mut statement = tx.prepare("SELECT id, quantity FROM inventory_reservations WHERE reference_type = 'order' AND reference_id = ? AND status = 'confirmed' ORDER BY item_id, location_id, id")?;
-                    let rows = statement.query_map([order_id.to_string()], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                let now = Utc::now();
-                for (id, quantity) in holds {
-                    let id = id.parse().map_err(|_| {
-                        smuggle(CommerceError::DatabaseError("Invalid reservation UUID".into()))
-                    })?;
-                    let quantity =
-                        parse_decimal_strict(&quantity, "inventory_reservation", "quantity")
-                            .map_err(smuggle)?;
-                    Self::fulfil_reservation_in_tx(
-                        tx,
-                        id,
-                        quantity,
-                        "Physical shipment stock posting",
-                        now,
-                    )
-                    .map_err(smuggle)?;
-                }
-                Ok(())
-            })
+            with_immediate_transaction(&self.pool, |tx| Self::fulfill_order_stock_tx(tx, order_id))
         })
     }
 

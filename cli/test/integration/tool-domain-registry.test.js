@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOOL_SUPPORT_FILES } from '../../src/coverage/tool-module-files.js';
 import {
   DOMAIN_TOOL_ARRAYS,
   TOOL_MODULE_NAMES,
@@ -20,17 +21,7 @@ const toolsDir = path.resolve(__dirname, '../../src/tools');
 function listToolModulesOnDisk() {
   return fs
     .readdirSync(toolsDir)
-    .filter(
-      (entry) =>
-        entry.endsWith('.js') &&
-        ![
-          'index.js',
-          'domain-registry.js',
-          'tool-tiers.js',
-          'scoped-store.js',
-          'fulfillment-recovery.js',
-        ].includes(entry),
-    )
+    .filter((entry) => entry.endsWith('.js') && !TOOL_SUPPORT_FILES.includes(entry))
     .map((entry) => entry.replace(/\.js$/, ''))
     .sort();
 }

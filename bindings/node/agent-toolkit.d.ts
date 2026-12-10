@@ -1,6 +1,8 @@
 import type { Commerce } from './index'
 
 export interface ToolExecutionOptions {
+  /** Stable across retries of one mutation. Required for applying a host effect. */
+  idempotencyKey?: string
   payment?: Record<string, unknown>
   http?: Record<string, unknown>
   [key: string]: unknown
@@ -11,11 +13,43 @@ export interface CreateEmbeddedAgentToolkitOptions {
   allowApply?: boolean
   /** Required when allowApply is true. Supports exact tool names, read:*, domain.*, and kernel capabilities. */
   capabilities?: Array<string>
-  /** Trusted host configuration for governed high-risk mutations. */
+  /** Trusted operator configuration for governed mutations. */
   kernel?: {
     policy: Record<string, unknown>
     principal: Record<string, unknown>
     storeId: string
+    strict?: boolean
+    hostEffects?: {
+      commands?: Record<string, {
+        provider?: string
+        bindings?: Record<string, unknown>
+        intervalMs?: number
+        customTool?: string
+        secretEnv?: string
+        allowedUrls?: string[]
+        customerId?: string
+        sellerWallet?: string
+        asset?: string
+        network?: string
+      }>
+      providers?: Record<string, { id: string, url: string, publicKey: string, tokenEnv: string }>
+      fileRoots?: { input?: string, output?: string, reports?: string }
+      imports?: {
+        shopify?: { shopDomain: string, apiVersion: string, accessTokenEnv: string }
+        woocommerce?: { siteUrl: string, consumerKeyEnv: string, consumerSecretEnv: string }
+      }
+      sync?: { projectRoot: string }
+      connectors?: {
+        home: string
+        signingKeyEnv?: string
+        keyId?: string
+        identity?: string
+        minSafetyScore?: number
+        maxTimeoutMs?: number
+        allowedActions?: string[]
+      }
+      webhooks?: Record<string, { id: string, server: unknown, secretEnv: string, authorizationHeaderEnv?: string }>
+    }
     approval?: Record<string, unknown> | ((command: Record<string, unknown>) => unknown)
     authorize?: (command: Record<string, unknown>) => unknown
   }

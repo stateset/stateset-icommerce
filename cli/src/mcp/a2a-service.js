@@ -184,11 +184,11 @@ function scopeStoreToSubscriber(store, walletAddress) {
  *
  * @param {object} commerceWithA2A
  * @param {object} a2aStore
- * @param {{ agentConfig?: object|null, checkpointDir?: string|null }} options
+ * @param {{ agentConfig?: object|null, checkpointDir?: string|null, privateCheckpoints?: boolean }} options
  * @returns {Promise<void>}
  */
 async function attachAutomationServices(commerceWithA2A, a2aStore, options) {
-  const { agentConfig = null, checkpointDir = null } = options;
+  const { agentConfig = null, checkpointDir = null, privateCheckpoints = false } = options;
   const [
     { createNotificationService },
     { createEscrowService },
@@ -266,7 +266,9 @@ async function attachAutomationServices(commerceWithA2A, a2aStore, options) {
   commerceWithA2A._dataExportService = createDataExportService(a2aStore);
   if (checkpointDir) {
     // Lazy: the directory is only created on the first save.
-    commerceWithA2A._checkpointService = createCheckpointService(checkpointDir);
+    commerceWithA2A._checkpointService = createCheckpointService(checkpointDir, {
+      privateStorage: privateCheckpoints,
+    });
   }
   if (billingExecutor) commerceWithA2A._billingExecutor = billingExecutor;
   if (walletA2A) commerceWithA2A._batchService = createBatchService(walletA2A, a2aStore);
@@ -314,6 +316,7 @@ export function disposeA2AServices(commerceWithA2A) {
  *   setA2AServiceFactory: (factory: () => object) => void,
  *   agentConfig?: object|null,
  *   checkpointDir?: string|null,
+ *   privateCheckpoints?: boolean,
  * }} deps
  * @returns {Promise<void>} resolves once wiring (or its graceful fallback) is done
  */
@@ -323,6 +326,7 @@ export function initializeIntelligenceServices({
   setA2AServiceFactory,
   agentConfig = null,
   checkpointDir = null,
+  privateCheckpoints = false,
 }) {
   const intelligence = Promise.all([
     import('../a2a/agent-memory.js'),
@@ -401,6 +405,7 @@ export function initializeIntelligenceServices({
   const automation = attachAutomationServices(commerceWithA2A, a2aStore, {
     agentConfig,
     checkpointDir,
+    privateCheckpoints,
   }).catch((err) => {
     // Graceful degradation — the tools answer "not initialized" instead.
     console.debug('[mcp-server] A2A automation services init skipped:', err.message);

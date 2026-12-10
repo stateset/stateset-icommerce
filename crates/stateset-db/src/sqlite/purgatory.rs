@@ -18,6 +18,186 @@ pub struct SqlitePurgatoryRepository {
 }
 
 impl SqlitePurgatoryRepository {
+    pub(super) fn ingest_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &IngestOrder,
+    ) -> rusqlite::Result<PurgatoryOrder> {
+        if input.items.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "an ingested order requires at least one line".into(),
+            )));
+        }
+        let id = PurgatoryOrderId::new();
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let metadata_json = serde_json::to_string(&input.metadata)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        if let Some(channel_id) = input.channel_id {
+            ensure_ingesting_channel(tx, channel_id)?;
+        }
+        tx.execute(
+            "INSERT INTO purgatory_orders (id, channel_id, external_order_id, external_status, is_posted, metadata, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                input.channel_id.map(|c| c.to_string()),
+                &input.external_order_id,
+                &input.external_status,
+                &metadata_json,
+                &now,
+                &now,
+            ],
+        )?;
+        for item in &input.items {
+            tx.execute(
+                "INSERT INTO purgatory_line_items (id, purgatory_order_id, external_sku, product_id, quantity, ignore_item, non_physical)
+                 VALUES (?, ?, ?, ?, ?, 0, 0)",
+                rusqlite::params![
+                    PurgatoryLineItemId::new().to_string(),
+                    &id_str,
+                    &item.external_sku,
+                    item.product_id.map(|p| p.to_string()),
+                    item.quantity.to_string(),
+                ],
+            )?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purgatory_order.ingested",
+                aggregate_type: "purgatory_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purgatory_order_id": &id_str,
+                    "channel_id": input.channel_id.map(|c| c.to_string()),
+                    "item_count": input.items.len(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn map_line_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurgatoryOrderId,
+        line_id: PurgatoryLineItemId,
+        input: &MapPurgatoryLine,
+    ) -> rusqlite::Result<PurgatoryOrder> {
+        let id_str = id.to_string();
+        let line_str = line_id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let mut sets: Vec<String> = vec![];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
+        if let Some(product_id) = input.product_id {
+            sets.push("product_id = ?".into());
+            params.push(Box::new(product_id.to_string()));
+        }
+        if let Some(ignore) = input.ignore_item {
+            sets.push("ignore_item = ?".into());
+            params.push(Box::new(ignore as i32));
+        }
+        if let Some(non_physical) = input.non_physical {
+            sets.push("non_physical = ?".into());
+            params.push(Box::new(non_physical as i32));
+        }
+        if !sets.is_empty() {
+            let sql = format!(
+                "UPDATE purgatory_line_items SET {} WHERE id = ? AND purgatory_order_id = ?",
+                sets.join(", ")
+            );
+            params.push(Box::new(line_str.clone()));
+            params.push(Box::new(id_str.clone()));
+            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+                params.iter().map(|p| p.as_ref()).collect();
+            tx.execute(&sql, param_refs.as_slice())?;
+        }
+        let updated_order = tx.execute(
+            "UPDATE purgatory_orders SET updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &id_str],
+        )?;
+        if updated_order == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purgatory_order.line_mapped",
+                aggregate_type: "purgatory_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purgatory_order_id": &id_str,
+                    "line_id": &line_str,
+                    "product_id": input.product_id.map(|p| p.to_string()),
+                    "ignore_item": input.ignore_item,
+                    "non_physical": input.non_physical,
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn post_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurgatoryOrderId,
+    ) -> rusqlite::Result<PurgatoryOrder> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let order = Self::load_full(tx, &id_str)?;
+        if order.is_posted {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict("order is already posted".into()),
+            )));
+        }
+        if !order.is_ready_to_post() {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "{} line(s) still unresolved",
+                    order.unresolved_count()
+                )),
+            )));
+        }
+        tx.execute(
+            "UPDATE purgatory_orders SET is_posted = 1, hold_reason = NULL, updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &id_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purgatory_order.posted",
+                aggregate_type: "purgatory_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purgatory_order_id": &id_str,
+                    "channel_id": order.channel_id.map(|c| c.to_string()),
+                    "item_count": order.items.len(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn delete_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PurgatoryOrderId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let lines_deleted =
+            tx.execute("DELETE FROM purgatory_line_items WHERE purgatory_order_id = ?", [&id_str])?;
+        let orders_deleted = tx.execute("DELETE FROM purgatory_orders WHERE id = ?", [&id_str])?;
+        if orders_deleted > 0 || lines_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "purgatory_order.deleted",
+                    aggregate_type: "purgatory_order",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "purgatory_order_id": &id_str,
+                        "lines_deleted": lines_deleted,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -148,61 +328,7 @@ fn ensure_ingesting_channel(
 
 impl PurgatoryRepository for SqlitePurgatoryRepository {
     fn ingest(&self, input: IngestOrder) -> Result<PurgatoryOrder> {
-        if input.items.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "an ingested order requires at least one line".into(),
-            ));
-        }
-        let id = PurgatoryOrderId::new();
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let metadata_json = serde_json::to_string(&input.metadata)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        with_immediate_transaction(&self.pool, |tx| {
-            if let Some(channel_id) = input.channel_id {
-                ensure_ingesting_channel(tx, channel_id)?;
-            }
-            tx.execute(
-                "INSERT INTO purgatory_orders (id, channel_id, external_order_id, external_status, is_posted, metadata, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.channel_id.map(|c| c.to_string()),
-                    &input.external_order_id,
-                    &input.external_status,
-                    &metadata_json,
-                    &now,
-                    &now,
-                ],
-            )?;
-            for item in &input.items {
-                tx.execute(
-                    "INSERT INTO purgatory_line_items (id, purgatory_order_id, external_sku, product_id, quantity, ignore_item, non_physical)
-                     VALUES (?, ?, ?, ?, ?, 0, 0)",
-                    rusqlite::params![
-                        PurgatoryLineItemId::new().to_string(),
-                        &id_str,
-                        &item.external_sku,
-                        item.product_id.map(|p| p.to_string()),
-                        item.quantity.to_string(),
-                    ],
-                )?;
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "purgatory_order.ingested",
-                    aggregate_type: "purgatory_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "purgatory_order_id": &id_str,
-                        "channel_id": input.channel_id.map(|c| c.to_string()),
-                        "item_count": input.items.len(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::ingest_tx(tx, &input))
     }
 
     fn get(&self, id: PurgatoryOrderId) -> Result<Option<PurgatoryOrder>> {
@@ -252,125 +378,15 @@ impl PurgatoryRepository for SqlitePurgatoryRepository {
         line_id: PurgatoryLineItemId,
         input: MapPurgatoryLine,
     ) -> Result<PurgatoryOrder> {
-        let id_str = id.to_string();
-        let line_str = line_id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets: Vec<String> = vec![];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
-            if let Some(product_id) = input.product_id {
-                sets.push("product_id = ?".into());
-                params.push(Box::new(product_id.to_string()));
-            }
-            if let Some(ignore) = input.ignore_item {
-                sets.push("ignore_item = ?".into());
-                params.push(Box::new(ignore as i32));
-            }
-            if let Some(non_physical) = input.non_physical {
-                sets.push("non_physical = ?".into());
-                params.push(Box::new(non_physical as i32));
-            }
-            if !sets.is_empty() {
-                let sql = format!(
-                    "UPDATE purgatory_line_items SET {} WHERE id = ? AND purgatory_order_id = ?",
-                    sets.join(", ")
-                );
-                params.push(Box::new(line_str.clone()));
-                params.push(Box::new(id_str.clone()));
-                let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                    params.iter().map(|p| p.as_ref()).collect();
-                tx.execute(&sql, param_refs.as_slice())?;
-            }
-            let updated_order = tx.execute(
-                "UPDATE purgatory_orders SET updated_at = ? WHERE id = ?",
-                rusqlite::params![&now, &id_str],
-            )?;
-            if updated_order == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "purgatory_order.line_mapped",
-                    aggregate_type: "purgatory_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "purgatory_order_id": &id_str,
-                        "line_id": &line_str,
-                        "product_id": input.product_id.map(|p| p.to_string()),
-                        "ignore_item": input.ignore_item,
-                        "non_physical": input.non_physical,
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::map_line_tx(tx, id, line_id, &input))
     }
 
     fn post(&self, id: PurgatoryOrderId) -> Result<PurgatoryOrder> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let order = Self::load_full(tx, &id_str)?;
-            if order.is_posted {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict("order is already posted".into()),
-                )));
-            }
-            if !order.is_ready_to_post() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "{} line(s) still unresolved",
-                        order.unresolved_count()
-                    )),
-                )));
-            }
-            tx.execute(
-                "UPDATE purgatory_orders SET is_posted = 1, hold_reason = NULL, updated_at = ? WHERE id = ?",
-                rusqlite::params![&now, &id_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "purgatory_order.posted",
-                    aggregate_type: "purgatory_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "purgatory_order_id": &id_str,
-                        "channel_id": order.channel_id.map(|c| c.to_string()),
-                        "item_count": order.items.len(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::post_tx(tx, id))
     }
 
     fn delete(&self, id: PurgatoryOrderId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let lines_deleted = tx.execute(
-                "DELETE FROM purgatory_line_items WHERE purgatory_order_id = ?",
-                [&id_str],
-            )?;
-            let orders_deleted =
-                tx.execute("DELETE FROM purgatory_orders WHERE id = ?", [&id_str])?;
-            if orders_deleted > 0 || lines_deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "purgatory_order.deleted",
-                        aggregate_type: "purgatory_order",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "purgatory_order_id": &id_str,
-                            "lines_deleted": lines_deleted,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 }
 

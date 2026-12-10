@@ -20,6 +20,201 @@ pub struct SqliteProductionBatchRepository {
 }
 
 impl SqliteProductionBatchRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateProductionBatch,
+    ) -> rusqlite::Result<ProductionBatch> {
+        let id = ProductionBatchId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let work_order_ids_json = serde_json::to_string(&input.work_order_ids)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        tx.execute(
+            "INSERT INTO production_batches (id, name, status, vendor_id, work_order_ids, notes, scheduled_start, scheduled_end, created_at, updated_at)
+             VALUES (?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                input.vendor_id.map(|v| v.to_string()),
+                &work_order_ids_json,
+                &input.notes,
+                input.scheduled_start.map(|d| d.to_rfc3339()),
+                input.scheduled_end.map(|d| d.to_rfc3339()),
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        super::production_batch_members::add(tx, id.into(), &input.work_order_ids, &now_str)?;
+        let batch = tx.query_row(
+            "SELECT * FROM production_batch_state WHERE id = ?",
+            [&id_str],
+            Self::row_to_batch,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "production_batch.created",
+                aggregate_type: "production_batch",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "batch_id": id_str,
+                    "status": batch.status.to_string(),
+                    "vendor_id": batch.vendor_id.map(|v| v.to_string()),
+                    "work_order_count": batch.work_order_ids.len(),
+                    "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
+                    "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
+                }),
+            },
+        )?;
+        Ok(batch)
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ProductionBatchId,
+        input: &UpdateProductionBatch,
+    ) -> rusqlite::Result<ProductionBatch> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        super::production_batch_members::update_status(tx, id.into(), input.status, &now_str)?;
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(ref name) = input.name {
+            sets.push("name = ?".into());
+            params.push(Box::new(name.clone()));
+        }
+        if let Some(vendor) = input.vendor_id {
+            sets.push("vendor_id = ?".into());
+            params.push(Box::new(vendor.to_string()));
+        }
+
+        if let Some(ref notes) = input.notes {
+            sets.push("notes = ?".into());
+            params.push(Box::new(notes.clone()));
+        }
+        if let Some(start) = input.scheduled_start {
+            sets.push("scheduled_start = ?".into());
+            params.push(Box::new(start.to_rfc3339()));
+        }
+        if let Some(end) = input.scheduled_end {
+            sets.push("scheduled_end = ?".into());
+            params.push(Box::new(end.to_rfc3339()));
+        }
+
+        let sql = format!("UPDATE production_batches SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        tx.execute(&sql, param_refs.as_slice())?;
+
+        let batch = tx.query_row(
+            "SELECT * FROM production_batch_state WHERE id = ?",
+            [&id_str],
+            Self::row_to_batch,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "production_batch.updated",
+                aggregate_type: "production_batch",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "batch_id": id_str,
+                    "status": batch.status.to_string(),
+                    "vendor_id": batch.vendor_id.map(|v| v.to_string()),
+                    "work_order_count": batch.work_order_ids.len(),
+                    "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
+                    "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
+                }),
+            },
+        )?;
+        Ok(batch)
+    }
+    pub(super) fn delete_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ProductionBatchId,
+    ) -> rusqlite::Result<()> {
+        super::production_batch_members::guard(tx, id.into(), true, &Utc::now().to_rfc3339())?;
+        let id_str = id.to_string();
+        let rows = tx.execute("DELETE FROM production_batches WHERE id = ?1", [&id_str])?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "production_batch.deleted",
+                    aggregate_type: "production_batch",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "batch_id": id_str }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn add_work_orders_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ProductionBatchId,
+        work_order_ids: &[Uuid],
+    ) -> rusqlite::Result<ProductionBatch> {
+        let now = Utc::now().to_rfc3339();
+        super::production_batch_members::guard(tx, id.into(), true, &now)?;
+        super::production_batch_members::add(tx, id.into(), work_order_ids, &now)?;
+        let id_str = id.to_string();
+        let batch = tx.query_row(
+            "SELECT * FROM production_batch_state WHERE id = ?1",
+            [&id_str],
+            Self::row_to_batch,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "production_batch.work_orders_added",
+                aggregate_type: "production_batch",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "batch_id": id_str,
+                    "requested_count": work_order_ids.len(),
+                    "work_order_count": batch.work_order_ids.len(),
+                }),
+            },
+        )?;
+        Ok(batch)
+    }
+    pub(super) fn remove_work_order_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ProductionBatchId,
+        work_order_id: Uuid,
+    ) -> rusqlite::Result<ProductionBatch> {
+        let now = Utc::now().to_rfc3339();
+        super::production_batch_members::guard(tx, id.into(), true, &now)?;
+        let id_str = id.to_string();
+        let rows = tx.execute(
+            "DELETE FROM production_batch_work_orders WHERE batch_id = ?1 AND work_order_id = ?2",
+            rusqlite::params![&id_str, work_order_id.to_string()],
+        )?;
+        super::production_batch_members::sync(tx, id.into(), &now)?;
+        let batch = tx.query_row(
+            "SELECT * FROM production_batch_state WHERE id = ?1",
+            [&id_str],
+            Self::row_to_batch,
+        )?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "production_batch.work_order_removed",
+                    aggregate_type: "production_batch",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "batch_id": id_str,
+                        "work_order_id": work_order_id.to_string(),
+                        "work_order_count": batch.work_order_ids.len(),
+                    }),
+                },
+            )?;
+        }
+        Ok(batch)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -82,51 +277,7 @@ impl SqliteProductionBatchRepository {
 
 impl ProductionBatchRepository for SqliteProductionBatchRepository {
     fn create(&self, input: CreateProductionBatch) -> Result<ProductionBatch> {
-        let id = ProductionBatchId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let work_order_ids_json = serde_json::to_string(&input.work_order_ids)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO production_batches (id, name, status, vendor_id, work_order_ids, notes, scheduled_start, scheduled_end, created_at, updated_at)
-                 VALUES (?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    input.vendor_id.map(|v| v.to_string()),
-                    &work_order_ids_json,
-                    &input.notes,
-                    input.scheduled_start.map(|d| d.to_rfc3339()),
-                    input.scheduled_end.map(|d| d.to_rfc3339()),
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::production_batch_members::add(tx, id.into(), &input.work_order_ids, &now_str)?;
-            let batch = tx.query_row(
-                "SELECT * FROM production_batch_state WHERE id = ?",
-                [&id_str],
-                Self::row_to_batch,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "production_batch.created",
-                    aggregate_type: "production_batch",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "batch_id": id_str,
-                        "status": batch.status.to_string(),
-                        "vendor_id": batch.vendor_id.map(|v| v.to_string()),
-                        "work_order_count": batch.work_order_ids.len(),
-                        "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
-                        "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
-                    }),
-                },
-            )?;
-            Ok(batch)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: ProductionBatchId) -> Result<Option<ProductionBatch>> {
@@ -147,64 +298,7 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
         id: ProductionBatchId,
         input: UpdateProductionBatch,
     ) -> Result<ProductionBatch> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            super::production_batch_members::update_status(tx, id.into(), input.status, &now_str)?;
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(ref name) = input.name {
-                sets.push("name = ?".into());
-                params.push(Box::new(name.clone()));
-            }
-            if let Some(vendor) = input.vendor_id {
-                sets.push("vendor_id = ?".into());
-                params.push(Box::new(vendor.to_string()));
-            }
-
-            if let Some(ref notes) = input.notes {
-                sets.push("notes = ?".into());
-                params.push(Box::new(notes.clone()));
-            }
-            if let Some(start) = input.scheduled_start {
-                sets.push("scheduled_start = ?".into());
-                params.push(Box::new(start.to_rfc3339()));
-            }
-            if let Some(end) = input.scheduled_end {
-                sets.push("scheduled_end = ?".into());
-                params.push(Box::new(end.to_rfc3339()));
-            }
-
-            let sql = format!("UPDATE production_batches SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            tx.execute(&sql, param_refs.as_slice())?;
-
-            let batch = tx.query_row(
-                "SELECT * FROM production_batch_state WHERE id = ?",
-                [&id_str],
-                Self::row_to_batch,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "production_batch.updated",
-                    aggregate_type: "production_batch",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "batch_id": id_str,
-                        "status": batch.status.to_string(),
-                        "vendor_id": batch.vendor_id.map(|v| v.to_string()),
-                        "work_order_count": batch.work_order_ids.len(),
-                        "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
-                        "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
-                    }),
-                },
-            )?;
-            Ok(batch)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: ProductionBatchFilter) -> Result<Vec<ProductionBatch>> {
@@ -234,23 +328,7 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
     }
 
     fn delete(&self, id: ProductionBatchId) -> Result<()> {
-        with_immediate_transaction(&self.pool, |tx| {
-            super::production_batch_members::guard(tx, id.into(), true, &Utc::now().to_rfc3339())?;
-            let id_str = id.to_string();
-            let rows = tx.execute("DELETE FROM production_batches WHERE id = ?1", [&id_str])?;
-            if rows > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "production_batch.deleted",
-                        aggregate_type: "production_batch",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({ "batch_id": id_str }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 
     fn add_work_orders(
@@ -258,30 +336,8 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
         id: ProductionBatchId,
         work_order_ids: Vec<Uuid>,
     ) -> Result<ProductionBatch> {
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            super::production_batch_members::guard(tx, id.into(), true, &now)?;
-            super::production_batch_members::add(tx, id.into(), &work_order_ids, &now)?;
-            let id_str = id.to_string();
-            let batch = tx.query_row(
-                "SELECT * FROM production_batch_state WHERE id = ?1",
-                [&id_str],
-                Self::row_to_batch,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "production_batch.work_orders_added",
-                    aggregate_type: "production_batch",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "batch_id": id_str,
-                        "requested_count": work_order_ids.len(),
-                        "work_order_count": batch.work_order_ids.len(),
-                    }),
-                },
-            )?;
-            Ok(batch)
+            Self::add_work_orders_tx(tx, id, &work_order_ids)
         })
     }
 
@@ -290,36 +346,8 @@ impl ProductionBatchRepository for SqliteProductionBatchRepository {
         id: ProductionBatchId,
         work_order_id: Uuid,
     ) -> Result<ProductionBatch> {
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            super::production_batch_members::guard(tx, id.into(), true, &now)?;
-            let id_str = id.to_string();
-            let rows = tx.execute(
-                "DELETE FROM production_batch_work_orders WHERE batch_id = ?1 AND work_order_id = ?2",
-                rusqlite::params![&id_str, work_order_id.to_string()],
-            )?;
-            super::production_batch_members::sync(tx, id.into(), &now)?;
-            let batch = tx.query_row(
-                "SELECT * FROM production_batch_state WHERE id = ?1",
-                [&id_str],
-                Self::row_to_batch,
-            )?;
-            if rows > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "production_batch.work_order_removed",
-                        aggregate_type: "production_batch",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "batch_id": id_str,
-                            "work_order_id": work_order_id.to_string(),
-                            "work_order_count": batch.work_order_ids.len(),
-                        }),
-                    },
-                )?;
-            }
-            Ok(batch)
+            Self::remove_work_order_tx(tx, id, work_order_id)
         })
     }
 }

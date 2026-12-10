@@ -54,6 +54,9 @@ test('declarations: index.d.ts types the kernel surface (needs a rebuild after e
   const signatures = [
     /^\s*checkoutSnapshot\(cartId: string\): Promise<CheckoutSnapshot>$/m,
     /^\s*executeKernelCommand\(command: KernelCommand, policy: KernelPolicy\): Promise<KernelReceipt>$/m,
+    /^\s*beginKernelHostEffect\(command: KernelHostCommand, policy: KernelPolicy\): Promise<KernelHostBegin>$/m,
+    /^\s*finishKernelHostEffect\(command: KernelHostCommand, policy: KernelPolicy, confirmation: KernelHostFinish\): Promise<KernelHostReceipt>$/m,
+    /^\s*reconcileKernelHostEffect\(command: KernelHostReconciliation, policy: KernelPolicy\): Promise<KernelHostReconciliationReceipt>$/m,
     /^\s*provisionEconomicBudget\(budget: EconomicBudget\): Promise<EconomicBudgetStatus>$/m,
     /^\s*economicBudgetStatus\(budgetId: string\): Promise<EconomicBudgetStatus \| null>$/m,
   ];
@@ -89,7 +92,21 @@ test('declarations: index.d.ts types the kernel surface (needs a rebuild after e
   ]) {
     assert.ok(dts.includes(name), `index.d.ts lacks "${name}"`);
   }
-  // Every governed command type the engine dispatches is in the union.
+  const catalogs = path.resolve(__dirname, '../../../kernel');
+  const nativeNames = JSON.parse(readFileSync(path.join(catalogs, 'coverage.json'))).commands.map(
+    (command) => command.name,
+  );
+  const hostNames = JSON.parse(readFileSync(path.join(catalogs, 'host-effects.json')));
+  for (const [name, expected] of [
+    ['KernelNativeCommandType', nativeNames],
+    ['KernelHostCommandType', hostNames],
+  ]) {
+    const block = dts.match(new RegExp('export type ' + name + " =\\n((?:  \\| '[^']+'\\n)+)"));
+    assert.ok(block, `Missing closed command union ${name}`);
+    const names = [...block[1].matchAll(/'([^']+)'/g)].map((entry) => entry[1]);
+    assert.deepStrictEqual(names, expected.slice().sort());
+  }
+  // The original SDK payload types must remain available to callers.
   for (const commandType of [
     'inventory.item.create',
     'products.create',

@@ -326,14 +326,15 @@ test('Track 3 unit: 18-language Dashboard i18n + Arabic RTL + Accounting Export 
 // Track 4: Deploy Templates & MCP Registry Manifests Validation
 // ---------------------------------------------------------------------------
 test('Track 4 unit: MCP registry manifests & 1-click cloud deploy configs are valid', () => {
+  const { version } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'cli/package.json'), 'utf8'));
   const serverJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'server.json'), 'utf8'));
-  assert.equal(serverJson.version, '2.0.0');
+  assert.equal(serverJson.version, version);
   assert.equal(serverJson.packages.length, 2);
   assert.ok(serverJson.packages.some((p) => p.transport?.type === 'stdio'));
   assert.ok(serverJson.packages.some((p) => p.transport?.type === 'streamable-http'));
 
   const glamaJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'glama.json'), 'utf8'));
-  assert.equal(glamaJson.version, '2.0.0');
+  assert.equal(glamaJson.version, version);
   assert.ok(glamaJson.transports.includes('streamable-http'));
 
   const railwayJson = JSON.parse(

@@ -17,6 +17,88 @@ pub struct SqliteEdiDocumentRepository {
 }
 
 impl SqliteEdiDocumentRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateEdiDocument,
+    ) -> rusqlite::Result<EdiDocument> {
+        let id = EdiDocumentId::new();
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let direction_str = input.direction.to_string();
+        let has_payload = input.payload.is_some();
+        tx.execute(
+            "INSERT INTO edi_documents (id, document_type, direction, status, partner, reference, payload, created_at, updated_at)
+             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.document_type,
+                &direction_str,
+                &input.partner,
+                &input.reference,
+                &input.payload,
+                &now,
+                &now,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "edi_document.created",
+                aggregate_type: "edi_document",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "document_id": &id_str,
+                    "document_type": &input.document_type,
+                    "direction": &direction_str,
+                    "status": "pending",
+                    "has_payload": has_payload,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM edi_documents WHERE id = ?", [&id_str], Self::row_to_doc)
+    }
+    pub(super) fn set_status_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: EdiDocumentId,
+        status: EdiStatus,
+        error_message: &Option<String>,
+    ) -> rusqlite::Result<EdiDocument> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let status_str = status.to_string();
+        let has_error = error_message.is_some();
+        let changed = tx.execute(
+            "UPDATE edi_documents SET status = ?, error_message = ?, updated_at = ?
+             WHERE id = ? AND status NOT IN ('processed', 'acknowledged')",
+            rusqlite::params![&status_str, &error_message, &now, &id_str],
+        )?;
+        if changed == 0 {
+            let current: String =
+                tx.query_row("SELECT status FROM edi_documents WHERE id = ?", [&id_str], |row| {
+                    row.get(0)
+                })?;
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict(format!(
+                    "Cannot update an EDI document in terminal status {current}"
+                )),
+            )));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "edi_document.status_changed",
+                aggregate_type: "edi_document",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "document_id": &id_str,
+                    "status": &status_str,
+                    "has_error": has_error,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM edi_documents WHERE id = ?", [&id_str], Self::row_to_doc)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -60,43 +142,7 @@ impl SqliteEdiDocumentRepository {
 
 impl EdiDocumentRepository for SqliteEdiDocumentRepository {
     fn create(&self, input: CreateEdiDocument) -> Result<EdiDocument> {
-        let id = EdiDocumentId::new();
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let direction_str = input.direction.to_string();
-        let has_payload = input.payload.is_some();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO edi_documents (id, document_type, direction, status, partner, reference, payload, created_at, updated_at)
-                 VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.document_type,
-                    &direction_str,
-                    &input.partner,
-                    &input.reference,
-                    &input.payload,
-                    &now,
-                    &now,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "edi_document.created",
-                    aggregate_type: "edi_document",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "document_id": &id_str,
-                        "document_type": &input.document_type,
-                        "direction": &direction_str,
-                        "status": "pending",
-                        "has_payload": has_payload,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM edi_documents WHERE id = ?", [&id_str], Self::row_to_doc)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: EdiDocumentId) -> Result<Option<EdiDocument>> {
@@ -151,42 +197,8 @@ impl EdiDocumentRepository for SqliteEdiDocumentRepository {
         status: EdiStatus,
         error_message: Option<String>,
     ) -> Result<EdiDocument> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let status_str = status.to_string();
-        let has_error = error_message.is_some();
         with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE edi_documents SET status = ?, error_message = ?, updated_at = ?
-                 WHERE id = ? AND status NOT IN ('processed', 'acknowledged')",
-                rusqlite::params![&status_str, &error_message, &now, &id_str],
-            )?;
-            if changed == 0 {
-                let current: String = tx.query_row(
-                    "SELECT status FROM edi_documents WHERE id = ?",
-                    [&id_str],
-                    |row| row.get(0),
-                )?;
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict(format!(
-                        "Cannot update an EDI document in terminal status {current}"
-                    )),
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "edi_document.status_changed",
-                    aggregate_type: "edi_document",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "document_id": &id_str,
-                        "status": &status_str,
-                        "has_error": has_error,
-                    }),
-                },
-            )?;
-            tx.query_row("SELECT * FROM edi_documents WHERE id = ?", [&id_str], Self::row_to_doc)
+            Self::set_status_tx(tx, id, status, &error_message)
         })
     }
 

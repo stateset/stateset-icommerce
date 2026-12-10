@@ -245,6 +245,7 @@ export function createExecuteToolStepInPlan({
                 requestId,
                 sessionId,
                 ...extra,
+                forcePreview: true,
               })
             : null;
         const payload = {
@@ -393,10 +394,25 @@ export function createExecuteToolStepInPlan({
       }
 
       if (dryRun) {
+        const governed =
+          baseMeta.sideEffect === 'write' && executeGovernedTool
+            ? await executeGovernedTool(resolvedToolName, nextArgs, {
+                requestId,
+                sessionId,
+                ...extra,
+                forcePreview: true,
+              })
+            : null;
+        const status = governed?.success === false ? 'error' : 'dry_run_success';
+        const result = governed ?? {
+          dryRun: true,
+          wouldExecute: resolvedToolName,
+          policyDomain: effectivePolicyDomain,
+        };
         return {
           index: stepIndex,
           tool: resolvedToolName,
-          status: 'dry_run_success',
+          status,
           elapsedMs: Date.now() - startedAt,
           policy: {
             allowed: policy.allowed,
@@ -416,12 +432,9 @@ export function createExecuteToolStepInPlan({
           },
           params: compactReplayValue(nextArgs),
           paramsHash: replayEventHash(nextArgs),
-          result: {
-            dryRun: true,
-            wouldExecute: resolvedToolName,
-            policyDomain: effectivePolicyDomain,
-          },
-          resultHash: replayEventHash({ dryRun: true, wouldExecute: resolvedToolName }),
+          result,
+          ...(governed && { [RAW_TOOL_RESULT]: governed }),
+          resultHash: replayEventHash(governed ?? { dryRun: true, wouldExecute: resolvedToolName }),
           runtime: {
             policyDomain: effectivePolicyDomain,
             sideEffect: baseMeta.sideEffect,
@@ -429,12 +442,7 @@ export function createExecuteToolStepInPlan({
             idempotent: baseMeta.idempotent,
           },
           simulation: true,
-          mutationManifest: buildStepMutationManifest(
-            nextArgs,
-            policy,
-            permission,
-            'dry_run_success',
-          ),
+          mutationManifest: buildStepMutationManifest(nextArgs, policy, permission, status),
           requestId,
         };
       }
@@ -452,8 +460,8 @@ export function createExecuteToolStepInPlan({
         ? await executeGovernedTool(resolvedToolName, nextArgs, {
             requestId,
             sessionId,
-            requireGoverned: allowApply && baseMeta.sideEffect === 'write',
             ...extra,
+            requireGoverned: allowApply && baseMeta.sideEffect === 'write',
           })
         : null;
       const wrapped = wrapWithTelemetry(resolvedToolName, (payload) => toolDef.handler(payload));

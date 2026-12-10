@@ -33,6 +33,199 @@ struct ProductionBatchRow {
 }
 
 impl PgProductionBatchRepository {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateProductionBatch,
+    ) -> Result<ProductionBatch> {
+        let id = ProductionBatchId::new();
+        let now = Utc::now();
+        let work_order_ids = serde_json::to_value(&input.work_order_ids)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        sqlx::query(
+            "INSERT INTO production_batches (id, name, status, vendor_id, work_order_ids, notes, scheduled_start, scheduled_end, created_at, updated_at)
+             VALUES ($1, $2, 'planned', $3, $4, $5, $6, $7, $8, $8)",
+        )
+        .bind(Uuid::from(id))
+        .bind(&input.name)
+        .bind(input.vendor_id)
+        .bind(&work_order_ids)
+        .bind(&input.notes)
+        .bind(input.scheduled_start)
+        .bind(input.scheduled_end)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::production_batch_members::add(tx, id.into(), &input.work_order_ids, now).await?;
+        let row = sqlx::query_as::<_, ProductionBatchRow>(
+            "SELECT * FROM production_batch_state WHERE id = $1",
+        )
+        .bind(Uuid::from(id))
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let batch = Self::row_to_batch(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "production_batch.created",
+                aggregate_type: "production_batch",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "batch_id": id_str,
+                    "status": batch.status.to_string(),
+                    "vendor_id": batch.vendor_id.map(|v| v.to_string()),
+                    "work_order_count": batch.work_order_ids.len(),
+                    "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
+                    "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
+                }),
+            },
+        )
+        .await?;
+        Ok(batch)
+    }
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: ProductionBatchId,
+        input: UpdateProductionBatch,
+    ) -> Result<ProductionBatch> {
+        let now = Utc::now();
+        super::production_batch_members::update_status(tx, id.into(), input.status, now).await?;
+        sqlx::query("UPDATE production_batches SET name = COALESCE($1, name), vendor_id = COALESCE($2, vendor_id), notes = COALESCE($3, notes), scheduled_start = COALESCE($4, scheduled_start), scheduled_end = COALESCE($5, scheduled_end), updated_at = $6 WHERE id = $7")
+            .bind(input.name).bind(input.vendor_id).bind(input.notes).bind(input.scheduled_start).bind(input.scheduled_end).bind(now).bind(Uuid::from(id)).execute(tx.as_mut()).await.map_err(map_db_error)?;
+        let row = sqlx::query_as::<_, ProductionBatchRow>(
+            "SELECT * FROM production_batch_state WHERE id = $1",
+        )
+        .bind(Uuid::from(id))
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let batch = Self::row_to_batch(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "production_batch.updated",
+                aggregate_type: "production_batch",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "batch_id": id_str,
+                    "status": batch.status.to_string(),
+                    "vendor_id": batch.vendor_id.map(|v| v.to_string()),
+                    "work_order_count": batch.work_order_ids.len(),
+                    "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
+                    "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
+                }),
+            },
+        )
+        .await?;
+        Ok(batch)
+    }
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: ProductionBatchId,
+    ) -> Result<()> {
+        super::production_batch_members::guard(tx, id.into(), true, Utc::now()).await?;
+        let res = sqlx::query("DELETE FROM production_batches WHERE id = $1")
+            .bind(Uuid::from(id))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "production_batch.deleted",
+                    aggregate_type: "production_batch",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "batch_id": id_str }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    pub(super) async fn add_work_orders_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: ProductionBatchId,
+        work_order_ids: Vec<Uuid>,
+    ) -> Result<ProductionBatch> {
+        let now = Utc::now();
+        super::production_batch_members::guard(tx, id.into(), true, now).await?;
+        super::production_batch_members::add(tx, id.into(), &work_order_ids, now).await?;
+        let row = sqlx::query_as::<_, ProductionBatchRow>(
+            "SELECT * FROM production_batch_state WHERE id = $1",
+        )
+        .bind(Uuid::from(id))
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let batch = Self::row_to_batch(row)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "production_batch.work_orders_added",
+                aggregate_type: "production_batch",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "batch_id": id_str,
+                    "requested_count": work_order_ids.len(),
+                    "work_order_count": batch.work_order_ids.len(),
+                }),
+            },
+        )
+        .await?;
+        Ok(batch)
+    }
+    pub(super) async fn remove_work_order_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: ProductionBatchId,
+        work_order_id: Uuid,
+    ) -> Result<ProductionBatch> {
+        let now = Utc::now();
+        super::production_batch_members::guard(tx, id.into(), true, now).await?;
+        let res = sqlx::query(
+            "DELETE FROM production_batch_work_orders WHERE batch_id = $1 AND work_order_id = $2",
+        )
+        .bind(Uuid::from(id))
+        .bind(work_order_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        super::production_batch_members::sync(tx, id.into(), now).await?;
+        let row = sqlx::query_as::<_, ProductionBatchRow>(
+            "SELECT * FROM production_batch_state WHERE id = $1",
+        )
+        .bind(Uuid::from(id))
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let batch = Self::row_to_batch(row)?;
+        if res.rows_affected() > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "production_batch.work_order_removed",
+                    aggregate_type: "production_batch",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "batch_id": id_str,
+                        "work_order_id": work_order_id.to_string(),
+                        "work_order_count": batch.work_order_ids.len(),
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(batch)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -84,57 +277,9 @@ impl PgProductionBatchRepository {
     /// Create a production batch (async)
     pub async fn create_async(&self, input: CreateProductionBatch) -> Result<ProductionBatch> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let id = ProductionBatchId::new();
-        let now = Utc::now();
-        let work_order_ids = serde_json::to_value(&input.work_order_ids)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        sqlx::query(
-            "INSERT INTO production_batches (id, name, status, vendor_id, work_order_ids, notes, scheduled_start, scheduled_end, created_at, updated_at)
-             VALUES ($1, $2, 'planned', $3, $4, $5, $6, $7, $8, $8)",
-        )
-        .bind(Uuid::from(id))
-        .bind(&input.name)
-        .bind(input.vendor_id)
-        .bind(&work_order_ids)
-        .bind(&input.notes)
-        .bind(input.scheduled_start)
-        .bind(input.scheduled_end)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::production_batch_members::add(&mut tx, id.into(), &input.work_order_ids, now)
-            .await?;
-        let row = sqlx::query_as::<_, ProductionBatchRow>(
-            "SELECT * FROM production_batch_state WHERE id = $1",
-        )
-        .bind(Uuid::from(id))
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let batch = Self::row_to_batch(row)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "production_batch.created",
-                aggregate_type: "production_batch",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "batch_id": id_str,
-                    "status": batch.status.to_string(),
-                    "vendor_id": batch.vendor_id.map(|v| v.to_string()),
-                    "work_order_count": batch.work_order_ids.len(),
-                    "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
-                    "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(batch)
+        Ok(result)
     }
 
     /// Get a production batch by ID (async)
@@ -149,39 +294,9 @@ impl PgProductionBatchRepository {
         input: UpdateProductionBatch,
     ) -> Result<ProductionBatch> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-        super::production_batch_members::update_status(&mut tx, id.into(), input.status, now)
-            .await?;
-        sqlx::query("UPDATE production_batches SET name = COALESCE($1, name), vendor_id = COALESCE($2, vendor_id), notes = COALESCE($3, notes), scheduled_start = COALESCE($4, scheduled_start), scheduled_end = COALESCE($5, scheduled_end), updated_at = $6 WHERE id = $7")
-            .bind(input.name).bind(input.vendor_id).bind(input.notes).bind(input.scheduled_start).bind(input.scheduled_end).bind(now).bind(Uuid::from(id)).execute(tx.as_mut()).await.map_err(map_db_error)?;
-        let row = sqlx::query_as::<_, ProductionBatchRow>(
-            "SELECT * FROM production_batch_state WHERE id = $1",
-        )
-        .bind(Uuid::from(id))
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let batch = Self::row_to_batch(row)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "production_batch.updated",
-                aggregate_type: "production_batch",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "batch_id": id_str,
-                    "status": batch.status.to_string(),
-                    "vendor_id": batch.vendor_id.map(|v| v.to_string()),
-                    "work_order_count": batch.work_order_ids.len(),
-                    "scheduled_start": batch.scheduled_start.map(|d| d.to_rfc3339()),
-                    "scheduled_end": batch.scheduled_end.map(|d| d.to_rfc3339()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(batch)
+        Ok(result)
     }
 
     /// List production batches (async)
@@ -219,25 +334,7 @@ impl PgProductionBatchRepository {
     /// Delete a production batch (async)
     pub async fn delete_async(&self, id: ProductionBatchId) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::production_batch_members::guard(&mut tx, id.into(), true, Utc::now()).await?;
-        let res = sqlx::query("DELETE FROM production_batches WHERE id = $1")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        if res.rows_affected() > 0 {
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "production_batch.deleted",
-                    aggregate_type: "production_batch",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({ "batch_id": id_str }),
-                },
-            )
-            .await?;
-        }
+        Self::delete_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -249,34 +346,9 @@ impl PgProductionBatchRepository {
         work_order_ids: Vec<Uuid>,
     ) -> Result<ProductionBatch> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-        super::production_batch_members::guard(&mut tx, id.into(), true, now).await?;
-        super::production_batch_members::add(&mut tx, id.into(), &work_order_ids, now).await?;
-        let row = sqlx::query_as::<_, ProductionBatchRow>(
-            "SELECT * FROM production_batch_state WHERE id = $1",
-        )
-        .bind(Uuid::from(id))
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let batch = Self::row_to_batch(row)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "production_batch.work_orders_added",
-                aggregate_type: "production_batch",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "batch_id": id_str,
-                    "requested_count": work_order_ids.len(),
-                    "work_order_count": batch.work_order_ids.len(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::add_work_orders_tx(&mut tx, id, work_order_ids).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(batch)
+        Ok(result)
     }
 
     /// Remove a work order from a batch (async)
@@ -286,44 +358,9 @@ impl PgProductionBatchRepository {
         work_order_id: Uuid,
     ) -> Result<ProductionBatch> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-        super::production_batch_members::guard(&mut tx, id.into(), true, now).await?;
-        let res = sqlx::query(
-            "DELETE FROM production_batch_work_orders WHERE batch_id = $1 AND work_order_id = $2",
-        )
-        .bind(Uuid::from(id))
-        .bind(work_order_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        super::production_batch_members::sync(&mut tx, id.into(), now).await?;
-        let row = sqlx::query_as::<_, ProductionBatchRow>(
-            "SELECT * FROM production_batch_state WHERE id = $1",
-        )
-        .bind(Uuid::from(id))
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let batch = Self::row_to_batch(row)?;
-        if res.rows_affected() > 0 {
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "production_batch.work_order_removed",
-                    aggregate_type: "production_batch",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "batch_id": id_str,
-                        "work_order_id": work_order_id.to_string(),
-                        "work_order_count": batch.work_order_ids.len(),
-                    }),
-                },
-            )
-            .await?;
-        }
+        let result = Self::remove_work_order_tx(&mut tx, id, work_order_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(batch)
+        Ok(result)
     }
 }
 

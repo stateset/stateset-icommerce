@@ -26,6 +26,321 @@ pub struct SqliteFulfillmentRepository {
 }
 
 impl SqliteFulfillmentRepository {
+    pub(super) fn cancel_pick_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PickTask> {
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE pick_tasks SET status = ?1
+             WHERE id = ?2 AND status IN ('pending', 'assigned', 'in_progress')",
+            params![PickStatus::Cancelled.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "pick_tasks",
+                "pick task",
+                &id_str,
+                "cancel",
+            ));
+        }
+        let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
+        // A cancelled pick no longer counts toward the wave's workload.
+        if let Some(wave_id) = pick.wave_id {
+            tx.execute(
+                "UPDATE waves SET pick_count = MAX(pick_count - 1, 0) WHERE id = ?1",
+                params![wave_id.to_string()],
+            )?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.cancelled",
+                aggregate_type: "pick_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": &id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pick)
+    }
+
+    pub(super) fn start_pick_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PickTask> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE pick_tasks SET status = ?1, started_at = ?2
+             WHERE id = ?3 AND status IN ('pending', 'assigned')",
+            params![PickStatus::InProgress.to_string(), now, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(tx, "pick_tasks", "pick task", &id_str, "start"));
+        }
+        let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.started",
+                aggregate_type: "pick_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": &id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pick)
+    }
+
+    pub(super) fn assign_pick_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> rusqlite::Result<PickTask> {
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE pick_tasks SET assigned_to = ?1, status = ?2
+             WHERE id = ?3 AND status IN ('pending', 'assigned')",
+            params![assigned_to, PickStatus::Assigned.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "pick_tasks",
+                "pick task",
+                &id_str,
+                "assign",
+            ));
+        }
+        let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.assigned",
+                aggregate_type: "pick_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": &id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pick)
+    }
+
+    pub(super) fn cancel_wave_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: FulfillmentId,
+    ) -> rusqlite::Result<Wave> {
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE waves SET status = ?1
+             WHERE id = ?2 AND status IN ('draft', 'released', 'in_progress')",
+            params![WaveStatus::Cancelled.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "cancel"));
+        }
+        let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wave.cancelled",
+                aggregate_type: "wave",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wave_id": &id_str,
+                    "wave_number": &wave.wave_number,
+                    "warehouse_id": wave.warehouse_id,
+                    "status": wave.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(wave)
+    }
+
+    pub(super) fn complete_wave_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: FulfillmentId,
+    ) -> rusqlite::Result<Wave> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE waves SET status = ?1, completed_at = ?2
+             WHERE id = ?3 AND status IN ('released', 'in_progress')
+               AND NOT EXISTS (
+                   SELECT 1 FROM pick_tasks
+                   WHERE wave_id = waves.id
+                     AND status IN ('pending', 'assigned', 'in_progress'))",
+            params![WaveStatus::Completed.to_string(), now, id_str],
+        )?;
+        if changed == 0 {
+            let open: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM pick_tasks WHERE wave_id = ?1
+                 AND status IN ('pending', 'assigned', 'in_progress')",
+                params![id_str],
+                |row| row.get(0),
+            )?;
+            let status: Option<String> = tx
+                .query_row("SELECT status FROM waves WHERE id = ?1", params![id_str], |row| {
+                    row.get(0)
+                })
+                .ok();
+            if open > 0 && matches!(status.as_deref(), Some("released" | "in_progress")) {
+                return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                    "cannot complete wave {id_str}: {open} pick task(s) still open"
+                ))));
+            }
+            return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "complete"));
+        }
+        let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wave.completed",
+                aggregate_type: "wave",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wave_id": &id_str,
+                    "wave_number": &wave.wave_number,
+                    "warehouse_id": wave.warehouse_id,
+                    "status": wave.status.to_string(),
+                    "pick_count": wave.pick_count,
+                    "completed_pick_count": wave.completed_pick_count,
+                }),
+            },
+        )?;
+        Ok(wave)
+    }
+
+    pub(super) fn release_wave_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: FulfillmentId,
+    ) -> rusqlite::Result<Wave> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = id.to_string();
+
+        let changed = tx.execute(
+            "UPDATE waves SET status = ?1, started_at = ?2
+             WHERE id = ?3 AND status = 'draft'",
+            params![WaveStatus::Released.to_string(), now, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "release"));
+        }
+        let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wave.released",
+                aggregate_type: "wave",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wave_id": &id_str,
+                    "wave_number": &wave.wave_number,
+                    "warehouse_id": wave.warehouse_id,
+                    "status": wave.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(wave)
+    }
+
+    pub(super) fn create_wave_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateWave,
+    ) -> rusqlite::Result<Wave> {
+        let now = Utc::now().to_rfc3339();
+        let id = FulfillmentId::new();
+        let id_str = id.to_string();
+        let wave_number = generate_wave_number();
+        let order_count = input.order_ids.len() as i32;
+
+        // The wave header and its `wave_orders` rows are one document: writing
+        // them on a bare connection let a mid-loop failure leave a wave whose
+        // `order_count` does not match the orders actually attached to it.
+        // Every order on the wave must exist; `wave_orders` has no FK to
+        // `orders`, so an unknown id would otherwise be accepted and
+        // counted. Checked before the header write so nothing lands.
+        for order_id in &input.order_ids {
+            let exists: Option<i32> = tx
+                .query_row(
+                    "SELECT 1 FROM orders WHERE id = ?1",
+                    params![order_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::OrderNotFound(order_id.into_uuid()),
+                )));
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO waves (id, wave_number, warehouse_id, status, order_count, priority, notes, created_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![
+                id_str,
+                wave_number,
+                input.warehouse_id,
+                WaveStatus::Draft.to_string(),
+                order_count,
+                input.priority.unwrap_or(0),
+                input.notes,
+                input.created_by,
+                now,
+            ],
+        )?;
+
+        // Add order associations
+        for order_id in &input.order_ids {
+            tx.execute(
+                "INSERT INTO wave_orders (wave_id, order_id) VALUES (?1, ?2)",
+                params![id_str, order_id.to_string()],
+            )?;
+        }
+
+        let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wave.created",
+                aggregate_type: "wave",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wave_id": &id_str,
+                    "wave_number": &wave.wave_number,
+                    "warehouse_id": wave.warehouse_id,
+                    "status": wave.status.to_string(),
+                    "order_count": wave.order_count,
+                    "priority": wave.priority,
+                }),
+            },
+        )?;
+        Ok(wave)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -465,77 +780,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     // ========================================================================
 
     fn create_wave(&self, input: CreateWave) -> Result<Wave> {
-        let now = Utc::now().to_rfc3339();
-        let id = FulfillmentId::new();
-        let id_str = id.to_string();
-        let wave_number = generate_wave_number();
-        let order_count = input.order_ids.len() as i32;
-
-        // The wave header and its `wave_orders` rows are one document: writing
-        // them on a bare connection let a mid-loop failure leave a wave whose
-        // `order_count` does not match the orders actually attached to it.
-        with_immediate_transaction(&self.pool, |tx| {
-            // Every order on the wave must exist; `wave_orders` has no FK to
-            // `orders`, so an unknown id would otherwise be accepted and
-            // counted. Checked before the header write so nothing lands.
-            for order_id in &input.order_ids {
-                let exists: Option<i32> = tx
-                    .query_row(
-                        "SELECT 1 FROM orders WHERE id = ?1",
-                        params![order_id.to_string()],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if exists.is_none() {
-                    return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                        CommerceError::OrderNotFound(order_id.into_uuid()),
-                    )));
-                }
-            }
-
-            tx.execute(
-                "INSERT INTO waves (id, wave_number, warehouse_id, status, order_count, priority, notes, created_by, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![
-                    id_str,
-                    wave_number,
-                    input.warehouse_id,
-                    WaveStatus::Draft.to_string(),
-                    order_count,
-                    input.priority.unwrap_or(0),
-                    input.notes,
-                    input.created_by,
-                    now,
-                ],
-            )?;
-
-            // Add order associations
-            for order_id in &input.order_ids {
-                tx.execute(
-                    "INSERT INTO wave_orders (wave_id, order_id) VALUES (?1, ?2)",
-                    params![id_str, order_id.to_string()],
-                )?;
-            }
-
-            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "wave.created",
-                    aggregate_type: "wave",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "wave_id": &id_str,
-                        "wave_number": &wave.wave_number,
-                        "warehouse_id": wave.warehouse_id,
-                        "status": wave.status.to_string(),
-                        "order_count": wave.order_count,
-                        "priority": wave.priority,
-                    }),
-                },
-            )?;
-            Ok(wave)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_wave_tx(tx, &input))
     }
 
     fn get_wave(&self, id: FulfillmentId) -> Result<Option<Wave>> {
@@ -612,35 +857,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// `AND status = 'draft'` that reported success (returning the untouched
     /// wave) when it matched nothing.
     fn release_wave(&self, id: FulfillmentId) -> Result<Wave> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE waves SET status = ?1, started_at = ?2
-                 WHERE id = ?3 AND status = 'draft'",
-                params![WaveStatus::Released.to_string(), now, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "release"));
-            }
-            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "wave.released",
-                    aggregate_type: "wave",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "wave_id": &id_str,
-                        "wave_number": &wave.wave_number,
-                        "warehouse_id": wave.warehouse_id,
-                        "status": wave.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(wave)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::release_wave_tx(tx, id))
     }
 
     /// Complete a wave.
@@ -655,57 +872,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// `pick_tasks` table rather than the `pick_count` counter so waves created
     /// before the counter was maintained are judged correctly.
     fn complete_wave(&self, id: FulfillmentId) -> Result<Wave> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE waves SET status = ?1, completed_at = ?2
-                 WHERE id = ?3 AND status IN ('released', 'in_progress')
-                   AND NOT EXISTS (
-                       SELECT 1 FROM pick_tasks
-                       WHERE wave_id = waves.id
-                         AND status IN ('pending', 'assigned', 'in_progress'))",
-                params![WaveStatus::Completed.to_string(), now, id_str],
-            )?;
-            if changed == 0 {
-                let open: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM pick_tasks WHERE wave_id = ?1
-                     AND status IN ('pending', 'assigned', 'in_progress')",
-                    params![id_str],
-                    |row| row.get(0),
-                )?;
-                let status: Option<String> = tx
-                    .query_row("SELECT status FROM waves WHERE id = ?1", params![id_str], |row| {
-                        row.get(0)
-                    })
-                    .ok();
-                if open > 0 && matches!(status.as_deref(), Some("released" | "in_progress")) {
-                    return Err(Self::smuggle(CommerceError::ValidationError(format!(
-                        "cannot complete wave {id_str}: {open} pick task(s) still open"
-                    ))));
-                }
-                return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "complete"));
-            }
-            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "wave.completed",
-                    aggregate_type: "wave",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "wave_id": &id_str,
-                        "wave_number": &wave.wave_number,
-                        "warehouse_id": wave.warehouse_id,
-                        "status": wave.status.to_string(),
-                        "pick_count": wave.pick_count,
-                        "completed_pick_count": wave.completed_pick_count,
-                    }),
-                },
-            )?;
-            Ok(wave)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::complete_wave_tx(tx, id))
     }
 
     /// Cancel a wave.
@@ -714,34 +881,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// [`WaveStatus::InProgress`]; a `Completed` wave's picks are already
     /// folded into its counters and a `Cancelled` one is terminal.
     fn cancel_wave(&self, id: FulfillmentId) -> Result<Wave> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE waves SET status = ?1
-                 WHERE id = ?2 AND status IN ('draft', 'released', 'in_progress')",
-                params![WaveStatus::Cancelled.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(tx, "waves", "wave", &id_str, "cancel"));
-            }
-            let wave = Self::read_wave_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "wave.cancelled",
-                    aggregate_type: "wave",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "wave_id": &id_str,
-                        "wave_number": &wave.wave_number,
-                        "warehouse_id": wave.warehouse_id,
-                        "status": wave.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(wave)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_wave_tx(tx, id))
     }
 
     fn get_wave_orders(&self, wave_id: FulfillmentId) -> Result<Vec<OrderId>> {
@@ -874,41 +1014,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// assigning a finished one would resurrect it (and a later completion
     /// would double-count it into the wave).
     fn assign_pick(&self, id: Uuid, assigned_to: &str) -> Result<PickTask> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE pick_tasks SET assigned_to = ?1, status = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'assigned')",
-                params![assigned_to, PickStatus::Assigned.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pick_tasks",
-                    "pick task",
-                    &id_str,
-                    "assign",
-                ));
-            }
-            let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pick_task.assigned",
-                    aggregate_type: "pick_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pick_task_id": &id_str,
-                        "wave_id": pick.wave_id.map(|w| w.to_string()),
-                        "order_id": pick.order_id.to_string(),
-                        "warehouse_id": pick.warehouse_id,
-                        "status": pick.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pick)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::assign_pick_tx(tx, id, assigned_to))
     }
 
     /// Start a pick task.
@@ -917,42 +1023,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// an already-started pick would reset `started_at` (destroying the pick's
     /// measured duration); starting a finished or cancelled one is refused.
     fn start_pick(&self, id: Uuid) -> Result<PickTask> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE pick_tasks SET status = ?1, started_at = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'assigned')",
-                params![PickStatus::InProgress.to_string(), now, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pick_tasks",
-                    "pick task",
-                    &id_str,
-                    "start",
-                ));
-            }
-            let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pick_task.started",
-                    aggregate_type: "pick_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pick_task_id": &id_str,
-                        "wave_id": pick.wave_id.map(|w| w.to_string()),
-                        "order_id": pick.order_id.to_string(),
-                        "warehouse_id": pick.warehouse_id,
-                        "status": pick.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pick)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::start_pick_tx(tx, id))
     }
 
     /// Complete a pick task and take the picked units off the shelf.
@@ -1176,48 +1247,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// `completed_pick_count` counting a pick that no longer claims to have
     /// happened, so the wave's counters stopped describing reality.
     fn cancel_pick(&self, id: Uuid) -> Result<PickTask> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE pick_tasks SET status = ?1
-                 WHERE id = ?2 AND status IN ('pending', 'assigned', 'in_progress')",
-                params![PickStatus::Cancelled.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pick_tasks",
-                    "pick task",
-                    &id_str,
-                    "cancel",
-                ));
-            }
-            let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
-            // A cancelled pick no longer counts toward the wave's workload.
-            if let Some(wave_id) = pick.wave_id {
-                tx.execute(
-                    "UPDATE waves SET pick_count = MAX(pick_count - 1, 0) WHERE id = ?1",
-                    params![wave_id.to_string()],
-                )?;
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pick_task.cancelled",
-                    aggregate_type: "pick_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pick_task_id": &id_str,
-                        "wave_id": pick.wave_id.map(|w| w.to_string()),
-                        "order_id": pick.order_id.to_string(),
-                        "warehouse_id": pick.warehouse_id,
-                        "status": pick.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pick)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_pick_tx(tx, id))
     }
 
     fn get_picks_for_order(&self, order_id: OrderId) -> Result<Vec<PickTask>> {

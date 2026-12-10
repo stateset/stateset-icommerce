@@ -42,58 +42,14 @@ struct PriceScheduleEntryRow {
 }
 
 impl PgPriceScheduleRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_schedule(row: PriceScheduleRow) -> Result<PriceSchedule> {
-        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid price_schedule.currency '{}': {}",
-                row.currency, e
-            ))
-        })?;
-        Ok(PriceSchedule {
-            id: row.id.into(),
-            name: row.name,
-            code: row.code,
-            currency,
-            starts_at: row.starts_at,
-            ends_at: row.ends_at,
-            is_active: row.is_active,
-            priority: row.priority,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_entry(row: PriceScheduleEntryRow) -> PriceScheduleEntry {
-        PriceScheduleEntry {
-            price_schedule_id: row.price_schedule_id.into(),
-            product_id: row.product_id.into(),
-            price: row.price,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<PriceSchedule>> {
-        let row =
-            sqlx::query_as::<_, PriceScheduleRow>("SELECT * FROM price_schedules WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(map_db_error)?;
-        row.map(Self::row_to_schedule).transpose()
-    }
-
-    /// Create a price schedule (async)
-    pub async fn create_async(&self, input: CreatePriceSchedule) -> Result<PriceSchedule> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreatePriceSchedule,
+    ) -> Result<PriceSchedule> {
         let id = PriceScheduleId::new();
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
         let currency_str = currency.to_string();
 
@@ -138,26 +94,17 @@ impl PgPriceScheduleRepository {
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_schedule(row)
     }
-
-    /// Get a price schedule by ID (async)
-    pub async fn get_async(&self, id: PriceScheduleId) -> Result<Option<PriceSchedule>> {
-        self.fetch_async(id.into()).await
-    }
-
-    /// Update a price schedule (async, partial)
-    pub async fn update_async(
-        &self,
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: PriceScheduleId,
         input: UpdatePriceSchedule,
     ) -> Result<PriceSchedule> {
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing_row = sqlx::query_as::<_, PriceScheduleRow>(
             "SELECT * FROM price_schedules WHERE id = $1 FOR UPDATE",
         )
@@ -216,40 +163,14 @@ impl PgPriceScheduleRepository {
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_schedule(row)
     }
-
-    /// List price schedules (async)
-    pub async fn list_async(&self, filter: PriceScheduleFilter) -> Result<Vec<PriceSchedule>> {
-        let limit = super::effective_limit(filter.limit);
-        let offset = i64::from(filter.offset.unwrap_or(0));
-
-        let mut query = String::from("SELECT * FROM price_schedules WHERE 1=1");
-        let mut param_idx = 1;
-        if filter.is_active.is_some() {
-            query.push_str(&format!(" AND is_active = ${param_idx}"));
-            param_idx += 1;
-        }
-        query.push_str(&format!(
-            " ORDER BY priority DESC, created_at DESC LIMIT ${} OFFSET ${}",
-            param_idx,
-            param_idx + 1
-        ));
-
-        let mut q = sqlx::query_as::<_, PriceScheduleRow>(&query);
-        if let Some(active) = filter.is_active {
-            q = q.bind(active);
-        }
-        let rows = q.bind(limit).bind(offset).fetch_all(&self.pool).await.map_err(map_db_error)?;
-        rows.into_iter().map(Self::row_to_schedule).collect()
-    }
-
-    /// Delete a price schedule and its entries (async)
-    pub async fn delete_async(&self, id: PriceScheduleId) -> Result<()> {
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: PriceScheduleId,
+    ) -> Result<()> {
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let entries_deleted =
             sqlx::query("DELETE FROM price_schedule_entries WHERE price_schedule_id = $1")
                 .bind(Uuid::from(id))
@@ -278,13 +199,10 @@ impl PgPriceScheduleRepository {
             )
             .await?;
         }
-        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
-
-    /// Upsert a per-product entry (async)
-    pub async fn set_entry_async(
-        &self,
+    pub(super) async fn set_entry_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: PriceScheduleId,
         product_id: ProductId,
         price: Decimal,
@@ -292,7 +210,6 @@ impl PgPriceScheduleRepository {
         let id_str = id.to_string();
         let product_str = product_id.to_string();
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO price_schedule_entries (price_schedule_id, product_id, price, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $4)
@@ -332,19 +249,15 @@ impl PgPriceScheduleRepository {
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_entry(row))
     }
-
-    /// Remove a per-product entry (async)
-    pub async fn delete_entry_async(
-        &self,
+    pub(super) async fn delete_entry_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: PriceScheduleId,
         product_id: ProductId,
     ) -> Result<()> {
         let id_str = id.to_string();
         let product_str = product_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let deleted = sqlx::query(
             "DELETE FROM price_schedule_entries WHERE price_schedule_id = $1 AND product_id = $2",
         )
@@ -369,6 +282,133 @@ impl PgPriceScheduleRepository {
             )
             .await?;
         }
+        Ok(())
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_schedule(row: PriceScheduleRow) -> Result<PriceSchedule> {
+        let currency: CurrencyCode = row.currency.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid price_schedule.currency '{}': {}",
+                row.currency, e
+            ))
+        })?;
+        Ok(PriceSchedule {
+            id: row.id.into(),
+            name: row.name,
+            code: row.code,
+            currency,
+            starts_at: row.starts_at,
+            ends_at: row.ends_at,
+            is_active: row.is_active,
+            priority: row.priority,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_entry(row: PriceScheduleEntryRow) -> PriceScheduleEntry {
+        PriceScheduleEntry {
+            price_schedule_id: row.price_schedule_id.into(),
+            product_id: row.product_id.into(),
+            price: row.price,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<PriceSchedule>> {
+        let row =
+            sqlx::query_as::<_, PriceScheduleRow>("SELECT * FROM price_schedules WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(map_db_error)?;
+        row.map(Self::row_to_schedule).transpose()
+    }
+
+    /// Create a price schedule (async)
+    pub async fn create_async(&self, input: CreatePriceSchedule) -> Result<PriceSchedule> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Get a price schedule by ID (async)
+    pub async fn get_async(&self, id: PriceScheduleId) -> Result<Option<PriceSchedule>> {
+        self.fetch_async(id.into()).await
+    }
+
+    /// Update a price schedule (async, partial)
+    pub async fn update_async(
+        &self,
+        id: PriceScheduleId,
+        input: UpdatePriceSchedule,
+    ) -> Result<PriceSchedule> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// List price schedules (async)
+    pub async fn list_async(&self, filter: PriceScheduleFilter) -> Result<Vec<PriceSchedule>> {
+        let limit = super::effective_limit(filter.limit);
+        let offset = i64::from(filter.offset.unwrap_or(0));
+
+        let mut query = String::from("SELECT * FROM price_schedules WHERE 1=1");
+        let mut param_idx = 1;
+        if filter.is_active.is_some() {
+            query.push_str(&format!(" AND is_active = ${param_idx}"));
+            param_idx += 1;
+        }
+        query.push_str(&format!(
+            " ORDER BY priority DESC, created_at DESC LIMIT ${} OFFSET ${}",
+            param_idx,
+            param_idx + 1
+        ));
+
+        let mut q = sqlx::query_as::<_, PriceScheduleRow>(&query);
+        if let Some(active) = filter.is_active {
+            q = q.bind(active);
+        }
+        let rows = q.bind(limit).bind(offset).fetch_all(&self.pool).await.map_err(map_db_error)?;
+        rows.into_iter().map(Self::row_to_schedule).collect()
+    }
+
+    /// Delete a price schedule and its entries (async)
+    pub async fn delete_async(&self, id: PriceScheduleId) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::delete_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    /// Upsert a per-product entry (async)
+    pub async fn set_entry_async(
+        &self,
+        id: PriceScheduleId,
+        product_id: ProductId,
+        price: Decimal,
+    ) -> Result<PriceScheduleEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::set_entry_tx(&mut tx, id, product_id, price).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Remove a per-product entry (async)
+    pub async fn delete_entry_async(
+        &self,
+        id: PriceScheduleId,
+        product_id: ProductId,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::delete_entry_tx(&mut tx, id, product_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

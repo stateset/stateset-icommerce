@@ -19,7 +19,9 @@ pub struct SetExchangeRateInput {
     /// Quote currency code (e.g., "EUR")
     pub quote_currency: String,
     /// Exchange rate (e.g., 0.92 for USD to EUR)
-    pub rate: f64,
+    pub rate: Option<f64>,
+    /// Exact decimal rate. Takes precedence when supplied.
+    pub rate_exact: Option<String>,
     /// Optional source of the rate (e.g., "manual", "api")
     pub source: Option<String>,
 }
@@ -221,8 +223,7 @@ impl CurrencyOperations {
             .set_rate(stateset_embedded::SetExchangeRate {
                 base_currency: parse_currency(&input.base_currency)?,
                 quote_currency: parse_currency(&input.quote_currency)?,
-                rate: Decimal::try_from(input.rate)
-                    .map_err(|e| wrap(ErrCode::Validation, "Invalid rate", e))?,
+                rate: money_input(input.rate_exact.as_deref(), input.rate, "exchange rate")?,
                 source: input.source,
             })
             .map_err(|e| wrap(ErrCode::Internal, "Failed to set rate", e))?;
@@ -243,8 +244,7 @@ impl CurrencyOperations {
             rates.push(stateset_embedded::SetExchangeRate {
                 base_currency: parse_currency(&input.base_currency)?,
                 quote_currency: parse_currency(&input.quote_currency)?,
-                rate: Decimal::try_from(input.rate)
-                    .map_err(|e| wrap(ErrCode::Validation, "Invalid rate", e))?,
+                rate: money_input(input.rate_exact.as_deref(), input.rate, "exchange rate")?,
                 source: input.source,
             });
         }

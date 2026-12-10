@@ -279,6 +279,867 @@ pub struct PgCartRepository {
 }
 
 impl PgCartRepository {
+    pub(super) async fn update_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateCart,
+    ) -> Result<Cart> {
+        let now = Utc::now();
+        if let Some(discount) = input.discount_amount {
+            if discount < Decimal::ZERO {
+                return Err(CommerceError::ValidationError(format!(
+                    "Cart discount must not be negative, got {discount}"
+                )));
+            }
+        }
+
+        Self::lock_cart_in_tx(tx, id).await?;
+        let rows = sqlx::query(
+            r#"UPDATE carts SET
+                customer_id = COALESCE($1, customer_id),
+                customer_email = COALESCE($2, customer_email),
+                customer_phone = COALESCE($3, customer_phone),
+                customer_name = COALESCE($4, customer_name),
+                shipping_address = COALESCE($5, shipping_address),
+                billing_address = COALESCE($6, billing_address),
+                billing_same_as_shipping = COALESCE($7, billing_same_as_shipping),
+                fulfillment_type = COALESCE($8, fulfillment_type),
+                shipping_method = COALESCE($9, shipping_method),
+                shipping_carrier = COALESCE($10, shipping_carrier),
+                coupon_code = COALESCE($11, coupon_code),
+                discount_amount = COALESCE($12, discount_amount),
+                discount_description = COALESCE($13, discount_description),
+                notes = COALESCE($14, notes),
+                metadata = COALESCE($15, metadata),
+                updated_at = $16
+            WHERE id = $17"#,
+        )
+        .bind(input.customer_id)
+        .bind(&input.customer_email)
+        .bind(&input.customer_phone)
+        .bind(&input.customer_name)
+        .bind(input.shipping_address.as_ref().map(|a| serde_json::to_value(a).unwrap_or_default()))
+        .bind(input.billing_address.as_ref().map(|a| serde_json::to_value(a).unwrap_or_default()))
+        .bind(input.billing_same_as_shipping)
+        .bind(input.fulfillment_type.map(|f| f.to_string()))
+        .bind(&input.shipping_method)
+        .bind(&input.shipping_carrier)
+        .bind(&input.coupon_code)
+        .bind(input.discount_amount)
+        .bind(&input.discount_description)
+        .bind(&input.notes)
+        .bind(&input.metadata)
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row updated, affected {rows}"
+            )));
+        }
+        // A discount / coupon written here must land in grand_total too:
+        // never store a discount the totals do not reflect.
+        self.update_cart_totals_in_tx(tx, id).await?;
+        let cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.updated",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "customer_id": cart.customer_id.map(|cid| cid.to_string()),
+                    "status": cart.status.to_string(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "discount_amount": cart.discount_amount.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                    "currency": cart.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(cart)
+    }
+    pub(super) async fn delete_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
+        let existed: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM carts WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+
+        sqlx::query("DELETE FROM cart_items WHERE cart_id = $1")
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        let deleted = sqlx::query("DELETE FROM carts WHERE id = $1")
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+
+        if existed.is_some() && deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart row deleted, affected {deleted}"
+            )));
+        }
+        if deleted == 1 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cart.deleted",
+                    aggregate_type: "cart",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "cart_id": id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+
+        Ok(())
+    }
+    pub(super) async fn update_item_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item_id: Uuid,
+        input: UpdateCartItem,
+    ) -> Result<CartItem> {
+        validate_update_cart_item(&input)?;
+
+        let now = Utc::now();
+
+        // Get cart_id for this item
+        let cart_id: Uuid = sqlx::query_scalar("SELECT cart_id FROM cart_items WHERE id = $1")
+            .bind(item_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        // Serialize with other mutations of this cart before touching its lines.
+        let row = Self::lock_cart_in_tx(tx, cart_id).await?;
+        validate_update_cart_item_money(row.currency, &input)?;
+
+        // Re-run the line guard against the CURRENT catalogue: a line added
+        // while its SKU was sellable must not be grown, or repriced, after the
+        // SKU was withdrawn. Shrinking a line (or removing it) stays allowed
+        // so a cart holding a withdrawn SKU is never stuck.
+        let (line_sku, line_variant_id, line_quantity): (String, Option<Uuid>, i32) =
+            sqlx::query_as("SELECT sku, variant_id, quantity FROM cart_items WHERE id = $1")
+                .bind(item_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if input.quantity.is_some_and(|qty| qty > line_quantity) {
+            super::products::variant_is_purchasable_with_conn_pg(tx.as_mut(), &line_sku)
+                .await?
+                .ensure_sellable(&line_sku)?;
+        }
+        if let Some(unit_price) = input.unit_price {
+            guard_cart_line_with_conn_pg(tx.as_mut(), line_variant_id, &line_sku, unit_price)
+                .await?;
+        }
+
+        // Update item fields
+        if let Some(qty) = input.quantity {
+            sqlx::query("UPDATE cart_items SET quantity = $1, updated_at = $2 WHERE id = $3")
+                .bind(qty)
+                .bind(now)
+                .bind(item_id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        }
+        if let Some(price) = input.unit_price {
+            sqlx::query("UPDATE cart_items SET unit_price = $1, updated_at = $2 WHERE id = $3")
+                .bind(price)
+                .bind(now)
+                .bind(item_id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        }
+        if let Some(discount) = input.discount_amount {
+            sqlx::query(
+                "UPDATE cart_items SET discount_amount = $1, updated_at = $2 WHERE id = $3",
+            )
+            .bind(discount)
+            .bind(now)
+            .bind(item_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+        if let Some(meta) = &input.metadata {
+            sqlx::query("UPDATE cart_items SET metadata = $1, updated_at = $2 WHERE id = $3")
+                .bind(meta)
+                .bind(now)
+                .bind(item_id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        }
+
+        // Recalculate item total
+        let (qty, unit_price, discount, tax): (i32, Decimal, Decimal, Decimal) = sqlx::query_as(
+            "SELECT quantity, unit_price, discount_amount, tax_amount FROM cart_items WHERE id = $1",
+        )
+        .bind(item_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let total = CartItem::calculate_total(qty, unit_price, discount, tax);
+
+        sqlx::query("UPDATE cart_items SET total = $1 WHERE id = $2")
+            .bind(total)
+            .bind(item_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        self.update_cart_totals_in_tx(tx, cart_id).await?;
+        let cart = Self::load_cart_in_tx(tx, cart_id).await?;
+
+        // Fetch updated item
+        let item_row: CartItemRow = sqlx::query_as("SELECT * FROM cart_items WHERE id = $1")
+            .bind(item_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        let item: CartItem = item_row.into();
+
+        let cart_id_str = cart_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.item_updated",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id_str,
+                payload: serde_json::json!({
+                    "cart_id": cart_id_str,
+                    "item_id": item.id.to_string(),
+                    "sku": &item.sku,
+                    "quantity": item.quantity,
+                    "unit_price": item.unit_price.to_string(),
+                    "total": item.total.to_string(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(item)
+    }
+    pub(super) async fn remove_item_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item_id: Uuid,
+    ) -> Result<()> {
+        // Get cart_id before deleting
+        let cart_id: Uuid = sqlx::query_scalar("SELECT cart_id FROM cart_items WHERE id = $1")
+            .bind(item_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        // Serialize with other mutations of this cart before touching its lines.
+        Self::lock_cart_in_tx(tx, cart_id).await?;
+
+        let deleted = sqlx::query("DELETE FROM cart_items WHERE id = $1")
+            .bind(item_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 cart_item row deleted, affected {deleted}"
+            )));
+        }
+
+        self.update_cart_totals_in_tx(tx, cart_id).await?;
+        let cart = Self::load_cart_in_tx(tx, cart_id).await?;
+        let cart_id_str = cart_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.item_removed",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id_str,
+                payload: serde_json::json!({
+                    "cart_id": cart_id_str,
+                    "item_id": item_id.to_string(),
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(())
+    }
+    pub(super) async fn clear_items_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        cart_id: Uuid,
+    ) -> Result<()> {
+        Self::lock_cart_in_tx(tx, cart_id).await?;
+
+        let deleted = sqlx::query("DELETE FROM cart_items WHERE cart_id = $1")
+            .bind(cart_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+
+        self.update_cart_totals_in_tx(tx, cart_id).await?;
+        let cart = Self::load_cart_in_tx(tx, cart_id).await?;
+        let cart_id_str = cart_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.items_cleared",
+                aggregate_type: "cart",
+                aggregate_id: &cart_id_str,
+                payload: serde_json::json!({
+                    "cart_id": cart_id_str,
+                    "removed_count": deleted,
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(())
+    }
+    pub(super) async fn set_billing_address_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        address: CartAddress,
+    ) -> Result<Cart> {
+        let address_json = serde_json::to_value(&address).unwrap_or_default();
+        Self::lock_cart_in_tx(tx, id).await?;
+
+        sqlx::query(
+            "UPDATE carts SET billing_address = $1, billing_same_as_shipping = false, updated_at = $2 WHERE id = $3",
+        )
+        .bind(&address_json)
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.billing_address_set",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "country": &address.country,
+                    "postal_code": &address.postal_code,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(cart)
+    }
+    pub(super) async fn set_shipping_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        shipping: SetCartShipping,
+    ) -> Result<Cart> {
+        let address_json = serde_json::to_value(&shipping.shipping_address).unwrap_or_default();
+        let shipping_amount = shipping.shipping_amount.unwrap_or_default();
+
+        let row = Self::lock_cart_in_tx(tx, id).await?;
+        row.into_cart(Vec::new())?.ensure_money_settable("shipping", shipping_amount)?;
+        sqlx::query(
+            r#"UPDATE carts SET
+                shipping_address = $1, shipping_method = $2, shipping_carrier = $3,
+                shipping_amount = $4, updated_at = $5
+            WHERE id = $6"#,
+        )
+        .bind(&address_json)
+        .bind(&shipping.shipping_method)
+        .bind(&shipping.shipping_carrier)
+        .bind(shipping_amount)
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        // Reprice inside the same transaction, under the same lock.
+        self.update_cart_totals_in_tx(tx, id).await?;
+        let updated = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.shipping_set",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "shipping_method": &updated.shipping_method,
+                    "shipping_carrier": &updated.shipping_carrier,
+                    "shipping_amount": updated.shipping_amount.to_string(),
+                    "grand_total": updated.grand_total.to_string(),
+                    "currency": updated.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(updated)
+    }
+    pub(super) async fn set_tax_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        tax_amount: Decimal,
+    ) -> Result<Cart> {
+        let cart = self.set_tax_in_tx(tx, id, tax_amount).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.tax_set",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "tax_amount": cart.tax_amount.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                    "currency": cart.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
+        Ok(cart)
+    }
+    pub(super) async fn remove_discount_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        Self::lock_cart_in_tx(tx, id).await?;
+        sqlx::query(
+            r#"UPDATE carts SET
+                coupon_code = NULL, discount_amount = 0, discount_description = NULL,
+                updated_at = $1
+            WHERE id = $2"#,
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        self.update_cart_totals_in_tx(tx, id).await?;
+        let cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.discount_removed",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "subtotal": cart.subtotal.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(cart)
+    }
+    pub(super) async fn mark_ready_for_payment_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        let row = Self::lock_cart_in_tx(tx, id).await?;
+        let item_rows: Vec<CartItemRow> =
+            sqlx::query_as("SELECT * FROM cart_items WHERE cart_id = $1 ORDER BY created_at")
+                .bind(id)
+                .fetch_all(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let cart = row.into_cart(item_rows.into_iter().map(Into::into).collect())?;
+
+        if !cart.is_ready_for_checkout() {
+            return Err(CommerceError::ValidationError(
+                "Cart is not ready for checkout".to_string(),
+            ));
+        }
+
+        let updated = sqlx::query(
+            "UPDATE carts SET status = 'ready_for_payment', updated_at = $1
+             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::Conflict(
+                "Cart is no longer in a state that can be marked ready for payment".to_string(),
+            ));
+        }
+
+        let updated_cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.status_changed",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "previous_status": cart.status.to_string(),
+                    "status": updated_cart.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(updated_cart)
+    }
+    pub(super) async fn begin_checkout_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        let row = Self::lock_cart_in_tx(tx, id).await?;
+        let cart = row.into_cart(vec![])?;
+        if cart.status == CartStatus::PaymentPending {
+            let current = Self::load_cart_in_tx(tx, id).await?;
+            return Ok(current);
+        }
+        if !cart.is_checkoutable_status() {
+            return Err(CommerceError::Conflict(format!(
+                "Cart cannot begin checkout in status: {}",
+                cart.status
+            )));
+        }
+        if cart.is_expired() {
+            return Err(CommerceError::ValidationError("Cart is expired".to_string()));
+        }
+        let updated = sqlx::query(
+            "UPDATE carts SET status = 'payment_pending', updated_at = $1
+             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::Conflict(
+                "Cart is no longer in a state that can begin checkout".to_string(),
+            ));
+        }
+        let updated_cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.status_changed",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "previous_status": cart.status.to_string(),
+                    "status": updated_cart.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(updated_cart)
+    }
+    pub(super) async fn cancel_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        let row = Self::lock_cart_in_tx(tx, id).await?;
+        let cart = row.into_cart(vec![])?;
+        if cart.status == CartStatus::Cancelled {
+            let current = Self::load_cart_in_tx(tx, id).await?;
+            return Ok(current);
+        }
+        if !cart.can_cancel() {
+            return Err(CommerceError::Conflict(format!(
+                "Cart cannot be cancelled in status: {}",
+                cart.status
+            )));
+        }
+        let updated = sqlx::query(
+            "UPDATE carts SET status = 'cancelled', updated_at = $1
+             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::Conflict(
+                "Cart is no longer in a state that can be cancelled".to_string(),
+            ));
+        }
+        let updated_cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.status_changed",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "previous_status": cart.status.to_string(),
+                    "status": updated_cart.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(updated_cart)
+    }
+    pub(super) async fn abandon_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        let row = Self::lock_cart_in_tx(tx, id).await?;
+        let cart = row.into_cart(vec![])?;
+        if cart.status == CartStatus::Abandoned {
+            let current = Self::load_cart_in_tx(tx, id).await?;
+            return Ok(current);
+        }
+        if !matches!(
+            cart.status,
+            CartStatus::Active | CartStatus::ReadyForPayment | CartStatus::PaymentPending
+        ) {
+            return Err(CommerceError::Conflict(format!(
+                "Cart cannot be abandoned in status: {}",
+                cart.status
+            )));
+        }
+        let updated = sqlx::query(
+            "UPDATE carts SET status = 'abandoned', updated_at = $1
+             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::Conflict(
+                "Cart is no longer in a state that can be abandoned".to_string(),
+            ));
+        }
+        let updated_cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.status_changed",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "previous_status": cart.status.to_string(),
+                    "status": updated_cart.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(updated_cart)
+    }
+    pub(super) async fn expire_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        let row = Self::lock_cart_in_tx(tx, id).await?;
+        let cart = row.into_cart(vec![])?;
+        if cart.status == CartStatus::Expired {
+            let current = Self::load_cart_in_tx(tx, id).await?;
+            return Ok(current);
+        }
+        if !matches!(
+            cart.status,
+            CartStatus::Active | CartStatus::ReadyForPayment | CartStatus::PaymentPending
+        ) {
+            return Err(CommerceError::Conflict(format!(
+                "Cart cannot be expired in status: {}",
+                cart.status
+            )));
+        }
+        let updated = sqlx::query(
+            "UPDATE carts SET status = 'expired', updated_at = $1
+             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::Conflict(
+                "Cart is no longer in a state that can be expired".to_string(),
+            ));
+        }
+        let updated_cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.status_changed",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "previous_status": cart.status.to_string(),
+                    "status": updated_cart.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(updated_cart)
+    }
+    pub(super) async fn reserve_inventory_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        let reservation_expires = Utc::now() + Duration::minutes(15);
+        Self::lock_cart_in_tx(tx, id).await?;
+
+        sqlx::query(
+            "UPDATE carts SET inventory_reserved = true, reservation_expires_at = $1, updated_at = $2 WHERE id = $3",
+        )
+        .bind(reservation_expires)
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.inventory_reserved",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "inventory_reserved": true,
+                    "reservation_expires_at": reservation_expires.to_rfc3339(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(cart)
+    }
+    pub(super) async fn release_inventory_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        Self::lock_cart_in_tx(tx, id).await?;
+
+        sqlx::query(
+            "UPDATE carts SET inventory_reserved = false, reservation_expires_at = NULL, updated_at = $1 WHERE id = $2",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.inventory_released",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "inventory_reserved": false,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(cart)
+    }
+    pub(super) async fn recalculate_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Cart> {
+        self.update_cart_totals_in_tx(tx, id).await?;
+        let cart = Self::load_cart_in_tx(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cart.recalculated",
+                aggregate_type: "cart",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "cart_id": id_str,
+                    "subtotal": cart.subtotal.to_string(),
+                    "tax_amount": cart.tax_amount.to_string(),
+                    "shipping_amount": cart.shipping_amount.to_string(),
+                    "discount_amount": cart.discount_amount.to_string(),
+                    "grand_total": cart.grand_total.to_string(),
+                    "currency": cart.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
+        Ok(cart)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -655,89 +1516,10 @@ impl PgCartRepository {
     }
 
     pub async fn update_async(&self, id: Uuid, input: UpdateCart) -> Result<Cart> {
-        let now = Utc::now();
-        if let Some(discount) = input.discount_amount {
-            if discount < Decimal::ZERO {
-                return Err(CommerceError::ValidationError(format!(
-                    "Cart discount must not be negative, got {discount}"
-                )));
-            }
-        }
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::lock_cart_in_tx(&mut tx, id).await?;
-        let rows = sqlx::query(
-            r#"UPDATE carts SET
-                customer_id = COALESCE($1, customer_id),
-                customer_email = COALESCE($2, customer_email),
-                customer_phone = COALESCE($3, customer_phone),
-                customer_name = COALESCE($4, customer_name),
-                shipping_address = COALESCE($5, shipping_address),
-                billing_address = COALESCE($6, billing_address),
-                billing_same_as_shipping = COALESCE($7, billing_same_as_shipping),
-                fulfillment_type = COALESCE($8, fulfillment_type),
-                shipping_method = COALESCE($9, shipping_method),
-                shipping_carrier = COALESCE($10, shipping_carrier),
-                coupon_code = COALESCE($11, coupon_code),
-                discount_amount = COALESCE($12, discount_amount),
-                discount_description = COALESCE($13, discount_description),
-                notes = COALESCE($14, notes),
-                metadata = COALESCE($15, metadata),
-                updated_at = $16
-            WHERE id = $17"#,
-        )
-        .bind(input.customer_id)
-        .bind(&input.customer_email)
-        .bind(&input.customer_phone)
-        .bind(&input.customer_name)
-        .bind(input.shipping_address.as_ref().map(|a| serde_json::to_value(a).unwrap_or_default()))
-        .bind(input.billing_address.as_ref().map(|a| serde_json::to_value(a).unwrap_or_default()))
-        .bind(input.billing_same_as_shipping)
-        .bind(input.fulfillment_type.map(|f| f.to_string()))
-        .bind(&input.shipping_method)
-        .bind(&input.shipping_carrier)
-        .bind(&input.coupon_code)
-        .bind(input.discount_amount)
-        .bind(&input.discount_description)
-        .bind(&input.notes)
-        .bind(&input.metadata)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if rows != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 cart row updated, affected {rows}"
-            )));
-        }
-        // A discount / coupon written here must land in grand_total too:
-        // never store a discount the totals do not reflect.
-        self.update_cart_totals_in_tx(&mut tx, id).await?;
-        let cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.updated",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "customer_id": cart.customer_id.map(|cid| cid.to_string()),
-                    "status": cart.status.to_string(),
-                    "subtotal": cart.subtotal.to_string(),
-                    "discount_amount": cart.discount_amount.to_string(),
-                    "grand_total": cart.grand_total.to_string(),
-                    "currency": cart.currency.as_str(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.update_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(cart)
+        Ok(result)
     }
 
     pub async fn list_async(&self, filter: CartFilter) -> Result<Vec<Cart>> {
@@ -826,50 +1608,8 @@ impl PgCartRepository {
 
     pub async fn delete_async(&self, id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let existed: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM carts WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-
-        sqlx::query("DELETE FROM cart_items WHERE cart_id = $1")
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        let deleted = sqlx::query("DELETE FROM carts WHERE id = $1")
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .rows_affected();
-
-        if existed.is_some() && deleted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 cart row deleted, affected {deleted}"
-            )));
-        }
-        if deleted == 1 {
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                &mut tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cart.deleted",
-                    aggregate_type: "cart",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "cart_id": id_str,
-                    }),
-                },
-            )
-            .await?;
-        }
-
+        self.delete_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
         Ok(())
     }
 
@@ -905,182 +1645,16 @@ impl PgCartRepository {
         item_id: Uuid,
         input: UpdateCartItem,
     ) -> Result<CartItem> {
-        validate_update_cart_item(&input)?;
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        // Get cart_id for this item
-        let cart_id: Uuid = sqlx::query_scalar("SELECT cart_id FROM cart_items WHERE id = $1")
-            .bind(item_id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        // Serialize with other mutations of this cart before touching its lines.
-        let row = Self::lock_cart_in_tx(&mut tx, cart_id).await?;
-        validate_update_cart_item_money(row.currency, &input)?;
-
-        // Re-run the line guard against the CURRENT catalogue: a line added
-        // while its SKU was sellable must not be grown, or repriced, after the
-        // SKU was withdrawn. Shrinking a line (or removing it) stays allowed
-        // so a cart holding a withdrawn SKU is never stuck.
-        let (line_sku, line_variant_id, line_quantity): (String, Option<Uuid>, i32) =
-            sqlx::query_as("SELECT sku, variant_id, quantity FROM cart_items WHERE id = $1")
-                .bind(item_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        if input.quantity.is_some_and(|qty| qty > line_quantity) {
-            super::products::variant_is_purchasable_with_conn_pg(tx.as_mut(), &line_sku)
-                .await?
-                .ensure_sellable(&line_sku)?;
-        }
-        if let Some(unit_price) = input.unit_price {
-            guard_cart_line_with_conn_pg(tx.as_mut(), line_variant_id, &line_sku, unit_price)
-                .await?;
-        }
-
-        // Update item fields
-        if let Some(qty) = input.quantity {
-            sqlx::query("UPDATE cart_items SET quantity = $1, updated_at = $2 WHERE id = $3")
-                .bind(qty)
-                .bind(now)
-                .bind(item_id)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        }
-        if let Some(price) = input.unit_price {
-            sqlx::query("UPDATE cart_items SET unit_price = $1, updated_at = $2 WHERE id = $3")
-                .bind(price)
-                .bind(now)
-                .bind(item_id)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        }
-        if let Some(discount) = input.discount_amount {
-            sqlx::query(
-                "UPDATE cart_items SET discount_amount = $1, updated_at = $2 WHERE id = $3",
-            )
-            .bind(discount)
-            .bind(now)
-            .bind(item_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-        if let Some(meta) = &input.metadata {
-            sqlx::query("UPDATE cart_items SET metadata = $1, updated_at = $2 WHERE id = $3")
-                .bind(meta)
-                .bind(now)
-                .bind(item_id)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        }
-
-        // Recalculate item total
-        let (qty, unit_price, discount, tax): (i32, Decimal, Decimal, Decimal) = sqlx::query_as(
-            "SELECT quantity, unit_price, discount_amount, tax_amount FROM cart_items WHERE id = $1",
-        )
-        .bind(item_id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let total = CartItem::calculate_total(qty, unit_price, discount, tax);
-
-        sqlx::query("UPDATE cart_items SET total = $1 WHERE id = $2")
-            .bind(total)
-            .bind(item_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        self.update_cart_totals_in_tx(&mut tx, cart_id).await?;
-        let cart = Self::load_cart_in_tx(&mut tx, cart_id).await?;
-
-        // Fetch updated item
-        let item_row: CartItemRow = sqlx::query_as("SELECT * FROM cart_items WHERE id = $1")
-            .bind(item_id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        let item: CartItem = item_row.into();
-
-        let cart_id_str = cart_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.item_updated",
-                aggregate_type: "cart",
-                aggregate_id: &cart_id_str,
-                payload: serde_json::json!({
-                    "cart_id": cart_id_str,
-                    "item_id": item.id.to_string(),
-                    "sku": &item.sku,
-                    "quantity": item.quantity,
-                    "unit_price": item.unit_price.to_string(),
-                    "total": item.total.to_string(),
-                    "subtotal": cart.subtotal.to_string(),
-                    "grand_total": cart.grand_total.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = self.update_item_tx(&mut tx, item_id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(item)
+        Ok(result)
     }
 
     pub async fn remove_item_async(&self, item_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // Get cart_id before deleting
-        let cart_id: Uuid = sqlx::query_scalar("SELECT cart_id FROM cart_items WHERE id = $1")
-            .bind(item_id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        // Serialize with other mutations of this cart before touching its lines.
-        Self::lock_cart_in_tx(&mut tx, cart_id).await?;
-
-        let deleted = sqlx::query("DELETE FROM cart_items WHERE id = $1")
-            .bind(item_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .rows_affected();
-        if deleted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 cart_item row deleted, affected {deleted}"
-            )));
-        }
-
-        self.update_cart_totals_in_tx(&mut tx, cart_id).await?;
-        let cart = Self::load_cart_in_tx(&mut tx, cart_id).await?;
-        let cart_id_str = cart_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.item_removed",
-                aggregate_type: "cart",
-                aggregate_id: &cart_id_str,
-                payload: serde_json::json!({
-                    "cart_id": cart_id_str,
-                    "item_id": item_id.to_string(),
-                    "subtotal": cart.subtotal.to_string(),
-                    "grand_total": cart.grand_total.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        self.remove_item_tx(&mut tx, item_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
         Ok(())
     }
 
@@ -1099,37 +1673,8 @@ impl PgCartRepository {
 
     pub async fn clear_items_async(&self, cart_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        Self::lock_cart_in_tx(&mut tx, cart_id).await?;
-
-        let deleted = sqlx::query("DELETE FROM cart_items WHERE cart_id = $1")
-            .bind(cart_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .rows_affected();
-
-        self.update_cart_totals_in_tx(&mut tx, cart_id).await?;
-        let cart = Self::load_cart_in_tx(&mut tx, cart_id).await?;
-        let cart_id_str = cart_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.items_cleared",
-                aggregate_type: "cart",
-                aggregate_id: &cart_id_str,
-                payload: serde_json::json!({
-                    "cart_id": cart_id_str,
-                    "removed_count": deleted,
-                    "subtotal": cart.subtotal.to_string(),
-                    "grand_total": cart.grand_total.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        self.clear_items_tx(&mut tx, cart_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
         Ok(())
     }
 
@@ -1156,39 +1701,10 @@ impl PgCartRepository {
     }
 
     pub async fn set_billing_address_async(&self, id: Uuid, address: CartAddress) -> Result<Cart> {
-        let address_json = serde_json::to_value(&address).unwrap_or_default();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::lock_cart_in_tx(&mut tx, id).await?;
-
-        sqlx::query(
-            "UPDATE carts SET billing_address = $1, billing_same_as_shipping = false, updated_at = $2 WHERE id = $3",
-        )
-        .bind(&address_json)
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.billing_address_set",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "country": &address.country,
-                    "postal_code": &address.postal_code,
-                }),
-            },
-        )
-        .await?;
+        let result = self.set_billing_address_tx(&mut tx, id, address).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(cart)
+        Ok(result)
     }
 
     /// Set the cart's shipping address, method and charge.
@@ -1200,51 +1716,10 @@ impl PgCartRepository {
     /// separate statements outside any transaction, so a concurrent line
     /// mutation could reprice between them.
     pub async fn set_shipping_async(&self, id: Uuid, shipping: SetCartShipping) -> Result<Cart> {
-        let address_json = serde_json::to_value(&shipping.shipping_address).unwrap_or_default();
-        let shipping_amount = shipping.shipping_amount.unwrap_or_default();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let row = Self::lock_cart_in_tx(&mut tx, id).await?;
-        row.into_cart(Vec::new())?.ensure_money_settable("shipping", shipping_amount)?;
-        sqlx::query(
-            r#"UPDATE carts SET
-                shipping_address = $1, shipping_method = $2, shipping_carrier = $3,
-                shipping_amount = $4, updated_at = $5
-            WHERE id = $6"#,
-        )
-        .bind(&address_json)
-        .bind(&shipping.shipping_method)
-        .bind(&shipping.shipping_carrier)
-        .bind(shipping_amount)
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        // Reprice inside the same transaction, under the same lock.
-        self.update_cart_totals_in_tx(&mut tx, id).await?;
-        let updated = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.shipping_set",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "shipping_method": &updated.shipping_method,
-                    "shipping_carrier": &updated.shipping_carrier,
-                    "shipping_amount": updated.shipping_amount.to_string(),
-                    "grand_total": updated.grand_total.to_string(),
-                    "currency": updated.currency.as_str(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.set_shipping_tx(&mut tx, id, shipping).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(updated)
+        Ok(result)
     }
 
     pub async fn get_shipping_rates_async(&self, _id: Uuid) -> Result<Vec<ShippingRate>> {
@@ -1494,39 +1969,9 @@ impl PgCartRepository {
 
     pub async fn remove_discount_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::lock_cart_in_tx(&mut tx, id).await?;
-        sqlx::query(
-            r#"UPDATE carts SET
-                coupon_code = NULL, discount_amount = 0, discount_description = NULL,
-                updated_at = $1
-            WHERE id = $2"#,
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        self.update_cart_totals_in_tx(&mut tx, id).await?;
-        let cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.discount_removed",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "subtotal": cart.subtotal.to_string(),
-                    "grand_total": cart.grand_total.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.remove_discount_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(cart)
+        Ok(result)
     }
 
     /// Move a cart to `ready_for_payment`.
@@ -1539,109 +1984,16 @@ impl PgCartRepository {
     /// and a cart the shopper had killed came back as `ready_for_payment`.
     pub async fn mark_ready_for_payment_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let row = Self::lock_cart_in_tx(&mut tx, id).await?;
-        let item_rows: Vec<CartItemRow> =
-            sqlx::query_as("SELECT * FROM cart_items WHERE cart_id = $1 ORDER BY created_at")
-                .bind(id)
-                .fetch_all(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        let cart = row.into_cart(item_rows.into_iter().map(Into::into).collect())?;
-
-        if !cart.is_ready_for_checkout() {
-            return Err(CommerceError::ValidationError(
-                "Cart is not ready for checkout".to_string(),
-            ));
-        }
-
-        let updated = sqlx::query(
-            "UPDATE carts SET status = 'ready_for_payment', updated_at = $1
-             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::Conflict(
-                "Cart is no longer in a state that can be marked ready for payment".to_string(),
-            ));
-        }
-
-        let updated_cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.status_changed",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "previous_status": cart.status.to_string(),
-                    "status": updated_cart.status.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = self.mark_ready_for_payment_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(updated_cart)
+        Ok(result)
     }
 
     pub async fn begin_checkout_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let row = Self::lock_cart_in_tx(&mut tx, id).await?;
-        let cart = row.into_cart(vec![])?;
-        if cart.status == CartStatus::PaymentPending {
-            let current = Self::load_cart_in_tx(&mut tx, id).await?;
-            tx.commit().await.map_err(map_db_error)?;
-            return Ok(current);
-        }
-        if !cart.is_checkoutable_status() {
-            return Err(CommerceError::Conflict(format!(
-                "Cart cannot begin checkout in status: {}",
-                cart.status
-            )));
-        }
-        if cart.is_expired() {
-            return Err(CommerceError::ValidationError("Cart is expired".to_string()));
-        }
-        let updated = sqlx::query(
-            "UPDATE carts SET status = 'payment_pending', updated_at = $1
-             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::Conflict(
-                "Cart is no longer in a state that can begin checkout".to_string(),
-            ));
-        }
-        let updated_cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.status_changed",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "previous_status": cart.status.to_string(),
-                    "status": updated_cart.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.begin_checkout_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(updated_cart)
+        Ok(result)
     }
 
     pub async fn complete_async(&self, id: Uuid) -> Result<CheckoutResult> {
@@ -1995,251 +2347,44 @@ impl PgCartRepository {
 
     pub async fn cancel_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let row = Self::lock_cart_in_tx(&mut tx, id).await?;
-        let cart = row.into_cart(vec![])?;
-        if cart.status == CartStatus::Cancelled {
-            let current = Self::load_cart_in_tx(&mut tx, id).await?;
-            tx.commit().await.map_err(map_db_error)?;
-            return Ok(current);
-        }
-        if !cart.can_cancel() {
-            return Err(CommerceError::Conflict(format!(
-                "Cart cannot be cancelled in status: {}",
-                cart.status
-            )));
-        }
-        let updated = sqlx::query(
-            "UPDATE carts SET status = 'cancelled', updated_at = $1
-             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::Conflict(
-                "Cart is no longer in a state that can be cancelled".to_string(),
-            ));
-        }
-        let updated_cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.status_changed",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "previous_status": cart.status.to_string(),
-                    "status": updated_cart.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.cancel_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(updated_cart)
+        Ok(result)
     }
 
     pub async fn abandon_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let row = Self::lock_cart_in_tx(&mut tx, id).await?;
-        let cart = row.into_cart(vec![])?;
-        if cart.status == CartStatus::Abandoned {
-            let current = Self::load_cart_in_tx(&mut tx, id).await?;
-            tx.commit().await.map_err(map_db_error)?;
-            return Ok(current);
-        }
-        if !matches!(
-            cart.status,
-            CartStatus::Active | CartStatus::ReadyForPayment | CartStatus::PaymentPending
-        ) {
-            return Err(CommerceError::Conflict(format!(
-                "Cart cannot be abandoned in status: {}",
-                cart.status
-            )));
-        }
-        let updated = sqlx::query(
-            "UPDATE carts SET status = 'abandoned', updated_at = $1
-             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::Conflict(
-                "Cart is no longer in a state that can be abandoned".to_string(),
-            ));
-        }
-        let updated_cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.status_changed",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "previous_status": cart.status.to_string(),
-                    "status": updated_cart.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.abandon_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(updated_cart)
+        Ok(result)
     }
 
     pub async fn expire_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let row = Self::lock_cart_in_tx(&mut tx, id).await?;
-        let cart = row.into_cart(vec![])?;
-        if cart.status == CartStatus::Expired {
-            let current = Self::load_cart_in_tx(&mut tx, id).await?;
-            tx.commit().await.map_err(map_db_error)?;
-            return Ok(current);
-        }
-        if !matches!(
-            cart.status,
-            CartStatus::Active | CartStatus::ReadyForPayment | CartStatus::PaymentPending
-        ) {
-            return Err(CommerceError::Conflict(format!(
-                "Cart cannot be expired in status: {}",
-                cart.status
-            )));
-        }
-        let updated = sqlx::query(
-            "UPDATE carts SET status = 'expired', updated_at = $1
-             WHERE id = $2 AND status IN ('active', 'ready_for_payment', 'payment_pending')",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::Conflict(
-                "Cart is no longer in a state that can be expired".to_string(),
-            ));
-        }
-        let updated_cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.status_changed",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "previous_status": cart.status.to_string(),
-                    "status": updated_cart.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.expire_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(updated_cart)
+        Ok(result)
     }
 
     pub async fn reserve_inventory_async(&self, id: Uuid) -> Result<Cart> {
-        let reservation_expires = Utc::now() + Duration::minutes(15);
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::lock_cart_in_tx(&mut tx, id).await?;
-
-        sqlx::query(
-            "UPDATE carts SET inventory_reserved = true, reservation_expires_at = $1, updated_at = $2 WHERE id = $3",
-        )
-        .bind(reservation_expires)
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.inventory_reserved",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "inventory_reserved": true,
-                    "reservation_expires_at": reservation_expires.to_rfc3339(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.reserve_inventory_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(cart)
+        Ok(result)
     }
 
     pub async fn release_inventory_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::lock_cart_in_tx(&mut tx, id).await?;
-
-        sqlx::query(
-            "UPDATE carts SET inventory_reserved = false, reservation_expires_at = NULL, updated_at = $1 WHERE id = $2",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.inventory_released",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "inventory_reserved": false,
-                }),
-            },
-        )
-        .await?;
+        let result = self.release_inventory_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(cart)
+        Ok(result)
     }
 
     pub async fn recalculate_async(&self, id: Uuid) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        self.update_cart_totals_in_tx(&mut tx, id).await?;
-        let cart = Self::load_cart_in_tx(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.recalculated",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "subtotal": cart.subtotal.to_string(),
-                    "tax_amount": cart.tax_amount.to_string(),
-                    "shipping_amount": cart.shipping_amount.to_string(),
-                    "discount_amount": cart.discount_amount.to_string(),
-                    "grand_total": cart.grand_total.to_string(),
-                    "currency": cart.currency.as_str(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.recalculate_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(cart)
+        Ok(result)
     }
 
     /// Set the cart's tax amount.
@@ -2253,25 +2398,9 @@ impl PgCartRepository {
     /// cart could still be re-taxed) and the two statements ran unsynchronized.
     pub async fn set_tax_async(&self, id: Uuid, tax_amount: Decimal) -> Result<Cart> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let cart = self.set_tax_in_tx(&mut tx, id, tax_amount).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cart.tax_set",
-                aggregate_type: "cart",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "cart_id": id_str,
-                    "tax_amount": cart.tax_amount.to_string(),
-                    "grand_total": cart.grand_total.to_string(),
-                    "currency": cart.currency.as_str(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.set_tax_tx(&mut tx, id, tax_amount).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(cart)
+        Ok(result)
     }
 
     pub async fn get_abandoned_async(&self) -> Result<Vec<Cart>> {

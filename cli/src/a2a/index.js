@@ -840,6 +840,7 @@ export function createA2AService(commerce, config) {
       fulfillment_instructions: null,
       payment_id: null,
       payment_request_id: null,
+      max_rounds: params.maxRounds ?? 5,
       request_message: message || null,
       response_message: null,
       metadata: mergeMetadata(metadata, {

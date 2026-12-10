@@ -32,6 +32,65 @@ struct RewardRow {
 }
 
 impl PgRewardRepository {
+    async fn get_on(conn: &mut sqlx::PgConnection, id: RewardId) -> Result<Option<Reward>> {
+        let row = sqlx::query_as::<_, RewardRow>(
+            "SELECT id, program_id, name, description, points_cost, reward_type,
+             value, is_active, created_at, updated_at
+             FROM rewards WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_reward).transpose()
+    }
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateReward,
+    ) -> Result<Reward> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        sqlx::query(
+            "INSERT INTO rewards (id, program_id, name, description, points_cost, reward_type, value, is_active, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9)",
+        )
+        .bind(id)
+        .bind(input.program_id.into_uuid())
+        .bind(&input.name)
+        .bind(&input.description)
+        .bind(input.points_cost as i64)
+        .bind(input.reward_type.to_string())
+        .bind(input.value)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "reward.created",
+                aggregate_type: "reward",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "reward_id": &id_str,
+                    "program_id": input.program_id.to_string(),
+                    "points_cost": input.points_cost,
+                    "reward_type": input.reward_type.to_string(),
+                    "value": input.value.map(|v| v.to_string()),
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_on(tx.as_mut(), RewardId::from(id)).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -76,63 +135,16 @@ impl PgRewardRepository {
 
     /// Create a reward (async)
     pub async fn create_async(&self, input: CreateReward) -> Result<Reward> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            "INSERT INTO rewards (id, program_id, name, description, points_cost, reward_type, value, is_active, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9)",
-        )
-        .bind(id)
-        .bind(input.program_id.into_uuid())
-        .bind(&input.name)
-        .bind(&input.description)
-        .bind(input.points_cost as i64)
-        .bind(input.reward_type.to_string())
-        .bind(input.value)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "reward.created",
-                aggregate_type: "reward",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "reward_id": &id_str,
-                    "program_id": input.program_id.to_string(),
-                    "points_cost": input.points_cost,
-                    "reward_type": input.reward_type.to_string(),
-                    "value": input.value.map(|v| v.to_string()),
-                    "is_active": true,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(RewardId::from(id)).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get reward by ID (async)
     pub async fn get_async(&self, id: RewardId) -> Result<Option<Reward>> {
-        let row = sqlx::query_as::<_, RewardRow>(
-            "SELECT id, program_id, name, description, points_cost, reward_type,
-             value, is_active, created_at, updated_at
-             FROM rewards WHERE id = $1",
-        )
-        .bind(id.into_uuid())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_reward).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
     }
 
     /// List rewards with filter (async)

@@ -45,68 +45,54 @@ struct ObjectRow {
 }
 
 impl PgCustomObjectRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
+    pub(super) async fn get_type_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<CustomObjectType>> {
+        let row: Option<TypeRow> = sqlx::query_as(
+            "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
+             FROM custom_object_types
+             WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
 
-    fn row_to_type(row: TypeRow) -> Result<CustomObjectType> {
-        let fields: Vec<CustomFieldDefinition> =
-            serde_json::from_value(row.fields).map_err(|e| {
-                CommerceError::DatabaseError(format!(
-                    "Invalid custom_object_type.fields JSON for {}: {}",
-                    row.handle, e
-                ))
-            })?;
-
-        Ok(CustomObjectType {
-            id: row.id,
-            handle: row.handle,
-            display_name: row.display_name,
-            description: row.description,
-            fields,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            version: row.version,
-        })
-    }
-
-    fn row_to_object(row: ObjectRow) -> Result<CustomObject> {
-        Ok(CustomObject {
-            id: row.id,
-            type_id: row.type_id,
-            type_handle: row.type_handle,
-            handle: row.handle,
-            owner_type: row.owner_type,
-            owner_id: row.owner_id,
-            values: row.values,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            version: row.version,
-        })
-    }
-
-    fn validate_owner_pair(owner_type: &Option<String>, owner_id: &Option<String>) -> Result<()> {
-        match (owner_type.as_deref(), owner_id.as_deref()) {
-            (Some(_), Some(_)) => Ok(()),
-            (None, None) => Ok(()),
-            _ => Err(CommerceError::InvalidInput {
-                field: "custom_object.owner".into(),
-                message: "owner_type and owner_id must be provided together".into(),
-            }),
+        match row {
+            Some(row) => Ok(Some(Self::row_to_type(row)?)),
+            None => Ok(None),
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Async implementations
-    // ------------------------------------------------------------------------
+    pub(super) async fn get_object_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<CustomObject>> {
+        let row: Option<ObjectRow> = sqlx::query_as(
+            "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
+                    r.values, r.created_at, r.updated_at, r.version
+             FROM custom_object_records r
+             JOIN custom_object_types t ON t.id = r.type_id
+             WHERE r.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
 
-    pub async fn create_type_async(
-        &self,
+        match row {
+            Some(row) => Ok(Some(Self::row_to_object(row)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) async fn create_type_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: CreateCustomObjectType,
     ) -> Result<CustomObjectType> {
         validate_custom_object_type_input(&input)?;
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let exists: (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM custom_object_types WHERE handle = $1")
                 .bind(&input.handle)
@@ -161,7 +147,6 @@ impl PgCustomObjectRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CustomObjectType {
             id,
@@ -175,46 +160,11 @@ impl PgCustomObjectRepository {
         })
     }
 
-    pub async fn get_type_async(&self, id: Uuid) -> Result<Option<CustomObjectType>> {
-        let row: Option<TypeRow> = sqlx::query_as(
-            "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
-             FROM custom_object_types
-             WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(row) => Ok(Some(Self::row_to_type(row)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn get_type_by_handle_async(&self, handle: &str) -> Result<Option<CustomObjectType>> {
-        let row: Option<TypeRow> = sqlx::query_as(
-            "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
-             FROM custom_object_types
-             WHERE handle = $1",
-        )
-        .bind(handle)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(row) => Ok(Some(Self::row_to_type(row)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn update_type_async(
-        &self,
+    pub(super) async fn update_type_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
         input: UpdateCustomObjectType,
     ) -> Result<CustomObjectType> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing: TypeRow = sqlx::query_as(
             "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
              FROM custom_object_types
@@ -299,46 +249,19 @@ impl PgCustomObjectRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         // Return fresh state
-        self.get_type_async(id).await?.ok_or(CommerceError::NotFound).map(|mut ty| {
+        Self::get_type_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound).map(|mut ty| {
             // Keep handle stable if DB row was returned without change.
             ty.handle = handle;
             ty
         })
     }
 
-    pub async fn list_types_async(
-        &self,
-        filter: CustomObjectTypeFilter,
-    ) -> Result<Vec<CustomObjectType>> {
-        let mut qb: QueryBuilder<'_, sqlx::Postgres> = QueryBuilder::new(
-            "SELECT id, handle, display_name, description, fields, created_at, updated_at, version FROM custom_object_types",
-        );
-
-        if let Some(search) = filter.search.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            qb.push(" WHERE handle ILIKE ");
-            qb.push_bind(format!("%{}%", search));
-            qb.push(" OR display_name ILIKE ");
-            qb.push_bind(format!("%{}%", search));
-        }
-
-        qb.push(" ORDER BY handle ASC");
-        let limit = super::effective_limit(filter.limit);
-        let offset = filter.offset.unwrap_or(0) as i64;
-        qb.push(" LIMIT ");
-        qb.push_bind(limit);
-        qb.push(" OFFSET ");
-        qb.push_bind(offset);
-
-        let rows: Vec<TypeRow> =
-            qb.build_query_as().fetch_all(&self.pool).await.map_err(map_db_error)?;
-        rows.into_iter().map(Self::row_to_type).collect()
-    }
-
-    pub async fn delete_type_async(&self, id: Uuid) -> Result<()> {
+    pub(super) async fn delete_type_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let res = sqlx::query("DELETE FROM custom_object_types WHERE id = $1")
             .bind(id)
             .execute(tx.as_mut())
@@ -359,22 +282,19 @@ impl PgCustomObjectRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
-    // ------------------------------------------------------------------------
-    // Records
-    // ------------------------------------------------------------------------
-
-    pub async fn create_object_async(&self, input: CreateCustomObject) -> Result<CustomObject> {
+    pub(super) async fn create_object_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCustomObject,
+    ) -> Result<CustomObject> {
         validate_required_text("custom_object.type_handle", &input.type_handle, 100)?;
         if let Some(handle) = input.handle.as_deref() {
             validate_sku(handle)?;
         }
         Self::validate_owner_pair(&input.owner_type, &input.owner_id)?;
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let type_row: TypeRow = sqlx::query_as(
             "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
              FROM custom_object_types
@@ -447,7 +367,6 @@ impl PgCustomObjectRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CustomObject {
             id,
@@ -463,51 +382,8 @@ impl PgCustomObjectRepository {
         })
     }
 
-    pub async fn get_object_async(&self, id: Uuid) -> Result<Option<CustomObject>> {
-        let row: Option<ObjectRow> = sqlx::query_as(
-            "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
-                    r.values, r.created_at, r.updated_at, r.version
-             FROM custom_object_records r
-             JOIN custom_object_types t ON t.id = r.type_id
-             WHERE r.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(row) => Ok(Some(Self::row_to_object(row)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn get_object_by_handle_async(
-        &self,
-        type_handle: &str,
-        object_handle: &str,
-    ) -> Result<Option<CustomObject>> {
-        let row: Option<ObjectRow> = sqlx::query_as(
-            "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
-                    r.values, r.created_at, r.updated_at, r.version
-             FROM custom_object_records r
-             JOIN custom_object_types t ON t.id = r.type_id
-             WHERE t.handle = $1 AND r.handle = $2",
-        )
-        .bind(type_handle)
-        .bind(object_handle)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(row) => Ok(Some(Self::row_to_object(row)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn update_object_async(
-        &self,
+    pub(super) async fn update_object_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
         input: UpdateCustomObject,
     ) -> Result<CustomObject> {
@@ -536,7 +412,6 @@ impl PgCustomObjectRepository {
             type_version: i32,
         }
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing: ExistingRow = sqlx::query_as(
             "SELECT r.type_id,
                     t.handle AS type_handle,
@@ -652,9 +527,217 @@ impl PgCustomObjectRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_object_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_object_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn delete_object_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let res = sqlx::query("DELETE FROM custom_object_records WHERE id = $1")
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "custom_object.deleted",
+                aggregate_type: "custom_object",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "object_id": &id_str,
+                }),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_type(row: TypeRow) -> Result<CustomObjectType> {
+        let fields: Vec<CustomFieldDefinition> =
+            serde_json::from_value(row.fields).map_err(|e| {
+                CommerceError::DatabaseError(format!(
+                    "Invalid custom_object_type.fields JSON for {}: {}",
+                    row.handle, e
+                ))
+            })?;
+
+        Ok(CustomObjectType {
+            id: row.id,
+            handle: row.handle,
+            display_name: row.display_name,
+            description: row.description,
+            fields,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            version: row.version,
+        })
+    }
+
+    fn row_to_object(row: ObjectRow) -> Result<CustomObject> {
+        Ok(CustomObject {
+            id: row.id,
+            type_id: row.type_id,
+            type_handle: row.type_handle,
+            handle: row.handle,
+            owner_type: row.owner_type,
+            owner_id: row.owner_id,
+            values: row.values,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            version: row.version,
+        })
+    }
+
+    fn validate_owner_pair(owner_type: &Option<String>, owner_id: &Option<String>) -> Result<()> {
+        match (owner_type.as_deref(), owner_id.as_deref()) {
+            (Some(_), Some(_)) => Ok(()),
+            (None, None) => Ok(()),
+            _ => Err(CommerceError::InvalidInput {
+                field: "custom_object.owner".into(),
+                message: "owner_type and owner_id must be provided together".into(),
+            }),
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Async implementations
+    // ------------------------------------------------------------------------
+
+    pub async fn create_type_async(
+        &self,
+        input: CreateCustomObjectType,
+    ) -> Result<CustomObjectType> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_type_in_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub async fn get_type_async(&self, id: Uuid) -> Result<Option<CustomObjectType>> {
+        Self::get_type_on(&self.pool, id).await
+    }
+
+    pub async fn get_type_by_handle_async(&self, handle: &str) -> Result<Option<CustomObjectType>> {
+        let row: Option<TypeRow> = sqlx::query_as(
+            "SELECT id, handle, display_name, description, fields, created_at, updated_at, version
+             FROM custom_object_types
+             WHERE handle = $1",
+        )
+        .bind(handle)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        match row {
+            Some(row) => Ok(Some(Self::row_to_type(row)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn update_type_async(
+        &self,
+        id: Uuid,
+        input: UpdateCustomObjectType,
+    ) -> Result<CustomObjectType> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_type_in_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub async fn list_types_async(
+        &self,
+        filter: CustomObjectTypeFilter,
+    ) -> Result<Vec<CustomObjectType>> {
+        let mut qb: QueryBuilder<'_, sqlx::Postgres> = QueryBuilder::new(
+            "SELECT id, handle, display_name, description, fields, created_at, updated_at, version FROM custom_object_types",
+        );
+
+        if let Some(search) = filter.search.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            qb.push(" WHERE handle ILIKE ");
+            qb.push_bind(format!("%{}%", search));
+            qb.push(" OR display_name ILIKE ");
+            qb.push_bind(format!("%{}%", search));
+        }
+
+        qb.push(" ORDER BY handle ASC");
+        let limit = super::effective_limit(filter.limit);
+        let offset = filter.offset.unwrap_or(0) as i64;
+        qb.push(" LIMIT ");
+        qb.push_bind(limit);
+        qb.push(" OFFSET ");
+        qb.push_bind(offset);
+
+        let rows: Vec<TypeRow> =
+            qb.build_query_as().fetch_all(&self.pool).await.map_err(map_db_error)?;
+        rows.into_iter().map(Self::row_to_type).collect()
+    }
+
+    pub async fn delete_type_async(&self, id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::delete_type_in_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)
+    }
+
+    // ------------------------------------------------------------------------
+    // Records
+    // ------------------------------------------------------------------------
+
+    pub async fn create_object_async(&self, input: CreateCustomObject) -> Result<CustomObject> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_object_in_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub async fn get_object_async(&self, id: Uuid) -> Result<Option<CustomObject>> {
+        Self::get_object_on(&self.pool, id).await
+    }
+
+    pub async fn get_object_by_handle_async(
+        &self,
+        type_handle: &str,
+        object_handle: &str,
+    ) -> Result<Option<CustomObject>> {
+        let row: Option<ObjectRow> = sqlx::query_as(
+            "SELECT r.id, r.type_id, t.handle AS type_handle, r.handle, r.owner_type, r.owner_id,
+                    r.values, r.created_at, r.updated_at, r.version
+             FROM custom_object_records r
+             JOIN custom_object_types t ON t.id = r.type_id
+             WHERE t.handle = $1 AND r.handle = $2",
+        )
+        .bind(type_handle)
+        .bind(object_handle)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        match row {
+            Some(row) => Ok(Some(Self::row_to_object(row)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn update_object_async(
+        &self,
+        id: Uuid,
+        input: UpdateCustomObject,
+    ) -> Result<CustomObject> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_object_in_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     pub async fn list_objects_async(
@@ -711,30 +794,9 @@ impl PgCustomObjectRepository {
     }
 
     pub async fn delete_object_async(&self, id: Uuid) -> Result<()> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let res = sqlx::query("DELETE FROM custom_object_records WHERE id = $1")
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        if res.rows_affected() == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "custom_object.deleted",
-                aggregate_type: "custom_object",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "object_id": &id_str,
-                }),
-            },
-        )
-        .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        Ok(())
+        Self::delete_object_in_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)
     }
 }
 

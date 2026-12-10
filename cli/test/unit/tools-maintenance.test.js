@@ -93,12 +93,15 @@ describe('maintenance tools registration', () => {
   });
 
   test('mutating tools are declared as writes', () => {
-    for (const name of ['backup_database', 'restore_database', 'import_full_data']) {
+    for (const name of [
+      'backup_database',
+      'restore_database',
+      'import_full_data',
+      'export_full_data',
+    ]) {
       assert.equal(toolByName(name).permission, 'write', `${name} must be a write`);
     }
-    for (const name of ['export_full_data', 'list_portable_domains']) {
-      assert.equal(toolByName(name).permission, 'read', `${name} must be a read`);
-    }
+    assert.equal(toolByName('list_portable_domains').permission, 'read');
   });
 });
 
@@ -106,6 +109,7 @@ describe('apply gate', () => {
   for (const [name, params] of [
     ['backup_database', { backupPath: '/backups/store.db' }],
     ['restore_database', { backupPath: '/b.db', targetPath: '/t.db' }],
+    ['export_full_data', { exportPath: '/export.json' }],
     ['import_full_data', { importPath: '/export.json' }],
   ]) {
     test(`${name} refuses to run without --apply`, async () => {
@@ -117,17 +121,6 @@ describe('apply gate', () => {
       assert.equal(calls.length, 0, 'nothing should be executed without --apply');
     });
   }
-
-  test('export_data is a read and needs no --apply', async () => {
-    const { commerce, calls } = makeCommerce();
-    const result = await toolByName('export_full_data').handler({
-      commerce,
-      params: { exportPath: '/export.json' },
-      allowApply: false,
-    });
-    assert.equal(result.success, true);
-    assert.equal(calls[0].method, 'export');
-  });
 });
 
 describe('backup_database', () => {

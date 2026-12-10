@@ -37,32 +37,76 @@ pub struct SqliteTaxRepository {
 }
 
 impl SqliteTaxRepository {
-    #[must_use]
-    pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
-        Self { pool }
-    }
+    pub(super) fn get_settings_on(&self, conn: &rusqlite::Connection) -> Result<TaxSettings> {
+        let result = conn.query_row(
+            "SELECT id, enabled, calculation_method, compound_method, tax_shipping, tax_handling, tax_gift_wrap, origin_address, default_product_category, rounding_mode, decimal_places, validate_addresses, tax_provider, provider_credentials, created_at, updated_at
+             FROM tax_settings WHERE id = 'default'",
+            [],
+            |row| {
+                let origin_address_json: Option<String> = row.get(7)?;
+                let origin_address: Option<TaxAddress> =
+                    parse_json_opt_row(origin_address_json, "tax_settings", "origin_address")?;
 
-    fn parse_date_opt(
-        value: Option<String>,
-        entity: &str,
-        field: &str,
-    ) -> rusqlite::Result<Option<NaiveDate>> {
-        match value {
-            Some(ref val) if !val.is_empty() => Ok(Some(parse_date_row(val, entity, field)?)),
-            _ => Ok(None),
+                let id_str: String = row.get(0)?;
+                let id = if id_str == "default" {
+                    Uuid::nil()
+                } else {
+                    parse_uuid_row(&id_str, "tax_settings", "id")?
+                };
+
+                Ok(TaxSettings {
+                    id,
+                    enabled: row.get::<_, i32>(1)? != 0,
+                    calculation_method: parse_enum_row(
+                        &row.get::<_, String>(2)?,
+                        "tax_settings",
+                        "calculation_method",
+                    )?,
+                    compound_method: parse_enum_row(
+                        &row.get::<_, String>(3)?,
+                        "tax_settings",
+                        "compound_method",
+                    )?,
+                    tax_shipping: row.get::<_, i32>(4)? != 0,
+                    tax_handling: row.get::<_, i32>(5)? != 0,
+                    tax_gift_wrap: row.get::<_, i32>(6)? != 0,
+                    origin_address,
+                    default_product_category: parse_enum_row(
+                        &row.get::<_, String>(8)?,
+                        "tax_settings",
+                        "default_product_category",
+                    )?,
+                    rounding_mode: row.get(9)?,
+                    decimal_places: row.get(10)?,
+                    validate_addresses: row.get::<_, i32>(11)? != 0,
+                    tax_provider: row.get(12)?,
+                    provider_credentials: row.get(13)?,
+                    created_at: parse_datetime_row(
+                        &row.get::<_, String>(14)?,
+                        "tax_settings",
+                        "created_at",
+                    )?,
+                    updated_at: parse_datetime_row(
+                        &row.get::<_, String>(15)?,
+                        "tax_settings",
+                        "updated_at",
+                    )?,
+                })
+            },
+        );
+
+        match result {
+            Ok(settings) => Ok(settings),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(TaxSettings::default()),
+            Err(e) => Err(map_db_error(e)),
         }
     }
-}
 
-// ============================================================================
-// Jurisdiction Operations
-// ============================================================================
-
-impl SqliteTaxRepository {
-    /// Get a jurisdiction by ID
-    pub fn get_jurisdiction(&self, id: Uuid) -> Result<Option<TaxJurisdiction>> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
+    pub(super) fn get_jurisdiction_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<TaxJurisdiction>> {
         let result = conn.query_row(
             "SELECT id, parent_id, name, code, level, country_code, state_code, county, city, postal_codes, active, created_at, updated_at
              FROM tax_jurisdictions WHERE id = ?",
@@ -107,6 +151,449 @@ impl SqliteTaxRepository {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(map_db_error(e)),
         }
+    }
+
+    pub(super) fn get_rate_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<TaxRate>> {
+        let result = conn.query_row(
+            "SELECT id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority, threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at
+             FROM tax_rates WHERE id = ?",
+            params![id.to_string()],
+            |row| {
+                Ok(TaxRate {
+                    id: parse_uuid_row(&row.get::<_, String>(0)?, "tax_rate", "id")?,
+                    jurisdiction_id: parse_uuid_row(
+                        &row.get::<_, String>(1)?,
+                        "tax_rate",
+                        "jurisdiction_id",
+                    )?,
+                    tax_type: parse_enum_row(&row.get::<_, String>(2)?, "tax_rate", "tax_type")?,
+                    product_category: parse_enum_row(
+                        &row.get::<_, String>(3)?,
+                        "tax_rate",
+                        "product_category",
+                    )?,
+                    rate: parse_decimal_row(&row.get::<_, String>(4)?, "tax_rate", "rate")?,
+                    name: row.get(5)?,
+                    description: row.get(6)?,
+                    is_compound: row.get::<_, i32>(7)? != 0,
+                    priority: row.get(8)?,
+                    threshold_min: parse_decimal_opt_row(
+                        row.get::<_, Option<String>>(9)?,
+                        "tax_rate",
+                        "threshold_min",
+                    )?,
+                    threshold_max: parse_decimal_opt_row(
+                        row.get::<_, Option<String>>(10)?,
+                        "tax_rate",
+                        "threshold_max",
+                    )?,
+                    fixed_amount: parse_decimal_opt_row(
+                        row.get::<_, Option<String>>(11)?,
+                        "tax_rate",
+                        "fixed_amount",
+                    )?,
+                    effective_from: parse_date_row(
+                        &row.get::<_, String>(12)?,
+                        "tax_rate",
+                        "effective_from",
+                    )?,
+                    effective_to: Self::parse_date_opt(
+                        row.get::<_, Option<String>>(13)?,
+                        "tax_rate",
+                        "effective_to",
+                    )?,
+                    active: row.get::<_, i32>(14)? != 0,
+                    created_at: parse_datetime_row(&row.get::<_, String>(15)?, "tax_rate", "created_at")?,
+                    updated_at: parse_datetime_row(&row.get::<_, String>(16)?, "tax_rate", "updated_at")?,
+                })
+            },
+        );
+
+        match result {
+            Ok(rate) => Ok(Some(rate)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn get_exemption_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<TaxExemption>> {
+        let result = conn.query_row(
+            "SELECT id, customer_id, exemption_type, certificate_number, issuing_authority, jurisdiction_ids, exempt_categories, effective_from, expires_at, verified, verified_at, notes, active, created_at, updated_at
+             FROM tax_exemptions WHERE id = ?",
+            params![id.to_string()],
+            |row| {
+                let jurisdiction_ids_json: String = row.get(5)?;
+                let raw_jurisdiction_ids: Vec<String> = parse_json_row(
+                    &jurisdiction_ids_json,
+                    "tax_exemption",
+                    "jurisdiction_ids",
+                )?;
+                let jurisdiction_ids = raw_jurisdiction_ids
+                    .into_iter()
+                    .map(|value| parse_uuid_row(&value, "tax_exemption", "jurisdiction_ids"))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                let categories_json: String = row.get(6)?;
+                let raw_categories: Vec<String> =
+                    parse_json_row(&categories_json, "tax_exemption", "exempt_categories")?;
+                let exempt_categories = raw_categories
+                    .into_iter()
+                    .map(|value| parse_enum_row(&value, "tax_exemption", "exempt_categories"))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                Ok(TaxExemption {
+                    id: parse_uuid_row(&row.get::<_, String>(0)?, "tax_exemption", "id")?,
+                    customer_id: parse_uuid_row(
+                        &row.get::<_, String>(1)?,
+                        "tax_exemption",
+                        "customer_id",
+                    )?,
+                    exemption_type: parse_enum_row(
+                        &row.get::<_, String>(2)?,
+                        "tax_exemption",
+                        "exemption_type",
+                    )?,
+                    certificate_number: row.get(3)?,
+                    issuing_authority: row.get(4)?,
+                    jurisdiction_ids,
+                    exempt_categories,
+                    effective_from: parse_date_row(
+                        &row.get::<_, String>(7)?,
+                        "tax_exemption",
+                        "effective_from",
+                    )?,
+                    expires_at: Self::parse_date_opt(
+                        row.get::<_, Option<String>>(8)?,
+                        "tax_exemption",
+                        "expires_at",
+                    )?,
+                    verified: row.get::<_, i32>(9)? != 0,
+                    verified_at: parse_datetime_opt_row(
+                        row.get::<_, Option<String>>(10)?,
+                        "tax_exemption",
+                        "verified_at",
+                    )?,
+                    notes: row.get(11)?,
+                    active: row.get::<_, i32>(12)? != 0,
+                    created_at: parse_datetime_row(
+                        &row.get::<_, String>(13)?,
+                        "tax_exemption",
+                        "created_at",
+                    )?,
+                    updated_at: parse_datetime_row(
+                        &row.get::<_, String>(14)?,
+                        "tax_exemption",
+                        "updated_at",
+                    )?,
+                })
+            },
+        );
+
+        match result {
+            Ok(exemption) => Ok(Some(exemption)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn create_jurisdiction_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateTaxJurisdiction,
+    ) -> Result<TaxJurisdiction> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let code = normalize_code(&input.code);
+        let country_code = normalize_code(&input.country_code);
+        let state_code = input.state_code.as_deref().map(normalize_code);
+        let postal_codes_json = serde_json::to_string(&input.postal_codes)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO tax_jurisdictions (id, parent_id, name, code, level, country_code, state_code, county, city, postal_codes, active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                params![
+                    &id_str,
+                    input.parent_id.map(|id| id.to_string()),
+                    &input.name,
+                    &code,
+                    input.level.to_string(),
+                    &country_code,
+                    &state_code,
+                    &input.county,
+                    &input.city,
+                    &postal_codes_json,
+                    now.to_rfc3339(),
+                    now.to_rfc3339()
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.jurisdiction_created",
+                    aggregate_type: "tax_jurisdiction",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "jurisdiction_id": &id_str,
+                        "code": &code,
+                        "level": input.level.to_string(),
+                        "country_code": &country_code,
+                        "state_code": &state_code,
+                    }),
+                },
+            )?;
+            Ok(())
+        })().map_err(map_db_error)?;
+
+        self.get_jurisdiction_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn create_rate_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateTaxRate,
+    ) -> Result<TaxRate> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO tax_rates (id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority, threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                params![
+                    &id_str,
+                    input.jurisdiction_id.to_string(),
+                    input.tax_type.to_string(),
+                    input.product_category.to_string(),
+                    input.rate.to_string(),
+                    &input.name,
+                    &input.description,
+                    i32::from(input.is_compound),
+                    input.priority,
+                    input.threshold_min.map(|d| d.to_string()),
+                    input.threshold_max.map(|d| d.to_string()),
+                    input.fixed_amount.map(|d| d.to_string()),
+                    input.effective_from.to_string(),
+                    input.effective_to.map(|d| d.to_string()),
+                    now.to_rfc3339(),
+                    now.to_rfc3339()
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.rate_created",
+                    aggregate_type: "tax_rate",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "rate_id": &id_str,
+                        "jurisdiction_id": input.jurisdiction_id.to_string(),
+                        "tax_type": input.tax_type.to_string(),
+                        "product_category": input.product_category.to_string(),
+                        "rate": input.rate.to_string(),
+                        "is_compound": input.is_compound,
+                        "priority": input.priority,
+                        "effective_from": input.effective_from.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })().map_err(map_db_error)?;
+
+        self.get_rate_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn create_exemption_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateTaxExemption,
+    ) -> Result<TaxExemption> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        let jurisdiction_ids_json = serde_json::to_string(
+            &input
+                .jurisdiction_ids
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let categories_json = serde_json::to_string(
+            &input
+                .exempt_categories
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO tax_exemptions (id, customer_id, exemption_type, certificate_number, issuing_authority, jurisdiction_ids, exempt_categories, effective_from, expires_at, verified, notes, active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)",
+                params![
+                    &id_str,
+                    input.customer_id.to_string(),
+                    input.exemption_type.to_string(),
+                    &input.certificate_number,
+                    &input.issuing_authority,
+                    &jurisdiction_ids_json,
+                    &categories_json,
+                    input.effective_from.to_string(),
+                    input.expires_at.map(|d| d.to_string()),
+                    &input.notes,
+                    now.to_rfc3339(),
+                    now.to_rfc3339()
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.exemption_created",
+                    aggregate_type: "tax_exemption",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "exemption_id": &id_str,
+                        "customer_id": input.customer_id.to_string(),
+                        "exemption_type": input.exemption_type.to_string(),
+                        "jurisdiction_count": input.jurisdiction_ids.len(),
+                        "exempt_category_count": input.exempt_categories.len(),
+                        "effective_from": input.effective_from.to_string(),
+                        "verified": false,
+                    }),
+                },
+            )?;
+            Ok(())
+        })().map_err(map_db_error)?;
+
+        self.get_exemption_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn update_settings_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        settings: TaxSettings,
+    ) -> Result<TaxSettings> {
+        if settings.valid_decimal_places().is_none() {
+            return Err(CommerceError::InvalidInput {
+                field: "decimal_places".into(),
+                message: "must be between 0 and 28".into(),
+            });
+        }
+
+        let origin_address_json = settings
+            .origin_address
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let calc_method = settings.calculation_method.to_string();
+        let compound_method = settings.compound_method.to_string();
+        let default_product_category = settings.default_product_category.to_string();
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO tax_settings (id, enabled, calculation_method, compound_method, tax_shipping, tax_handling, tax_gift_wrap, origin_address, default_product_category, rounding_mode, decimal_places, validate_addresses, tax_provider, provider_credentials, updated_at)
+                 VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                 ON CONFLICT (id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    calculation_method = excluded.calculation_method,
+                    compound_method = excluded.compound_method,
+                    tax_shipping = excluded.tax_shipping,
+                    tax_handling = excluded.tax_handling,
+                    tax_gift_wrap = excluded.tax_gift_wrap,
+                    origin_address = excluded.origin_address,
+                    default_product_category = excluded.default_product_category,
+                    rounding_mode = excluded.rounding_mode,
+                    decimal_places = excluded.decimal_places,
+                    validate_addresses = excluded.validate_addresses,
+                    tax_provider = excluded.tax_provider,
+                    provider_credentials = excluded.provider_credentials,
+                    updated_at = excluded.updated_at",
+                params![
+                    i32::from(settings.enabled),
+                    &calc_method,
+                    &compound_method,
+                    i32::from(settings.tax_shipping),
+                    i32::from(settings.tax_handling),
+                    i32::from(settings.tax_gift_wrap),
+                    &origin_address_json,
+                    &default_product_category,
+                    &settings.rounding_mode,
+                    settings.decimal_places,
+                    i32::from(settings.validate_addresses),
+                    &settings.tax_provider,
+                    &settings.provider_credentials
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "tax.settings_updated",
+                    aggregate_type: "tax_settings",
+                    aggregate_id: "default",
+                    payload: serde_json::json!({
+                        "enabled": settings.enabled,
+                        "calculation_method": &calc_method,
+                        "compound_method": &compound_method,
+                        "tax_shipping": settings.tax_shipping,
+                        "tax_handling": settings.tax_handling,
+                        "tax_gift_wrap": settings.tax_gift_wrap,
+                        "default_product_category": &default_product_category,
+                        "rounding_mode": &settings.rounding_mode,
+                        "decimal_places": settings.decimal_places,
+                        "validate_addresses": settings.validate_addresses,
+                        "tax_provider": &settings.tax_provider,
+                    }),
+                },
+            )?;
+            Ok(())
+        })().map_err(map_db_error)?;
+
+        self.get_settings_on(tx)
+    }
+
+    #[must_use]
+    pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
+        Self { pool }
+    }
+
+    fn parse_date_opt(
+        value: Option<String>,
+        entity: &str,
+        field: &str,
+    ) -> rusqlite::Result<Option<NaiveDate>> {
+        match value {
+            Some(ref val) if !val.is_empty() => Ok(Some(parse_date_row(val, entity, field)?)),
+            _ => Ok(None),
+        }
+    }
+}
+
+// ============================================================================
+// Jurisdiction Operations
+// ============================================================================
+
+impl SqliteTaxRepository {
+    /// Get a jurisdiction by ID
+    pub fn get_jurisdiction(&self, id: Uuid) -> Result<Option<TaxJurisdiction>> {
+        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        self.get_jurisdiction_on(&conn, id)
     }
 
     /// Get a jurisdiction by code (e.g., "US-CA")
@@ -244,53 +731,9 @@ impl SqliteTaxRepository {
     /// Create a new jurisdiction. `code`, `country_code` and `state_code`
     /// are normalised to upper case so lookups are case-insensitive.
     pub fn create_jurisdiction(&self, input: CreateTaxJurisdiction) -> Result<TaxJurisdiction> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let code = normalize_code(&input.code);
-        let country_code = normalize_code(&input.country_code);
-        let state_code = input.state_code.as_deref().map(normalize_code);
-        let postal_codes_json = serde_json::to_string(&input.postal_codes)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO tax_jurisdictions (id, parent_id, name, code, level, country_code, state_code, county, city, postal_codes, active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                params![
-                    &id_str,
-                    input.parent_id.map(|id| id.to_string()),
-                    &input.name,
-                    &code,
-                    input.level.to_string(),
-                    &country_code,
-                    &state_code,
-                    &input.county,
-                    &input.city,
-                    &postal_codes_json,
-                    now.to_rfc3339(),
-                    now.to_rfc3339()
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "tax.jurisdiction_created",
-                    aggregate_type: "tax_jurisdiction",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "jurisdiction_id": &id_str,
-                        "code": &code,
-                        "level": input.level.to_string(),
-                        "country_code": &country_code,
-                        "state_code": &state_code,
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_jurisdiction(id)?.ok_or(CommerceError::NotFound)
+            self.create_jurisdiction_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 }
 
@@ -302,67 +745,7 @@ impl SqliteTaxRepository {
     /// Get a tax rate by ID
     pub fn get_rate(&self, id: Uuid) -> Result<Option<TaxRate>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let result = conn.query_row(
-            "SELECT id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority, threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at
-             FROM tax_rates WHERE id = ?",
-            params![id.to_string()],
-            |row| {
-                Ok(TaxRate {
-                    id: parse_uuid_row(&row.get::<_, String>(0)?, "tax_rate", "id")?,
-                    jurisdiction_id: parse_uuid_row(
-                        &row.get::<_, String>(1)?,
-                        "tax_rate",
-                        "jurisdiction_id",
-                    )?,
-                    tax_type: parse_enum_row(&row.get::<_, String>(2)?, "tax_rate", "tax_type")?,
-                    product_category: parse_enum_row(
-                        &row.get::<_, String>(3)?,
-                        "tax_rate",
-                        "product_category",
-                    )?,
-                    rate: parse_decimal_row(&row.get::<_, String>(4)?, "tax_rate", "rate")?,
-                    name: row.get(5)?,
-                    description: row.get(6)?,
-                    is_compound: row.get::<_, i32>(7)? != 0,
-                    priority: row.get(8)?,
-                    threshold_min: parse_decimal_opt_row(
-                        row.get::<_, Option<String>>(9)?,
-                        "tax_rate",
-                        "threshold_min",
-                    )?,
-                    threshold_max: parse_decimal_opt_row(
-                        row.get::<_, Option<String>>(10)?,
-                        "tax_rate",
-                        "threshold_max",
-                    )?,
-                    fixed_amount: parse_decimal_opt_row(
-                        row.get::<_, Option<String>>(11)?,
-                        "tax_rate",
-                        "fixed_amount",
-                    )?,
-                    effective_from: parse_date_row(
-                        &row.get::<_, String>(12)?,
-                        "tax_rate",
-                        "effective_from",
-                    )?,
-                    effective_to: Self::parse_date_opt(
-                        row.get::<_, Option<String>>(13)?,
-                        "tax_rate",
-                        "effective_to",
-                    )?,
-                    active: row.get::<_, i32>(14)? != 0,
-                    created_at: parse_datetime_row(&row.get::<_, String>(15)?, "tax_rate", "created_at")?,
-                    updated_at: parse_datetime_row(&row.get::<_, String>(16)?, "tax_rate", "updated_at")?,
-                })
-            },
-        );
-
-        match result {
-            Ok(rate) => Ok(Some(rate)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_rate_on(&conn, id)
     }
 
     /// List tax rates with optional filter
@@ -551,55 +934,9 @@ impl SqliteTaxRepository {
 
     /// Create a new tax rate
     pub fn create_rate(&self, input: CreateTaxRate) -> Result<TaxRate> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO tax_rates (id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority, threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                params![
-                    &id_str,
-                    input.jurisdiction_id.to_string(),
-                    input.tax_type.to_string(),
-                    input.product_category.to_string(),
-                    input.rate.to_string(),
-                    &input.name,
-                    &input.description,
-                    i32::from(input.is_compound),
-                    input.priority,
-                    input.threshold_min.map(|d| d.to_string()),
-                    input.threshold_max.map(|d| d.to_string()),
-                    input.fixed_amount.map(|d| d.to_string()),
-                    input.effective_from.to_string(),
-                    input.effective_to.map(|d| d.to_string()),
-                    now.to_rfc3339(),
-                    now.to_rfc3339()
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "tax.rate_created",
-                    aggregate_type: "tax_rate",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "rate_id": &id_str,
-                        "jurisdiction_id": input.jurisdiction_id.to_string(),
-                        "tax_type": input.tax_type.to_string(),
-                        "product_category": input.product_category.to_string(),
-                        "rate": input.rate.to_string(),
-                        "is_compound": input.is_compound,
-                        "priority": input.priority,
-                        "effective_from": input.effective_from.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_rate(id)?.ok_or(CommerceError::NotFound)
+            self.create_rate_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 }
 
@@ -611,84 +948,7 @@ impl SqliteTaxRepository {
     /// Get an exemption by ID
     pub fn get_exemption(&self, id: Uuid) -> Result<Option<TaxExemption>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let result = conn.query_row(
-            "SELECT id, customer_id, exemption_type, certificate_number, issuing_authority, jurisdiction_ids, exempt_categories, effective_from, expires_at, verified, verified_at, notes, active, created_at, updated_at
-             FROM tax_exemptions WHERE id = ?",
-            params![id.to_string()],
-            |row| {
-                let jurisdiction_ids_json: String = row.get(5)?;
-                let raw_jurisdiction_ids: Vec<String> = parse_json_row(
-                    &jurisdiction_ids_json,
-                    "tax_exemption",
-                    "jurisdiction_ids",
-                )?;
-                let jurisdiction_ids = raw_jurisdiction_ids
-                    .into_iter()
-                    .map(|value| parse_uuid_row(&value, "tax_exemption", "jurisdiction_ids"))
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-
-                let categories_json: String = row.get(6)?;
-                let raw_categories: Vec<String> =
-                    parse_json_row(&categories_json, "tax_exemption", "exempt_categories")?;
-                let exempt_categories = raw_categories
-                    .into_iter()
-                    .map(|value| parse_enum_row(&value, "tax_exemption", "exempt_categories"))
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-
-                Ok(TaxExemption {
-                    id: parse_uuid_row(&row.get::<_, String>(0)?, "tax_exemption", "id")?,
-                    customer_id: parse_uuid_row(
-                        &row.get::<_, String>(1)?,
-                        "tax_exemption",
-                        "customer_id",
-                    )?,
-                    exemption_type: parse_enum_row(
-                        &row.get::<_, String>(2)?,
-                        "tax_exemption",
-                        "exemption_type",
-                    )?,
-                    certificate_number: row.get(3)?,
-                    issuing_authority: row.get(4)?,
-                    jurisdiction_ids,
-                    exempt_categories,
-                    effective_from: parse_date_row(
-                        &row.get::<_, String>(7)?,
-                        "tax_exemption",
-                        "effective_from",
-                    )?,
-                    expires_at: Self::parse_date_opt(
-                        row.get::<_, Option<String>>(8)?,
-                        "tax_exemption",
-                        "expires_at",
-                    )?,
-                    verified: row.get::<_, i32>(9)? != 0,
-                    verified_at: parse_datetime_opt_row(
-                        row.get::<_, Option<String>>(10)?,
-                        "tax_exemption",
-                        "verified_at",
-                    )?,
-                    notes: row.get(11)?,
-                    active: row.get::<_, i32>(12)? != 0,
-                    created_at: parse_datetime_row(
-                        &row.get::<_, String>(13)?,
-                        "tax_exemption",
-                        "created_at",
-                    )?,
-                    updated_at: parse_datetime_row(
-                        &row.get::<_, String>(14)?,
-                        "tax_exemption",
-                        "updated_at",
-                    )?,
-                })
-            },
-        );
-
-        match result {
-            Ok(exemption) => Ok(Some(exemption)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_exemption_on(&conn, id)
     }
 
     /// Get all active exemptions for a customer, whatever their verification
@@ -814,68 +1074,9 @@ impl SqliteTaxRepository {
     /// Create a new exemption. It is created **unverified** and is not
     /// honoured by tax calculation until [`Self::verify_exemption`] is called.
     pub fn create_exemption(&self, input: CreateTaxExemption) -> Result<TaxExemption> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
-        let jurisdiction_ids_json = serde_json::to_string(
-            &input
-                .jurisdiction_ids
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let categories_json = serde_json::to_string(
-            &input
-                .exempt_categories
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO tax_exemptions (id, customer_id, exemption_type, certificate_number, issuing_authority, jurisdiction_ids, exempt_categories, effective_from, expires_at, verified, notes, active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)",
-                params![
-                    &id_str,
-                    input.customer_id.to_string(),
-                    input.exemption_type.to_string(),
-                    &input.certificate_number,
-                    &input.issuing_authority,
-                    &jurisdiction_ids_json,
-                    &categories_json,
-                    input.effective_from.to_string(),
-                    input.expires_at.map(|d| d.to_string()),
-                    &input.notes,
-                    now.to_rfc3339(),
-                    now.to_rfc3339()
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "tax.exemption_created",
-                    aggregate_type: "tax_exemption",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "exemption_id": &id_str,
-                        "customer_id": input.customer_id.to_string(),
-                        "exemption_type": input.exemption_type.to_string(),
-                        "jurisdiction_count": input.jurisdiction_ids.len(),
-                        "exempt_category_count": input.exempt_categories.len(),
-                        "effective_from": input.effective_from.to_string(),
-                        "verified": false,
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_exemption(id)?.ok_or(CommerceError::NotFound)
+            self.create_exemption_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 }
 
@@ -887,151 +1088,14 @@ impl SqliteTaxRepository {
     /// Get tax settings
     pub fn get_settings(&self) -> Result<TaxSettings> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let result = conn.query_row(
-            "SELECT id, enabled, calculation_method, compound_method, tax_shipping, tax_handling, tax_gift_wrap, origin_address, default_product_category, rounding_mode, decimal_places, validate_addresses, tax_provider, provider_credentials, created_at, updated_at
-             FROM tax_settings WHERE id = 'default'",
-            [],
-            |row| {
-                let origin_address_json: Option<String> = row.get(7)?;
-                let origin_address: Option<TaxAddress> =
-                    parse_json_opt_row(origin_address_json, "tax_settings", "origin_address")?;
-
-                let id_str: String = row.get(0)?;
-                let id = if id_str == "default" {
-                    Uuid::nil()
-                } else {
-                    parse_uuid_row(&id_str, "tax_settings", "id")?
-                };
-
-                Ok(TaxSettings {
-                    id,
-                    enabled: row.get::<_, i32>(1)? != 0,
-                    calculation_method: parse_enum_row(
-                        &row.get::<_, String>(2)?,
-                        "tax_settings",
-                        "calculation_method",
-                    )?,
-                    compound_method: parse_enum_row(
-                        &row.get::<_, String>(3)?,
-                        "tax_settings",
-                        "compound_method",
-                    )?,
-                    tax_shipping: row.get::<_, i32>(4)? != 0,
-                    tax_handling: row.get::<_, i32>(5)? != 0,
-                    tax_gift_wrap: row.get::<_, i32>(6)? != 0,
-                    origin_address,
-                    default_product_category: parse_enum_row(
-                        &row.get::<_, String>(8)?,
-                        "tax_settings",
-                        "default_product_category",
-                    )?,
-                    rounding_mode: row.get(9)?,
-                    decimal_places: row.get(10)?,
-                    validate_addresses: row.get::<_, i32>(11)? != 0,
-                    tax_provider: row.get(12)?,
-                    provider_credentials: row.get(13)?,
-                    created_at: parse_datetime_row(
-                        &row.get::<_, String>(14)?,
-                        "tax_settings",
-                        "created_at",
-                    )?,
-                    updated_at: parse_datetime_row(
-                        &row.get::<_, String>(15)?,
-                        "tax_settings",
-                        "updated_at",
-                    )?,
-                })
-            },
-        );
-
-        match result {
-            Ok(settings) => Ok(settings),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(TaxSettings::default()),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_settings_on(&conn)
     }
 
     /// Update tax settings
     pub fn update_settings(&self, settings: TaxSettings) -> Result<TaxSettings> {
-        if settings.valid_decimal_places().is_none() {
-            return Err(CommerceError::InvalidInput {
-                field: "decimal_places".into(),
-                message: "must be between 0 and 28".into(),
-            });
-        }
-
-        let origin_address_json = settings
-            .origin_address
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let calc_method = settings.calculation_method.to_string();
-        let compound_method = settings.compound_method.to_string();
-        let default_product_category = settings.default_product_category.to_string();
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO tax_settings (id, enabled, calculation_method, compound_method, tax_shipping, tax_handling, tax_gift_wrap, origin_address, default_product_category, rounding_mode, decimal_places, validate_addresses, tax_provider, provider_credentials, updated_at)
-                 VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-                 ON CONFLICT (id) DO UPDATE SET
-                    enabled = excluded.enabled,
-                    calculation_method = excluded.calculation_method,
-                    compound_method = excluded.compound_method,
-                    tax_shipping = excluded.tax_shipping,
-                    tax_handling = excluded.tax_handling,
-                    tax_gift_wrap = excluded.tax_gift_wrap,
-                    origin_address = excluded.origin_address,
-                    default_product_category = excluded.default_product_category,
-                    rounding_mode = excluded.rounding_mode,
-                    decimal_places = excluded.decimal_places,
-                    validate_addresses = excluded.validate_addresses,
-                    tax_provider = excluded.tax_provider,
-                    provider_credentials = excluded.provider_credentials,
-                    updated_at = excluded.updated_at",
-                params![
-                    i32::from(settings.enabled),
-                    &calc_method,
-                    &compound_method,
-                    i32::from(settings.tax_shipping),
-                    i32::from(settings.tax_handling),
-                    i32::from(settings.tax_gift_wrap),
-                    &origin_address_json,
-                    &default_product_category,
-                    &settings.rounding_mode,
-                    settings.decimal_places,
-                    i32::from(settings.validate_addresses),
-                    &settings.tax_provider,
-                    &settings.provider_credentials
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "tax.settings_updated",
-                    aggregate_type: "tax_settings",
-                    aggregate_id: "default",
-                    payload: serde_json::json!({
-                        "enabled": settings.enabled,
-                        "calculation_method": &calc_method,
-                        "compound_method": &compound_method,
-                        "tax_shipping": settings.tax_shipping,
-                        "tax_handling": settings.tax_handling,
-                        "tax_gift_wrap": settings.tax_gift_wrap,
-                        "default_product_category": &default_product_category,
-                        "rounding_mode": &settings.rounding_mode,
-                        "decimal_places": settings.decimal_places,
-                        "validate_addresses": settings.validate_addresses,
-                        "tax_provider": &settings.tax_provider,
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_settings()
+            self.update_settings_in_tx(tx, settings.clone()).map_err(super::bins::smuggle)
+        })
     }
 }
 

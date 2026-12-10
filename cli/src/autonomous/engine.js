@@ -28,6 +28,7 @@ export class AutonomousEngine extends EventEmitter {
   constructor({
     storePath = '.stateset/autonomous',
     commerce = null, // StateSet Commerce instance
+    agentPlanner = null, // Proposes declarative tool calls for a governed delegate.
     agentExecutor = null, // Function to execute agent requests
     webhookPort = 3000,
     webhookHost = '0.0.0.0',
@@ -42,6 +43,7 @@ export class AutonomousEngine extends EventEmitter {
     this.storePath = storePath;
     this.commerce = commerce;
     this.agentExecutor = agentExecutor;
+    this.agentPlanner = agentPlanner;
 
     // Feature flags
     this.features = {
@@ -165,6 +167,13 @@ export class AutonomousEngine extends EventEmitter {
     }
 
     return null;
+  }
+
+  /** Ask the configured planner for tool calls. The caller owns execution and authority. */
+  async planAgentRequest(agent, request, context, tools) {
+    if (typeof this.agentPlanner !== 'function')
+      throw new Error('No governed agent planner is configured');
+    return this.agentPlanner(agent, this.interpolate(request, context), context, tools);
   }
 
   /**

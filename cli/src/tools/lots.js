@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { positiveDecimalString } from '../utils/decimal-schema.js';
 import { applyRequired } from '../utils/apply-guard.js';
 
 const withPolicyDomain = (policyDomain, tools) => tools.map((tool) => ({ policyDomain, ...tool }));
@@ -44,7 +45,9 @@ export const lotTools = withPolicyDomain('lots', [
     description: 'Create a lot.',
     inputSchema: {
       sku: z.string().min(1).describe('SKU'),
-      quantityProduced: z.number().positive().describe('Quantity produced'),
+      quantityProduced: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Quantity produced'),
       lotNumber: z.string().min(1).optional().describe('Optional lot number'),
       productionDate: z.string().optional().describe('Production date in ISO 8601'),
       expirationDate: z.string().optional().describe('Expiration date in ISO 8601'),
@@ -64,7 +67,9 @@ export const lotTools = withPolicyDomain('lots', [
 
       const lot = await commerce.lots.create({
         sku: params.sku,
-        quantityProduced: params.quantityProduced,
+        ...(typeof params.quantityProduced === 'string'
+          ? { quantityProducedExact: params.quantityProduced }
+          : { quantityProduced: params.quantityProduced }),
         lotNumber: params.lotNumber,
         productionDate: params.productionDate,
         expirationDate: params.expirationDate,

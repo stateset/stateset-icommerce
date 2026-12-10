@@ -4,6 +4,7 @@ mod accessors;
 mod builder;
 mod constructors;
 mod events;
+mod host_effect;
 mod introspection;
 #[cfg(feature = "sqlite")]
 pub(crate) mod kernel;
@@ -173,5 +174,16 @@ pub struct Commerce {
 impl std::fmt::Debug for Commerce {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Commerce").field("backend", &self.backend).finish_non_exhaustive()
+    }
+}
+
+impl Commerce {
+    /// Execute a versioned commerce command under trusted host policy and return its receipt.
+    pub fn execute_kernel_command(
+        &self,
+        command: serde_json::Value,
+        policy: stateset_core::KernelPolicy,
+    ) -> stateset_core::Result<serde_json::Value> {
+        self.db.execute_kernel_command(command, policy)
     }
 }

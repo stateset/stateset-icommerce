@@ -39,50 +39,16 @@ fn metric_to_i64(value: u64, field: &str) -> Result<i64> {
 }
 
 impl PgTopologySnapshotRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_snapshot(row: TopologySnapshotRow) -> Result<TopologySnapshot> {
-        let health: HealthGrade = row.health.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid topology_snapshot.health '{}': {}",
-                row.health, e
-            ))
-        })?;
-        Ok(TopologySnapshot {
-            id: row.id.into(),
-            channels_total: u64::try_from(row.channels_total).unwrap_or(0),
-            channels_active: u64::try_from(row.channels_active).unwrap_or(0),
-            warehouses_total: u64::try_from(row.warehouses_total).unwrap_or(0),
-            products_total: u64::try_from(row.products_total).unwrap_or(0),
-            open_orders: u64::try_from(row.open_orders).unwrap_or(0),
-            health,
-            signals: row.signals,
-            captured_at: row.captured_at,
-        })
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<TopologySnapshot>> {
-        let row = sqlx::query_as::<_, TopologySnapshotRow>(
-            "SELECT * FROM topology_snapshots WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-        row.map(Self::row_to_snapshot).transpose()
-    }
-
-    /// Capture a snapshot (async). The health grade is derived from the metrics.
-    pub async fn capture_async(&self, input: CaptureTopologySnapshot) -> Result<TopologySnapshot> {
+    pub(super) async fn capture_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CaptureTopologySnapshot,
+    ) -> Result<TopologySnapshot> {
         let id = TopologySnapshotId::new();
         let id_str = id.to_string();
         let now = Utc::now();
         let health = input.derive_health();
         let health_str = health.to_string();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO topology_snapshots (id, channels_total, channels_active, warehouses_total, products_total, open_orders, health, signals, captured_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
@@ -126,9 +92,78 @@ impl PgTopologySnapshotRepository {
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_snapshot(row)
+    }
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: TopologySnapshotId,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let deleted = sqlx::query("DELETE FROM topology_snapshots WHERE id = $1")
+            .bind(Uuid::from(id))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "topology_snapshot.deleted",
+                    aggregate_type: "topology_snapshot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "snapshot_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_snapshot(row: TopologySnapshotRow) -> Result<TopologySnapshot> {
+        let health: HealthGrade = row.health.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid topology_snapshot.health '{}': {}",
+                row.health, e
+            ))
+        })?;
+        Ok(TopologySnapshot {
+            id: row.id.into(),
+            channels_total: u64::try_from(row.channels_total).unwrap_or(0),
+            channels_active: u64::try_from(row.channels_active).unwrap_or(0),
+            warehouses_total: u64::try_from(row.warehouses_total).unwrap_or(0),
+            products_total: u64::try_from(row.products_total).unwrap_or(0),
+            open_orders: u64::try_from(row.open_orders).unwrap_or(0),
+            health,
+            signals: row.signals,
+            captured_at: row.captured_at,
+        })
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<TopologySnapshot>> {
+        let row = sqlx::query_as::<_, TopologySnapshotRow>(
+            "SELECT * FROM topology_snapshots WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+        row.map(Self::row_to_snapshot).transpose()
+    }
+
+    /// Capture a snapshot (async). The health grade is derived from the metrics.
+    pub async fn capture_async(&self, input: CaptureTopologySnapshot) -> Result<TopologySnapshot> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::capture_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     /// Get a snapshot by ID (async)
@@ -177,28 +212,8 @@ impl PgTopologySnapshotRepository {
 
     /// Delete a snapshot (async)
     pub async fn delete_async(&self, id: TopologySnapshotId) -> Result<()> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let deleted = sqlx::query("DELETE FROM topology_snapshots WHERE id = $1")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .rows_affected();
-        if deleted > 0 {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "topology_snapshot.deleted",
-                    aggregate_type: "topology_snapshot",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "snapshot_id": &id_str,
-                    }),
-                },
-            )
-            .await?;
-        }
+        Self::delete_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

@@ -5,7 +5,7 @@
     "adminPackage": "admin/package.json"
   },
   "workspace": {
-    "version": "2.0.0",
+    "version": "2.1.0",
     "memberCount": 31,
     "defaultMemberCount": 19,
     "rustCrateCount": 23,
@@ -590,7 +590,7 @@
       },
       {
         "name": "server",
-        "count": 42
+        "count": 49
       },
       {
         "name": "mcp",
@@ -601,12 +601,16 @@
         "count": 29
       },
       {
-        "name": "sync",
+        "name": "adapters",
         "count": 26
       },
       {
-        "name": "adapters",
-        "count": 23
+        "name": "kernel-host",
+        "count": 26
+      },
+      {
+        "name": "sync",
+        "count": 26
       },
       {
         "name": "simulation",
@@ -669,6 +673,10 @@
         "count": 3
       },
       {
+        "name": "coverage",
+        "count": 3
+      },
+      {
         "name": "heartbeat",
         "count": 3
       },
@@ -691,10 +699,6 @@
       {
         "name": "workflows",
         "count": 3
-      },
-      {
-        "name": "coverage",
-        "count": 2
       },
       {
         "name": "marketplace",
@@ -873,7 +877,31 @@
         "count": 1
       },
       {
+        "name": "kernel-catalog-commands.js",
+        "count": 1
+      },
+      {
+        "name": "kernel-composites.js",
+        "count": 1
+      },
+      {
         "name": "kernel-config.js",
+        "count": 1
+      },
+      {
+        "name": "kernel-host-catalog.js",
+        "count": 1
+      },
+      {
+        "name": "kernel-host-digest.js",
+        "count": 1
+      },
+      {
+        "name": "kernel-host-effects.js",
+        "count": 1
+      },
+      {
+        "name": "kernel-repository-commands.js",
         "count": 1
       },
       {

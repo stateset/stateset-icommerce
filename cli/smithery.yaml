@@ -13,7 +13,7 @@ description: >
   (x402, agent cards, escrow). Local-first: no API keys, no rate limits —
   the engine and its database run inside the server process.
 
-version: 2.0.0
+version: 2.1.0
 license: MIT OR Apache-2.0
 
 startCommand:
@@ -40,7 +40,7 @@ startCommand:
       args: [
         '-y',
         '-p',
-        '@stateset/cli@2.0.0',
+        '@stateset/cli@2.1.0',
         'stateset-mcp',
         '--db',
         config.DB_PATH || './store.db',

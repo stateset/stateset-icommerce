@@ -17,6 +17,138 @@ pub struct SqliteReviewRepository {
 }
 
 impl SqliteReviewRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateReview,
+    ) -> rusqlite::Result<Review> {
+        let id = ReviewId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        tx.execute(
+            "INSERT INTO reviews (id, product_id, customer_id, rating, title, body, status, verified_purchase, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                input.product_id.to_string(),
+                input.customer_id.to_string(),
+                input.rating as i32,
+                &input.title,
+                &input.body,
+                "pending",
+                input.verified_purchase as i32,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let review =
+            tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "review.created",
+                aggregate_type: "review",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "review_id": &id_str,
+                    "product_id": review.product_id.to_string(),
+                    "customer_id": review.customer_id.to_string(),
+                    "rating": review.rating,
+                    "status": review.status.to_string(),
+                    "verified_purchase": review.verified_purchase,
+                }),
+            },
+        )?;
+
+        Ok(review)
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ReviewId,
+        input: &UpdateReview,
+    ) -> rusqlite::Result<Review> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(rating) = input.rating {
+            sets.push("rating = ?".into());
+            params.push(Box::new(rating as i32));
+        }
+        if let Some(ref title) = input.title {
+            sets.push("title = ?".into());
+            params.push(Box::new(title.clone()));
+        }
+        if let Some(ref body) = input.body {
+            sets.push("body = ?".into());
+            params.push(Box::new(body.clone()));
+        }
+        if let Some(status) = input.status {
+            sets.push("status = ?".into());
+            params.push(Box::new(status.to_string()));
+        }
+
+        let sql = format!("UPDATE reviews SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        let changed = tx.execute(&sql, param_refs.as_slice())?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let review =
+            tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "review.updated",
+                aggregate_type: "review",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "review_id": &id_str,
+                    "product_id": review.product_id.to_string(),
+                    "rating": review.rating,
+                    "status": review.status.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(review)
+    }
+    pub(super) fn mark_reported_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: ReviewId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let affected = tx.execute(
+            "UPDATE reviews SET reported = reported + 1, updated_at = ? WHERE id = ?",
+            rusqlite::params![&now_str, &id_str],
+        )?;
+        if affected > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "review.marked_reported",
+                    aggregate_type: "review",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "review_id": &id_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -64,51 +196,7 @@ impl SqliteReviewRepository {
 
 impl ReviewRepository for SqliteReviewRepository {
     fn create(&self, input: CreateReview) -> Result<Review> {
-        let id = ReviewId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO reviews (id, product_id, customer_id, rating, title, body, status, verified_purchase, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.product_id.to_string(),
-                    input.customer_id.to_string(),
-                    input.rating as i32,
-                    &input.title,
-                    &input.body,
-                    "pending",
-                    input.verified_purchase as i32,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let review =
-                tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "review.created",
-                    aggregate_type: "review",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "review_id": &id_str,
-                        "product_id": review.product_id.to_string(),
-                        "customer_id": review.customer_id.to_string(),
-                        "rating": review.rating,
-                        "status": review.status.to_string(),
-                        "verified_purchase": review.verified_purchase,
-                    }),
-                },
-            )?;
-
-            Ok(review)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: ReviewId) -> Result<Option<Review>> {
@@ -125,60 +213,7 @@ impl ReviewRepository for SqliteReviewRepository {
     }
 
     fn update(&self, id: ReviewId, input: UpdateReview) -> Result<Review> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(rating) = input.rating {
-                sets.push("rating = ?".into());
-                params.push(Box::new(rating as i32));
-            }
-            if let Some(ref title) = input.title {
-                sets.push("title = ?".into());
-                params.push(Box::new(title.clone()));
-            }
-            if let Some(ref body) = input.body {
-                sets.push("body = ?".into());
-                params.push(Box::new(body.clone()));
-            }
-            if let Some(status) = input.status {
-                sets.push("status = ?".into());
-                params.push(Box::new(status.to_string()));
-            }
-
-            let sql = format!("UPDATE reviews SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let changed = tx.execute(&sql, param_refs.as_slice())?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let review =
-                tx.query_row("SELECT * FROM reviews WHERE id = ?", [&id_str], Self::row_to_review)?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "review.updated",
-                    aggregate_type: "review",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "review_id": &id_str,
-                        "product_id": review.product_id.to_string(),
-                        "rating": review.rating,
-                        "status": review.status.to_string(),
-                    }),
-                },
-            )?;
-
-            Ok(review)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: ReviewFilter) -> Result<Vec<Review>> {
@@ -312,28 +347,7 @@ impl ReviewRepository for SqliteReviewRepository {
     }
 
     fn mark_reported(&self, id: ReviewId) -> Result<()> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let affected = tx.execute(
-                "UPDATE reviews SET reported = reported + 1, updated_at = ? WHERE id = ?",
-                rusqlite::params![&now_str, &id_str],
-            )?;
-            if affected > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "review.marked_reported",
-                        aggregate_type: "review",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "review_id": &id_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::mark_reported_tx(tx, id))
     }
 }
 

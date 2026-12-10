@@ -137,6 +137,7 @@ export function createMarketplaceService(store, a2aService) {
         });
         responses.push(resp);
       } catch (err) {
+        if (a2aService?.requireConfirmation) throw err;
         // Log but continue — some sellers may be unavailable
         console.debug(
           `[marketplace] Failed to request quote from ${svc.agent_address}: ${err.message}`,
@@ -158,7 +159,7 @@ export function createMarketplaceService(store, a2aService) {
    * @param {string} rfqId - RFQ ID
    * @returns {Object} Scored responses with rankings
    */
-  function collectRFQResponses(rfqId) {
+  function collectRFQResponses(rfqId, { persist = true } = {}) {
     const rfq = store.getRFQ(rfqId);
     if (!rfq) throw new Error(`RFQ ${rfqId} not found`);
 
@@ -186,7 +187,7 @@ export function createMarketplaceService(store, a2aService) {
       const score = scoringFn(quote, reputation);
 
       // Update response score
-      store.updateRFQResponse(resp.id, { score, status: 'scored' });
+      if (persist) store.updateRFQResponse(resp.id, { score, status: 'scored' });
 
       scored.push({
         ...resp,
@@ -201,7 +202,7 @@ export function createMarketplaceService(store, a2aService) {
       .filter((r) => r.score !== null)
       .sort((a, b) => compareMarketplaceQuotes(a, b, rfq.scoring_criteria))
       .map((r, i) => {
-        store.updateRFQResponse(r.id, { rank: i + 1 });
+        if (persist) store.updateRFQResponse(r.id, { rank: i + 1 });
         return { ...r, rank: i + 1 };
       });
 
@@ -255,6 +256,7 @@ export function createMarketplaceService(store, a2aService) {
       try {
         await a2aService.acceptQuote(winner.quote_id);
       } catch (err) {
+        if (a2aService?.requireConfirmation) throw err;
         console.debug(`[marketplace] Accept quote failed: ${err.message}`);
       }
     }
@@ -266,6 +268,7 @@ export function createMarketplaceService(store, a2aService) {
         try {
           await a2aService.declineQuote(loser.quote_id, 'Lost in competitive bid');
         } catch (err) {
+          if (a2aService?.requireConfirmation) throw err;
           console.debug(`[marketplace] Decline quote failed: ${err.message}`);
         }
       }
@@ -429,6 +432,7 @@ export function createMarketplaceService(store, a2aService) {
             winnerScore: result.winnerScore,
           });
         } catch (err) {
+          if (a2aService?.requireConfirmation) throw err;
           console.warn(`[marketplace] Auto-award failed for RFQ ${rfq.id}:`, err.message);
           // Expire if award fails
           store.updateRFQ(rfq.id, { status: 'expired', closed_at: now });

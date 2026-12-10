@@ -30,47 +30,15 @@ struct ActivityLogRow {
 }
 
 impl PgActivityLogRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_entry(row: ActivityLogRow) -> Result<ActivityLogEntry> {
-        let actor_kind: ActorKind = row.actor_kind.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid activity_log.actor_kind '{}': {}",
-                row.actor_kind, e
-            ))
-        })?;
-        Ok(ActivityLogEntry {
-            id: row.id.into(),
-            subject_type: row.subject_type,
-            subject_id: row.subject_id,
-            action: row.action,
-            summary: row.summary,
-            actor_kind,
-            actor: row.actor,
-            metadata: row.metadata,
-            created_at: row.created_at,
-        })
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<ActivityLogEntry>> {
-        let row = sqlx::query_as::<_, ActivityLogRow>("SELECT * FROM activity_logs WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-        row.map(Self::row_to_entry).transpose()
-    }
-
-    /// Record a new activity log entry (async)
-    pub async fn record_async(&self, input: RecordActivity) -> Result<ActivityLogEntry> {
+    pub(super) async fn record_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: RecordActivity,
+    ) -> Result<ActivityLogEntry> {
         let id = ActivityLogId::new();
         let id_str = id.to_string();
         let now = Utc::now();
         let actor_kind_str = input.actor_kind.to_string();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO activity_logs (id, subject_type, subject_id, action, summary, actor_kind, actor, metadata, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
@@ -110,9 +78,49 @@ impl PgActivityLogRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_entry(row)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_entry(row: ActivityLogRow) -> Result<ActivityLogEntry> {
+        let actor_kind: ActorKind = row.actor_kind.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid activity_log.actor_kind '{}': {}",
+                row.actor_kind, e
+            ))
+        })?;
+        Ok(ActivityLogEntry {
+            id: row.id.into(),
+            subject_type: row.subject_type,
+            subject_id: row.subject_id,
+            action: row.action,
+            summary: row.summary,
+            actor_kind,
+            actor: row.actor,
+            metadata: row.metadata,
+            created_at: row.created_at,
+        })
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<ActivityLogEntry>> {
+        let row = sqlx::query_as::<_, ActivityLogRow>("SELECT * FROM activity_logs WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_db_error)?;
+        row.map(Self::row_to_entry).transpose()
+    }
+
+    /// Record a new activity log entry (async)
+    pub async fn record_async(&self, input: RecordActivity) -> Result<ActivityLogEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::record_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     /// Get an entry by ID (async)

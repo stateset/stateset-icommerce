@@ -40,6 +40,212 @@ struct SettingsRow {
 }
 
 impl PgCurrencyRepository {
+    pub(super) async fn get_settings_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    ) -> Result<StoreCurrencySettings> {
+        let row = sqlx::query_as::<_, SettingsRow>(
+            "SELECT base_currency, enabled_currencies, auto_convert, rounding_mode
+             FROM store_currency_settings WHERE id = 'default'",
+        )
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        match row {
+            Some(row) => {
+                let base_currency = Self::parse_currency(
+                    &row.base_currency,
+                    "store_currency_settings",
+                    "base_currency",
+                )?;
+                let enabled_currencies: Vec<Currency> =
+                    serde_json::from_value(row.enabled_currencies).map_err(|e| {
+                        CommerceError::DatabaseError(format!(
+                            "Invalid JSON for store_currency_settings.enabled_currencies: {}",
+                            e
+                        ))
+                    })?;
+                let rounding_mode_str = row.rounding_mode;
+                let rounding_mode: RoundingMode = rounding_mode_str.parse().map_err(|e| {
+                    CommerceError::DatabaseError(format!(
+                        "Invalid store_currency_settings.rounding_mode '{}': {}",
+                        rounding_mode_str, e
+                    ))
+                })?;
+
+                Ok(StoreCurrencySettings {
+                    base_currency,
+                    enabled_currencies,
+                    auto_convert: row.auto_convert,
+                    rounding_mode,
+                })
+            }
+            None => Ok(StoreCurrencySettings::default()),
+        }
+    }
+
+    pub(super) async fn set_rate_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: SetExchangeRate,
+    ) -> Result<ExchangeRate> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let source = input.source.unwrap_or_else(|| "manual".into());
+
+        // Publish the current quote and its history atomically. RETURNING
+        // ties the response to this write even when another writer follows.
+        let row = sqlx::query_as::<_, ExchangeRateRow>(
+            "INSERT INTO exchange_rates (id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (base_currency, quote_currency) DO UPDATE SET
+                rate = EXCLUDED.rate,
+                source = EXCLUDED.source,
+                rate_at = EXCLUDED.rate_at,
+                updated_at = EXCLUDED.updated_at
+             RETURNING id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(input.base_currency.code())
+        .bind(input.quote_currency.code())
+        .bind(input.rate)
+        .bind(&source)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        // Record in history
+        sqlx::query(
+            "INSERT INTO exchange_rate_history (base_currency, quote_currency, rate, source, rate_at)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(input.base_currency.code())
+        .bind(input.quote_currency.code())
+        .bind(input.rate)
+        .bind(&source)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let saved = Self::row_to_exchange_rate(row)?;
+        let rate_id = saved.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.exchange_rate_set",
+                aggregate_type: "exchange_rate",
+                aggregate_id: &rate_id,
+                payload: serde_json::json!({
+                    "rate_id": &rate_id,
+                    "base_currency": saved.base_currency.code(),
+                    "quote_currency": saved.quote_currency.code(),
+                    "rate": saved.rate.to_string(),
+                    "source": &saved.source,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(saved)
+    }
+
+    pub(super) async fn delete_rate_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
+        let result = sqlx::query("DELETE FROM exchange_rates WHERE id = $1")
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.exchange_rate_deleted",
+                aggregate_type: "exchange_rate",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rate_id": &id_str,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(())
+    }
+
+    pub(super) async fn update_settings_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        settings: StoreCurrencySettings,
+    ) -> Result<StoreCurrencySettings> {
+        let enabled_json = serde_json::to_value(&settings.enabled_currencies)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let rounding_str = settings.rounding_mode.to_string();
+
+        sqlx::query("SELECT pg_advisory_xact_lock(42420020)")
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        let current = super::ledger_fx::base_currency(tx).await?;
+        if current.as_str() != settings.base_currency.code() {
+            let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gl_journal_entries) OR EXISTS(SELECT 1 FROM cost_layers WHERE base_currency IS NOT NULL) OR EXISTS(SELECT 1 FROM cost_transactions WHERE currency IS NOT NULL)")
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+            if used {
+                return Err(CommerceError::Conflict(
+                    "Cannot change functional currency after recording ledger or inventory costs"
+                        .into(),
+                ));
+            }
+        }
+        sqlx::query(
+            "INSERT INTO store_currency_settings (id, base_currency, enabled_currencies, auto_convert, rounding_mode, updated_at)
+             VALUES ('default', $1, $2, $3, $4, NOW())
+             ON CONFLICT (id) DO UPDATE SET
+                base_currency = EXCLUDED.base_currency,
+                enabled_currencies = EXCLUDED.enabled_currencies,
+                auto_convert = EXCLUDED.auto_convert,
+                rounding_mode = EXCLUDED.rounding_mode,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(settings.base_currency.code())
+        .bind(enabled_json)
+        .bind(settings.auto_convert)
+        .bind(&rounding_str)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.settings_updated",
+                aggregate_type: "currency_settings",
+                aggregate_id: "default",
+                payload: serde_json::json!({
+                    "base_currency": settings.base_currency.code(),
+                    "enabled_currency_count": settings.enabled_currencies.len(),
+                    "auto_convert": settings.auto_convert,
+                    "rounding_mode": &rounding_str,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_settings_on(tx.as_mut()).await
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -193,101 +399,17 @@ impl PgCurrencyRepository {
 
     /// Set rate (async)
     pub async fn set_rate_async(&self, input: SetExchangeRate) -> Result<ExchangeRate> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let source = input.source.unwrap_or_else(|| "manual".into());
-
-        // Publish the current quote and its history atomically. RETURNING
-        // ties the response to this write even when another writer follows.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let row = sqlx::query_as::<_, ExchangeRateRow>(
-            "INSERT INTO exchange_rates (id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (base_currency, quote_currency) DO UPDATE SET
-                rate = EXCLUDED.rate,
-                source = EXCLUDED.source,
-                rate_at = EXCLUDED.rate_at,
-                updated_at = EXCLUDED.updated_at
-             RETURNING id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at",
-        )
-        .bind(id)
-        .bind(input.base_currency.code())
-        .bind(input.quote_currency.code())
-        .bind(input.rate)
-        .bind(&source)
-        .bind(now)
-        .bind(now)
-        .bind(now)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        // Record in history
-        sqlx::query(
-            "INSERT INTO exchange_rate_history (base_currency, quote_currency, rate, source, rate_at)
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(input.base_currency.code())
-        .bind(input.quote_currency.code())
-        .bind(input.rate)
-        .bind(&source)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let saved = Self::row_to_exchange_rate(row)?;
-        let rate_id = saved.id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "currency.exchange_rate_set",
-                aggregate_type: "exchange_rate",
-                aggregate_id: &rate_id,
-                payload: serde_json::json!({
-                    "rate_id": &rate_id,
-                    "base_currency": saved.base_currency.code(),
-                    "quote_currency": saved.quote_currency.code(),
-                    "rate": saved.rate.to_string(),
-                    "source": &saved.source,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::set_rate_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(saved)
+        Ok(result)
     }
 
     /// Delete rate (async)
     pub async fn delete_rate_async(&self, id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let result = sqlx::query("DELETE FROM exchange_rates WHERE id = $1")
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::NotFound);
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "currency.exchange_rate_deleted",
-                aggregate_type: "exchange_rate",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "rate_id": &id_str,
-                }),
-            },
-        )
-        .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-        Ok(())
+        Self::delete_rate_in_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)
     }
 
     /// Convert currency (async)
@@ -328,45 +450,7 @@ impl PgCurrencyRepository {
 
     /// Get settings (async)
     pub async fn get_settings_async(&self) -> Result<StoreCurrencySettings> {
-        let row = sqlx::query_as::<_, SettingsRow>(
-            "SELECT base_currency, enabled_currencies, auto_convert, rounding_mode
-             FROM store_currency_settings WHERE id = 'default'",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(row) => {
-                let base_currency = Self::parse_currency(
-                    &row.base_currency,
-                    "store_currency_settings",
-                    "base_currency",
-                )?;
-                let enabled_currencies: Vec<Currency> =
-                    serde_json::from_value(row.enabled_currencies).map_err(|e| {
-                        CommerceError::DatabaseError(format!(
-                            "Invalid JSON for store_currency_settings.enabled_currencies: {}",
-                            e
-                        ))
-                    })?;
-                let rounding_mode_str = row.rounding_mode;
-                let rounding_mode: RoundingMode = rounding_mode_str.parse().map_err(|e| {
-                    CommerceError::DatabaseError(format!(
-                        "Invalid store_currency_settings.rounding_mode '{}': {}",
-                        rounding_mode_str, e
-                    ))
-                })?;
-
-                Ok(StoreCurrencySettings {
-                    base_currency,
-                    enabled_currencies,
-                    auto_convert: row.auto_convert,
-                    rounding_mode,
-                })
-            }
-            None => Ok(StoreCurrencySettings::default()),
-        }
+        Self::get_settings_on(&self.pool).await
     }
 
     /// Update settings (async)
@@ -374,65 +458,10 @@ impl PgCurrencyRepository {
         &self,
         settings: StoreCurrencySettings,
     ) -> Result<StoreCurrencySettings> {
-        let enabled_json = serde_json::to_value(&settings.enabled_currencies)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let rounding_str = settings.rounding_mode.to_string();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(42420020)")
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        let current = super::ledger_fx::base_currency(&mut tx).await?;
-        if current.as_str() != settings.base_currency.code() {
-            let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gl_journal_entries) OR EXISTS(SELECT 1 FROM cost_layers WHERE base_currency IS NOT NULL) OR EXISTS(SELECT 1 FROM cost_transactions WHERE currency IS NOT NULL)")
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-            if used {
-                return Err(CommerceError::Conflict(
-                    "Cannot change functional currency after recording ledger or inventory costs"
-                        .into(),
-                ));
-            }
-        }
-        sqlx::query(
-            "INSERT INTO store_currency_settings (id, base_currency, enabled_currencies, auto_convert, rounding_mode, updated_at)
-             VALUES ('default', $1, $2, $3, $4, NOW())
-             ON CONFLICT (id) DO UPDATE SET
-                base_currency = EXCLUDED.base_currency,
-                enabled_currencies = EXCLUDED.enabled_currencies,
-                auto_convert = EXCLUDED.auto_convert,
-                rounding_mode = EXCLUDED.rounding_mode,
-                updated_at = EXCLUDED.updated_at",
-        )
-        .bind(settings.base_currency.code())
-        .bind(enabled_json)
-        .bind(settings.auto_convert)
-        .bind(&rounding_str)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "currency.settings_updated",
-                aggregate_type: "currency_settings",
-                aggregate_id: "default",
-                payload: serde_json::json!({
-                    "base_currency": settings.base_currency.code(),
-                    "enabled_currency_count": settings.enabled_currencies.len(),
-                    "auto_convert": settings.auto_convert,
-                    "rounding_mode": &rounding_str,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::update_settings_in_tx(&mut tx, settings).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_settings_async().await
+        Ok(result)
     }
 
     // === Batch Operations (async) ===

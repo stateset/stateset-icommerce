@@ -32,6 +32,214 @@ pub struct SqliteCurrencyRepository {
 }
 
 impl SqliteCurrencyRepository {
+    pub(super) fn get_settings_on(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> Result<StoreCurrencySettings> {
+        let result = conn.query_row(
+            "SELECT base_currency, enabled_currencies, auto_convert, rounding_mode
+             FROM store_currency_settings
+             WHERE id = 'default'",
+            [],
+            |row| {
+                let base_currency = parse_enum_row(
+                    &row.get::<_, String>(0)?,
+                    "store_currency_settings",
+                    "base_currency",
+                )?;
+                let enabled_currencies: Vec<Currency> = parse_json_row(
+                    &row.get::<_, String>(1)?,
+                    "store_currency_settings",
+                    "enabled_currencies",
+                )?;
+                let auto_convert: bool = row.get::<_, i32>(2)? != 0;
+                let rounding_mode = parse_enum_row(
+                    &row.get::<_, String>(3)?,
+                    "store_currency_settings",
+                    "rounding_mode",
+                )?;
+
+                Ok(StoreCurrencySettings {
+                    base_currency,
+                    enabled_currencies,
+                    auto_convert,
+                    rounding_mode,
+                })
+            },
+        );
+
+        match result {
+            Ok(settings) => Ok(settings),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(StoreCurrencySettings::default()),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn set_rate_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: SetExchangeRate,
+    ) -> rusqlite::Result<ExchangeRate> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let source = input.source.unwrap_or_else(|| "manual".into());
+
+        // Round to the same scale Postgres enforces via `DECIMAL(20, 10)` so a
+        // high-precision rate converts identically on both backends.
+        let rate =
+            input.rate.round_dp_with_strategy(RATE_SCALE, RoundingStrategy::MidpointAwayFromZero);
+
+        // The current quote and its history record are one publication. A
+        // failed history insert must roll back the upsert, and the returned
+        // quote must be the one this call actually published.
+        tx.execute(
+            "INSERT INTO exchange_rates (id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (base_currency, quote_currency) DO UPDATE SET
+                rate = excluded.rate,
+                source = excluded.source,
+                rate_at = excluded.rate_at,
+                updated_at = excluded.updated_at",
+            params![
+                id.to_string(),
+                input.base_currency.code(),
+                input.quote_currency.code(),
+                rate.to_string(),
+                &source,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+                now.to_rfc3339()
+            ],
+        )
+        ?;
+
+        // Record in history
+        tx.execute(
+            "INSERT INTO exchange_rate_history (id, base_currency, quote_currency, rate, source, rate_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            params![
+                Uuid::new_v4().to_string(),
+                input.base_currency.code(),
+                input.quote_currency.code(),
+                rate.to_string(),
+                &source,
+                now.to_rfc3339()
+            ],
+        )
+        ?;
+
+        let saved = tx.query_row(
+            "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
+             FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?",
+            params![input.base_currency.code(), input.quote_currency.code()],
+            Self::row_to_exchange_rate,
+        )?;
+
+        let rate_id = saved.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.exchange_rate_set",
+                aggregate_type: "exchange_rate",
+                aggregate_id: &rate_id,
+                payload: serde_json::json!({
+                    "rate_id": &rate_id,
+                    "base_currency": saved.base_currency.code(),
+                    "quote_currency": saved.quote_currency.code(),
+                    "rate": saved.rate.to_string(),
+                    "source": &saved.source,
+                }),
+            },
+        )?;
+
+        Ok(saved)
+    }
+
+    pub(super) fn delete_rate_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let affected = tx.execute("DELETE FROM exchange_rates WHERE id = ?", params![&id_str])?;
+        if affected == 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::NotFound)));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "currency.exchange_rate_deleted",
+                aggregate_type: "exchange_rate",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rate_id": &id_str,
+                }),
+            },
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn update_settings_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        settings: StoreCurrencySettings,
+    ) -> Result<StoreCurrencySettings> {
+        let enabled_json = serde_json::to_string(&settings.enabled_currencies)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let rounding_str = settings.rounding_mode.to_string();
+
+        {
+            let conn = tx;
+            let current = super::ledger_fx::base_currency(conn).map_err(map_db_error)?;
+            if current.as_str() != settings.base_currency.code() {
+                let count: i64 = conn
+                    .query_row("SELECT (SELECT COUNT(*) FROM gl_journal_entries) + (SELECT COUNT(*) FROM cost_layers WHERE base_currency IS NOT NULL) + (SELECT COUNT(*) FROM cost_transactions WHERE currency IS NOT NULL)", [], |r| r.get(0))
+                    .map_err(map_db_error)?;
+                if count > 0 {
+                    return Err(CommerceError::Conflict(
+                        "Cannot change functional currency after recording ledger or inventory costs".into(),
+                    ));
+                }
+            }
+
+            conn.execute(
+                "INSERT INTO store_currency_settings (id, base_currency, enabled_currencies, auto_convert, rounding_mode, updated_at)
+                 VALUES ('default', ?, ?, ?, ?, datetime('now'))
+                 ON CONFLICT (id) DO UPDATE SET
+                    base_currency = excluded.base_currency,
+                    enabled_currencies = excluded.enabled_currencies,
+                    auto_convert = excluded.auto_convert,
+                    rounding_mode = excluded.rounding_mode,
+                    updated_at = excluded.updated_at",
+                params![
+                    settings.base_currency.code(),
+                    enabled_json,
+                    i32::from(settings.auto_convert),
+                    rounding_str
+                ],
+            )
+            .map_err(map_db_error)?;
+            super::kernel_outbox::record_outbox_fact(
+                conn,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "currency.settings_updated",
+                    aggregate_type: "currency_settings",
+                    aggregate_id: "default",
+                    payload: serde_json::json!({
+                        "base_currency": settings.base_currency.code(),
+                        "enabled_currency_count": settings.enabled_currencies.len(),
+                        "auto_convert": settings.auto_convert,
+                        "rounding_mode": settings.rounding_mode.to_string(),
+                    }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+
+        self.get_settings_on(tx)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -195,81 +403,7 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
     }
 
     fn set_rate(&self, input: SetExchangeRate) -> Result<ExchangeRate> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let source = input.source.unwrap_or_else(|| "manual".into());
-
-        // Round to the same scale Postgres enforces via `DECIMAL(20, 10)` so a
-        // high-precision rate converts identically on both backends.
-        let rate =
-            input.rate.round_dp_with_strategy(RATE_SCALE, RoundingStrategy::MidpointAwayFromZero);
-
-        // The current quote and its history record are one publication. A
-        // failed history insert must roll back the upsert, and the returned
-        // quote must be the one this call actually published.
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO exchange_rates (id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (base_currency, quote_currency) DO UPDATE SET
-                    rate = excluded.rate,
-                    source = excluded.source,
-                    rate_at = excluded.rate_at,
-                    updated_at = excluded.updated_at",
-                params![
-                    id.to_string(),
-                    input.base_currency.code(),
-                    input.quote_currency.code(),
-                    rate.to_string(),
-                    &source,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                    now.to_rfc3339()
-                ],
-            )
-            ?;
-
-            // Record in history
-            tx.execute(
-                "INSERT INTO exchange_rate_history (id, base_currency, quote_currency, rate, source, rate_at)
-                 VALUES (?, ?, ?, ?, ?, ?)",
-                params![
-                    Uuid::new_v4().to_string(),
-                    input.base_currency.code(),
-                    input.quote_currency.code(),
-                    rate.to_string(),
-                    &source,
-                    now.to_rfc3339()
-                ],
-            )
-            ?;
-
-            let saved = tx.query_row(
-                "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
-                 FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?",
-                params![input.base_currency.code(), input.quote_currency.code()],
-                Self::row_to_exchange_rate,
-            )?;
-
-            let rate_id = saved.id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "currency.exchange_rate_set",
-                    aggregate_type: "exchange_rate",
-                    aggregate_id: &rate_id,
-                    payload: serde_json::json!({
-                        "rate_id": &rate_id,
-                        "base_currency": saved.base_currency.code(),
-                        "quote_currency": saved.quote_currency.code(),
-                        "rate": saved.rate.to_string(),
-                        "source": &saved.source,
-                    }),
-                },
-            )?;
-
-            Ok(saved)
-        })
+        with_immediate_transaction(&self.pool, |tx| self.set_rate_in_tx(tx, input.clone()))
     }
 
     fn set_rates(&self, rates: Vec<SetExchangeRate>) -> Result<Vec<ExchangeRate>> {
@@ -277,28 +411,7 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
     }
 
     fn delete_rate(&self, id: Uuid) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let affected =
-                tx.execute("DELETE FROM exchange_rates WHERE id = ?", params![&id_str])?;
-            if affected == 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::NotFound,
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "currency.exchange_rate_deleted",
-                    aggregate_type: "exchange_rate",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "rate_id": &id_str,
-                    }),
-                },
-            )?;
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| self.delete_rate_in_tx(tx, id))
     }
 
     fn convert(&self, input: ConvertCurrency) -> Result<ConversionResult> {
@@ -336,104 +449,13 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
 
     fn get_settings(&self) -> Result<StoreCurrencySettings> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let result = conn.query_row(
-            "SELECT base_currency, enabled_currencies, auto_convert, rounding_mode
-             FROM store_currency_settings
-             WHERE id = 'default'",
-            [],
-            |row| {
-                let base_currency = parse_enum_row(
-                    &row.get::<_, String>(0)?,
-                    "store_currency_settings",
-                    "base_currency",
-                )?;
-                let enabled_currencies: Vec<Currency> = parse_json_row(
-                    &row.get::<_, String>(1)?,
-                    "store_currency_settings",
-                    "enabled_currencies",
-                )?;
-                let auto_convert: bool = row.get::<_, i32>(2)? != 0;
-                let rounding_mode = parse_enum_row(
-                    &row.get::<_, String>(3)?,
-                    "store_currency_settings",
-                    "rounding_mode",
-                )?;
-
-                Ok(StoreCurrencySettings {
-                    base_currency,
-                    enabled_currencies,
-                    auto_convert,
-                    rounding_mode,
-                })
-            },
-        );
-
-        match result {
-            Ok(settings) => Ok(settings),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(StoreCurrencySettings::default()),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_settings_on(&conn)
     }
 
     fn update_settings(&self, settings: StoreCurrencySettings) -> Result<StoreCurrencySettings> {
-        let enabled_json = serde_json::to_string(&settings.enabled_currencies)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let rounding_str = settings.rounding_mode.to_string();
-
-        {
-            let mut connection =
-                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let conn = super::begin_immediate(&mut connection).map_err(map_db_error)?;
-            let current = super::ledger_fx::base_currency(&conn).map_err(map_db_error)?;
-            if current.as_str() != settings.base_currency.code() {
-                let count: i64 = conn
-                    .query_row("SELECT (SELECT COUNT(*) FROM gl_journal_entries) + (SELECT COUNT(*) FROM cost_layers WHERE base_currency IS NOT NULL) + (SELECT COUNT(*) FROM cost_transactions WHERE currency IS NOT NULL)", [], |r| r.get(0))
-                    .map_err(map_db_error)?;
-                if count > 0 {
-                    return Err(CommerceError::Conflict(
-                        "Cannot change functional currency after recording ledger or inventory costs".into(),
-                    ));
-                }
-            }
-
-            conn.execute(
-                "INSERT INTO store_currency_settings (id, base_currency, enabled_currencies, auto_convert, rounding_mode, updated_at)
-                 VALUES ('default', ?, ?, ?, ?, datetime('now'))
-                 ON CONFLICT (id) DO UPDATE SET
-                    base_currency = excluded.base_currency,
-                    enabled_currencies = excluded.enabled_currencies,
-                    auto_convert = excluded.auto_convert,
-                    rounding_mode = excluded.rounding_mode,
-                    updated_at = excluded.updated_at",
-                params![
-                    settings.base_currency.code(),
-                    enabled_json,
-                    i32::from(settings.auto_convert),
-                    rounding_str
-                ],
-            )
-            .map_err(map_db_error)?;
-            super::kernel_outbox::record_outbox_fact(
-                &conn,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "currency.settings_updated",
-                    aggregate_type: "currency_settings",
-                    aggregate_id: "default",
-                    payload: serde_json::json!({
-                        "base_currency": settings.base_currency.code(),
-                        "enabled_currency_count": settings.enabled_currencies.len(),
-                        "auto_convert": settings.auto_convert,
-                        "rounding_mode": settings.rounding_mode.to_string(),
-                    }),
-                },
-            )
-            .map_err(map_db_error)?;
-            conn.commit().map_err(map_db_error)?;
-        }
-
-        self.get_settings()
+        with_immediate_transaction(&self.pool, |tx| {
+            self.update_settings_in_tx(tx, settings.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     // === Batch Operations ===

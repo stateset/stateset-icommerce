@@ -60,6 +60,329 @@ struct DepreciationEntryRow {
 }
 
 impl PgFixedAssetRepository {
+    pub(super) async fn create_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: &CreateFixedAsset,
+    ) -> Result<FixedAsset> {
+        input.validate()?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let asset_number = input.asset_number.clone().unwrap_or_else(generate_asset_number);
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+        let status = if input.in_service_date.is_some() {
+            FixedAssetStatus::InService
+        } else {
+            FixedAssetStatus::Draft
+        };
+        let method_json = serde_json::to_string(&input.depreciation_method)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        sqlx::query(
+            "INSERT INTO fixed_assets (id, asset_number, name, description, category, acquisition_date, acquisition_cost, salvage_value, useful_life_months, depreciation_method, status, in_service_date, location_id, asset_account_id, accumulated_depreciation_account_id, depreciation_expense_account_id, accumulated_depreciation, currency, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 0, $17, $18, $18)",
+        )
+        .bind(id)
+        .bind(&asset_number)
+        .bind(&input.name)
+        .bind(&input.description)
+        .bind(input.category.to_string())
+        .bind(input.acquisition_date)
+        .bind(input.acquisition_cost)
+        .bind(input.salvage_value)
+        .bind(i32::try_from(input.useful_life_months).unwrap_or(i32::MAX))
+        .bind(&method_json)
+        .bind(status.to_string())
+        .bind(input.in_service_date)
+        .bind(input.location_id)
+        .bind(input.asset_account_id)
+        .bind(input.accumulated_depreciation_account_id)
+        .bind(input.depreciation_expense_account_id)
+        .bind(currency.to_string())
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        sqlx::query("UPDATE fixed_assets SET acquisition_offset_account_id = $1,disposal_gain_loss_account_id = $2 WHERE id = $3").bind(input.acquisition_offset_account_id).bind(input.disposal_gain_loss_account_id).bind(id).execute(tx.as_mut()).await.map_err(map_db_error)?;
+        let asset = Self::require_asset_locked(tx, id).await?;
+        let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
+        super::asset_posting::acquire(tx, &asset, &gl).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.created",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "asset_number": asset.asset_number,
+                    "category": asset.category.to_string(),
+                    "acquisition_cost": asset.acquisition_cost.to_string(),
+                    "salvage_value": asset.salvage_value.to_string(),
+                    "useful_life_months": asset.useful_life_months,
+                    "currency": asset.currency.to_string(),
+                    "status": asset.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(asset)
+    }
+    pub(super) async fn transition_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        next: FixedAssetStatus,
+        date: NaiveDate,
+        proceeds: Option<Decimal>,
+        notes: Option<&str>,
+    ) -> Result<FixedAsset> {
+        let asset = Self::require_asset_locked(tx, id).await?;
+        if !asset.status.can_transition_to(next) {
+            return Err(CommerceError::Conflict(format!(
+                "fixed asset cannot transition from {} to {next}",
+                asset.status
+            )));
+        }
+        let now = Utc::now();
+        match next {
+            FixedAssetStatus::InService => {
+                sqlx::query(
+                    "UPDATE fixed_assets SET status = 'in_service', in_service_date = $1, updated_at = $2 WHERE id = $3",
+                )
+                .bind(date)
+                .bind(now)
+                .bind(id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+            }
+            FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff => {
+                let disposal = AssetDisposal::new(
+                    date,
+                    proceeds.unwrap_or(Decimal::ZERO),
+                    asset.book_value(),
+                    notes.map(str::to_owned),
+                );
+                sqlx::query(
+                    "UPDATE fixed_assets SET status = $1, disposal_date = $2, disposal_proceeds = $3, disposal_book_value = $4, disposal_gain_loss = $5, disposal_notes = $6, updated_at = $7 WHERE id = $8",
+                )
+                .bind(next.to_string())
+                .bind(disposal.disposal_date)
+                .bind(disposal.proceeds)
+                .bind(disposal.book_value_at_disposal)
+                .bind(disposal.gain_loss)
+                .bind(&disposal.notes)
+                .bind(now)
+                .bind(id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+            }
+            _ => {
+                sqlx::query("UPDATE fixed_assets SET status = $1, updated_at = $2 WHERE id = $3")
+                    .bind(next.to_string())
+                    .bind(now)
+                    .bind(id)
+                    .execute(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            }
+        }
+        let after = Self::require_asset_locked(tx, id).await?;
+        if matches!(next, FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff) {
+            let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
+            super::asset_posting::dispose(tx, &asset, date, proceeds.unwrap_or(Decimal::ZERO), &gl)
+                .await?;
+        } else {
+            super::asset_posting::revise(tx, &asset, &after).await?;
+        }
+        let final_asset = Self::require_asset_locked(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.status_changed",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "asset_number": final_asset.asset_number,
+                    "previous_status": asset.status.to_string(),
+                    "status": final_asset.status.to_string(),
+                    "date": date.to_string(),
+                    "proceeds": proceeds.map(|p| p.to_string()),
+                    "gain_loss": final_asset.disposal.as_ref().map(|d| d.gain_loss.to_string()),
+                }),
+            },
+        )
+        .await?;
+        Ok(final_asset)
+    }
+    pub(super) async fn generate_schedule_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<DepreciationSchedule> {
+        let asset = Self::require_asset_locked(tx, id).await?;
+        let posted: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM fixed_asset_depreciation_entries WHERE asset_id = $1 AND status = 'posted'",
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if posted > 0 {
+            return Err(CommerceError::Conflict(
+                "cannot regenerate a schedule with posted depreciation entries".into(),
+            ));
+        }
+        let entries = generate_depreciation_schedule(
+            asset.depreciation_method,
+            asset.acquisition_cost,
+            asset.salvage_value,
+            asset.useful_life_months,
+        );
+        if entries.is_empty() {
+            return Err(CommerceError::ValidationError(
+                "cannot generate a time-based depreciation schedule for this asset".into(),
+            ));
+        }
+        sqlx::query("DELETE FROM fixed_asset_depreciation_entries WHERE asset_id = $1")
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        for e in &entries {
+            sqlx::query(
+                "INSERT INTO fixed_asset_depreciation_entries (asset_id, period, amount, accumulated, book_value, status)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(id)
+            .bind(i32::try_from(e.period).unwrap_or(i32::MAX))
+            .bind(e.amount)
+            .bind(e.accumulated)
+            .bind(e.book_value)
+            .bind(e.status.to_string())
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+        let id_str = id.to_string();
+        let total_depreciation = asset.depreciable_base();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.schedule_generated",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "asset_id": id_str,
+                    "entry_count": entries.len(),
+                    "total_depreciation": total_depreciation.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(DepreciationSchedule {
+            asset_id: id,
+            method: asset.depreciation_method,
+            total_depreciation,
+            entries,
+        })
+    }
+    pub(super) async fn post_depreciation_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        periods: u32,
+    ) -> Result<FixedAsset> {
+        if periods == 0 {
+            return Err(CommerceError::ValidationError("periods must be positive".into()));
+        }
+        let asset = Self::require_asset_locked(tx, id).await?;
+        if asset.status != FixedAssetStatus::InService {
+            return Err(CommerceError::Conflict(
+                "depreciation can only be posted for in-service assets".into(),
+            ));
+        }
+        let rows = sqlx::query_as::<_, DepreciationEntryRow>(
+            "SELECT * FROM fixed_asset_depreciation_entries WHERE asset_id = $1 AND status = 'scheduled' ORDER BY period LIMIT $2",
+        )
+        .bind(id)
+        .bind(i64::from(periods))
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let pending: Vec<DepreciationEntry> =
+            rows.into_iter().map(Self::row_to_entry).collect::<Result<_>>()?;
+        if pending.is_empty() {
+            return Err(CommerceError::Conflict(
+                "no scheduled depreciation entries remain to post".into(),
+            ));
+        }
+        let today = Utc::now().date_naive();
+        for entry in &pending {
+            let end = asset.depreciation_period_end(entry.period).ok_or_else(|| {
+                CommerceError::ValidationError("Asset has no valid in-service schedule date".into())
+            })?;
+            if end > today {
+                return Err(CommerceError::Conflict(format!(
+                    "Depreciation period {} is not due until {end}",
+                    entry.period
+                )));
+            }
+        }
+        for e in &pending {
+            sqlx::query(
+                "UPDATE fixed_asset_depreciation_entries SET status = 'posted' WHERE asset_id = $1 AND period = $2",
+            )
+            .bind(id)
+            .bind(i32::try_from(e.period).unwrap_or(i32::MAX))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+        let accumulated =
+            pending.last().map(|e| e.accumulated).unwrap_or(asset.accumulated_depreciation);
+        let status = if accumulated >= asset.depreciable_base() {
+            FixedAssetStatus::FullyDepreciated
+        } else {
+            FixedAssetStatus::InService
+        };
+        sqlx::query(
+            "UPDATE fixed_assets SET accumulated_depreciation = $1, status = $2, updated_at = $3 WHERE id = $4",
+        )
+        .bind(accumulated)
+        .bind(status.to_string())
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        // Each elapsed month retains its own accounting date, even when
+        // several months are posted together. Any failure rolls back all of them.
+        for entry in &pending {
+            self.auto_post_depreciation_entry_tx(tx, &asset, entry.amount, entry.period).await?;
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.depreciation_posted",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "asset_id": id_str,
+                    "periods_posted": pending.len(),
+                    "accumulated_depreciation": accumulated.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::require_asset_locked(tx, id).await
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -167,70 +490,10 @@ impl PgFixedAssetRepository {
 
     /// Create a fixed asset (async)
     pub async fn create_async(&self, input: CreateFixedAsset) -> Result<FixedAsset> {
-        input.validate()?;
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let asset_number = input.asset_number.clone().unwrap_or_else(generate_asset_number);
-        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
-        let status = if input.in_service_date.is_some() {
-            FixedAssetStatus::InService
-        } else {
-            FixedAssetStatus::Draft
-        };
-        let method_json = serde_json::to_string(&input.depreciation_method)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        sqlx::query(
-            "INSERT INTO fixed_assets (id, asset_number, name, description, category, acquisition_date, acquisition_cost, salvage_value, useful_life_months, depreciation_method, status, in_service_date, location_id, asset_account_id, accumulated_depreciation_account_id, depreciation_expense_account_id, accumulated_depreciation, currency, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 0, $17, $18, $18)",
-        )
-        .bind(id)
-        .bind(&asset_number)
-        .bind(&input.name)
-        .bind(&input.description)
-        .bind(input.category.to_string())
-        .bind(input.acquisition_date)
-        .bind(input.acquisition_cost)
-        .bind(input.salvage_value)
-        .bind(i32::try_from(input.useful_life_months).unwrap_or(i32::MAX))
-        .bind(&method_json)
-        .bind(status.to_string())
-        .bind(input.in_service_date)
-        .bind(input.location_id)
-        .bind(input.asset_account_id)
-        .bind(input.accumulated_depreciation_account_id)
-        .bind(input.depreciation_expense_account_id)
-        .bind(currency.to_string())
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        sqlx::query("UPDATE fixed_assets SET acquisition_offset_account_id = $1,disposal_gain_loss_account_id = $2 WHERE id = $3").bind(input.acquisition_offset_account_id).bind(input.disposal_gain_loss_account_id).bind(id).execute(tx.as_mut()).await.map_err(map_db_error)?;
-        let asset = Self::require_asset_locked(&mut tx, id).await?;
-        let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
-        super::asset_posting::acquire(&mut tx, &asset, &gl).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fixed_asset.created",
-                aggregate_type: "fixed_asset",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "asset_number": asset.asset_number,
-                    "category": asset.category.to_string(),
-                    "acquisition_cost": asset.acquisition_cost.to_string(),
-                    "salvage_value": asset.salvage_value.to_string(),
-                    "useful_life_months": asset.useful_life_months,
-                    "currency": asset.currency.to_string(),
-                    "status": asset.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.create_tx(&mut tx, &input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(asset)
+        Ok(result)
     }
 
     /// Get a fixed asset (async)
@@ -380,94 +643,10 @@ impl PgFixedAssetRepository {
         notes: Option<String>,
     ) -> Result<FixedAsset> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let asset = Self::require_asset_locked(&mut tx, id).await?;
-        if !asset.status.can_transition_to(next) {
-            return Err(CommerceError::Conflict(format!(
-                "fixed asset cannot transition from {} to {next}",
-                asset.status
-            )));
-        }
-        let now = Utc::now();
-        match next {
-            FixedAssetStatus::InService => {
-                sqlx::query(
-                    "UPDATE fixed_assets SET status = 'in_service', in_service_date = $1, updated_at = $2 WHERE id = $3",
-                )
-                .bind(date)
-                .bind(now)
-                .bind(id)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-            }
-            FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff => {
-                let disposal = AssetDisposal::new(
-                    date,
-                    proceeds.unwrap_or(Decimal::ZERO),
-                    asset.book_value(),
-                    notes,
-                );
-                sqlx::query(
-                    "UPDATE fixed_assets SET status = $1, disposal_date = $2, disposal_proceeds = $3, disposal_book_value = $4, disposal_gain_loss = $5, disposal_notes = $6, updated_at = $7 WHERE id = $8",
-                )
-                .bind(next.to_string())
-                .bind(disposal.disposal_date)
-                .bind(disposal.proceeds)
-                .bind(disposal.book_value_at_disposal)
-                .bind(disposal.gain_loss)
-                .bind(&disposal.notes)
-                .bind(now)
-                .bind(id)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-            }
-            _ => {
-                sqlx::query("UPDATE fixed_assets SET status = $1, updated_at = $2 WHERE id = $3")
-                    .bind(next.to_string())
-                    .bind(now)
-                    .bind(id)
-                    .execute(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-            }
-        }
-        let after = Self::require_asset_locked(&mut tx, id).await?;
-        if matches!(next, FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff) {
-            let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
-            super::asset_posting::dispose(
-                &mut tx,
-                &asset,
-                date,
-                proceeds.unwrap_or(Decimal::ZERO),
-                &gl,
-            )
-            .await?;
-        } else {
-            super::asset_posting::revise(&mut tx, &asset, &after).await?;
-        }
-        let final_asset = Self::require_asset_locked(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fixed_asset.status_changed",
-                aggregate_type: "fixed_asset",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "asset_number": final_asset.asset_number,
-                    "previous_status": asset.status.to_string(),
-                    "status": final_asset.status.to_string(),
-                    "date": date.to_string(),
-                    "proceeds": proceeds.map(|p| p.to_string()),
-                    "gain_loss": final_asset.disposal.as_ref().map(|d| d.gain_loss.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let result =
+            self.transition_tx(&mut tx, id, next, date, proceeds, notes.as_deref()).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(final_asset)
+        Ok(result)
     }
 
     /// Place a draft asset in service (async).
@@ -503,73 +682,9 @@ impl PgFixedAssetRepository {
     /// Generate and persist the depreciation schedule (async)
     pub async fn generate_schedule_async(&self, id: Uuid) -> Result<DepreciationSchedule> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let asset = Self::require_asset_locked(&mut tx, id).await?;
-        let posted: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM fixed_asset_depreciation_entries WHERE asset_id = $1 AND status = 'posted'",
-        )
-        .bind(id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if posted > 0 {
-            return Err(CommerceError::Conflict(
-                "cannot regenerate a schedule with posted depreciation entries".into(),
-            ));
-        }
-        let entries = generate_depreciation_schedule(
-            asset.depreciation_method,
-            asset.acquisition_cost,
-            asset.salvage_value,
-            asset.useful_life_months,
-        );
-        if entries.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "cannot generate a time-based depreciation schedule for this asset".into(),
-            ));
-        }
-        sqlx::query("DELETE FROM fixed_asset_depreciation_entries WHERE asset_id = $1")
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        for e in &entries {
-            sqlx::query(
-                "INSERT INTO fixed_asset_depreciation_entries (asset_id, period, amount, accumulated, book_value, status)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(id)
-            .bind(i32::try_from(e.period).unwrap_or(i32::MAX))
-            .bind(e.amount)
-            .bind(e.accumulated)
-            .bind(e.book_value)
-            .bind(e.status.to_string())
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-        let id_str = id.to_string();
-        let total_depreciation = asset.depreciable_base();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fixed_asset.schedule_generated",
-                aggregate_type: "fixed_asset",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "asset_id": id_str,
-                    "entry_count": entries.len(),
-                    "total_depreciation": total_depreciation.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::generate_schedule_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(DepreciationSchedule {
-            asset_id: id,
-            method: asset.depreciation_method,
-            total_depreciation,
-            entries,
-        })
+        Ok(result)
     }
 
     /// Get the persisted depreciation schedule (async)
@@ -591,94 +706,10 @@ impl PgFixedAssetRepository {
 
     /// Post the next `periods` scheduled depreciation entries (async)
     pub async fn post_depreciation_async(&self, id: Uuid, periods: u32) -> Result<FixedAsset> {
-        if periods == 0 {
-            return Err(CommerceError::ValidationError("periods must be positive".into()));
-        }
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let asset = Self::require_asset_locked(&mut tx, id).await?;
-        if asset.status != FixedAssetStatus::InService {
-            return Err(CommerceError::Conflict(
-                "depreciation can only be posted for in-service assets".into(),
-            ));
-        }
-        let rows = sqlx::query_as::<_, DepreciationEntryRow>(
-            "SELECT * FROM fixed_asset_depreciation_entries WHERE asset_id = $1 AND status = 'scheduled' ORDER BY period LIMIT $2",
-        )
-        .bind(id)
-        .bind(i64::from(periods))
-        .fetch_all(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let pending: Vec<DepreciationEntry> =
-            rows.into_iter().map(Self::row_to_entry).collect::<Result<_>>()?;
-        if pending.is_empty() {
-            return Err(CommerceError::Conflict(
-                "no scheduled depreciation entries remain to post".into(),
-            ));
-        }
-        let today = Utc::now().date_naive();
-        for entry in &pending {
-            let end = asset.depreciation_period_end(entry.period).ok_or_else(|| {
-                CommerceError::ValidationError("Asset has no valid in-service schedule date".into())
-            })?;
-            if end > today {
-                return Err(CommerceError::Conflict(format!(
-                    "Depreciation period {} is not due until {end}",
-                    entry.period
-                )));
-            }
-        }
-        for e in &pending {
-            sqlx::query(
-                "UPDATE fixed_asset_depreciation_entries SET status = 'posted' WHERE asset_id = $1 AND period = $2",
-            )
-            .bind(id)
-            .bind(i32::try_from(e.period).unwrap_or(i32::MAX))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-        let accumulated =
-            pending.last().map(|e| e.accumulated).unwrap_or(asset.accumulated_depreciation);
-        let status = if accumulated >= asset.depreciable_base() {
-            FixedAssetStatus::FullyDepreciated
-        } else {
-            FixedAssetStatus::InService
-        };
-        sqlx::query(
-            "UPDATE fixed_assets SET accumulated_depreciation = $1, status = $2, updated_at = $3 WHERE id = $4",
-        )
-        .bind(accumulated)
-        .bind(status.to_string())
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        // Each elapsed month retains its own accounting date, even when
-        // several months are posted together. Any failure rolls back all of them.
-        for entry in &pending {
-            self.auto_post_depreciation_entry_tx(&mut tx, &asset, entry.amount, entry.period)
-                .await?;
-        }
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "fixed_asset.depreciation_posted",
-                aggregate_type: "fixed_asset",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "asset_id": id_str,
-                    "periods_posted": pending.len(),
-                    "accumulated_depreciation": accumulated.to_string(),
-                    "status": status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = self.post_depreciation_tx(&mut tx, id, periods).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.load_asset_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Create and post a balanced depreciation journal entry

@@ -21,6 +21,240 @@ pub struct SqlitePrepaymentRepository {
 }
 
 impl SqlitePrepaymentRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreatePrepayment,
+    ) -> rusqlite::Result<Prepayment> {
+        if input.amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "prepayment amount must be positive".into(),
+            )));
+        }
+        let id = PrepaymentId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let number = format!("PRE-{}", &id_str[..8]);
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        tx.execute(
+            "INSERT INTO prepayments (id, number, supplier_id, amount, remaining, currency, status, method, reference, memo, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &number,
+                input.supplier_id.to_string(),
+                input.amount.to_string(),
+                input.amount.to_string(),
+                currency.to_string(),
+                &input.method,
+                &input.reference,
+                &input.memo,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        let created = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.created",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": created.number,
+                    "supplier_id": created.supplier_id,
+                    "amount": created.amount.to_string(),
+                    "currency": created.currency.to_string(),
+                    "method": created.method,
+                    "status": created.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(created)
+    }
+    pub(super) fn apply_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PrepaymentId,
+        input: &ApplyPrepayment,
+    ) -> rusqlite::Result<Prepayment> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let prepayment =
+            Self::fetch(tx, &id_str).optional()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if prepayment.status != PrepaymentStatus::Open {
+            return Err(Self::conflict("prepayment is not open for application"));
+        }
+        if input.amount <= Decimal::ZERO {
+            return Err(Self::validation("application amount must be positive"));
+        }
+        if input.amount > prepayment.remaining {
+            return Err(Self::validation("application exceeds remaining balance"));
+        }
+        super::ap_settlement::apply(
+            tx,
+            &input.target_type.to_string(),
+            input.target_id,
+            prepayment.supplier_id,
+            prepayment.currency,
+            input.amount,
+        )?;
+        let new_remaining = prepayment.remaining - input.amount;
+        let new_status = Self::status_for(new_remaining, prepayment.status);
+        let app_id = PrepaymentApplicationId::new();
+        tx.execute(
+            "INSERT INTO prepayment_applications (id, prepayment_id, target_type, target_id, amount, reversed, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)",
+            rusqlite::params![
+                app_id.to_string(),
+                &id_str,
+                input.target_type.to_string(),
+                input.target_id.to_string(),
+                input.amount.to_string(),
+                &now,
+            ],
+        )?;
+        let rows = tx.execute(
+            "UPDATE prepayments SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.applied",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_id.to_string(),
+                    "target_type": input.target_type.to_string(),
+                    "target_id": input.target_id,
+                    "amount": input.amount.to_string(),
+                    "remaining": updated.remaining.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+    pub(super) fn reverse_application_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PrepaymentId,
+        application_id: PrepaymentApplicationId,
+    ) -> rusqlite::Result<Prepayment> {
+        let id_str = id.to_string();
+        let app_str = application_id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let row: Option<(String, i32)> = tx
+            .query_row(
+                "SELECT amount, reversed FROM prepayment_applications WHERE id = ? AND prepayment_id = ?",
+                rusqlite::params![&app_str, &id_str],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (amount_str, reversed) = row.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if reversed != 0 {
+            return Err(Self::conflict("application already reversed"));
+        }
+        let amount = parse_decimal_row(&amount_str, "supplier_application", "amount")?;
+        let prepayment = Self::fetch(tx, &id_str)?;
+        if prepayment.status == PrepaymentStatus::Refunded {
+            return Err(Self::conflict("cannot reverse against a refunded prepayment"));
+        }
+        let (target_kind, target_id) = tx.query_row(
+            "SELECT target_type,target_id FROM prepayment_applications WHERE id = ?1",
+            rusqlite::params![(uuid::Uuid::from(application_id)).to_string()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    super::parse_uuid_row(&r.get::<_, String>(1)?, "stock", "id")?,
+                ))
+            },
+        )?;
+        super::ap_settlement::apply(
+            tx,
+            &target_kind,
+            target_id,
+            prepayment.supplier_id,
+            prepayment.currency,
+            -amount,
+        )?;
+        let new_remaining = prepayment.remaining + amount;
+        let new_status = Self::status_for(new_remaining, prepayment.status);
+        let app_rows =
+            tx.execute("UPDATE prepayment_applications SET reversed = 1 WHERE id = ?", [&app_str])?;
+        let prep_rows = tx.execute(
+            "UPDATE prepayments SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
+        )?;
+        if app_rows != 1 || prep_rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.application_reversed",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_str,
+                    "target_type": target_kind,
+                    "target_id": target_id,
+                    "amount": amount.to_string(),
+                    "remaining": updated.remaining.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+    pub(super) fn refund_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PrepaymentId,
+    ) -> rusqlite::Result<Prepayment> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let prepayment = Self::fetch(tx, &id_str)?;
+        if prepayment.status == PrepaymentStatus::Cancelled {
+            return Err(Self::conflict("cannot refund a cancelled prepayment"));
+        }
+        if prepayment.status == PrepaymentStatus::Refunded {
+            return Ok(prepayment);
+        }
+        if prepayment.remaining <= Decimal::ZERO {
+            return Err(Self::conflict("Prepayment has no unused balance to refund"));
+        }
+        // Refund zeroes the remaining balance and closes the prepayment.
+        let rows = tx.execute(
+            "UPDATE prepayments SET refunded_amount=remaining,refunded_at=?1,remaining = '0', status = 'refunded', updated_at = ?1 WHERE id = ?2",
+            rusqlite::params![&now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let refunded = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "prepayment.refunded",
+                aggregate_type: "prepayment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "refunded_amount": refunded.refunded_amount.to_string(),
+                    "currency": refunded.currency.to_string(),
+                    "status": refunded.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(refunded)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -139,54 +373,7 @@ impl SqlitePrepaymentRepository {
 
 impl PrepaymentRepository for SqlitePrepaymentRepository {
     fn create(&self, input: CreatePrepayment) -> Result<Prepayment> {
-        if input.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "prepayment amount must be positive".into(),
-            ));
-        }
-        let id = PrepaymentId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let number = format!("PRE-{}", &id_str[..8]);
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            tx.execute(
-                "INSERT INTO prepayments (id, number, supplier_id, amount, remaining, currency, status, method, reference, memo, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &number,
-                    input.supplier_id.to_string(),
-                    input.amount.to_string(),
-                    input.amount.to_string(),
-                    currency.to_string(),
-                    &input.method,
-                    &input.reference,
-                    &input.memo,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            let created = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "prepayment.created",
-                    aggregate_type: "prepayment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "number": created.number,
-                        "supplier_id": created.supplier_id,
-                        "amount": created.amount.to_string(),
-                        "currency": created.currency.to_string(),
-                        "method": created.method,
-                        "status": created.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(created)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: PrepaymentId) -> Result<Option<Prepayment>> {
@@ -224,70 +411,7 @@ impl PrepaymentRepository for SqlitePrepaymentRepository {
     }
 
     fn apply(&self, id: PrepaymentId, input: ApplyPrepayment) -> Result<Prepayment> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let prepayment =
-                Self::fetch(tx, &id_str).optional()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            if prepayment.status != PrepaymentStatus::Open {
-                return Err(Self::conflict("prepayment is not open for application"));
-            }
-            if input.amount <= Decimal::ZERO {
-                return Err(Self::validation("application amount must be positive"));
-            }
-            if input.amount > prepayment.remaining {
-                return Err(Self::validation("application exceeds remaining balance"));
-            }
-            super::ap_settlement::apply(
-                tx,
-                &input.target_type.to_string(),
-                input.target_id,
-                prepayment.supplier_id,
-                prepayment.currency,
-                input.amount,
-            )?;
-            let new_remaining = prepayment.remaining - input.amount;
-            let new_status = Self::status_for(new_remaining, prepayment.status);
-            let app_id = PrepaymentApplicationId::new();
-            tx.execute(
-                "INSERT INTO prepayment_applications (id, prepayment_id, target_type, target_id, amount, reversed, created_at)
-                 VALUES (?, ?, ?, ?, ?, 0, ?)",
-                rusqlite::params![
-                    app_id.to_string(),
-                    &id_str,
-                    input.target_type.to_string(),
-                    input.target_id.to_string(),
-                    input.amount.to_string(),
-                    &now,
-                ],
-            )?;
-            let rows = tx.execute(
-                "UPDATE prepayments SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "prepayment.applied",
-                    aggregate_type: "prepayment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "application_id": app_id.to_string(),
-                        "target_type": input.target_type.to_string(),
-                        "target_id": input.target_id,
-                        "amount": input.amount.to_string(),
-                        "remaining": updated.remaining.to_string(),
-                        "status": updated.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(updated)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::apply_tx(tx, id, &input))
     }
 
     fn list_applications(&self, id: PrepaymentId) -> Result<Vec<PrepaymentApplication>> {
@@ -310,118 +434,13 @@ impl PrepaymentRepository for SqlitePrepaymentRepository {
         id: PrepaymentId,
         application_id: PrepaymentApplicationId,
     ) -> Result<Prepayment> {
-        let id_str = id.to_string();
-        let app_str = application_id.to_string();
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            let row: Option<(String, i32)> = tx
-                .query_row(
-                    "SELECT amount, reversed FROM prepayment_applications WHERE id = ? AND prepayment_id = ?",
-                    rusqlite::params![&app_str, &id_str],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let (amount_str, reversed) = row.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            if reversed != 0 {
-                return Err(Self::conflict("application already reversed"));
-            }
-            let amount = parse_decimal_row(&amount_str, "supplier_application", "amount")?;
-            let prepayment = Self::fetch(tx, &id_str)?;
-            if prepayment.status == PrepaymentStatus::Refunded {
-                return Err(Self::conflict("cannot reverse against a refunded prepayment"));
-            }
-            let (target_kind, target_id) = tx.query_row(
-                "SELECT target_type,target_id FROM prepayment_applications WHERE id = ?1",
-                rusqlite::params![(uuid::Uuid::from(application_id)).to_string()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        super::parse_uuid_row(&r.get::<_, String>(1)?, "stock", "id")?,
-                    ))
-                },
-            )?;
-            super::ap_settlement::apply(
-                tx,
-                &target_kind,
-                target_id,
-                prepayment.supplier_id,
-                prepayment.currency,
-                -amount,
-            )?;
-            let new_remaining = prepayment.remaining + amount;
-            let new_status = Self::status_for(new_remaining, prepayment.status);
-            let app_rows = tx.execute(
-                "UPDATE prepayment_applications SET reversed = 1 WHERE id = ?",
-                [&app_str],
-            )?;
-            let prep_rows = tx.execute(
-                "UPDATE prepayments SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
-            )?;
-            if app_rows != 1 || prep_rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "prepayment.application_reversed",
-                    aggregate_type: "prepayment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "application_id": app_str,
-                        "target_type": target_kind,
-                        "target_id": target_id,
-                        "amount": amount.to_string(),
-                        "remaining": updated.remaining.to_string(),
-                        "status": updated.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(updated)
+            Self::reverse_application_tx(tx, id, application_id)
         })
     }
 
     fn refund(&self, id: PrepaymentId) -> Result<Prepayment> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let prepayment = Self::fetch(tx, &id_str)?;
-            if prepayment.status == PrepaymentStatus::Cancelled {
-                return Err(Self::conflict("cannot refund a cancelled prepayment"));
-            }
-            if prepayment.status == PrepaymentStatus::Refunded {
-                return Ok(prepayment);
-            }
-            if prepayment.remaining <= Decimal::ZERO {
-                return Err(Self::conflict("Prepayment has no unused balance to refund"));
-            }
-            // Refund zeroes the remaining balance and closes the prepayment.
-            let rows = tx.execute(
-                "UPDATE prepayments SET refunded_amount=remaining,refunded_at=?1,remaining = '0', status = 'refunded', updated_at = ?1 WHERE id = ?2",
-                rusqlite::params![&now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let refunded = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "prepayment.refunded",
-                    aggregate_type: "prepayment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "refunded_amount": refunded.refunded_amount.to_string(),
-                        "currency": refunded.currency.to_string(),
-                        "status": refunded.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(refunded)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::refund_tx(tx, id))
     }
 }
 

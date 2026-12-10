@@ -574,6 +574,155 @@ pub struct SqlitePaymentRepository {
 }
 
 impl SqlitePaymentRepository {
+    fn read_payment_on(conn: &rusqlite::Connection, id: PaymentId) -> rusqlite::Result<Payment> {
+        conn.query_row(
+            "SELECT * FROM payments WHERE id = ?",
+            [id.to_string()],
+            Self::row_to_payment,
+        )
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PaymentId,
+        input: &UpdatePayment,
+    ) -> rusqlite::Result<Payment> {
+        let now = chrono::Utc::now();
+
+        let payment = Self::read_payment_on(tx, id).map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => domain_err(CommerceError::NotFound),
+            other => other,
+        })?;
+        let current = payment.status;
+        let target = input.status.unwrap_or(current);
+        if !payment_transition_allowed(current, target) {
+            return Err(domain_err(transition_conflict(current, target)));
+        }
+        ensure_not_refund_by_status_flip(current, target).map_err(domain_err)?;
+
+        // A write that moves the payment from a non-capturing status into a
+        // capturing one re-acquires a slice of the order total, so it gets
+        // the same in-transaction order guards as `mark_completed`
+        // (capacity, order status, currency). Today no legal edge does this
+        // (every non-capturing status is terminal), so this is the guard
+        // that keeps `update` honest if the state machine ever grows one.
+        if !is_capturing(current) && is_capturing(target) {
+            if let Some(order_id) = payment.order_id {
+                check_order_capture_capacity_tx(
+                    tx,
+                    &order_id.to_string(),
+                    Some(&id.to_string()),
+                    payment.amount,
+                    payment.currency,
+                )?;
+            }
+        }
+
+        // A lost chargeback is recorded on the ledger after the status
+        // write; keep the pre-write payment for it.
+        let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
+        let sql = format!(
+            "UPDATE payments SET status = ?, external_id = ?, failure_reason = ?,
+             failure_code = ?, metadata = ?, updated_at = ? WHERE id = ? AND status IN ({})",
+            statuses_allowing_transition_to(target)
+        );
+        let rows = tx.execute(
+            &sql,
+            params![
+                target.to_string(),
+                input.external_id.clone().or(payment.external_id),
+                input.failure_reason.clone().or(payment.failure_reason),
+                input.failure_code.clone().or(payment.failure_code),
+                input.metadata.clone().or(payment.metadata),
+                now.to_rfc3339(),
+                id.to_string(),
+            ],
+        )?;
+        if rows == 0 {
+            return Err(domain_err(transition_conflict(current, target)));
+        }
+        if target == PaymentTransactionStatus::Cancelled {
+            super::ledger_reversal::reverse_source(tx, "payment", id.into(), now.date_naive())?;
+        }
+        if target == PaymentTransactionStatus::Completed {
+            super::ledger_payment::payment(tx, id.into())?;
+        }
+        if let Some(disputed) = &chargeback {
+            record_lost_chargeback_tx(tx, disputed, now)?;
+        }
+        if current != target {
+            if let Some(order_id) = payment.order_id {
+                sync_order_payment_status_tx(tx, &order_id.to_string(), now)?;
+            }
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "payment.updated",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "order_id": payment.order_id.map(|oid| oid.to_string()),
+                    "previous_status": current.to_string(),
+                    "status": target.to_string(),
+                    "amount": payment.amount.to_string(),
+                    "currency": payment.currency.as_str(),
+                }),
+            },
+        )?;
+        Self::read_payment_on(tx, id)
+    }
+    pub(super) fn mark_failed_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PaymentId,
+        reason: &str,
+        code: Option<&str>,
+    ) -> rusqlite::Result<Payment> {
+        let now = chrono::Utc::now();
+        let target = PaymentTransactionStatus::Failed;
+
+        let raw_status: String = tx
+            .query_row("SELECT status FROM payments WHERE id = ?", [id.to_string()], |row| {
+                row.get(0)
+            })
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => domain_err(CommerceError::NotFound),
+                other => other,
+            })?;
+        let current: PaymentTransactionStatus = parse_enum_row(&raw_status, "payment", "status")?;
+
+        let sql = format!(
+            "UPDATE payments SET status = ?, failure_reason = ?, failure_code = ?,
+             updated_at = ? WHERE id = ? AND status IN ({})",
+            statuses_allowing_transition_to(target)
+        );
+        let rows = tx.execute(
+            &sql,
+            params![target.to_string(), reason, code, now.to_rfc3339(), id.to_string()],
+        )?;
+        if rows == 0 {
+            return Err(domain_err(transition_conflict(current, target)));
+        }
+        sync_order_payment_status_for_payment_tx(tx, &id.to_string(), now)?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx,
+            RecordedFact {
+                event_type: "payment.failed",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "previous_status": current.to_string(),
+                    "status": target.to_string(),
+                    "failure_code": code,
+                }),
+            },
+        )?;
+        Self::read_payment_on(tx, id)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -1048,13 +1197,7 @@ impl PaymentRepository for SqlitePaymentRepository {
 
     fn get(&self, id: PaymentId) -> Result<Option<Payment>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let mut stmt = conn.prepare("SELECT * FROM payments WHERE id = ?").map_err(map_db_error)?;
-        let result = stmt.query_row([id.to_string()], Self::row_to_payment);
-        match result {
-            Ok(payment) => Ok(Some(payment)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        Self::read_payment_on(&conn, id).optional().map_err(map_db_error)
     }
 
     fn get_by_number(&self, payment_number: &str) -> Result<Option<Payment>> {
@@ -1096,102 +1239,7 @@ impl PaymentRepository for SqlitePaymentRepository {
     /// status it already has) is always a legal self-transition and never
     /// conflicts.
     fn update(&self, id: PaymentId, input: UpdatePayment) -> Result<Payment> {
-        let now = chrono::Utc::now();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let payment = tx
-                .query_row(
-                    "SELECT * FROM payments WHERE id = ?",
-                    [id.to_string()],
-                    Self::row_to_payment,
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => domain_err(CommerceError::NotFound),
-                    other => other,
-                })?;
-            let current = payment.status;
-            let target = input.status.unwrap_or(current);
-            if !payment_transition_allowed(current, target) {
-                return Err(domain_err(transition_conflict(current, target)));
-            }
-            ensure_not_refund_by_status_flip(current, target).map_err(domain_err)?;
-
-            // A write that moves the payment from a non-capturing status into a
-            // capturing one re-acquires a slice of the order total, so it gets
-            // the same in-transaction order guards as `mark_completed`
-            // (capacity, order status, currency). Today no legal edge does this
-            // (every non-capturing status is terminal), so this is the guard
-            // that keeps `update` honest if the state machine ever grows one.
-            if !is_capturing(current) && is_capturing(target) {
-                if let Some(order_id) = payment.order_id {
-                    check_order_capture_capacity_tx(
-                        tx,
-                        &order_id.to_string(),
-                        Some(&id.to_string()),
-                        payment.amount,
-                        payment.currency,
-                    )?;
-                }
-            }
-
-            // A lost chargeback is recorded on the ledger after the status
-            // write; keep the pre-write payment for it.
-            let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
-            let sql = format!(
-                "UPDATE payments SET status = ?, external_id = ?, failure_reason = ?,
-                 failure_code = ?, metadata = ?, updated_at = ? WHERE id = ? AND status IN ({})",
-                statuses_allowing_transition_to(target)
-            );
-            let rows = tx.execute(
-                &sql,
-                params![
-                    target.to_string(),
-                    input.external_id.clone().or(payment.external_id),
-                    input.failure_reason.clone().or(payment.failure_reason),
-                    input.failure_code.clone().or(payment.failure_code),
-                    input.metadata.clone().or(payment.metadata),
-                    now.to_rfc3339(),
-                    id.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(domain_err(transition_conflict(current, target)));
-            }
-            if target == PaymentTransactionStatus::Cancelled {
-                super::ledger_reversal::reverse_source(tx, "payment", id.into(), now.date_naive())?;
-            }
-            if target == PaymentTransactionStatus::Completed {
-                super::ledger_payment::payment(tx, id.into())?;
-            }
-            if let Some(disputed) = &chargeback {
-                record_lost_chargeback_tx(tx, disputed, now)?;
-            }
-            if current != target {
-                if let Some(order_id) = payment.order_id {
-                    sync_order_payment_status_tx(tx, &order_id.to_string(), now)?;
-                }
-            }
-            let id_str = id.to_string();
-            record_outbox_fact(
-                tx,
-                RecordedFact {
-                    event_type: "payment.updated",
-                    aggregate_type: "payment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "payment_id": id_str,
-                        "order_id": payment.order_id.map(|oid| oid.to_string()),
-                        "previous_status": current.to_string(),
-                        "status": target.to_string(),
-                        "amount": payment.amount.to_string(),
-                        "currency": payment.currency.as_str(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: PaymentFilter) -> Result<Vec<Payment>> {
@@ -1293,53 +1341,7 @@ impl PaymentRepository for SqlitePaymentRepository {
     /// is not a capturing status — flipping it would release the order-total
     /// slice the capture is consuming and let the order be captured again.
     fn mark_failed(&self, id: PaymentId, reason: &str, code: Option<&str>) -> Result<Payment> {
-        let now = chrono::Utc::now();
-        let target = PaymentTransactionStatus::Failed;
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let raw_status: String = tx
-                .query_row("SELECT status FROM payments WHERE id = ?", [id.to_string()], |row| {
-                    row.get(0)
-                })
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => domain_err(CommerceError::NotFound),
-                    other => other,
-                })?;
-            let current: PaymentTransactionStatus =
-                parse_enum_row(&raw_status, "payment", "status")?;
-
-            let sql = format!(
-                "UPDATE payments SET status = ?, failure_reason = ?, failure_code = ?,
-                 updated_at = ? WHERE id = ? AND status IN ({})",
-                statuses_allowing_transition_to(target)
-            );
-            let rows = tx.execute(
-                &sql,
-                params![target.to_string(), reason, code, now.to_rfc3339(), id.to_string()],
-            )?;
-            if rows == 0 {
-                return Err(domain_err(transition_conflict(current, target)));
-            }
-            sync_order_payment_status_for_payment_tx(tx, &id.to_string(), now)?;
-            let id_str = id.to_string();
-            record_outbox_fact(
-                tx,
-                RecordedFact {
-                    event_type: "payment.failed",
-                    aggregate_type: "payment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "payment_id": id_str,
-                        "previous_status": current.to_string(),
-                        "status": target.to_string(),
-                        "failure_code": code,
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| Self::mark_failed_tx(tx, id, reason, code))
     }
 
     /// Cancel a payment. Routes through [`Self::update`], so the state machine

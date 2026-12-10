@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { getBindingClassBody, parseBindingGetters } from './binding-accessor-parity.js';
 import { DOMAIN_TOOL_ARRAYS } from '../tools/domain-registry.js';
 
 export { DOMAIN_TOOL_ARRAYS };
@@ -757,24 +758,12 @@ export function readCommerceBindingSource() {
 }
 
 export function getBindingClassMethodNames(source, className) {
-  const escapedClassName = className.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const classMatch = source.match(
-    new RegExp(`export declare class ${escapedClassName} \\{([\\s\\S]*?)\\n\\}`, 'm'),
-  );
-
-  if (!classMatch) {
-    throw new Error(`Unable to locate Commerce binding class "${className}"`);
-  }
-
-  return new Set([...classMatch[1].matchAll(/^\s+([A-Za-z0-9]+)\(/gm)].map((match) => match[1]));
+  const body = getBindingClassBody(source, className);
+  return new Set([...body.matchAll(/^\s+([A-Za-z0-9]+)\(/gm)].map((match) => match[1]));
 }
 
-export function buildMcpApiCoverage() {
-  const source = readCommerceBindingSource();
-  const getterNames = new Set(
-    [...source.matchAll(/get\s+([A-Za-z0-9]+)\(\):\s+[A-Za-z0-9]+/g)].map((match) => match[1]),
-  );
-
+export function getCommerceDomainGetterNames(source) {
+  const getterNames = new Set(parseBindingGetters(source));
   getterNames.delete('customStates');
   getterNames.delete('events');
   // A value getter (whether `close()` has run), not a sub-API.
@@ -782,7 +771,12 @@ export function buildMcpApiCoverage() {
   // Full-store kernel receipt audit export is an operator-only API, not an
   // automatically exposed MCP tool domain.
   getterNames.delete('kernelAudit');
+  return getterNames;
+}
 
+export function buildMcpApiCoverage() {
+  const source = readCommerceBindingSource();
+  const getterNames = getCommerceDomainGetterNames(source);
   const getters = [...getterNames].sort().map((getter) => {
     const moduleName = COMMERCE_GETTER_TO_MODULE[getter] ?? null;
     return {

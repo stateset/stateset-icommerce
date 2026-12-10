@@ -216,7 +216,9 @@ fn kernel_event_sequence(body: &str) -> Vec<String> {
             start -= 1;
         }
         let callee = &body[start..index];
-        let label = if callee.starts_with("replay_or_conflict") {
+        let label = if callee == "repository_step" {
+            "transactional_repository_step"
+        } else if callee.starts_with("replay_or_conflict") {
             "replay"
         } else if callee.starts_with("guard_receipt") {
             "guard"
@@ -269,10 +271,30 @@ fn executor_ops(source: &str) -> Vec<(String, String)> {
     ops
 }
 
+fn executor_modules(backend: &str) -> Vec<(String, String)> {
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(backend).join("kernel_executor");
+    rs_files(&dir)
+        .into_iter()
+        .map(|file| {
+            let source = fs::read_to_string(dir.join(&file)).expect("read kernel executor module");
+            (file, source)
+        })
+        .collect()
+}
+
+fn all_executor_ops(backend: &str, primary: &str) -> Vec<(String, String)> {
+    let mut ops = executor_ops(primary);
+    for (_, source) in executor_modules(backend) {
+        ops.extend(executor_ops(&source));
+    }
+    ops
+}
+
 #[test]
 fn kernel_executors_expose_the_same_op_semantics_on_both_backends() {
-    let sqlite_ops = executor_ops(SQLITE_EXECUTOR);
-    let postgres_ops = executor_ops(POSTGRES_EXECUTOR);
+    let sqlite_ops = all_executor_ops("sqlite", SQLITE_EXECUTOR);
+    let postgres_ops = all_executor_ops("postgres", POSTGRES_EXECUTOR);
     assert!(
         sqlite_ops.len() >= 20,
         "capability_parity_gate: parsed only {} sqlite kernel ops — the parser is broken",
@@ -335,6 +357,33 @@ fn every_kernel_op_runs_the_shared_envelope_guard_chain() {
                  envelope chain (it names `kernel.command_type_mismatch` itself). That check \
                  belongs to `EnvelopeGuard`, which also enforces actor coherence."
             );
+        }
+    }
+}
+
+#[test]
+fn every_repository_command_uses_the_transactional_envelope_guard() {
+    for backend in ["sqlite", "postgres"] {
+        let modules = executor_modules(backend);
+        let repository = &modules.iter().find(|(name, _)| name == "repository.rs").unwrap().1;
+        let shared = repository.split_once("fn execute_").unwrap().0;
+        assert!(shared.contains("CommandRun::prepare("));
+        assert!(shared.contains("EnvelopeGuard::unversioned("));
+        assert!(shared.contains("settled_receipt_tx("));
+        for (file, source) in modules {
+            for (op, body) in executor_ops(&source) {
+                if op == "execute_pair_print_station" {
+                    assert!(
+                        body.contains("self.execute_pair_print_station_with_token"),
+                        "{backend}: {op} lost its secure pairing path"
+                    );
+                } else {
+                    assert!(
+                        body.contains(".repository_step("),
+                        "{backend}/{file}: {op} bypasses the guarded receipt transaction"
+                    );
+                }
+            }
         }
     }
 }

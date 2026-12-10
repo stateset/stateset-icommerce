@@ -757,6 +757,186 @@ pub(crate) async fn complete_refund_pg(
 }
 
 impl PgPaymentRepository {
+    async fn read_payment_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Payment>> {
+        let row = sqlx::query_as::<_, PaymentRow>(
+            "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
+             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
+             description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
+             FROM payments WHERE id = $1"
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_payment).transpose()
+    }
+    pub(super) async fn update_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdatePayment,
+    ) -> Result<Payment> {
+        let now = Utc::now();
+
+        let row = sqlx::query_as::<_, PaymentRow>(
+            "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
+             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
+             description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
+             FROM payments WHERE id = $1 FOR UPDATE"
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let payment = Self::row_to_payment(row)?;
+        let current = payment.status;
+        let target = input.status.unwrap_or(current);
+        if !payment_transition_allowed(current, target) {
+            return Err(transition_conflict(current, target));
+        }
+        ensure_not_refund_by_status_flip(current, target)?;
+
+        // A write that moves the payment from a non-capturing status into a
+        // capturing one re-acquires a slice of the order total, so it gets the
+        // same in-transaction order guards as `mark_completed_async` (capacity,
+        // order status, currency). Today no legal edge does this (every
+        // non-capturing status is terminal), so this is the guard that keeps
+        // `update` honest if the state machine ever grows one.
+        if !is_capturing(current) && is_capturing(target) {
+            if let Some(order_id) = payment.order_id {
+                check_order_capture_capacity_pg(
+                    tx.as_mut(),
+                    order_id.into_uuid(),
+                    Some(id),
+                    payment.amount,
+                    payment.currency,
+                )
+                .await?;
+            }
+        }
+
+        // A lost chargeback is recorded on the ledger after the status write;
+        // keep the pre-write payment for it.
+        let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
+        let rows = sqlx::query(
+            "UPDATE payments SET status = $1, external_id = $2, failure_reason = $3,
+             failure_code = $4, metadata = $5, updated_at = $6
+             WHERE id = $7 AND status = ANY($8)",
+        )
+        .bind(target.to_string())
+        .bind(input.external_id.or(payment.external_id))
+        .bind(input.failure_reason.or(payment.failure_reason))
+        .bind(input.failure_code.or(payment.failure_code))
+        .bind(input.metadata.or(payment.metadata))
+        .bind(now)
+        .bind(id)
+        .bind(statuses_allowing_transition_to(target))
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows == 0 {
+            return Err(transition_conflict(current, target));
+        }
+        if target == PaymentTransactionStatus::Cancelled {
+            let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
+            super::ledger_reversal::reverse_source(tx, &gl, "payment", id, now.date_naive())
+                .await?;
+        }
+        if target == PaymentTransactionStatus::Completed {
+            super::ledger_payment::payment(tx, id).await?;
+        }
+        if let Some(disputed) = &chargeback {
+            record_lost_chargeback_pg(tx, disputed, now).await?;
+        }
+        if current != target {
+            if let Some(order_id) = payment.order_id {
+                sync_order_payment_status_pg(tx.as_mut(), order_id.into_uuid(), now).await?;
+            }
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payment.updated",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "order_id": payment.order_id.map(|oid| oid.to_string()),
+                    "previous_status": current.to_string(),
+                    "status": target.to_string(),
+                    "amount": payment.amount.to_string(),
+                    "currency": payment.currency.as_str(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn mark_failed_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        reason: &str,
+        code: Option<&str>,
+    ) -> Result<Payment> {
+        let now = Utc::now();
+        let target = PaymentTransactionStatus::Failed;
+
+        let (raw_status,): (String,) =
+            sqlx::query_as("SELECT status FROM payments WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let current: PaymentTransactionStatus = raw_status.parse().map_err(|_| {
+            CommerceError::DatabaseError(format!("Invalid payment status '{raw_status}'"))
+        })?;
+
+        let rows = sqlx::query(
+            "UPDATE payments SET status = $1, failure_reason = $2, failure_code = $3,
+             updated_at = $4 WHERE id = $5 AND status = ANY($6)",
+        )
+        .bind(target.to_string())
+        .bind(reason)
+        .bind(code)
+        .bind(now)
+        .bind(id)
+        .bind(statuses_allowing_transition_to(target))
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if rows == 0 {
+            return Err(transition_conflict(current, target));
+        }
+        sync_order_payment_status_for_payment_pg(tx.as_mut(), id, now).await?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "payment.failed",
+                aggregate_type: "payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "payment_id": id_str,
+                    "previous_status": current.to_string(),
+                    "status": target.to_string(),
+                    "failure_code": code,
+                }),
+            },
+        )
+        .await?;
+
+        Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -1059,19 +1239,8 @@ impl PgPaymentRepository {
 
     /// Get payment by ID (async)
     pub async fn get_async(&self, id: Uuid) -> Result<Option<Payment>> {
-        let row = sqlx::query_as::<_, PaymentRow>(
-            "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
-             card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
-             description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
-             FROM payments WHERE id = $1"
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_payment).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_payment_on(&mut conn, id).await
     }
 
     /// Get payment by number (async)
@@ -1139,108 +1308,10 @@ impl PgPaymentRepository {
     /// status it already has) is always a legal self-transition and never
     /// conflicts.
     pub async fn update_async(&self, id: Uuid, input: UpdatePayment) -> Result<Payment> {
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let row = sqlx::query_as::<_, PaymentRow>(
-            "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
-             card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
-             description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
-             FROM payments WHERE id = $1 FOR UPDATE"
-        )
-        .bind(id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let payment = Self::row_to_payment(row)?;
-        let current = payment.status;
-        let target = input.status.unwrap_or(current);
-        if !payment_transition_allowed(current, target) {
-            return Err(transition_conflict(current, target));
-        }
-        ensure_not_refund_by_status_flip(current, target)?;
-
-        // A write that moves the payment from a non-capturing status into a
-        // capturing one re-acquires a slice of the order total, so it gets the
-        // same in-transaction order guards as `mark_completed_async` (capacity,
-        // order status, currency). Today no legal edge does this (every
-        // non-capturing status is terminal), so this is the guard that keeps
-        // `update` honest if the state machine ever grows one.
-        if !is_capturing(current) && is_capturing(target) {
-            if let Some(order_id) = payment.order_id {
-                check_order_capture_capacity_pg(
-                    tx.as_mut(),
-                    order_id.into_uuid(),
-                    Some(id),
-                    payment.amount,
-                    payment.currency,
-                )
-                .await?;
-            }
-        }
-
-        // A lost chargeback is recorded on the ledger after the status write;
-        // keep the pre-write payment for it.
-        let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
-        let rows = sqlx::query(
-            "UPDATE payments SET status = $1, external_id = $2, failure_reason = $3,
-             failure_code = $4, metadata = $5, updated_at = $6
-             WHERE id = $7 AND status = ANY($8)",
-        )
-        .bind(target.to_string())
-        .bind(input.external_id.or(payment.external_id))
-        .bind(input.failure_reason.or(payment.failure_reason))
-        .bind(input.failure_code.or(payment.failure_code))
-        .bind(input.metadata.or(payment.metadata))
-        .bind(now)
-        .bind(id)
-        .bind(statuses_allowing_transition_to(target))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if rows == 0 {
-            return Err(transition_conflict(current, target));
-        }
-        if target == PaymentTransactionStatus::Cancelled {
-            let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
-            super::ledger_reversal::reverse_source(&mut tx, &gl, "payment", id, now.date_naive())
-                .await?;
-        }
-        if target == PaymentTransactionStatus::Completed {
-            super::ledger_payment::payment(&mut tx, id).await?;
-        }
-        if let Some(disputed) = &chargeback {
-            record_lost_chargeback_pg(&mut tx, disputed, now).await?;
-        }
-        if current != target {
-            if let Some(order_id) = payment.order_id {
-                sync_order_payment_status_pg(tx.as_mut(), order_id.into_uuid(), now).await?;
-            }
-        }
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "payment.updated",
-                aggregate_type: "payment",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "payment_id": id_str,
-                    "order_id": payment.order_id.map(|oid| oid.to_string()),
-                    "previous_status": current.to_string(),
-                    "status": target.to_string(),
-                    "amount": payment.amount.to_string(),
-                    "currency": payment.currency.as_str(),
-                }),
-            },
-        )
-        .await?;
+        let payment = self.update_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(payment)
     }
 
     /// List payments (async)
@@ -1389,58 +1460,10 @@ impl PgPaymentRepository {
         reason: &str,
         code: Option<&str>,
     ) -> Result<Payment> {
-        let now = Utc::now();
-        let target = PaymentTransactionStatus::Failed;
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let (raw_status,): (String,) =
-            sqlx::query_as("SELECT status FROM payments WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        let current: PaymentTransactionStatus = raw_status.parse().map_err(|_| {
-            CommerceError::DatabaseError(format!("Invalid payment status '{raw_status}'"))
-        })?;
-
-        let rows = sqlx::query(
-            "UPDATE payments SET status = $1, failure_reason = $2, failure_code = $3,
-             updated_at = $4 WHERE id = $5 AND status = ANY($6)",
-        )
-        .bind(target.to_string())
-        .bind(reason)
-        .bind(code)
-        .bind(now)
-        .bind(id)
-        .bind(statuses_allowing_transition_to(target))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if rows == 0 {
-            return Err(transition_conflict(current, target));
-        }
-        sync_order_payment_status_for_payment_pg(tx.as_mut(), id, now).await?;
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "payment.failed",
-                aggregate_type: "payment",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "payment_id": id_str,
-                    "previous_status": current.to_string(),
-                    "status": target.to_string(),
-                    "failure_code": code,
-                }),
-            },
-        )
-        .await?;
+        let payment = Self::mark_failed_tx(&mut tx, id, reason, code).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(payment)
     }
 
     /// Cancel payment (async)

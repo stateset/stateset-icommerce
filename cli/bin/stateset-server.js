@@ -126,6 +126,7 @@ ${chalk.dim('COMMON OPTIONS:')}
   --kernel-policy <path>     Trusted kernel policy JSON for governed MCP writes
   --kernel-principal <path>  Trusted kernel principal JSON
   --kernel-store-id <id>     Logical store ID scope for kernel policy
+  --kernel-host-effects <path>  Operator-owned provider and file bindings (env STATESET_KERNEL_HOST_EFFECTS)
   --tenant-id <id>           Tenant ID scope for \`init --strict\` (default: tenant:local)
   --agent-id <id>            Principal agent ID for \`init --strict\` (default: agent:icommerce-operator)
   --delegated-by <id>        Delegating operator ID for \`init --strict\` (default: user:operator)
@@ -791,6 +792,7 @@ async function cmdRun(values) {
     policyPath: values['kernel-policy'],
     principalPath: values['kernel-principal'],
     storeId: values['kernel-store-id'],
+    hostEffectsPath: values['kernel-host-effects'],
     strict: Boolean(values.strict),
   });
 
@@ -934,6 +936,8 @@ async function cmdStart(values) {
   if (values['kernel-policy']) runArgs.push('--kernel-policy', values['kernel-policy']);
   if (values['kernel-principal']) runArgs.push('--kernel-principal', values['kernel-principal']);
   if (values['kernel-store-id']) runArgs.push('--kernel-store-id', values['kernel-store-id']);
+  if (values['kernel-host-effects'])
+    runArgs.push('--kernel-host-effects', values['kernel-host-effects']);
   if (values['public-url']) runArgs.push('--public-url', values['public-url']);
   if (values['push-relay-url']) runArgs.push('--push-relay-url', values['push-relay-url']);
   if (values['backup-interval-hours']) {
@@ -950,6 +954,7 @@ async function cmdStart(values) {
       policyPath: values['kernel-policy'],
       principalPath: values['kernel-principal'],
       storeId: values['kernel-store-id'],
+      hostEffectsPath: values['kernel-host-effects'],
       strict: true,
     });
     runArgs.push('--strict');
@@ -3270,6 +3275,9 @@ async function cmdInstall(values, uninstall = false) {
     kernelPolicy: values['kernel-policy'] ? path.resolve(values['kernel-policy']) : null,
     kernelPrincipal: values['kernel-principal'] ? path.resolve(values['kernel-principal']) : null,
     kernelStoreId: values['kernel-store-id'] || null,
+    kernelHostEffects: values['kernel-host-effects']
+      ? path.resolve(values['kernel-host-effects'])
+      : null,
     backupIntervalHours: values['backup-interval-hours']
       ? Number(values['backup-interval-hours'])
       : null,
@@ -3284,6 +3292,7 @@ async function cmdInstall(values, uninstall = false) {
       policyPath: values['kernel-policy'],
       principalPath: values['kernel-principal'],
       storeId: values['kernel-store-id'],
+      hostEffectsPath: values['kernel-host-effects'],
       strict: true,
     });
   }
@@ -4046,6 +4055,7 @@ async function main() {
       'kernel-policy': { type: 'string' },
       'kernel-principal': { type: 'string' },
       'kernel-store-id': { type: 'string' },
+      'kernel-host-effects': { type: 'string' },
       secret: { type: 'string' },
       'auto-task': { type: 'string' },
       reconcile: { type: 'boolean', default: false },

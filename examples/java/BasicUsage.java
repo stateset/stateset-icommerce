@@ -8,8 +8,8 @@
  * - Order processing
  * - Analytics
  *
- * Compile with: javac -d . -cp stateset-embedded-2.0.0.jar BasicUsage.java
- * Run with: java -cp .:stateset-embedded-2.0.0.jar com.stateset.examples.BasicUsage
+ * Compile with: javac -d . -cp stateset-embedded-2.1.0.jar BasicUsage.java
+ * Run with: java -cp .:stateset-embedded-2.1.0.jar com.stateset.examples.BasicUsage
  */
 
 package com.stateset.examples;

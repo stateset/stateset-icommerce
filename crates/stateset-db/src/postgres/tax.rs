@@ -110,6 +110,344 @@ struct TaxSettingsRow {
 }
 
 impl PgTaxRepository {
+    pub(super) async fn get_settings_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    ) -> Result<TaxSettings> {
+        let row = sqlx::query_as::<_, TaxSettingsRow>(
+            "SELECT id, enabled, calculation_method, compound_method, tax_shipping, tax_handling,
+                    tax_gift_wrap, origin_address, default_product_category, rounding_mode,
+                    decimal_places, validate_addresses, tax_provider, provider_credentials,
+                    created_at, updated_at
+             FROM tax_settings WHERE id = 'default'",
+        )
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        match row {
+            Some(settings_row) => Self::row_to_settings(settings_row),
+            None => Ok(TaxSettings::default()),
+        }
+    }
+
+    pub(super) async fn get_jurisdiction_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<TaxJurisdiction>> {
+        let row = sqlx::query_as::<_, TaxJurisdictionRow>(
+            "SELECT id, parent_id, name, code, level, country_code, state_code, county, city, postal_codes, active, created_at, updated_at
+             FROM tax_jurisdictions WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_jurisdiction).transpose()
+    }
+
+    pub(super) async fn get_rate_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<TaxRate>> {
+        let row = sqlx::query_as::<_, TaxRateRow>(
+            "SELECT id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority,
+                    threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at
+             FROM tax_rates WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_rate).transpose()
+    }
+
+    pub(super) async fn get_exemption_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<TaxExemption>> {
+        let row = sqlx::query_as::<_, TaxExemptionRow>(
+            "SELECT id, customer_id, exemption_type, certificate_number, issuing_authority,
+                    jurisdiction_ids, exempt_categories, effective_from, expires_at, verified,
+                    verified_at, notes, active, created_at, updated_at
+             FROM tax_exemptions WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_exemption).transpose()
+    }
+
+    pub(super) async fn create_jurisdiction_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateTaxJurisdiction,
+    ) -> Result<TaxJurisdiction> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let code = normalize_code(&input.code);
+        let country_code = normalize_code(&input.country_code);
+        let state_code = input.state_code.as_deref().map(normalize_code);
+        let postal_codes = serde_json::to_value(&input.postal_codes)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO tax_jurisdictions (
+                id, parent_id, name, code, level, country_code, state_code, county, city,
+                postal_codes, active, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12)
+            "#,
+        )
+        .bind(id)
+        .bind(input.parent_id)
+        .bind(&input.name)
+        .bind(&code)
+        .bind(input.level.to_string())
+        .bind(&country_code)
+        .bind(&state_code)
+        .bind(&input.county)
+        .bind(&input.city)
+        .bind(postal_codes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.jurisdiction_created",
+                aggregate_type: "tax_jurisdiction",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "jurisdiction_id": &id_str,
+                    "code": &code,
+                    "level": input.level.to_string(),
+                    "country_code": &country_code,
+                    "state_code": &state_code,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_jurisdiction_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn create_rate_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateTaxRate,
+    ) -> Result<TaxRate> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let tax_type = input.tax_type.to_string();
+        let category = input.product_category.to_string();
+
+        sqlx::query(
+            r#"
+            INSERT INTO tax_rates (
+                id, jurisdiction_id, tax_type, product_category, rate, name, description,
+                is_compound, priority, threshold_min, threshold_max, fixed_amount,
+                effective_from, effective_to, active, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$15,$16)
+            "#,
+        )
+        .bind(id)
+        .bind(input.jurisdiction_id)
+        .bind(&tax_type)
+        .bind(&category)
+        .bind(input.rate)
+        .bind(&input.name)
+        .bind(&input.description)
+        .bind(input.is_compound)
+        .bind(input.priority)
+        .bind(input.threshold_min)
+        .bind(input.threshold_max)
+        .bind(input.fixed_amount)
+        .bind(input.effective_from)
+        .bind(input.effective_to)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.rate_created",
+                aggregate_type: "tax_rate",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "rate_id": &id_str,
+                    "jurisdiction_id": input.jurisdiction_id.to_string(),
+                    "tax_type": &tax_type,
+                    "product_category": &category,
+                    "rate": input.rate.to_string(),
+                    "is_compound": input.is_compound,
+                    "priority": input.priority,
+                    "effective_from": input.effective_from.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_rate_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn create_exemption_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateTaxExemption,
+    ) -> Result<TaxExemption> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let jurisdiction_ids: Vec<String> =
+            input.jurisdiction_ids.iter().map(|id| id.to_string()).collect();
+        let exempt_categories: Vec<String> =
+            input.exempt_categories.iter().map(|cat| cat.to_string()).collect();
+
+        sqlx::query(
+            r#"
+            INSERT INTO tax_exemptions (
+                id, customer_id, exemption_type, certificate_number, issuing_authority,
+                jurisdiction_ids, exempt_categories, effective_from, expires_at, verified,
+                verified_at, notes, active, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,NULL,$10,true,$11,$12)
+            "#,
+        )
+        .bind(id)
+        .bind(input.customer_id)
+        .bind(input.exemption_type.to_string())
+        .bind(&input.certificate_number)
+        .bind(&input.issuing_authority)
+        .bind(serde_json::to_value(&jurisdiction_ids).unwrap_or_default())
+        .bind(serde_json::to_value(&exempt_categories).unwrap_or_default())
+        .bind(input.effective_from)
+        .bind(input.expires_at)
+        .bind(&input.notes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.exemption_created",
+                aggregate_type: "tax_exemption",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "exemption_id": &id_str,
+                    "customer_id": input.customer_id.to_string(),
+                    "exemption_type": input.exemption_type.to_string(),
+                    "jurisdiction_count": jurisdiction_ids.len(),
+                    "exempt_category_count": exempt_categories.len(),
+                    "effective_from": input.effective_from.to_string(),
+                    "verified": false,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_exemption_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn update_settings_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        settings: TaxSettings,
+    ) -> Result<TaxSettings> {
+        if settings.valid_decimal_places().is_none() {
+            return Err(CommerceError::InvalidInput {
+                field: "decimal_places".into(),
+                message: "must be between 0 and 28".into(),
+            });
+        }
+        let origin_address = settings
+            .origin_address
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let calc_method = settings.calculation_method.to_string();
+        let compound_method = settings.compound_method.to_string();
+        let default_product_category = settings.default_product_category.to_string();
+
+        sqlx::query(
+            r#"
+            INSERT INTO tax_settings (
+                id, enabled, calculation_method, compound_method, tax_shipping, tax_handling,
+                tax_gift_wrap, origin_address, default_product_category, rounding_mode,
+                decimal_places, validate_addresses, tax_provider, provider_credentials, updated_at
+            ) VALUES (
+                'default', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                enabled = EXCLUDED.enabled,
+                calculation_method = EXCLUDED.calculation_method,
+                compound_method = EXCLUDED.compound_method,
+                tax_shipping = EXCLUDED.tax_shipping,
+                tax_handling = EXCLUDED.tax_handling,
+                tax_gift_wrap = EXCLUDED.tax_gift_wrap,
+                origin_address = EXCLUDED.origin_address,
+                default_product_category = EXCLUDED.default_product_category,
+                rounding_mode = EXCLUDED.rounding_mode,
+                decimal_places = EXCLUDED.decimal_places,
+                validate_addresses = EXCLUDED.validate_addresses,
+                tax_provider = EXCLUDED.tax_provider,
+                provider_credentials = EXCLUDED.provider_credentials,
+                updated_at = EXCLUDED.updated_at
+            "#,
+        )
+        .bind(settings.enabled)
+        .bind(&calc_method)
+        .bind(&compound_method)
+        .bind(settings.tax_shipping)
+        .bind(settings.tax_handling)
+        .bind(settings.tax_gift_wrap)
+        .bind(origin_address)
+        .bind(&default_product_category)
+        .bind(&settings.rounding_mode)
+        .bind(settings.decimal_places)
+        .bind(settings.validate_addresses)
+        .bind(&settings.tax_provider)
+        .bind(&settings.provider_credentials)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "tax.settings_updated",
+                aggregate_type: "tax_settings",
+                aggregate_id: "default",
+                payload: serde_json::json!({
+                    "enabled": settings.enabled,
+                    "calculation_method": &calc_method,
+                    "compound_method": &compound_method,
+                    "tax_shipping": settings.tax_shipping,
+                    "tax_handling": settings.tax_handling,
+                    "tax_gift_wrap": settings.tax_gift_wrap,
+                    "default_product_category": &default_product_category,
+                    "rounding_mode": &settings.rounding_mode,
+                    "decimal_places": settings.decimal_places,
+                    "validate_addresses": settings.validate_addresses,
+                    "tax_provider": &settings.tax_provider,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_settings_on(tx.as_mut()).await
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -374,72 +712,14 @@ impl PgTaxRepository {
         &self,
         input: CreateTaxJurisdiction,
     ) -> Result<TaxJurisdiction> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let code = normalize_code(&input.code);
-        let country_code = normalize_code(&input.country_code);
-        let state_code = input.state_code.as_deref().map(normalize_code);
-        let postal_codes = serde_json::to_value(&input.postal_codes)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            r#"
-            INSERT INTO tax_jurisdictions (
-                id, parent_id, name, code, level, country_code, state_code, county, city,
-                postal_codes, active, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12)
-            "#,
-        )
-        .bind(id)
-        .bind(input.parent_id)
-        .bind(&input.name)
-        .bind(&code)
-        .bind(input.level.to_string())
-        .bind(&country_code)
-        .bind(&state_code)
-        .bind(&input.county)
-        .bind(&input.city)
-        .bind(postal_codes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "tax.jurisdiction_created",
-                aggregate_type: "tax_jurisdiction",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "jurisdiction_id": &id_str,
-                    "code": &code,
-                    "level": input.level.to_string(),
-                    "country_code": &country_code,
-                    "state_code": &state_code,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_jurisdiction_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_jurisdiction_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_jurisdiction_async(&self, id: Uuid) -> Result<Option<TaxJurisdiction>> {
-        let row = sqlx::query_as::<_, TaxJurisdictionRow>(
-            "SELECT id, parent_id, name, code, level, country_code, state_code, county, city, postal_codes, active, created_at, updated_at
-             FROM tax_jurisdictions WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_jurisdiction).transpose()
+        Self::get_jurisdiction_on(&self.pool, id).await
     }
 
     pub async fn get_jurisdiction_by_code_async(
@@ -516,78 +796,14 @@ impl PgTaxRepository {
     }
 
     pub async fn create_rate_async(&self, input: CreateTaxRate) -> Result<TaxRate> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let tax_type = input.tax_type.to_string();
-        let category = input.product_category.to_string();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            r#"
-            INSERT INTO tax_rates (
-                id, jurisdiction_id, tax_type, product_category, rate, name, description,
-                is_compound, priority, threshold_min, threshold_max, fixed_amount,
-                effective_from, effective_to, active, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$15,$16)
-            "#,
-        )
-        .bind(id)
-        .bind(input.jurisdiction_id)
-        .bind(&tax_type)
-        .bind(&category)
-        .bind(input.rate)
-        .bind(&input.name)
-        .bind(&input.description)
-        .bind(input.is_compound)
-        .bind(input.priority)
-        .bind(input.threshold_min)
-        .bind(input.threshold_max)
-        .bind(input.fixed_amount)
-        .bind(input.effective_from)
-        .bind(input.effective_to)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "tax.rate_created",
-                aggregate_type: "tax_rate",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "rate_id": &id_str,
-                    "jurisdiction_id": input.jurisdiction_id.to_string(),
-                    "tax_type": &tax_type,
-                    "product_category": &category,
-                    "rate": input.rate.to_string(),
-                    "is_compound": input.is_compound,
-                    "priority": input.priority,
-                    "effective_from": input.effective_from.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_rate_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_rate_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_rate_async(&self, id: Uuid) -> Result<Option<TaxRate>> {
-        let row = sqlx::query_as::<_, TaxRateRow>(
-            "SELECT id, jurisdiction_id, tax_type, product_category, rate, name, description, is_compound, priority,
-                    threshold_min, threshold_max, fixed_amount, effective_from, effective_to, active, created_at, updated_at
-             FROM tax_rates WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_rate).transpose()
+        Self::get_rate_on(&self.pool, id).await
     }
 
     pub async fn list_rates_async(&self, filter: TaxRateFilter) -> Result<Vec<TaxRate>> {
@@ -738,76 +954,14 @@ impl PgTaxRepository {
     /// honoured by tax calculation until [`Self::verify_exemption_async`] is
     /// called.
     pub async fn create_exemption_async(&self, input: CreateTaxExemption) -> Result<TaxExemption> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let jurisdiction_ids: Vec<String> =
-            input.jurisdiction_ids.iter().map(|id| id.to_string()).collect();
-        let exempt_categories: Vec<String> =
-            input.exempt_categories.iter().map(|cat| cat.to_string()).collect();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            r#"
-            INSERT INTO tax_exemptions (
-                id, customer_id, exemption_type, certificate_number, issuing_authority,
-                jurisdiction_ids, exempt_categories, effective_from, expires_at, verified,
-                verified_at, notes, active, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,NULL,$10,true,$11,$12)
-            "#,
-        )
-        .bind(id)
-        .bind(input.customer_id)
-        .bind(input.exemption_type.to_string())
-        .bind(&input.certificate_number)
-        .bind(&input.issuing_authority)
-        .bind(serde_json::to_value(&jurisdiction_ids).unwrap_or_default())
-        .bind(serde_json::to_value(&exempt_categories).unwrap_or_default())
-        .bind(input.effective_from)
-        .bind(input.expires_at)
-        .bind(&input.notes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "tax.exemption_created",
-                aggregate_type: "tax_exemption",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "exemption_id": &id_str,
-                    "customer_id": input.customer_id.to_string(),
-                    "exemption_type": input.exemption_type.to_string(),
-                    "jurisdiction_count": jurisdiction_ids.len(),
-                    "exempt_category_count": exempt_categories.len(),
-                    "effective_from": input.effective_from.to_string(),
-                    "verified": false,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_exemption_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_exemption_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_exemption_async(&self, id: Uuid) -> Result<Option<TaxExemption>> {
-        let row = sqlx::query_as::<_, TaxExemptionRow>(
-            "SELECT id, customer_id, exemption_type, certificate_number, issuing_authority,
-                    jurisdiction_ids, exempt_categories, effective_from, expires_at, verified,
-                    verified_at, notes, active, created_at, updated_at
-             FROM tax_exemptions WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_exemption).transpose()
+        Self::get_exemption_on(&self.pool, id).await
     }
 
     /// Mark an exemption certificate as verified (or revoke verification).
@@ -881,109 +1035,14 @@ impl PgTaxRepository {
     }
 
     pub async fn get_settings_async(&self) -> Result<TaxSettings> {
-        let row = sqlx::query_as::<_, TaxSettingsRow>(
-            "SELECT id, enabled, calculation_method, compound_method, tax_shipping, tax_handling,
-                    tax_gift_wrap, origin_address, default_product_category, rounding_mode,
-                    decimal_places, validate_addresses, tax_provider, provider_credentials,
-                    created_at, updated_at
-             FROM tax_settings WHERE id = 'default'",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(settings_row) => Self::row_to_settings(settings_row),
-            None => Ok(TaxSettings::default()),
-        }
+        Self::get_settings_on(&self.pool).await
     }
 
     pub async fn update_settings_async(&self, settings: TaxSettings) -> Result<TaxSettings> {
-        if settings.valid_decimal_places().is_none() {
-            return Err(CommerceError::InvalidInput {
-                field: "decimal_places".into(),
-                message: "must be between 0 and 28".into(),
-            });
-        }
-        let origin_address = settings
-            .origin_address
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let calc_method = settings.calculation_method.to_string();
-        let compound_method = settings.compound_method.to_string();
-        let default_product_category = settings.default_product_category.to_string();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            r#"
-            INSERT INTO tax_settings (
-                id, enabled, calculation_method, compound_method, tax_shipping, tax_handling,
-                tax_gift_wrap, origin_address, default_product_category, rounding_mode,
-                decimal_places, validate_addresses, tax_provider, provider_credentials, updated_at
-            ) VALUES (
-                'default', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()
-            )
-            ON CONFLICT (id) DO UPDATE SET
-                enabled = EXCLUDED.enabled,
-                calculation_method = EXCLUDED.calculation_method,
-                compound_method = EXCLUDED.compound_method,
-                tax_shipping = EXCLUDED.tax_shipping,
-                tax_handling = EXCLUDED.tax_handling,
-                tax_gift_wrap = EXCLUDED.tax_gift_wrap,
-                origin_address = EXCLUDED.origin_address,
-                default_product_category = EXCLUDED.default_product_category,
-                rounding_mode = EXCLUDED.rounding_mode,
-                decimal_places = EXCLUDED.decimal_places,
-                validate_addresses = EXCLUDED.validate_addresses,
-                tax_provider = EXCLUDED.tax_provider,
-                provider_credentials = EXCLUDED.provider_credentials,
-                updated_at = EXCLUDED.updated_at
-            "#,
-        )
-        .bind(settings.enabled)
-        .bind(&calc_method)
-        .bind(&compound_method)
-        .bind(settings.tax_shipping)
-        .bind(settings.tax_handling)
-        .bind(settings.tax_gift_wrap)
-        .bind(origin_address)
-        .bind(&default_product_category)
-        .bind(&settings.rounding_mode)
-        .bind(settings.decimal_places)
-        .bind(settings.validate_addresses)
-        .bind(&settings.tax_provider)
-        .bind(&settings.provider_credentials)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "tax.settings_updated",
-                aggregate_type: "tax_settings",
-                aggregate_id: "default",
-                payload: serde_json::json!({
-                    "enabled": settings.enabled,
-                    "calculation_method": &calc_method,
-                    "compound_method": &compound_method,
-                    "tax_shipping": settings.tax_shipping,
-                    "tax_handling": settings.tax_handling,
-                    "tax_gift_wrap": settings.tax_gift_wrap,
-                    "default_product_category": &default_product_category,
-                    "rounding_mode": &settings.rounding_mode,
-                    "decimal_places": settings.decimal_places,
-                    "validate_addresses": settings.validate_addresses,
-                    "tax_provider": &settings.tax_provider,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::update_settings_in_tx(&mut tx, settings).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_settings_async().await
+        Ok(result)
     }
 
     /// Calculate tax for a request.

@@ -166,6 +166,35 @@ export class StripeAdapter extends BasePlatformAdapter {
     return data;
   }
 
+  /** Commit a saved Stripe Tax calculation under the merchant's operation key. */
+  createTaxTransaction(calculation, reference, options) {
+    return this._stripeRequest(
+      'POST',
+      '/v1/tax/transactions/create_from_calculation',
+      { calculation, reference },
+      options,
+    );
+  }
+
+  /** Record a full reversal of an existing Stripe Tax transaction. */
+  reverseTaxTransaction(originalTransaction, reference, options) {
+    return this._stripeRequest(
+      'POST',
+      '/v1/tax/transactions/create_reversal',
+      {
+        mode: 'full',
+        original_transaction: originalTransaction,
+        reference,
+      },
+      options,
+    );
+  }
+
+  /** Retrieve an event with the configured Stripe account's credentials. */
+  retrieveProviderEvent(eventId) {
+    return this._stripeRequest('GET', '/v1/events/' + encodeURIComponent(eventId));
+  }
+
   /**
    * Create a Stripe PaymentIntent.
    * @param {Object} params - { amount (minor units), currency, description, metadata, ... }

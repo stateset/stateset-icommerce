@@ -18,6 +18,114 @@ pub struct SqliteStockSnapshotRepository {
 }
 
 impl SqliteStockSnapshotRepository {
+    pub(super) fn capture_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CaptureStockSnapshot,
+    ) -> rusqlite::Result<StockSnapshot> {
+        if !input.lines.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Snapshot lines are read from the stock ledger; omit caller-supplied lines".into(),
+            )));
+        }
+        let id = StockSnapshotId::new();
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let lines = {
+            let mut stmt = tx.prepare("SELECT v.product_id, i.sku, b.quantity_on_hand, b.quantity_available, w.code FROM inventory_balances b JOIN inventory_items i ON i.id = b.item_id LEFT JOIN product_variants v ON v.sku = i.sku LEFT JOIN warehouses w ON w.id = b.location_id ORDER BY i.sku, b.location_id")?;
+            let rows = stmt.query_map([], |r| {
+                Ok(StockSnapshotLine {
+                    id: StockSnapshotLineId::new(),
+                    stock_snapshot_id: id,
+                    product_id: parse_uuid_opt_row(r.get(0)?, "snapshot", "product_id")?
+                        .map(Into::into),
+                    sku: r.get(1)?,
+                    quantity_on_hand: parse_decimal_row(
+                        &r.get::<_, String>(2)?,
+                        "snapshot",
+                        "quantity_on_hand",
+                    )?,
+                    quantity_available: parse_decimal_row(
+                        &r.get::<_, String>(3)?,
+                        "snapshot",
+                        "quantity_available",
+                    )?,
+                    location: r.get(4)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let total_skus =
+            lines.iter().map(|line| &line.sku).collect::<std::collections::HashSet<_>>().len();
+        let total_units: rust_decimal::Decimal =
+            lines.iter().map(|line| line.quantity_on_hand).sum();
+        tx.execute(
+            "INSERT INTO stock_snapshots (id, label, total_skus, total_units, captured_at)
+             VALUES (?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.label,
+                total_skus as i64,
+                total_units.to_string(),
+                &now,
+            ],
+        )?;
+        for line in &lines {
+            tx.execute(
+                "INSERT INTO stock_snapshot_lines (id, stock_snapshot_id, product_id, sku, quantity_on_hand, quantity_available, location)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    StockSnapshotLineId::new().to_string(),
+                    &id_str,
+                    line.product_id.map(|id| id.to_string()),
+                    &line.sku,
+                    line.quantity_on_hand.to_string(),
+                    line.quantity_available.to_string(),
+                    &line.location,
+                ],
+            )?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "stock_snapshot.captured",
+                aggregate_type: "stock_snapshot",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "snapshot_id": &id_str,
+                    "total_skus": total_skus as u64,
+                    "total_units": total_units.to_string(),
+                    "line_count": lines.len(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn delete_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: StockSnapshotId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let lines_deleted =
+            tx.execute("DELETE FROM stock_snapshot_lines WHERE stock_snapshot_id = ?", [&id_str])?;
+        let snapshots_deleted =
+            tx.execute("DELETE FROM stock_snapshots WHERE id = ?", [&id_str])?;
+        if snapshots_deleted > 0 || lines_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "stock_snapshot.deleted",
+                    aggregate_type: "stock_snapshot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "snapshot_id": &id_str,
+                        "lines_deleted": lines_deleted,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -105,85 +213,7 @@ impl StockSnapshotRepository for SqliteStockSnapshotRepository {
     }
 
     fn capture(&self, input: CaptureStockSnapshot) -> Result<StockSnapshot> {
-        if !input.lines.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "Snapshot lines are read from the stock ledger; omit caller-supplied lines".into(),
-            ));
-        }
-        let id = StockSnapshotId::new();
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let lines = {
-                let mut stmt = tx.prepare("SELECT v.product_id, i.sku, b.quantity_on_hand, b.quantity_available, w.code FROM inventory_balances b JOIN inventory_items i ON i.id = b.item_id LEFT JOIN product_variants v ON v.sku = i.sku LEFT JOIN warehouses w ON w.id = b.location_id ORDER BY i.sku, b.location_id")?;
-                let rows = stmt.query_map([], |r| {
-                    Ok(StockSnapshotLine {
-                        id: StockSnapshotLineId::new(),
-                        stock_snapshot_id: id,
-                        product_id: parse_uuid_opt_row(r.get(0)?, "snapshot", "product_id")?
-                            .map(Into::into),
-                        sku: r.get(1)?,
-                        quantity_on_hand: parse_decimal_row(
-                            &r.get::<_, String>(2)?,
-                            "snapshot",
-                            "quantity_on_hand",
-                        )?,
-                        quantity_available: parse_decimal_row(
-                            &r.get::<_, String>(3)?,
-                            "snapshot",
-                            "quantity_available",
-                        )?,
-                        location: r.get(4)?,
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let total_skus =
-                lines.iter().map(|line| &line.sku).collect::<std::collections::HashSet<_>>().len();
-            let total_units: rust_decimal::Decimal =
-                lines.iter().map(|line| line.quantity_on_hand).sum();
-            tx.execute(
-                "INSERT INTO stock_snapshots (id, label, total_skus, total_units, captured_at)
-                 VALUES (?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.label,
-                    total_skus as i64,
-                    total_units.to_string(),
-                    &now,
-                ],
-            )?;
-            for line in &lines {
-                tx.execute(
-                    "INSERT INTO stock_snapshot_lines (id, stock_snapshot_id, product_id, sku, quantity_on_hand, quantity_available, location)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    rusqlite::params![
-                        StockSnapshotLineId::new().to_string(),
-                        &id_str,
-                        line.product_id.map(|id| id.to_string()),
-                        &line.sku,
-                        line.quantity_on_hand.to_string(),
-                        line.quantity_available.to_string(),
-                        &line.location,
-                    ],
-                )?;
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "stock_snapshot.captured",
-                    aggregate_type: "stock_snapshot",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "snapshot_id": &id_str,
-                        "total_skus": total_skus as u64,
-                        "total_units": total_units.to_string(),
-                        "line_count": lines.len(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::capture_tx(tx, &input))
     }
 
     fn get(&self, id: StockSnapshotId) -> Result<Option<StockSnapshot>> {
@@ -225,30 +255,7 @@ impl StockSnapshotRepository for SqliteStockSnapshotRepository {
     }
 
     fn delete(&self, id: StockSnapshotId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let lines_deleted = tx.execute(
-                "DELETE FROM stock_snapshot_lines WHERE stock_snapshot_id = ?",
-                [&id_str],
-            )?;
-            let snapshots_deleted =
-                tx.execute("DELETE FROM stock_snapshots WHERE id = ?", [&id_str])?;
-            if snapshots_deleted > 0 || lines_deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "stock_snapshot.deleted",
-                        aggregate_type: "stock_snapshot",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "snapshot_id": &id_str,
-                            "lines_deleted": lines_deleted,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 }
 

@@ -196,6 +196,183 @@ struct VariantRow {
 }
 
 impl PgProductRepository {
+    pub(super) async fn add_variant_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        product_id: ProductId,
+        input: CreateProductVariant,
+    ) -> Result<ProductVariant> {
+        let variant =
+            Self::insert_variant_tx(tx.as_mut(), product_id, &input, false, Utc::now()).await?;
+        let id_str = variant.id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "product_variant.created",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": product_id.to_string(),
+                    "sku": variant.sku,
+                    "price": variant.price.to_string(),
+                    "is_default": variant.is_default,
+                }),
+            },
+        )
+        .await?;
+        Ok(variant)
+    }
+    pub(super) async fn update_variant_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: CreateProductVariant,
+    ) -> Result<ProductVariant> {
+        // Same contract as `insert_variant_tx`: SKU, amounts and compare-at.
+        validate_sku(&input.sku)?;
+        input.validate()?;
+        let now = Utc::now();
+
+        let current: (i32, String) =
+            sqlx::query_as("SELECT version, sku FROM product_variants WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(|e| match e {
+                    sqlx::Error::RowNotFound => CommerceError::ProductVariantNotFound(id),
+                    e => map_db_error(e),
+                })?;
+        let (current_version, current_sku) = current;
+
+        if current_sku != input.sku {
+            let taken: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM product_variants WHERE sku = $1 AND id != $2)",
+            )
+            .bind(&input.sku)
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            if taken {
+                return Err(CommerceError::DuplicateSku(input.sku));
+            }
+        }
+
+        let options_json =
+            serde_json::to_value(input.options.clone().unwrap_or_default()).unwrap_or_default();
+
+        let result = sqlx::query(
+            r#"
+            UPDATE product_variants
+            SET sku = $1, name = $2, price = $3, compare_at_price = $4, cost = $5,
+                barcode = $6, weight = $7, weight_unit = $8, options = $9, updated_at = $10, version = version + 1
+            WHERE id = $11 AND version = $12
+            "#,
+        )
+        .bind(&input.sku)
+        .bind(input.name.as_deref().unwrap_or(&input.sku))
+        .bind(input.price)
+        .bind(input.compare_at_price)
+        .bind(input.cost)
+        .bind(&input.barcode)
+        .bind(input.weight)
+        .bind(&input.weight_unit)
+        .bind(&options_json)
+        .bind(now)
+        .bind(id)
+        .bind(current_version)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::VersionConflict {
+                entity: "product_variant".to_string(),
+                id: id.to_string(),
+                expected_version: current_version,
+            });
+        }
+
+        let row = sqlx::query_as::<_, VariantRow>("SELECT * FROM product_variants WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::ProductVariantNotFound(id))?;
+        let updated = Self::row_to_variant(row)?;
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "product_variant.updated",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": updated.product_id.to_string(),
+                    "previous_sku": current_sku,
+                    "sku": updated.sku,
+                    "price": updated.price.to_string(),
+                    "version": current_version + 1,
+                }),
+            },
+        )
+        .await?;
+        Ok(updated)
+    }
+    pub(super) async fn delete_variant_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
+        let row: Option<(Uuid, String, bool)> = sqlx::query_as(
+            "SELECT product_id, sku, is_active FROM product_variants WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let Some((product_id, sku, is_active)) = row else {
+            return Ok(());
+        };
+        if !is_active {
+            return Ok(());
+        }
+
+        sku_reference_counts_for_pg(tx.as_mut(), &sku)
+            .await?
+            .ensure_none("delete", &format!("variant {id} (SKU {sku})"))?;
+
+        let updated = sqlx::query(
+            "UPDATE product_variants SET is_active = false, updated_at = $1, version = version + 1 WHERE id = $2",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "product variant {id} delete affected {updated} rows, expected 1"
+            )));
+        }
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "product_variant.deleted",
+                aggregate_type: "product_variant",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "variant_id": id_str,
+                    "product_id": product_id.to_string(),
+                    "sku": sku,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(())
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -522,7 +699,7 @@ impl PgProductRepository {
     /// `FOR UPDATE`). Only the supplied fields are written, matching the
     /// SQLite backend, and the [`ProductStatus`] state machine plus the
     /// live-reference guard for archiving are enforced.
-    async fn update_product_tx(
+    pub(super) async fn update_product_tx(
         conn: &mut PgConnection,
         id: ProductId,
         input: &UpdateProduct,
@@ -631,7 +808,7 @@ impl PgProductRepository {
 
     /// Archive one product, refusing while live references exist. Unknown or
     /// already-archived products are a no-op so deletes stay idempotent.
-    async fn archive_product_tx(conn: &mut PgConnection, id: ProductId) -> Result<()> {
+    pub(super) async fn archive_product_tx(conn: &mut PgConnection, id: ProductId) -> Result<()> {
         let status: Option<String> =
             sqlx::query_scalar("SELECT status FROM products WHERE id = $1 FOR UPDATE")
                 .bind(id.into_uuid())
@@ -826,27 +1003,9 @@ impl PgProductRepository {
         input: CreateProductVariant,
     ) -> Result<ProductVariant> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let variant =
-            Self::insert_variant_tx(tx.as_mut(), product_id, &input, false, Utc::now()).await?;
-        let id_str = variant.id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "product_variant.created",
-                aggregate_type: "product_variant",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "variant_id": id_str,
-                    "product_id": product_id.to_string(),
-                    "sku": variant.sku,
-                    "price": variant.price.to_string(),
-                    "is_default": variant.is_default,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::add_variant_tx(&mut tx, product_id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(variant)
+        Ok(result)
     }
 
     /// Get variant by ID (async)
@@ -877,153 +1036,17 @@ impl PgProductRepository {
         id: Uuid,
         input: CreateProductVariant,
     ) -> Result<ProductVariant> {
-        // Same contract as `insert_variant_tx`: SKU, amounts and compare-at.
-        validate_sku(&input.sku)?;
-        input.validate()?;
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let current: (i32, String) =
-            sqlx::query_as("SELECT version, sku FROM product_variants WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(|e| match e {
-                    sqlx::Error::RowNotFound => CommerceError::ProductVariantNotFound(id),
-                    e => map_db_error(e),
-                })?;
-        let (current_version, current_sku) = current;
-
-        if current_sku != input.sku {
-            let taken: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM product_variants WHERE sku = $1 AND id != $2)",
-            )
-            .bind(&input.sku)
-            .bind(id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-            if taken {
-                return Err(CommerceError::DuplicateSku(input.sku));
-            }
-        }
-
-        let options_json =
-            serde_json::to_value(input.options.clone().unwrap_or_default()).unwrap_or_default();
-
-        let result = sqlx::query(
-            r#"
-            UPDATE product_variants
-            SET sku = $1, name = $2, price = $3, compare_at_price = $4, cost = $5,
-                barcode = $6, weight = $7, weight_unit = $8, options = $9, updated_at = $10, version = version + 1
-            WHERE id = $11 AND version = $12
-            "#,
-        )
-        .bind(&input.sku)
-        .bind(input.name.as_deref().unwrap_or(&input.sku))
-        .bind(input.price)
-        .bind(input.compare_at_price)
-        .bind(input.cost)
-        .bind(&input.barcode)
-        .bind(input.weight)
-        .bind(&input.weight_unit)
-        .bind(&options_json)
-        .bind(now)
-        .bind(id)
-        .bind(current_version)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::VersionConflict {
-                entity: "product_variant".to_string(),
-                id: id.to_string(),
-                expected_version: current_version,
-            });
-        }
-
-        let row = sqlx::query_as::<_, VariantRow>("SELECT * FROM product_variants WHERE id = $1")
-            .bind(id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::ProductVariantNotFound(id))?;
-        let updated = Self::row_to_variant(row)?;
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "product_variant.updated",
-                aggregate_type: "product_variant",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "variant_id": id_str,
-                    "product_id": updated.product_id.to_string(),
-                    "previous_sku": current_sku,
-                    "sku": updated.sku,
-                    "price": updated.price.to_string(),
-                    "version": current_version + 1,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::update_variant_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(updated)
+        Ok(result)
     }
 
     /// Delete variant (async) — soft delete (`is_active = false`), matching
     /// SQLite; refused while live cart / order / reservation references exist.
     pub async fn delete_variant_async(&self, id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let row: Option<(Uuid, String, bool)> = sqlx::query_as(
-            "SELECT product_id, sku, is_active FROM product_variants WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let Some((product_id, sku, is_active)) = row else {
-            return Ok(());
-        };
-        if !is_active {
-            return Ok(());
-        }
-
-        sku_reference_counts_for_pg(tx.as_mut(), &sku)
-            .await?
-            .ensure_none("delete", &format!("variant {id} (SKU {sku})"))?;
-
-        let updated = sqlx::query(
-            "UPDATE product_variants SET is_active = false, updated_at = $1, version = version + 1 WHERE id = $2",
-        )
-        .bind(Utc::now())
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if updated != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "product variant {id} delete affected {updated} rows, expected 1"
-            )));
-        }
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "product_variant.deleted",
-                aggregate_type: "product_variant",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "variant_id": id_str,
-                    "product_id": product_id.to_string(),
-                    "sku": sku,
-                }),
-            },
-        )
-        .await?;
-
+        Self::delete_variant_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

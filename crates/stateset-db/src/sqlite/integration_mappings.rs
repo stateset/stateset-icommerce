@@ -16,6 +16,161 @@ pub struct SqliteIntegrationMappingRepository {
 }
 
 impl SqliteIntegrationMappingRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateIntegrationMapping,
+    ) -> rusqlite::Result<IntegrationMapping> {
+        let id = IntegrationMappingId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO integration_mappings (id, integration, mapping_group, field_name, external_value, internal_value, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.integration,
+                &input.mapping_group,
+                &input.field_name,
+                &input.external_value,
+                &input.internal_value,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "integration_mapping.created",
+                aggregate_type: "integration_mapping",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "mapping_id": &id_str,
+                    "integration": &input.integration,
+                    "mapping_group": &input.mapping_group,
+                    "field_name": &input.field_name,
+                    "is_active": true,
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM integration_mappings WHERE id = ?",
+            [&id_str],
+            Self::row_to_mapping,
+        )
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: IntegrationMappingId,
+        input: &UpdateIntegrationMapping,
+    ) -> rusqlite::Result<IntegrationMapping> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+        if let Some(ref internal_value) = input.internal_value {
+            sets.push("internal_value = ?".into());
+            params.push(Box::new(internal_value.clone()));
+        }
+        if let Some(is_active) = input.is_active {
+            sets.push("is_active = ?".into());
+            params.push(Box::new(is_active as i32));
+        }
+        let sql = format!("UPDATE integration_mappings SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        let changed = tx.execute(&sql, param_refs.as_slice())?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let row = tx.query_row(
+            "SELECT * FROM integration_mappings WHERE id = ?",
+            [&id_str],
+            Self::row_to_mapping,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "integration_mapping.updated",
+                aggregate_type: "integration_mapping",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "mapping_id": &id_str,
+                    "integration": &row.integration,
+                    "mapping_group": &row.mapping_group,
+                    "field_name": &row.field_name,
+                    "is_active": row.is_active,
+                }),
+            },
+        )?;
+        Ok(row)
+    }
+    pub(super) fn delete_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: IntegrationMappingId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let deleted = tx.execute("DELETE FROM integration_mappings WHERE id = ?", [&id_str])?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_mapping.deleted",
+                    aggregate_type: "integration_mapping",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "mapping_id": &id_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn bulk_upsert_tx(
+        tx: &rusqlite::Transaction<'_>,
+        items: &[CreateIntegrationMapping],
+    ) -> rusqlite::Result<u64> {
+        let now_str = Utc::now().to_rfc3339();
+        let mut affected: u64 = 0;
+        for item in items {
+            let id_str = IntegrationMappingId::new().to_string();
+            affected += tx.execute(
+                "INSERT INTO integration_mappings (id, integration, mapping_group, field_name, external_value, internal_value, is_active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                 ON CONFLICT(integration, mapping_group, field_name, external_value) DO UPDATE SET
+                    internal_value = excluded.internal_value,
+                    is_active = 1,
+                    updated_at = excluded.updated_at",
+                rusqlite::params![
+                    &id_str,
+                    &item.integration,
+                    &item.mapping_group,
+                    &item.field_name,
+                    &item.external_value,
+                    &item.internal_value,
+                    &now_str,
+                    &now_str,
+                ],
+            )? as u64;
+        }
+        if affected > 0 {
+            let agg_id = items.first().map(|i| i.integration.as_str()).unwrap_or("bulk");
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_mapping.bulk_upserted",
+                    aggregate_type: "integration_mapping",
+                    aggregate_id: agg_id,
+                    payload: serde_json::json!({
+                        "item_count": items.len(),
+                        "affected_count": affected,
+                    }),
+                },
+            )?;
+        }
+        Ok(affected)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -50,45 +205,7 @@ impl SqliteIntegrationMappingRepository {
 
 impl IntegrationMappingRepository for SqliteIntegrationMappingRepository {
     fn create(&self, input: CreateIntegrationMapping) -> Result<IntegrationMapping> {
-        let id = IntegrationMappingId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO integration_mappings (id, integration, mapping_group, field_name, external_value, internal_value, is_active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.integration,
-                    &input.mapping_group,
-                    &input.field_name,
-                    &input.external_value,
-                    &input.internal_value,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "integration_mapping.created",
-                    aggregate_type: "integration_mapping",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "mapping_id": &id_str,
-                        "integration": &input.integration,
-                        "mapping_group": &input.mapping_group,
-                        "field_name": &input.field_name,
-                        "is_active": true,
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM integration_mappings WHERE id = ?",
-                [&id_str],
-                Self::row_to_mapping,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: IntegrationMappingId) -> Result<Option<IntegrationMapping>> {
@@ -109,49 +226,7 @@ impl IntegrationMappingRepository for SqliteIntegrationMappingRepository {
         id: IntegrationMappingId,
         input: UpdateIntegrationMapping,
     ) -> Result<IntegrationMapping> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-            if let Some(ref internal_value) = input.internal_value {
-                sets.push("internal_value = ?".into());
-                params.push(Box::new(internal_value.clone()));
-            }
-            if let Some(is_active) = input.is_active {
-                sets.push("is_active = ?".into());
-                params.push(Box::new(is_active as i32));
-            }
-            let sql = format!("UPDATE integration_mappings SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let changed = tx.execute(&sql, param_refs.as_slice())?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let row = tx.query_row(
-                "SELECT * FROM integration_mappings WHERE id = ?",
-                [&id_str],
-                Self::row_to_mapping,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "integration_mapping.updated",
-                    aggregate_type: "integration_mapping",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "mapping_id": &id_str,
-                        "integration": &row.integration,
-                        "mapping_group": &row.mapping_group,
-                        "field_name": &row.field_name,
-                        "is_active": row.is_active,
-                    }),
-                },
-            )?;
-            Ok(row)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: IntegrationMappingFilter) -> Result<Vec<IntegrationMapping>> {
@@ -188,68 +263,11 @@ impl IntegrationMappingRepository for SqliteIntegrationMappingRepository {
     }
 
     fn delete(&self, id: IntegrationMappingId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let deleted = tx.execute("DELETE FROM integration_mappings WHERE id = ?", [&id_str])?;
-            if deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "integration_mapping.deleted",
-                        aggregate_type: "integration_mapping",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "mapping_id": &id_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 
     fn bulk_upsert(&self, items: Vec<CreateIntegrationMapping>) -> Result<u64> {
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut affected: u64 = 0;
-            for item in &items {
-                let id_str = IntegrationMappingId::new().to_string();
-                affected += tx.execute(
-                    "INSERT INTO integration_mappings (id, integration, mapping_group, field_name, external_value, internal_value, is_active, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-                     ON CONFLICT(integration, mapping_group, field_name, external_value) DO UPDATE SET
-                        internal_value = excluded.internal_value,
-                        is_active = 1,
-                        updated_at = excluded.updated_at",
-                    rusqlite::params![
-                        &id_str,
-                        &item.integration,
-                        &item.mapping_group,
-                        &item.field_name,
-                        &item.external_value,
-                        &item.internal_value,
-                        &now_str,
-                        &now_str,
-                    ],
-                )? as u64;
-            }
-            if affected > 0 {
-                let agg_id = items.first().map(|i| i.integration.as_str()).unwrap_or("bulk");
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "integration_mapping.bulk_upserted",
-                        aggregate_type: "integration_mapping",
-                        aggregate_id: agg_id,
-                        payload: serde_json::json!({
-                            "item_count": items.len(),
-                            "affected_count": affected,
-                        }),
-                    },
-                )?;
-            }
-            Ok(affected)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::bulk_upsert_tx(tx, &items))
     }
 
     fn resolve(&self, lookup: &MappingLookup) -> Result<Option<String>> {

@@ -101,6 +101,7 @@ export class WebhookSource {
       enabled: this.enabled,
       path: this.path,
       signatureHeader: this.signatureHeader,
+      requireSignature: this.requireSignature,
       eventTypeField: this.eventTypeField,
       retryOnFailure: this.retryOnFailure,
       maxRetries: this.maxRetries,
@@ -612,7 +613,11 @@ export class WebhookServer extends EventEmitter {
 
     // Respond immediately (async processing)
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ received: true, eventId: event.id }));
+    const responseBody = { received: true, eventId: event.id };
+    if (source.name === 'Adyen') {
+      responseBody.notificationResponse = '[accepted]';
+    }
+    res.end(JSON.stringify(responseBody));
 
     // Process asynchronously
     this.processEvent(event).catch((error) => {
@@ -736,6 +741,45 @@ export async function getStripeSourceTemplate(opts = {}) {
   };
 }
 
+/**
+ * Get the Checkout.com webhook source template with HMAC-SHA256 verification.
+ * @param {object} [opts]
+ * @param {Function} [opts.verifyCheckoutComSignature] - Override for testing
+ * @returns {Promise<object>} WebhookSource config
+ */
+export async function getCheckoutComSourceTemplate(opts = {}) {
+  let verifyFn = opts.verifyCheckoutComSignature;
+  if (!verifyFn) {
+    const mod = await import('../adapters/checkout-com/signature.js');
+    verifyFn = mod.verifyCheckoutComSignature;
+  }
+  return {
+    ...WebhookSourceTemplates.checkoutCom,
+    requireSignature: true,
+    customVerifier: (rawBody, signatureHeader, secret) =>
+      verifyFn(rawBody, signatureHeader, secret),
+  };
+}
+
+/**
+ * Get the Adyen webhook source template with payload HMAC-SHA256 verification.
+ * @param {object} [opts]
+ * @param {Function} [opts.verifyAdyenWebhookPayload] - Override for testing
+ * @returns {Promise<object>} WebhookSource config
+ */
+export async function getAdyenSourceTemplate(opts = {}) {
+  let verifyFn = opts.verifyAdyenWebhookPayload;
+  if (!verifyFn) {
+    const mod = await import('../adapters/adyen/signature.js');
+    verifyFn = mod.verifyAdyenWebhookPayload;
+  }
+  return {
+    ...WebhookSourceTemplates.adyen,
+    requireSignature: true,
+    customVerifier: (rawBody, _signatureHeader, secret) => verifyFn(rawBody, secret),
+  };
+}
+
 export const WebhookSourceTemplates = {
   stripe: {
     name: 'Stripe',
@@ -749,6 +793,95 @@ export const WebhookSourceTemplates = {
     requireSignature: true,
     // Note: For proper Stripe verification, use getStripeSourceTemplate() which
     // sets a customVerifier using the v1 timestamp+HMAC scheme.
+  },
+
+  checkoutCom: {
+    name: 'Checkout.com',
+    description: 'Checkout.com payment webhooks (Cko-Signature HMAC-SHA256)',
+    path: '/webhooks/checkout-com',
+    signatureHeader: 'cko-signature',
+    signatureAlgorithm: 'sha256',
+    signaturePrefix: '',
+    eventTypeField: 'type',
+    payloadField: 'data',
+    requireSignature: true,
+    customVerifier: (rawBody, signatureHeader, secret) => {
+      if (!signatureHeader || !secret) {
+        return { valid: false, error: 'Missing Cko-Signature or secret' };
+      }
+      const trimmed = String(signatureHeader).trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(trimmed)) {
+        return { valid: false, error: 'Malformed Cko-Signature header' };
+      }
+      try {
+        const expected = createHmac('sha256', secret).update(rawBody, 'utf-8').digest('hex');
+        return timingSafeEqual(Buffer.from(trimmed, 'hex'), Buffer.from(expected, 'hex'))
+          ? { valid: true }
+          : { valid: false, error: 'Signature mismatch' };
+      } catch (err) {
+        return { valid: false, error: err.message };
+      }
+    },
+  },
+
+  adyen: {
+    name: 'Adyen',
+    description: 'Adyen payment webhooks (payload HMAC-SHA256 notification signing)',
+    path: '/webhooks/adyen',
+    signatureHeader: 'x-adyen-hmac-signature',
+    signatureAlgorithm: 'sha256',
+    signaturePrefix: '',
+    eventTypeField: 'notificationItems.0.NotificationRequestItem.eventCode',
+    payloadField: 'notificationItems.0.NotificationRequestItem',
+    requireSignature: true,
+    // Verifies Adyen's payload-embedded additionalData.hmacSignature over all notificationItems.
+    customVerifier: (rawBody, _signatureHeader, secret) => {
+      const trimmedKey = String(secret || '').trim();
+      if (!trimmedKey || trimmedKey.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(trimmedKey)) {
+        return { valid: false, error: 'Adyen HMAC key must be a valid hex string' };
+      }
+      let parsed;
+      try {
+        parsed = typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody;
+      } catch {
+        return { valid: false, error: 'Invalid JSON in Adyen webhook body' };
+      }
+      const items = Array.isArray(parsed?.notificationItems) ? parsed.notificationItems : [parsed];
+      if (items.length === 0) {
+        return { valid: false, error: 'Empty Adyen notificationItems' };
+      }
+      const keyBytes = Buffer.from(trimmedKey, 'hex');
+      const escape = (v) =>
+        v === null || v === undefined ? '' : String(v).replace(/\\/g, '\\\\').replace(/:/g, '\\:');
+      for (const entry of items) {
+        const n = entry?.NotificationRequestItem || entry;
+        const received = n?.additionalData?.hmacSignature;
+        if (!received || typeof received !== 'string') {
+          return { valid: false, error: 'Missing additionalData.hmacSignature' };
+        }
+        const signingString = [
+          n.pspReference || '',
+          n.originalReference || '',
+          n.merchantAccountCode || '',
+          n.merchantReference || '',
+          n.amount?.value ?? '',
+          n.amount?.currency || '',
+          n.eventCode || '',
+          n.success ?? '',
+        ]
+          .map(escape)
+          .join(':');
+        const expected = createHmac('sha256', keyBytes)
+          .update(signingString, 'utf-8')
+          .digest('base64');
+        const expBuf = Buffer.from(expected, 'utf-8');
+        const recBuf = Buffer.from(received.trim(), 'utf-8');
+        if (expBuf.length !== recBuf.length || !timingSafeEqual(expBuf, recBuf)) {
+          return { valid: false, error: 'Adyen HMAC signature mismatch' };
+        }
+      }
+      return { valid: true };
+    },
   },
 
   shopify: {
@@ -890,6 +1023,63 @@ export const WebhookHandlerTemplates = {
     action: {
       agent: 'subscriptions',
       request: 'Sync subscription status for {id}: status is now {status}',
+    },
+  },
+
+  checkoutComPaymentCaptured: {
+    name: 'Checkout.com Payment Captured',
+    eventTypes: ['payment_captured', 'payment_paid'],
+    action: {
+      agent: 'payments',
+      request: 'Record captured Checkout.com payment {id} of {amount} {currency}',
+    },
+  },
+
+  checkoutComPaymentDeclined: {
+    name: 'Checkout.com Payment Declined',
+    eventTypes: ['payment_declined', 'payment_capture_declined'],
+    action: {
+      agent: 'payments',
+      request: 'Handle declined Checkout.com payment {id}: {response_summary}',
+    },
+  },
+
+  checkoutComPaymentRefunded: {
+    name: 'Checkout.com Payment Refunded',
+    eventTypes: ['payment_refunded'],
+    action: {
+      agent: 'payments',
+      request: 'Record Checkout.com refund {action_id} for payment {id} of {amount} {currency}',
+    },
+  },
+
+  adyenAuthorisation: {
+    name: 'Adyen Authorisation',
+    eventTypes: ['AUTHORISATION'],
+    action: {
+      agent: 'payments',
+      request:
+        'Sync Adyen authorisation {pspReference} ({amount.value} {amount.currency}, success={success})',
+    },
+  },
+
+  adyenCapture: {
+    name: 'Adyen Capture',
+    eventTypes: ['CAPTURE', 'CAPTURE_FAILED'],
+    action: {
+      agent: 'payments',
+      request:
+        'Sync Adyen capture {pspReference} for payment {originalReference} (success={success})',
+    },
+  },
+
+  adyenRefund: {
+    name: 'Adyen Refund',
+    eventTypes: ['REFUND', 'REFUND_FAILED'],
+    action: {
+      agent: 'payments',
+      request:
+        'Sync Adyen refund {pspReference} for payment {originalReference} (success={success})',
     },
   },
 

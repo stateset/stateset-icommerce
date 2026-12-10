@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOOL_SUPPORT_FILES } from '../../src/coverage/tool-module-files.js';
 import { commands } from '../../src/commands/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,13 +25,7 @@ function listModules(dirPath, exclude = []) {
 
 describe('api command coverage', () => {
   it('should cover every top-level tool module with a registered command module', () => {
-    const toolModules = listModules(toolsDir, [
-      'index.js',
-      'domain-registry.js',
-      'tool-tiers.js',
-      'scoped-store.js',
-      'fulfillment-recovery.js',
-    ]);
+    const toolModules = listModules(toolsDir, TOOL_SUPPORT_FILES);
     const commandModules = Object.keys(commands).sort();
     assert.deepStrictEqual(commandModules, toolModules);
   });

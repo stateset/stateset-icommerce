@@ -2,11 +2,12 @@
  * Agent Runtime MCP Tools
  *
  * Tools for creating, managing, and orchestrating autonomous AI agent
- * runtimes. Agents can negotiate, pay, discover services, and compose
+ * registry(). Agents can negotiate, pay, discover services, and compose
  * into supply chains — all through natural language via MCP.
  */
 
 import { z } from 'zod';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import { adaptCommerceApis, resolveCommerceApi } from '../commerce.js';
 
@@ -117,13 +118,16 @@ function summarizeRuntimeEvents(events) {
 
 // Session-scoped runtime registry (keyed by name)
 const runtimes = new Map();
+const kernelRuntime = new AsyncLocalStorage();
+const registry = () => kernelRuntime.getStore()?.registry ?? runtimes;
+export const withKernelRuntime = (binding, run) => kernelRuntime.run(binding, run);
 
 /**
  * Resolve a runtime by name or agentId.
  */
 function getRuntime(nameOrId) {
-  if (runtimes.has(nameOrId)) return runtimes.get(nameOrId);
-  for (const rt of runtimes.values()) {
+  if (registry().has(nameOrId)) return registry().get(nameOrId);
+  for (const rt of registry().values()) {
     if (rt.agentId === nameOrId) return rt;
   }
   return null;
@@ -247,7 +251,7 @@ export const agentRuntimeTools = [
         };
       }
 
-      if (runtimes.has(params.name)) {
+      if (registry().has(params.name)) {
         return {
           success: false,
           error: `Agent "${params.name}" already exists. Use agent_destroy_runtime first.`,
@@ -256,17 +260,25 @@ export const agentRuntimeTools = [
 
       const { createAgentRuntime } = await import('../a2a/agent-runtime.js');
 
-      const walletAddress = '0x' + crypto.randomBytes(20).toString('hex');
-      const signingKey = {
-        privateKey: crypto.randomBytes(32).toString('hex'),
-        publicKey: crypto.randomBytes(32).toString('hex'),
-      };
+      const binding = kernelRuntime.getStore();
+      const walletAddress = binding?.walletAddress ?? '0x' + crypto.randomBytes(20).toString('hex');
+      const signingKey = binding
+        ? binding.signingKey
+        : {
+            privateKey: crypto.randomBytes(32).toString('hex'),
+            publicKey: crypto.randomBytes(32).toString('hex'),
+          };
 
       const strategy = await resolveStrategy(params.strategy, params.strategyOptions);
 
       const rt = createAgentRuntime({
         name: params.name,
         walletAddress,
+        ...(binding && {
+          agentId: binding.agentId,
+          governedOperations: binding.operations,
+          settlement: binding.settlement,
+        }),
         signingKey,
         commerce,
         budget: {
@@ -279,7 +291,7 @@ export const agentRuntimeTools = [
         logger: () => {},
       });
 
-      runtimes.set(params.name, rt);
+      registry().set(params.name, rt);
       const defaultPayment = rt.getDefaultPaymentConfig?.() || null;
       const budgetView = buildRuntimeBudgetView(rt);
 
@@ -313,7 +325,7 @@ export const agentRuntimeTools = [
         return { success: false, error: `Agent "${params.name}" not found.` };
       }
       rt.destroy();
-      runtimes.delete(rt.name);
+      registry().delete(rt.name);
       return { success: true, message: `Agent "${rt.name}" destroyed.` };
     },
   },
@@ -335,7 +347,7 @@ export const agentRuntimeTools = [
     permission: 'read',
     handler: async ({ params }) => {
       const agents = [];
-      for (const rt of runtimes.values()) {
+      for (const rt of registry().values()) {
         const budgetView = buildRuntimeBudgetView(rt, params);
         agents.push({
           name: rt.name,
@@ -1039,7 +1051,7 @@ export const agentRuntimeTools = [
         agentId: rt.agentId,
         simulate: params.simulate !== false,
         tokenSymbol: params.tokenSymbol || undefined,
-        configDir: '.stateset',
+        configDir: kernelRuntime.getStore()?.configDir ?? '.stateset',
       });
 
       // Attach to runtime and update dynamic payment defaults
@@ -1483,12 +1495,12 @@ export const agentRuntimeTools = [
  * Get the runtime registry (for testing).
  */
 export function _getRuntimeRegistry() {
-  return runtimes;
+  return registry();
 }
 
 export function findRuntimeByWalletAddress(walletAddress) {
   if (!walletAddress) return null;
-  for (const rt of runtimes.values()) {
+  for (const rt of registry().values()) {
     if (rt.walletAddress === walletAddress) {
       return rt;
     }

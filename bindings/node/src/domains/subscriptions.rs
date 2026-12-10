@@ -20,8 +20,10 @@ pub struct CreateSubscriptionPlanInput {
     #[napi(ts_type = "SubscriptionBillingIntervalInput")]
     pub billing_interval: String,
     pub custom_interval_days: Option<i32>,
-    pub price: f64,
+    pub price: Option<f64>,
+    pub price_exact: Option<String>,
     pub setup_fee: Option<f64>,
+    pub setup_fee_exact: Option<String>,
     pub currency: Option<String>,
     pub trial_days: Option<i32>,
     pub trial_requires_payment_method: Option<bool>,
@@ -466,8 +468,13 @@ impl Subscriptions {
                 code: input.code,
                 billing_interval,
                 custom_interval_days: input.custom_interval_days,
-                price: decimal_from_f64(input.price, "subscription plan price")?,
-                setup_fee: optional_decimal_from_f64(
+                price: money_input(
+                    input.price_exact.as_deref(),
+                    input.price,
+                    "subscription plan price",
+                )?,
+                setup_fee: optional_money_input(
+                    input.setup_fee_exact.as_deref(),
                     input.setup_fee,
                     "subscription plan setup fee",
                 )?,

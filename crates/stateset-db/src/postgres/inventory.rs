@@ -140,6 +140,37 @@ struct TransactionRow {
 }
 
 impl PgInventoryRepository {
+    pub(super) async fn fulfill_order_stock_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        order_id: Uuid,
+    ) -> Result<()> {
+        let status: Option<(String,)> =
+            sqlx::query_as("SELECT status FROM orders WHERE id = $1 FOR UPDATE")
+                .bind(order_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let status = status.ok_or(CommerceError::OrderNotFound(order_id))?.0;
+        if !matches!(status.as_str(), "shipped" | "delivered") {
+            return Err(CommerceError::Conflict(
+                "Physical stock posting requires a fully shipped or delivered order".into(),
+            ));
+        }
+        let holds: Vec<(Uuid, Decimal)> = sqlx::query_as("SELECT id, quantity FROM inventory_reservations WHERE reference_type = 'order' AND reference_id = $1 AND status = 'confirmed' ORDER BY item_id, location_id, id FOR UPDATE").bind(order_id.to_string()).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+        let now = Utc::now();
+        for (id, quantity) in holds {
+            Self::fulfil_reservation_in_tx(
+                tx,
+                id,
+                quantity,
+                "Physical shipment stock posting",
+                now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -1628,10 +1659,18 @@ impl PgInventoryRepository {
 
     /// Get stock level for a SKU (async)
     pub async fn get_stock_async(&self, sku: &str) -> Result<Option<StockLevel>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_stock_with_conn(&mut conn, sku).await
+    }
+
+    pub(super) async fn get_stock_with_conn(
+        conn: &mut sqlx::PgConnection,
+        sku: &str,
+    ) -> Result<Option<StockLevel>> {
         let item_row =
             sqlx::query_as::<_, InventoryItemRow>("SELECT * FROM inventory_items WHERE sku = $1")
                 .bind(sku)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_db_error)?;
 
@@ -1644,7 +1683,7 @@ impl PgInventoryRepository {
             "SELECT * FROM inventory_balances WHERE item_id = $1",
         )
         .bind(item.id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(map_db_error)?;
 
@@ -1857,19 +1896,11 @@ impl PgInventoryRepository {
     pub async fn fulfill_order_stock_async(&self, order_id: Uuid) -> Result<()> {
         with_pg_inventory_retry(|| async {
             let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-            let status: Option<(String,)> = sqlx::query_as("SELECT status FROM orders WHERE id = $1 FOR UPDATE").bind(order_id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
-            let status = status.ok_or(CommerceError::OrderNotFound(order_id))?.0;
-            if !matches!(status.as_str(), "shipped" | "delivered") {
-                return Err(CommerceError::Conflict("Physical stock posting requires a fully shipped or delivered order".into()));
-            }
-            let holds: Vec<(Uuid, Decimal)> = sqlx::query_as("SELECT id, quantity FROM inventory_reservations WHERE reference_type = 'order' AND reference_id = $1 AND status = 'confirmed' ORDER BY item_id, location_id, id FOR UPDATE").bind(order_id.to_string()).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
-            let now = Utc::now();
-            for (id, quantity) in holds {
-                Self::fulfil_reservation_in_tx(&mut tx, id, quantity, "Physical shipment stock posting", now).await?;
-            }
+            Self::fulfill_order_stock_tx(&mut tx, order_id).await?;
             tx.commit().await.map_err(map_db_error)?;
             Ok(())
-        }).await
+        })
+        .await
     }
 
     /// Get transaction history (async)

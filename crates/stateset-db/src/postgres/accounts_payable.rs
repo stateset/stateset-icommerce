@@ -355,6 +355,16 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn create_bill_async(&self, input: CreateBill) -> Result<Bill> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_bill_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn create_bill_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateBill,
+    ) -> Result<Bill> {
         let now = Utc::now();
         let id = Uuid::new_v4();
         let bill_number = input.bill_number.unwrap_or_else(generate_bill_number);
@@ -365,7 +375,6 @@ impl PgAccountsPayableRepository {
         // failing line insert must not leave a partial draft bill behind
         // (previously each item was added in its own transaction, so a 5-line
         // bill could persist with 3 lines and an understated total).
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
         sqlx::query(
             r#"
@@ -392,10 +401,10 @@ impl PgAccountsPayableRepository {
         .map_err(map_db_error)?;
 
         for item in &input.items {
-            Self::insert_bill_item_tx(&mut tx, Uuid::new_v4(), id, item, now).await?;
+            Self::insert_bill_item_tx(tx, Uuid::new_v4(), id, item, now).await?;
         }
 
-        Self::recalculate_bill_tx(&mut tx, id).await?;
+        Self::recalculate_bill_tx(tx, id).await?;
 
         let row = sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id = $1")
             .bind(id)
@@ -423,7 +432,6 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(bill)
     }
 
@@ -606,20 +614,46 @@ impl PgAccountsPayableRepository {
         actor: Option<&str>,
     ) -> Result<Bill> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::ap_match::approve(&mut tx, id, reason, actor).await?;
+        let bill = Self::approve_bill_tx(&mut tx, id, reason, actor).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(bill)
+    }
+
+    async fn read_bill_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Bill> {
         let row = sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id=$1")
             .bind(id)
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        let bill = Self::row_to_bill(row)?;
-        tx.commit().await.map_err(map_db_error)?;
-        Ok(bill)
+        Self::row_to_bill(row)
+    }
+
+    pub(super) async fn approve_bill_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        reason: Option<&str>,
+        actor: Option<&str>,
+    ) -> Result<Bill> {
+        super::ap_match::approve(tx, id, reason, actor).await?;
+        Self::read_bill_tx(tx, id).await
     }
 
     pub async fn cancel_bill_async(&self, id: Uuid) -> Result<Bill> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::recalculate_bill_tx(&mut tx, id).await?;
+        let result = self.cancel_bill_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn cancel_bill_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Bill> {
+        Self::recalculate_bill_tx(tx, id).await?;
         let paid: Decimal = sqlx::query_scalar("SELECT amount_paid FROM ap_bills WHERE id=$1")
             .bind(id)
             .fetch_one(tx.as_mut())
@@ -648,7 +682,7 @@ impl PgAccountsPayableRepository {
         }
 
         super::ledger_reversal::reverse_source(
-            &mut tx,
+            tx,
             &super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone()),
             "bill",
             id,
@@ -669,15 +703,21 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        self.get_bill_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to cancel bill".into()))
+        Self::read_bill_tx(tx, id).await
     }
 
     pub async fn dispute_bill_async(&self, id: Uuid) -> Result<Bill> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::dispute_bill_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn dispute_bill_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Bill> {
+        let id_str = id.to_string();
         // Only an open (unpaid or partially paid) bill can be disputed — never a
         // cancelled or fully paid one.
         let updated = sqlx::query(
@@ -708,25 +748,23 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_bill_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to dispute bill".into()))
+        Self::read_bill_tx(tx, id).await
     }
 
     pub async fn resolve_bill_dispute_async(&self, id: Uuid) -> Result<Bill> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::recalculate_bill_tx(&mut tx, id).await?;
-        super::ap_settlement::resolve_dispute(&mut tx, id).await?;
-        let row = sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id=$1")
-            .bind(id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        let bill = Self::row_to_bill(row)?;
+        let bill = Self::resolve_dispute_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(bill)
+    }
+
+    pub(super) async fn resolve_dispute_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Bill> {
+        Self::recalculate_bill_tx(tx, id).await?;
+        super::ap_settlement::resolve_dispute(tx, id).await?;
+        Self::read_bill_tx(tx, id).await
     }
     pub async fn get_bill_items_async(&self, bill_id: Uuid) -> Result<Vec<BillItem>> {
         let rows = sqlx::query_as::<_, BillItemRow>(
@@ -979,6 +1017,16 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn create_payment_async(&self, input: CreateBillPayment) -> Result<BillPayment> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_payment_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn create_payment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateBillPayment,
+    ) -> Result<BillPayment> {
         let CreateBillPayment {
             supplier_id,
             payment_date,
@@ -1003,7 +1051,6 @@ impl PgAccountsPayableRepository {
             ));
         }
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let now = Utc::now();
         let id = Uuid::new_v4();
         let payment_number = generate_ap_payment_number();
@@ -1110,7 +1157,7 @@ impl PgAccountsPayableRepository {
         }
 
         for alloc in &allocations {
-            Self::recalculate_bill_tx(&mut tx, alloc.bill_id).await?;
+            Self::recalculate_bill_tx(tx, alloc.bill_id).await?;
 
             let bill = sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id = $1")
                 .bind(alloc.bill_id)
@@ -1159,18 +1206,21 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_payment_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create payment".into()))
+        Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_payment_async(&self, id: Uuid) -> Result<Option<BillPayment>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_payment_on(&mut conn, id).await
+    }
+
+    async fn read_payment_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<BillPayment>> {
         let row = sqlx::query_as::<_, PaymentRow>("SELECT * FROM ap_payments WHERE id = $1")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(conn)
             .await
             .map_err(map_db_error)?;
 
@@ -1225,7 +1275,16 @@ impl PgAccountsPayableRepository {
 
     pub async fn void_payment_async(&self, id: Uuid) -> Result<BillPayment> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self.void_payment_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
 
+    pub(super) async fn void_payment_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<BillPayment> {
         // Guard first: only a not-yet-voided payment can be voided. The guarded
         // UPDATE takes the row lock, so a concurrent void blocks then re-evaluates
         // against the committed 'voided' status and matches 0 rows — preventing a
@@ -1257,7 +1316,7 @@ impl PgAccountsPayableRepository {
             .map_err(map_db_error)?;
 
         for alloc in allocations {
-            Self::recalculate_bill_tx(&mut tx, alloc.bill_id).await?;
+            Self::recalculate_bill_tx(tx, alloc.bill_id).await?;
 
             let bill = sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id = $1")
                 .bind(alloc.bill_id)
@@ -1292,7 +1351,7 @@ impl PgAccountsPayableRepository {
         }
 
         super::ledger_reversal::reverse_source(
-            &mut tx,
+            tx,
             &super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone()),
             "bill_payment",
             id,
@@ -1314,11 +1373,7 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_payment_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to void payment".into()))
+        Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn clear_payment_async(&self, id: Uuid) -> Result<BillPayment> {
@@ -1417,6 +1472,16 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn create_payment_run_async(&self, input: CreatePaymentRun) -> Result<PaymentRun> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_payment_run_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn create_payment_run_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreatePaymentRun,
+    ) -> Result<PaymentRun> {
         if input.bill_ids.is_empty() {
             return Err(CommerceError::ValidationError(
                 "Payment run requires at least one bill".into(),
@@ -1439,7 +1504,6 @@ impl PgAccountsPayableRepository {
         // creation serializes: a bill cannot land in two active runs. Each bill
         // must exist, be in a payable status with a positive balance, and not
         // already sit in another draft/pending/approved/processing run.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let mut bill_ids = input.bill_ids.clone();
         bill_ids.sort_unstable();
@@ -1551,18 +1615,21 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_payment_run_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create payment run".into()))
+        Self::read_payment_run_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_payment_run_async(&self, id: Uuid) -> Result<Option<PaymentRun>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_payment_run_on(&mut conn, id).await
+    }
+
+    async fn read_payment_run_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<PaymentRun>> {
         let row = sqlx::query_as::<_, PaymentRunRow>("SELECT * FROM ap_payment_runs WHERE id = $1")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(conn)
             .await
             .map_err(map_db_error)?;
 
@@ -1606,13 +1673,23 @@ impl PgAccountsPayableRepository {
         id: Uuid,
         approved_by: &str,
     ) -> Result<PaymentRun> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::approve_payment_run_tx(&mut tx, id, approved_by).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn approve_payment_run_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        approved_by: &str,
+    ) -> Result<PaymentRun> {
         let approved_by = approved_by.trim();
         if approved_by.is_empty() {
             return Err(CommerceError::ValidationError("Approver identity is required".into()));
         }
         let now = Utc::now();
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         // Status-guarded UPDATE (same pattern as `clear_payment_async`): only a
         // draft/pending run can be approved — a cancelled, completed, or
@@ -1646,14 +1723,20 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_payment_run_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to approve run".into()))
+        Self::read_payment_run_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn process_payment_run_async(&self, id: Uuid) -> Result<PaymentRun> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::process_payment_run_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn process_payment_run_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<PaymentRun> {
         let now = Utc::now();
 
         // One transaction for the whole disbursement: the status claim
@@ -1661,7 +1744,6 @@ impl PgAccountsPayableRepository {
         // updates, and the run totals commit atomically. A failure anywhere
         // rolls everything back, leaving the run approved (retry-safe) and no
         // money moved.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         // Claim: only an approved run may process (also locks the run row).
         let claimed = sqlx::query(
@@ -1768,7 +1850,7 @@ impl PgAccountsPayableRepository {
             .await
             .map_err(map_db_error)?;
 
-            Self::recalculate_bill_tx(&mut tx, bill.id).await?;
+            Self::recalculate_bill_tx(tx, bill.id).await?;
 
             let updated = sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id = $1")
                 .bind(bill.id)
@@ -1835,17 +1917,21 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_payment_run_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to process run".into()))
+        Self::read_payment_run_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn cancel_payment_run_async(&self, id: Uuid) -> Result<PaymentRun> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::cancel_payment_run_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn cancel_payment_run_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<PaymentRun> {
+        let id_str = id.to_string();
         // Status-guarded UPDATE (same pattern as `clear_payment_async`): only a
         // run that has not started disbursing (draft/pending/approved) can be
         // cancelled — a processing, completed, or already-cancelled run cannot.
@@ -1876,11 +1962,7 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_payment_run_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to cancel run".into()))
+        Self::read_payment_run_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_payment_run_bills_async(&self, run_id: Uuid) -> Result<Vec<Bill>> {

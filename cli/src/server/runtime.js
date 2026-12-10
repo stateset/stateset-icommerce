@@ -90,6 +90,7 @@ function buildServiceArgs({
   kernelPolicy = null,
   kernelPrincipal = null,
   kernelStoreId = null,
+  kernelHostEffects = null,
   backupIntervalHours = null,
   backupRetain = null,
 }) {
@@ -113,6 +114,7 @@ function buildServiceArgs({
   if (kernelPolicy) args.push('--kernel-policy', kernelPolicy);
   if (kernelPrincipal) args.push('--kernel-principal', kernelPrincipal);
   if (kernelStoreId) args.push('--kernel-store-id', kernelStoreId);
+  if (kernelHostEffects) args.push('--kernel-host-effects', kernelHostEffects);
   if (backupIntervalHours && Number(backupIntervalHours) > 0) {
     args.push('--backup-interval-hours', String(backupIntervalHours));
   }

@@ -4,12 +4,10 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 992,
-  "totalCommerceGetters": 69,
+  "totalDomainTools": 994,
+  "totalCommerceGetters": 68,
   "mappedCommerceGetters": 68,
-  "uncoveredCommerceGetters": [
-    "identity"
-  ],
+  "uncoveredCommerceGetters": [],
   "staleGetterMappings": [],
   "getters": [
     {
@@ -126,11 +124,6 @@
       "getter": "giftCards",
       "module": "gift-cards",
       "toolCount": 7
-    },
-    {
-      "getter": "identity",
-      "module": null,
-      "toolCount": 0
     },
     {
       "getter": "inboundShipments",

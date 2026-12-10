@@ -60,6 +60,370 @@ pub struct SqliteInvoiceRepository {
 }
 
 impl SqliteInvoiceRepository {
+    pub(super) fn record_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InvoiceId,
+        payment: &RecordInvoicePayment,
+    ) -> rusqlite::Result<Invoice> {
+        if payment.payment_id.is_some_and(|id| id.is_nil()) {
+            return Err(Self::to_rusqlite(CommerceError::ValidationError(
+                "Payment ID cannot be nil".to_string(),
+            )));
+        }
+        if payment.amount <= Decimal::ZERO {
+            return Err(Self::to_rusqlite(CommerceError::ValidationError(
+                "Invoice payment amount must be positive".to_string(),
+            )));
+        }
+
+        let now = chrono::Utc::now();
+        let id_str = id.to_string();
+
+        // Recording a payment is a read-modify-write of `amount_paid`. Run it in
+        // an IMMEDIATE transaction so concurrent payments on the same invoice are
+        // serialized (each sees the prior payment's committed total) rather than
+        // racing on a stale read and either losing a payment or failing with a
+        // "table is locked" error — the same hardening the gift-card, store-credit
+        // and refund paths use.
+        //
+        // The updated invoice is read back INSIDE the transaction and returned,
+        // so there is no separate post-commit read that could fail with "table
+        // is locked" *after* the payment already committed — which would surface
+        // an error for a payment that actually landed and tempt the caller to
+        // retry and double-pay. (`tx` deref-coerces to `&Connection`.)
+        // Idempotency: `payment_id` used to be accepted and ignored, so a
+        // retried payment (client timeout, queue redelivery) applied the
+        // amount twice. The check and the ledger write below share this
+        // transaction — exactly how GL auto-posting dedupes source
+        // documents — so a concurrent retry cannot slip between them.
+        // A missing key records a new receipt with an internally generated ID.
+        if let Some(payment_id) = payment.payment_id {
+            let already: Option<String> = tx
+                .query_row(
+                    "SELECT amount FROM invoice_direct_payments
+                 WHERE invoice_id = ?1 AND payment_id = ?2",
+                    params![&id_str, payment_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(recorded) = already {
+                let recorded = parse_decimal_row(&recorded, "invoice_direct_payment", "amount")?;
+                if recorded != money(payment.amount) {
+                    return Err(Self::to_rusqlite(CommerceError::ValidationError(
+                        "Payment ID is already bound to a different amount".to_string(),
+                    )));
+                }
+                // Return the invoice unchanged: the payment already landed.
+                return Self::get_invoice_with_conn(tx, id)
+                    .map_err(Self::to_rusqlite)?
+                    .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound));
+            }
+        }
+
+        let (status, total, amount_paid, direct_amount_paid): (String, String, String, String) = tx
+            .query_row(
+                "SELECT status, total, amount_paid, direct_amount_paid FROM invoices WHERE id = ?",
+                [&id_str],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+
+        // A closed receivable takes no more money: paying a voided,
+        // cancelled or written-off invoice would reopen a balance the
+        // ledger has already disposed of. Same guard (and same terminal
+        // set) as the AR payment/credit-memo applications.
+        if status == "draft" || is_terminal(&status) {
+            return Err(Self::to_rusqlite(CommerceError::ValidationError(format!(
+                "Cannot record a payment on invoice {id} with status {status}"
+            ))));
+        }
+
+        let _total_dec = parse_decimal_row(&total, "invoice", "total")?;
+        let amount_paid_dec = parse_decimal_row(&amount_paid, "invoice", "amount_paid")?;
+        let direct_dec = parse_decimal_row(&direct_amount_paid, "invoice", "direct_amount_paid")?;
+
+        let remaining: String =
+            tx.query_row("SELECT balance_due FROM invoices WHERE id=?1", [id.to_string()], |r| {
+                r.get(0)
+            })?;
+        let remaining = parse_decimal_row(&remaining, "invoice", "balance_due")?;
+        if payment.amount > remaining {
+            return Err(Self::to_rusqlite(CommerceError::ValidationError(format!(
+                "Invoice payment amount ({}) exceeds invoice {id} balance due ({remaining})",
+                payment.amount
+            ))));
+        }
+
+        let new_amount_paid = money(amount_paid_dec + payment.amount);
+        // A direct payment is not backed by an ar_payment_applications row,
+        // so track it separately: the AR recalculation rebuilds amount_paid
+        // as direct_amount_paid + application sums and would otherwise
+        // erase this payment.
+        let new_direct = money(direct_dec + payment.amount);
+        let new_balance = money(remaining - payment.amount);
+
+        let new_status = if new_balance <= Decimal::ZERO {
+            InvoiceStatus::Paid
+        } else {
+            InvoiceStatus::PartiallyPaid
+        };
+
+        let paid_at = if new_status == InvoiceStatus::Paid { Some(now) } else { None };
+
+        let updated = tx.execute(
+            "UPDATE invoices SET amount_paid = ?, direct_amount_paid = ?, balance_due = ?,
+             status = ?, paid_at = COALESCE(?, paid_at), updated_at = ? WHERE id = ?",
+            params![
+                new_amount_paid.to_string(),
+                new_direct.to_string(),
+                new_balance.to_string(),
+                new_status.to_string(),
+                paid_at.map(|d| d.to_rfc3339()),
+                now.to_rfc3339(),
+                &id_str,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(Self::to_rusqlite(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice row updated recording payment, affected {updated}"
+            ))));
+        }
+
+        // Record the idempotency key only once the payment has actually
+        // been applied: a rejected payment must not burn the key, so the
+        // caller can retry with a corrected amount.
+        let payment_id = payment.payment_id.unwrap_or_else(Uuid::new_v4);
+        let inserted = tx.execute(
+            "INSERT INTO invoice_direct_payments
+             (invoice_id, payment_id, amount, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                &id_str,
+                payment_id.to_string(),
+                money(payment.amount).to_string(),
+                now.to_rfc3339(),
+            ],
+        )?;
+        if inserted != 1 {
+            return Err(Self::to_rusqlite(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice_direct_payments row inserted, affected {inserted}"
+            ))));
+        }
+
+        super::accounts_receivable::SqliteAccountsReceivableRepository::recalculate_invoice_with_conn(tx, id).map_err(Self::to_rusqlite)?;
+        let invoice = Self::get_invoice_with_conn(tx, id)
+            .map_err(Self::to_rusqlite)?
+            .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound))?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.payment_recorded",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "payment_id": payment_id.to_string(),
+                    "amount": money(payment.amount).to_string(),
+                    "amount_paid": invoice.amount_paid.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "status": invoice.status.to_string(),
+                    "currency": invoice.currency.as_str(),
+                }),
+            },
+        )?;
+        Ok(invoice)
+    }
+
+    pub(super) fn dispute_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InvoiceId,
+    ) -> rusqlite::Result<Invoice> {
+        // A paid invoice may legitimately be disputed (chargeback), so only
+        // the terminal set is rejected: flipping a voided or written-off
+        // invoice to `disputed` would resurrect its balance into AR aging,
+        // which excludes only paid/voided/written_off.
+        Self::guarded_status_change_tx(
+            tx,
+            id,
+            InvoiceStatus::Disputed,
+            "status NOT IN ('voided', 'cancelled', 'written_off')",
+            None,
+            "dispute",
+        )
+    }
+
+    pub(super) fn void_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InvoiceId,
+    ) -> rusqlite::Result<Invoice> {
+        // Voiding a *paid* invoice silently erases recognized receivable, and
+        // re-voiding an already terminal invoice is a no-op that reads as
+        // success; both are rejected.
+        Self::guarded_status_change_tx(
+            tx,
+            id,
+            InvoiceStatus::Voided,
+            &format!("status IN {OPEN_STATUS_SQL_LIST}"),
+            Some("voided_at"),
+            "void",
+        )
+    }
+
+    pub(super) fn send_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InvoiceId,
+    ) -> rusqlite::Result<Invoice> {
+        // `send` was an unguarded status flip too: sending a voided or
+        // written-off invoice pushed it back to `sent`, which puts its full
+        // balance back into AR aging and the collection reports, and sending a
+        // paid invoice discarded the `paid` status while leaving `paid_at` set.
+        Self::guarded_status_change_tx(
+            tx,
+            id,
+            InvoiceStatus::Sent,
+            "status IN ('draft','sent','viewed')",
+            Some("sent_at"),
+            "send",
+        )
+    }
+
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateInvoice,
+    ) -> Result<Invoice> {
+        let id = InvoiceId::new();
+        let now = chrono::Utc::now();
+        let invoice_number = generate_invoice_number();
+        let invoice_date = input.invoice_date.unwrap_or(now);
+        let due_date = input.due_date.unwrap_or_else(|| {
+            invoice_date + chrono::Duration::days(i64::from(input.days_until_due.unwrap_or(30)))
+        });
+        let currency = resolve_currency_with_conn(input.currency, tx)?;
+
+        let id_str = id.to_string();
+        let inserted = tx
+            .execute(
+                "INSERT INTO invoices (id, invoice_number, customer_id, order_id, status, invoice_type,
+                 invoice_date, due_date, payment_terms, currency, billing_name, billing_email,
+                 billing_address, billing_city, billing_state, billing_postal_code, billing_country,
+                 subtotal, discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount,
+                 total, amount_paid, balance_due, po_number, notes, terms, footer, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    &id_str,
+                    &invoice_number,
+                    input.customer_id.to_string(),
+                    input.order_id.map(|id| id.to_string()),
+                    InvoiceStatus::Draft.to_string(),
+                    input.invoice_type.unwrap_or_default().to_string(),
+                    invoice_date.to_rfc3339(),
+                    due_date.to_rfc3339(),
+                    input.payment_terms,
+                    currency,
+                    input.billing_name,
+                    input.billing_email,
+                    input.billing_address,
+                    input.billing_city,
+                    input.billing_state,
+                    input.billing_postal_code,
+                    input.billing_country,
+                    "0",
+                    money(input.discount_amount.unwrap_or_default()).to_string(),
+                    input.discount_percent.map(|d| d.to_string()),
+                    money(input.tax_amount.unwrap_or_default()).to_string(),
+                    input.tax_rate.map(|d| d.to_string()),
+                    money(input.shipping_amount.unwrap_or_default()).to_string(),
+                    "0",
+                    "0",
+                    "0",
+                    input.po_number,
+                    input.notes,
+                    input.terms,
+                    input.footer,
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice row inserted, affected {inserted}"
+            )));
+        }
+
+        // Add items
+        for (i, item) in input.items.iter().enumerate() {
+            let item_id = Uuid::new_v4();
+            let mut item_with_order = item.clone();
+            if item_with_order.sort_order.is_none() {
+                item_with_order.sort_order = Some(i as i32);
+            }
+
+            let line_total = money(
+                item_with_order.quantity * item_with_order.unit_price
+                    - item_with_order.discount_amount.unwrap_or_default()
+                    + item_with_order.tax_amount.unwrap_or_default(),
+            );
+
+            let line_inserted = tx
+                .execute(
+                    "INSERT INTO invoice_items (id, invoice_id, order_item_id, product_id, sku, description,
+                     quantity, unit_of_measure, unit_price, discount_amount, tax_amount, line_total,
+                     sort_order, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![
+                        item_id.to_string(),
+                        &id_str,
+                        item_with_order.order_item_id.map(|id| id.to_string()),
+                        item_with_order.product_id.map(|id| id.to_string()),
+                        item_with_order.sku,
+                        item_with_order.description,
+                        item_with_order.quantity.to_string(),
+                        item_with_order.unit_of_measure,
+                        item_with_order.unit_price.to_string(),
+                        money(item_with_order.discount_amount.unwrap_or_default()).to_string(),
+                        money(item_with_order.tax_amount.unwrap_or_default()).to_string(),
+                        line_total.to_string(),
+                        item_with_order.sort_order.unwrap_or(0),
+                        now.to_rfc3339(),
+                        now.to_rfc3339(),
+                    ],
+                )
+                .map_err(map_db_error)?;
+            if line_inserted != 1 {
+                return Err(CommerceError::DatabaseError(format!(
+                    "Expected 1 invoice_item row inserted, affected {line_inserted}"
+                )));
+            }
+        }
+
+        // Recalculate totals
+        Self::recalculate_with_conn(tx, id)?;
+        let invoice = Self::get_invoice_with_conn(tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.created",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "customer_id": invoice.customer_id.to_string(),
+                    "order_id": invoice.order_id.map(|oid| oid.to_string()),
+                    "status": invoice.status.to_string(),
+                    "total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "currency": invoice.currency.as_str(),
+                    "item_count": invoice.items.len(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(invoice)
+    }
+
     fn require_draft(conn: &rusqlite::Connection, id: InvoiceId) -> Result<()> {
         let status: String = conn
             .query_row("SELECT status FROM invoices WHERE id=?1", [id.to_string()], |r| r.get(0))
@@ -107,14 +471,14 @@ impl SqliteInvoiceRepository {
     /// cannot be separated by a concurrent writer, and 0 affected rows is
     /// reported as a [`CommerceError::Conflict`] naming the blocking status —
     /// the same shape as the AR write-off guard.
-    fn guarded_status_change(
-        &self,
+    fn guarded_status_change_tx(
+        tx: &rusqlite::Transaction<'_>,
         id: InvoiceId,
         new_status: InvoiceStatus,
         guard_sql: &str,
         timestamp_column: Option<&str>,
         action: &str,
-    ) -> Result<Invoice> {
+    ) -> rusqlite::Result<Invoice> {
         let id_str = id.to_string();
         let now = chrono::Utc::now();
         let sql = timestamp_column.map_or_else(
@@ -133,68 +497,65 @@ impl SqliteInvoiceRepository {
             },
         );
 
-        with_immediate_transaction(&self.pool, |tx| {
-            // Read the status first so the rejection can name it; the UPDATE
-            // below re-checks it, so this read is for the message only.
-            let current = Self::status_with_conn(tx, id)?;
-            let rows =
-                tx.execute(&sql, params![new_status.to_string(), now.to_rfc3339(), &id_str])?;
-            if rows == 0 {
-                return Err(Self::to_rusqlite(CommerceError::Conflict(format!(
-                    "Cannot {action} invoice {id} with status {current}"
-                ))));
-            }
+        // Read the status first so the rejection can name it; the UPDATE
+        // below re-checks it, so this read is for the message only.
+        let current = Self::status_with_conn(tx, id)?;
+        let rows = tx.execute(&sql, params![new_status.to_string(), now.to_rfc3339(), &id_str])?;
+        if rows == 0 {
+            return Err(Self::to_rusqlite(CommerceError::Conflict(format!(
+                "Cannot {action} invoice {id} with status {current}"
+            ))));
+        }
 
-            if new_status == InvoiceStatus::Sent {
-                super::credit_control::check_invoice(tx, id.into())?;
-            }
-            if new_status == InvoiceStatus::Voided {
-                let (total, balance) = tx.query_row(
-                    "SELECT total,balance_due FROM invoices WHERE id=?1",
-                    rusqlite::params![(id).to_string()],
-                    |r| {
-                        Ok((
-                            super::parse_decimal_row(&r.get::<_, String>(0)?, "stock", "quantity")?,
-                            super::parse_decimal_row(&r.get::<_, String>(1)?, "stock", "quantity")?,
-                        ))
-                    },
-                )?;
-                if total != balance {
-                    return Err(Self::to_rusqlite(CommerceError::Conflict(
-                        "Reverse settlements before voiding an invoice".into(),
-                    )));
-                }
-
-                let credits: i64 = tx.query_row("SELECT COUNT(*) FROM ar_credit_memos WHERE original_invoice_id = ?1 AND status != 'voided'", [&id_str], |r| r.get(0))?;
-                if credits > 0 {
-                    return Err(Self::to_rusqlite(CommerceError::Conflict(
-                        "Void the invoice's credit memos before voiding the invoice".into(),
-                    )));
-                }
-                super::ledger_reversal::reverse_source(tx, "invoice", id.into(), now.date_naive())?;
-            }
-            let invoice = Self::get_invoice_with_conn(tx, id)
-                .map_err(Self::to_rusqlite)?
-                .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound))?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "invoice.status_changed",
-                    aggregate_type: "invoice",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "invoice_id": &id_str,
-                        "invoice_number": &invoice.invoice_number,
-                        "previous_status": &current,
-                        "status": invoice.status.to_string(),
-                        "total": invoice.total.to_string(),
-                        "balance_due": invoice.balance_due.to_string(),
-                        "currency": invoice.currency.as_str(),
-                    }),
+        if new_status == InvoiceStatus::Sent {
+            super::credit_control::check_invoice(tx, id.into())?;
+        }
+        if new_status == InvoiceStatus::Voided {
+            let (total, balance) = tx.query_row(
+                "SELECT total,balance_due FROM invoices WHERE id=?1",
+                rusqlite::params![(id).to_string()],
+                |r| {
+                    Ok((
+                        super::parse_decimal_row(&r.get::<_, String>(0)?, "stock", "quantity")?,
+                        super::parse_decimal_row(&r.get::<_, String>(1)?, "stock", "quantity")?,
+                    ))
                 },
             )?;
-            Ok(invoice)
-        })
+            if total != balance {
+                return Err(Self::to_rusqlite(CommerceError::Conflict(
+                    "Reverse settlements before voiding an invoice".into(),
+                )));
+            }
+
+            let credits: i64 = tx.query_row("SELECT COUNT(*) FROM ar_credit_memos WHERE original_invoice_id = ?1 AND status != 'voided'", [&id_str], |r| r.get(0))?;
+            if credits > 0 {
+                return Err(Self::to_rusqlite(CommerceError::Conflict(
+                    "Void the invoice's credit memos before voiding the invoice".into(),
+                )));
+            }
+            super::ledger_reversal::reverse_source(tx, "invoice", id.into(), now.date_naive())?;
+        }
+        let invoice = Self::get_invoice_with_conn(tx, id)
+            .map_err(Self::to_rusqlite)?
+            .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound))?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.status_changed",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "previous_status": &current,
+                    "status": invoice.status.to_string(),
+                    "total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "currency": invoice.currency.as_str(),
+                }),
+            },
+        )?;
+        Ok(invoice)
     }
 
     fn row_to_invoice(row: &Row<'_>) -> rusqlite::Result<Invoice> {
@@ -494,141 +855,9 @@ impl SqliteInvoiceRepository {
 
 impl InvoiceRepository for SqliteInvoiceRepository {
     fn create(&self, input: CreateInvoice) -> Result<Invoice> {
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id = InvoiceId::new();
-        let now = chrono::Utc::now();
-        let invoice_number = generate_invoice_number();
-        let invoice_date = input.invoice_date.unwrap_or(now);
-        let due_date = input.due_date.unwrap_or_else(|| {
-            invoice_date + chrono::Duration::days(i64::from(input.days_until_due.unwrap_or(30)))
-        });
-        let currency = resolve_currency_with_conn(input.currency, &tx)?;
-
-        let id_str = id.to_string();
-        let inserted = tx
-            .execute(
-                "INSERT INTO invoices (id, invoice_number, customer_id, order_id, status, invoice_type,
-                 invoice_date, due_date, payment_terms, currency, billing_name, billing_email,
-                 billing_address, billing_city, billing_state, billing_postal_code, billing_country,
-                 subtotal, discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount,
-                 total, amount_paid, balance_due, po_number, notes, terms, footer, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    &id_str,
-                    &invoice_number,
-                    input.customer_id.to_string(),
-                    input.order_id.map(|id| id.to_string()),
-                    InvoiceStatus::Draft.to_string(),
-                    input.invoice_type.unwrap_or_default().to_string(),
-                    invoice_date.to_rfc3339(),
-                    due_date.to_rfc3339(),
-                    input.payment_terms,
-                    currency,
-                    input.billing_name,
-                    input.billing_email,
-                    input.billing_address,
-                    input.billing_city,
-                    input.billing_state,
-                    input.billing_postal_code,
-                    input.billing_country,
-                    "0",
-                    money(input.discount_amount.unwrap_or_default()).to_string(),
-                    input.discount_percent.map(|d| d.to_string()),
-                    money(input.tax_amount.unwrap_or_default()).to_string(),
-                    input.tax_rate.map(|d| d.to_string()),
-                    money(input.shipping_amount.unwrap_or_default()).to_string(),
-                    "0",
-                    "0",
-                    "0",
-                    input.po_number,
-                    input.notes,
-                    input.terms,
-                    input.footer,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 invoice row inserted, affected {inserted}"
-            )));
-        }
-
-        // Add items
-        for (i, item) in input.items.into_iter().enumerate() {
-            let item_id = Uuid::new_v4();
-            let mut item_with_order = item;
-            if item_with_order.sort_order.is_none() {
-                item_with_order.sort_order = Some(i as i32);
-            }
-
-            let line_total = money(
-                item_with_order.quantity * item_with_order.unit_price
-                    - item_with_order.discount_amount.unwrap_or_default()
-                    + item_with_order.tax_amount.unwrap_or_default(),
-            );
-
-            let line_inserted = tx
-                .execute(
-                    "INSERT INTO invoice_items (id, invoice_id, order_item_id, product_id, sku, description,
-                     quantity, unit_of_measure, unit_price, discount_amount, tax_amount, line_total,
-                     sort_order, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    params![
-                        item_id.to_string(),
-                        &id_str,
-                        item_with_order.order_item_id.map(|id| id.to_string()),
-                        item_with_order.product_id.map(|id| id.to_string()),
-                        item_with_order.sku,
-                        item_with_order.description,
-                        item_with_order.quantity.to_string(),
-                        item_with_order.unit_of_measure,
-                        item_with_order.unit_price.to_string(),
-                        money(item_with_order.discount_amount.unwrap_or_default()).to_string(),
-                        money(item_with_order.tax_amount.unwrap_or_default()).to_string(),
-                        line_total.to_string(),
-                        item_with_order.sort_order.unwrap_or(0),
-                        now.to_rfc3339(),
-                        now.to_rfc3339(),
-                    ],
-                )
-                .map_err(map_db_error)?;
-            if line_inserted != 1 {
-                return Err(CommerceError::DatabaseError(format!(
-                    "Expected 1 invoice_item row inserted, affected {line_inserted}"
-                )));
-            }
-        }
-
-        // Recalculate totals
-        Self::recalculate_with_conn(&tx, id)?;
-        let invoice = Self::get_invoice_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "invoice.created",
-                aggregate_type: "invoice",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "invoice_id": &id_str,
-                    "invoice_number": &invoice.invoice_number,
-                    "customer_id": invoice.customer_id.to_string(),
-                    "order_id": invoice.order_id.map(|oid| oid.to_string()),
-                    "status": invoice.status.to_string(),
-                    "total": invoice.total.to_string(),
-                    "balance_due": invoice.balance_due.to_string(),
-                    "currency": invoice.currency.as_str(),
-                    "item_count": invoice.items.len(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
-        tx.commit().map_err(map_db_error)?;
-
-        Ok(invoice)
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::create_tx(tx, &input).map_err(Self::to_rusqlite)
+        })
     }
 
     fn get(&self, id: InvoiceId) -> Result<Option<Invoice>> {
@@ -879,17 +1108,7 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn send(&self, id: InvoiceId) -> Result<Invoice> {
-        // `send` was an unguarded status flip too: sending a voided or
-        // written-off invoice pushed it back to `sent`, which puts its full
-        // balance back into AR aging and the collection reports, and sending a
-        // paid invoice discarded the `paid` status while leaving `paid_at` set.
-        self.guarded_status_change(
-            id,
-            InvoiceStatus::Sent,
-            "status IN ('draft','sent','viewed')",
-            Some("sent_at"),
-            "send",
-        )
+        with_immediate_transaction(&self.pool, |tx| Self::send_tx(tx, id))
     }
 
     fn mark_viewed(&self, id: InvoiceId) -> Result<Invoice> {
@@ -939,189 +1158,11 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn record_payment(&self, id: InvoiceId, payment: RecordInvoicePayment) -> Result<Invoice> {
-        if payment.payment_id.is_some_and(|id| id.is_nil()) {
-            return Err(CommerceError::ValidationError("Payment ID cannot be nil".to_string()));
-        }
-        if payment.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Invoice payment amount must be positive".to_string(),
-            ));
-        }
-
-        let now = chrono::Utc::now();
-        let id_str = id.to_string();
-
-        // Recording a payment is a read-modify-write of `amount_paid`. Run it in
-        // an IMMEDIATE transaction so concurrent payments on the same invoice are
-        // serialized (each sees the prior payment's committed total) rather than
-        // racing on a stale read and either losing a payment or failing with a
-        // "table is locked" error — the same hardening the gift-card, store-credit
-        // and refund paths use.
-        //
-        // The updated invoice is read back INSIDE the transaction and returned,
-        // so there is no separate post-commit read that could fail with "table
-        // is locked" *after* the payment already committed — which would surface
-        // an error for a payment that actually landed and tempt the caller to
-        // retry and double-pay. (`tx` deref-coerces to `&Connection`.)
-        with_immediate_transaction(&self.pool, |tx| {
-            // Idempotency: `payment_id` used to be accepted and ignored, so a
-            // retried payment (client timeout, queue redelivery) applied the
-            // amount twice. The check and the ledger write below share this
-            // transaction — exactly how GL auto-posting dedupes source
-            // documents — so a concurrent retry cannot slip between them.
-            // A missing key records a new receipt with an internally generated ID.
-            if let Some(payment_id) = payment.payment_id {
-                let already: Option<String> = tx
-                    .query_row(
-                        "SELECT amount FROM invoice_direct_payments
-                     WHERE invoice_id = ?1 AND payment_id = ?2",
-                        params![&id_str, payment_id.to_string()],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if let Some(recorded) = already {
-                    let recorded =
-                        parse_decimal_row(&recorded, "invoice_direct_payment", "amount")?;
-                    if recorded != money(payment.amount) {
-                        return Err(Self::to_rusqlite(CommerceError::ValidationError(
-                            "Payment ID is already bound to a different amount".to_string(),
-                        )));
-                    }
-                    // Return the invoice unchanged: the payment already landed.
-                    return Self::get_invoice_with_conn(tx, id)
-                        .map_err(Self::to_rusqlite)?
-                        .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound));
-                }
-            }
-
-            let (status, total, amount_paid, direct_amount_paid): (String, String, String, String) =
-                tx.query_row(
-                    "SELECT status, total, amount_paid, direct_amount_paid FROM invoices WHERE id = ?",
-                    [&id_str],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )?;
-
-            // A closed receivable takes no more money: paying a voided,
-            // cancelled or written-off invoice would reopen a balance the
-            // ledger has already disposed of. Same guard (and same terminal
-            // set) as the AR payment/credit-memo applications.
-            if status == "draft" || is_terminal(&status) {
-                return Err(Self::to_rusqlite(CommerceError::ValidationError(format!(
-                    "Cannot record a payment on invoice {id} with status {status}"
-                ))));
-            }
-
-            let _total_dec = parse_decimal_row(&total, "invoice", "total")?;
-            let amount_paid_dec = parse_decimal_row(&amount_paid, "invoice", "amount_paid")?;
-            let direct_dec =
-                parse_decimal_row(&direct_amount_paid, "invoice", "direct_amount_paid")?;
-
-            let remaining: String = tx.query_row(
-                "SELECT balance_due FROM invoices WHERE id=?1",
-                [id.to_string()],
-                |r| r.get(0),
-            )?;
-            let remaining = parse_decimal_row(&remaining, "invoice", "balance_due")?;
-            if payment.amount > remaining {
-                return Err(Self::to_rusqlite(CommerceError::ValidationError(format!(
-                    "Invoice payment amount ({}) exceeds invoice {id} balance due ({remaining})",
-                    payment.amount
-                ))));
-            }
-
-            let new_amount_paid = money(amount_paid_dec + payment.amount);
-            // A direct payment is not backed by an ar_payment_applications row,
-            // so track it separately: the AR recalculation rebuilds amount_paid
-            // as direct_amount_paid + application sums and would otherwise
-            // erase this payment.
-            let new_direct = money(direct_dec + payment.amount);
-            let new_balance = money(remaining - payment.amount);
-
-            let new_status = if new_balance <= Decimal::ZERO {
-                InvoiceStatus::Paid
-            } else {
-                InvoiceStatus::PartiallyPaid
-            };
-
-            let paid_at = if new_status == InvoiceStatus::Paid { Some(now) } else { None };
-
-            let updated = tx.execute(
-                "UPDATE invoices SET amount_paid = ?, direct_amount_paid = ?, balance_due = ?,
-                 status = ?, paid_at = COALESCE(?, paid_at), updated_at = ? WHERE id = ?",
-                params![
-                    new_amount_paid.to_string(),
-                    new_direct.to_string(),
-                    new_balance.to_string(),
-                    new_status.to_string(),
-                    paid_at.map(|d| d.to_rfc3339()),
-                    now.to_rfc3339(),
-                    &id_str,
-                ],
-            )?;
-            if updated != 1 {
-                return Err(Self::to_rusqlite(CommerceError::DatabaseError(format!(
-                    "Expected 1 invoice row updated recording payment, affected {updated}"
-                ))));
-            }
-
-            // Record the idempotency key only once the payment has actually
-            // been applied: a rejected payment must not burn the key, so the
-            // caller can retry with a corrected amount.
-            let payment_id = payment.payment_id.unwrap_or_else(Uuid::new_v4);
-            let inserted = tx.execute(
-                "INSERT INTO invoice_direct_payments
-                 (invoice_id, payment_id, amount, recorded_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    &id_str,
-                    payment_id.to_string(),
-                    money(payment.amount).to_string(),
-                    now.to_rfc3339(),
-                ],
-            )?;
-            if inserted != 1 {
-                return Err(Self::to_rusqlite(CommerceError::DatabaseError(format!(
-                    "Expected 1 invoice_direct_payments row inserted, affected {inserted}"
-                ))));
-            }
-
-            super::accounts_receivable::SqliteAccountsReceivableRepository::recalculate_invoice_with_conn(tx, id).map_err(Self::to_rusqlite)?;
-            let invoice = Self::get_invoice_with_conn(tx, id)
-                .map_err(Self::to_rusqlite)?
-                .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound))?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "invoice.payment_recorded",
-                    aggregate_type: "invoice",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "invoice_id": &id_str,
-                        "invoice_number": &invoice.invoice_number,
-                        "payment_id": payment_id.to_string(),
-                        "amount": money(payment.amount).to_string(),
-                        "amount_paid": invoice.amount_paid.to_string(),
-                        "balance_due": invoice.balance_due.to_string(),
-                        "status": invoice.status.to_string(),
-                        "currency": invoice.currency.as_str(),
-                    }),
-                },
-            )?;
-            Ok(invoice)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::record_payment_tx(tx, id, &payment))
     }
 
     fn void(&self, id: InvoiceId) -> Result<Invoice> {
-        // Voiding a *paid* invoice silently erases recognized receivable, and
-        // re-voiding an already terminal invoice is a no-op that reads as
-        // success; both are rejected.
-        self.guarded_status_change(
-            id,
-            InvoiceStatus::Voided,
-            &format!("status IN {OPEN_STATUS_SQL_LIST}"),
-            Some("voided_at"),
-            "void",
-        )
+        with_immediate_transaction(&self.pool, |tx| Self::void_tx(tx, id))
     }
 
     fn write_off(&self, id: InvoiceId) -> Result<Invoice> {
@@ -1149,17 +1190,7 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn dispute(&self, id: InvoiceId) -> Result<Invoice> {
-        // A paid invoice may legitimately be disputed (chargeback), so only
-        // the terminal set is rejected: flipping a voided or written-off
-        // invoice to `disputed` would resurrect its balance into AR aging,
-        // which excludes only paid/voided/written_off.
-        self.guarded_status_change(
-            id,
-            InvoiceStatus::Disputed,
-            "status NOT IN ('voided', 'cancelled', 'written_off')",
-            None,
-            "dispute",
-        )
+        with_immediate_transaction(&self.pool, |tx| Self::dispute_tx(tx, id))
     }
 
     fn add_item(&self, invoice_id: InvoiceId, item: CreateInvoiceItem) -> Result<InvoiceItem> {

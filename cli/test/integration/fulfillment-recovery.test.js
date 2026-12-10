@@ -102,7 +102,7 @@ test('native reads expose persisted shipment contents and partial fulfillment; p
   assert.equal(outboxCount(), beforeEvents);
   const strict = selectStrictKernelToolDefinitions(shipmentTools);
   assert.ok(strict.some((tool) => tool.name === 'plan_partial_shipment'));
-  assert.ok(!strict.some((tool) => tool.name === 'handle_fulfillment_exception'));
+  assert.ok(strict.some((tool) => tool.name === 'handle_fulfillment_exception'));
 });
 
 test('native order shipment updates the quantities used by subsequent recovery plans', async (t) => {

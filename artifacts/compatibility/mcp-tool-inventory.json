@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1025,
+  "totalTools": 1027,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1007
+      "count": 1009
     },
     {
       "name": "stateset-scaffold",
@@ -171,7 +171,7 @@
     },
     {
       "name": "import",
-      "count": 10
+      "count": 12
     },
     {
       "name": "inbound_shipments",
@@ -397,18 +397,18 @@
     },
     {
       "name": "read",
-      "count": 496
+      "count": 494
     },
     {
       "name": "write",
-      "count": 407
+      "count": 411
     }
   ],
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
-    "read": 496,
-    "write": 407
+    "read": 494,
+    "write": 411
   },
   "tools": [
     {
@@ -2362,7 +2362,7 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__agentic_replay_mutation",
       "policyDomain": "agentic",
-      "permission": "read"
+      "permission": "write"
     },
     {
       "name": "agentic_runtime_contract",
@@ -3353,6 +3353,24 @@
       "qualifiedName": "mcp__stateset-commerce__compliance_summary",
       "policyDomain": "compliance",
       "permission": "read"
+    },
+    {
+      "name": "configure_adyen_webhooks",
+      "description": "Configure Adyen webhook endpoint in the webhook server. Sets up Adyen canonical HMAC-SHA256 verification and [accepted] notification acknowledgements.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__configure_adyen_webhooks",
+      "policyDomain": "import",
+      "permission": "write"
+    },
+    {
+      "name": "configure_checkout_com_webhooks",
+      "description": "Configure Checkout.com webhook endpoint in the webhook server. Sets up Cko-Signature HMAC-SHA256 verification and registers the webhook source.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__configure_checkout_com_webhooks",
+      "policyDomain": "import",
+      "permission": "write"
     },
     {
       "name": "configure_stripe_webhooks",
@@ -4774,7 +4792,7 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__export_full_data",
       "policyDomain": "maintenance",
-      "permission": "read"
+      "permission": "write"
     },
     {
       "name": "export_gdpr_data",

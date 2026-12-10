@@ -151,7 +151,7 @@ function validatePriority(priority) {
  *   purgeExpired:   () => {purged: number},
  * }}
  */
-export function createMessagingService() {
+export function createMessagingService(previousMessages = []) {
   // ---- Storage -----------------------------------------------------------
   /** @type {Map<string, object>} messageId -> message */
   const messages = new Map();
@@ -411,7 +411,10 @@ export function createMessagingService() {
     requireString(deadline, 'deadline');
     validatePriority(priority);
 
-    if (typeof reward !== 'number' || reward < 0) {
+    if (
+      !(typeof reward === 'number' && Number.isFinite(reward) && reward >= 0) &&
+      !(typeof reward === 'string' && /^\d+(?:\.\d+)?$/.test(reward))
+    ) {
       throw new Error('reward must be a non-negative number');
     }
 
@@ -619,6 +622,12 @@ export function createMessagingService() {
 
   // ---- Return public interface -------------------------------------------
 
+  for (const message of previousMessages) {
+    messages.set(message.id, message);
+    ensureList(inboxes, message.to).push(message.id);
+    ensureList(outboxes, message.from).push(message.id);
+    sequenceCounter = Math.max(sequenceCounter, message._seq ?? 0);
+  }
   return {
     sendMessage,
     getInbox,

@@ -18,6 +18,186 @@ pub struct SqliteLoyaltyProgramRepository {
 }
 
 impl SqliteLoyaltyProgramRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateLoyaltyProgram,
+    ) -> rusqlite::Result<LoyaltyProgram> {
+        let id = LoyaltyProgramId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        let tiers_json = serde_json::to_string(&input.tiers).unwrap_or_else(|_| "[]".to_string());
+
+        tx.execute(
+            "INSERT INTO loyalty_programs (id, name, description, points_per_dollar, status, tiers, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                &input.description,
+                input.points_per_dollar as i32,
+                "active",
+                &tiers_json,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let program = tx.query_row(
+            "SELECT * FROM loyalty_programs WHERE id = ?",
+            [&id_str],
+            Self::row_to_program,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "loyalty.program_created",
+                aggregate_type: "loyalty_program",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "program_id": &id_str,
+                    "points_per_dollar": program.points_per_dollar,
+                    "tier_count": program.tiers.len(),
+                    "status": program.status.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(program)
+    }
+    pub(super) fn enroll_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &EnrollCustomer,
+    ) -> rusqlite::Result<LoyaltyAccount> {
+        let id = LoyaltyAccountId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        tx.execute(
+            "INSERT INTO loyalty_accounts (id, program_id, customer_id, points_balance, lifetime_points, tier, status, created_at, updated_at)
+             VALUES (?, ?, ?, 0, 0, 'bronze', 'active', ?, ?)",
+            rusqlite::params![
+                &id_str,
+                input.program_id.to_string(),
+                input.customer_id.to_string(),
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let account = tx.query_row(
+            "SELECT * FROM loyalty_accounts WHERE id = ?",
+            [&id_str],
+            Self::row_to_account,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "loyalty.account_enrolled",
+                aggregate_type: "loyalty_account",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "account_id": &id_str,
+                    "program_id": account.program_id.to_string(),
+                    "customer_id": account.customer_id.to_string(),
+                    "tier": &account.tier,
+                }),
+            },
+        )?;
+
+        Ok(account)
+    }
+    pub(super) fn adjust_points_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &AdjustPoints,
+    ) -> rusqlite::Result<LoyaltyTransaction> {
+        let tx_id = LoyaltyTransactionId::new();
+        let now = Utc::now();
+        let tx_id_str = tx_id.to_string();
+        let now_str = now.to_rfc3339();
+        let account_id_str = input.account_id.to_string();
+
+        // Fetch the current balance inside the transaction (errors if the
+        // account does not exist).
+        let (current_balance, lifetime_points): (i64, i64) = tx.query_row(
+            "SELECT points_balance, lifetime_points FROM loyalty_accounts WHERE id = ?",
+            [&account_id_str],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        let new_balance = current_balance.checked_add(input.points).ok_or_else(|| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::ValidationError(
+                "Points adjustment overflows".to_string(),
+            )))
+        })?;
+        if new_balance < 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError("Insufficient points balance".to_string()),
+            )));
+        }
+
+        let new_lifetime = if input.points > 0 {
+            lifetime_points.checked_add(input.points).ok_or_else(|| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::ValidationError(
+                    "Lifetime points overflow".to_string(),
+                )))
+            })?
+        } else {
+            lifetime_points
+        };
+
+        // Update both counters with values checked at the same snapshot.
+        tx.execute(
+            "UPDATE loyalty_accounts SET points_balance = ?, lifetime_points = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![new_balance, new_lifetime, &now_str, &account_id_str],
+        )?;
+
+        // Insert the transaction record
+        tx.execute(
+            "INSERT INTO loyalty_transactions (id, account_id, points, type, reference_id, notes, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &tx_id_str,
+                &account_id_str,
+                input.points,
+                input.transaction_type.to_string(),
+                &input.reference_id,
+                &input.description,
+                &now_str,
+            ],
+        )?;
+
+        let transaction = tx.query_row(
+            "SELECT * FROM loyalty_transactions WHERE id = ?",
+            [&tx_id_str],
+            Self::row_to_transaction,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "loyalty.points_adjusted",
+                aggregate_type: "loyalty_account",
+                aggregate_id: &account_id_str,
+                payload: serde_json::json!({
+                    "transaction_id": &tx_id_str,
+                    "account_id": &account_id_str,
+                    "points": transaction.points,
+                    "transaction_type": transaction.transaction_type.to_string(),
+                    "new_balance": new_balance,
+                    "new_lifetime": new_lifetime,
+                    "reference_id": &transaction.reference_id,
+                }),
+            },
+        )?;
+
+        Ok(transaction)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -113,52 +293,7 @@ impl SqliteLoyaltyProgramRepository {
 
 impl LoyaltyProgramRepository for SqliteLoyaltyProgramRepository {
     fn create(&self, input: CreateLoyaltyProgram) -> Result<LoyaltyProgram> {
-        let id = LoyaltyProgramId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        let tiers_json = serde_json::to_string(&input.tiers).unwrap_or_else(|_| "[]".to_string());
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO loyalty_programs (id, name, description, points_per_dollar, status, tiers, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    &input.description,
-                    input.points_per_dollar as i32,
-                    "active",
-                    &tiers_json,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let program = tx.query_row(
-                "SELECT * FROM loyalty_programs WHERE id = ?",
-                [&id_str],
-                Self::row_to_program,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "loyalty.program_created",
-                    aggregate_type: "loyalty_program",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "program_id": &id_str,
-                        "points_per_dollar": program.points_per_dollar,
-                        "tier_count": program.tiers.len(),
-                        "status": program.status.to_string(),
-                    }),
-                },
-            )?;
-
-            Ok(program)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: LoyaltyProgramId) -> Result<Option<LoyaltyProgram>> {
@@ -188,47 +323,7 @@ impl LoyaltyProgramRepository for SqliteLoyaltyProgramRepository {
     }
 
     fn enroll(&self, input: EnrollCustomer) -> Result<LoyaltyAccount> {
-        let id = LoyaltyAccountId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO loyalty_accounts (id, program_id, customer_id, points_balance, lifetime_points, tier, status, created_at, updated_at)
-                 VALUES (?, ?, ?, 0, 0, 'bronze', 'active', ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.program_id.to_string(),
-                    input.customer_id.to_string(),
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let account = tx.query_row(
-                "SELECT * FROM loyalty_accounts WHERE id = ?",
-                [&id_str],
-                Self::row_to_account,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "loyalty.account_enrolled",
-                    aggregate_type: "loyalty_account",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "account_id": &id_str,
-                        "program_id": account.program_id.to_string(),
-                        "customer_id": account.customer_id.to_string(),
-                        "tier": &account.tier,
-                    }),
-                },
-            )?;
-
-            Ok(account)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::enroll_tx(tx, &input))
     }
 
     fn get_account(&self, id: LoyaltyAccountId) -> Result<Option<LoyaltyAccount>> {
@@ -295,89 +390,7 @@ impl LoyaltyProgramRepository for SqliteLoyaltyProgramRepository {
     }
 
     fn adjust_points(&self, input: AdjustPoints) -> Result<LoyaltyTransaction> {
-        let tx_id = LoyaltyTransactionId::new();
-        let now = Utc::now();
-        let tx_id_str = tx_id.to_string();
-        let now_str = now.to_rfc3339();
-        let account_id_str = input.account_id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            // Fetch the current balance inside the transaction (errors if the
-            // account does not exist).
-            let (current_balance, lifetime_points): (i64, i64) = tx.query_row(
-                "SELECT points_balance, lifetime_points FROM loyalty_accounts WHERE id = ?",
-                [&account_id_str],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-
-            let new_balance = current_balance.checked_add(input.points).ok_or_else(|| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::ValidationError(
-                    "Points adjustment overflows".to_string(),
-                )))
-            })?;
-            if new_balance < 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError("Insufficient points balance".to_string()),
-                )));
-            }
-
-            let new_lifetime = if input.points > 0 {
-                lifetime_points.checked_add(input.points).ok_or_else(|| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(
-                        CommerceError::ValidationError("Lifetime points overflow".to_string()),
-                    ))
-                })?
-            } else {
-                lifetime_points
-            };
-
-            // Update both counters with values checked at the same snapshot.
-            tx.execute(
-                "UPDATE loyalty_accounts SET points_balance = ?, lifetime_points = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![new_balance, new_lifetime, &now_str, &account_id_str],
-            )?;
-
-            // Insert the transaction record
-            tx.execute(
-                "INSERT INTO loyalty_transactions (id, account_id, points, type, reference_id, notes, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &tx_id_str,
-                    &account_id_str,
-                    input.points,
-                    input.transaction_type.to_string(),
-                    &input.reference_id,
-                    &input.description,
-                    &now_str,
-                ],
-            )?;
-
-            let transaction = tx.query_row(
-                "SELECT * FROM loyalty_transactions WHERE id = ?",
-                [&tx_id_str],
-                Self::row_to_transaction,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "loyalty.points_adjusted",
-                    aggregate_type: "loyalty_account",
-                    aggregate_id: &account_id_str,
-                    payload: serde_json::json!({
-                        "transaction_id": &tx_id_str,
-                        "account_id": &account_id_str,
-                        "points": transaction.points,
-                        "transaction_type": transaction.transaction_type.to_string(),
-                        "new_balance": new_balance,
-                        "new_lifetime": new_lifetime,
-                        "reference_id": &transaction.reference_id,
-                    }),
-                },
-            )?;
-
-            Ok(transaction)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::adjust_points_tx(tx, &input))
     }
 
     fn get_transactions(

@@ -120,6 +120,129 @@ struct CostRollupRow {
 }
 
 impl PgCostAccountingRepository {
+    pub(super) async fn get_item_cost_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        sku: &str,
+    ) -> Result<Option<ItemCost>> {
+        let row = sqlx::query_as::<_, ItemCostRow>(
+            "SELECT id, sku, cost_method, standard_cost, average_cost, last_cost,
+                    material_cost, labor_cost, overhead_cost, currency, effective_date,
+                    created_at, updated_at
+             FROM item_costs WHERE sku = $1",
+        )
+        .bind(sku)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_item_cost).transpose()
+    }
+
+    pub(super) async fn set_item_cost_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: SetItemCost,
+    ) -> Result<ItemCost> {
+        let now = Utc::now();
+        let sku = input.sku.clone();
+        // The existence check and the write share one transaction (the row is
+        // locked FOR UPDATE): on separate pool acquisitions two concurrent
+        // callers both observed "absent" and raced on the UNIQUE sku INSERT.
+        super::stock_cost::guard_master(tx, &input, false).await?;
+        Self::set_item_cost_tx(tx, input, now).await?;
+
+        Self::get_item_cost_on(tx.as_mut(), &sku).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn update_average_cost_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        sku: &str,
+        quantity: Decimal,
+        unit_cost: Decimal,
+    ) -> Result<ItemCost> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(sku)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        Self::validate_sku(sku)?;
+        Self::validate_cost("unit_cost", unit_cost)?;
+        let now = Utc::now();
+
+        if Self::get_item_cost_on(tx.as_mut(), sku).await?.is_none() {
+            Self::set_item_cost_in_tx(
+                tx,
+                SetItemCost {
+                    sku: sku.to_string(),
+                    standard_cost: Some(unit_cost),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+
+        // Lock the item_costs row and compute the new weighted average inside one
+        // transaction, so two concurrent receipts for the same SKU serialize
+        // instead of both reading the same `average_cost` and one clobbering the
+        // other — a lost update that corrupts the weighted-average cost.
+
+        let (current_avg,): (Decimal,) = sqlx::query_as(
+            "SELECT COALESCE(average_cost, 0) FROM item_costs WHERE sku = $1 FOR UPDATE",
+        )
+        .bind(sku)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        // On-hand quantity lives in `inventory_balances` (per location), keyed by
+        // `item_id`; `inventory_items` has no `quantity_on_hand` column, so the
+        // previous query errored on every call. Sum the balances for the SKU.
+        let (current_qty,): (Decimal,) = sqlx::query_as(
+            "SELECT COALESCE(SUM(b.quantity_on_hand), 0) FROM inventory_balances b
+             JOIN inventory_items i ON b.item_id = i.id WHERE i.sku = $1",
+        )
+        .bind(sku)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let total_qty = current_qty + quantity;
+        let new_avg = if total_qty > Decimal::ZERO {
+            ((current_avg * current_qty) + (unit_cost * quantity)) / total_qty
+        } else {
+            unit_cost
+        };
+
+        sqlx::query(
+            "UPDATE item_costs SET average_cost = $1, last_cost = $2, updated_at = $3 WHERE sku = $4",
+        )
+        .bind(new_avg)
+        .bind(unit_cost)
+        .bind(now)
+        .bind(sku)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "item_cost.average_updated",
+                aggregate_type: "item_cost",
+                aggregate_id: sku,
+                payload: serde_json::json!({
+                    "sku": sku,
+                    "quantity": quantity.to_string(),
+                    "unit_cost": unit_cost.to_string(),
+                    "previous_average_cost": current_avg.to_string(),
+                    "new_average_cost": new_avg.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_item_cost_on(tx.as_mut(), sku).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub async fn transaction_cogs_async(
         &self,
         from: chrono::NaiveDate,
@@ -446,18 +569,7 @@ impl PgCostAccountingRepository {
     }
 
     pub async fn get_item_cost_async(&self, sku: &str) -> Result<Option<ItemCost>> {
-        let row = sqlx::query_as::<_, ItemCostRow>(
-            "SELECT id, sku, cost_method, standard_cost, average_cost, last_cost,
-                    material_cost, labor_cost, overhead_cost, currency, effective_date,
-                    created_at, updated_at
-             FROM item_costs WHERE sku = $1",
-        )
-        .bind(sku)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_item_cost).transpose()
+        Self::get_item_cost_on(&self.pool, sku).await
     }
 
     /// Reject a blank SKU (a record keyed on "" is reachable by no real item)
@@ -596,17 +708,10 @@ impl PgCostAccountingRepository {
     }
 
     pub async fn set_item_cost_async(&self, input: SetItemCost) -> Result<ItemCost> {
-        let now = Utc::now();
-        let sku = input.sku.clone();
-        // The existence check and the write share one transaction (the row is
-        // locked FOR UPDATE): on separate pool acquisitions two concurrent
-        // callers both observed "absent" and raced on the UNIQUE sku INSERT.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::stock_cost::guard_master(&mut tx, &input, false).await?;
-        Self::set_item_cost_tx(&mut tx, input, now).await?;
+        let result = Self::set_item_cost_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_item_cost_async(&sku).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn list_item_costs_async(&self, filter: ItemCostFilter) -> Result<Vec<ItemCost>> {
@@ -646,83 +751,10 @@ impl PgCostAccountingRepository {
         quantity: Decimal,
         unit_cost: Decimal,
     ) -> Result<ItemCost> {
-        Self::validate_sku(sku)?;
-        Self::validate_cost("unit_cost", unit_cost)?;
-        let now = Utc::now();
-
-        if self.get_item_cost_async(sku).await?.is_none() {
-            self.set_item_cost_async(SetItemCost {
-                sku: sku.to_string(),
-                standard_cost: Some(unit_cost),
-                ..Default::default()
-            })
-            .await?;
-        }
-
-        // Lock the item_costs row and compute the new weighted average inside one
-        // transaction, so two concurrent receipts for the same SKU serialize
-        // instead of both reading the same `average_cost` and one clobbering the
-        // other — a lost update that corrupts the weighted-average cost.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let (current_avg,): (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(average_cost, 0) FROM item_costs WHERE sku = $1 FOR UPDATE",
-        )
-        .bind(sku)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        // On-hand quantity lives in `inventory_balances` (per location), keyed by
-        // `item_id`; `inventory_items` has no `quantity_on_hand` column, so the
-        // previous query errored on every call. Sum the balances for the SKU.
-        let (current_qty,): (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(b.quantity_on_hand), 0) FROM inventory_balances b
-             JOIN inventory_items i ON b.item_id = i.id WHERE i.sku = $1",
-        )
-        .bind(sku)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let total_qty = current_qty + quantity;
-        let new_avg = if total_qty > Decimal::ZERO {
-            ((current_avg * current_qty) + (unit_cost * quantity)) / total_qty
-        } else {
-            unit_cost
-        };
-
-        sqlx::query(
-            "UPDATE item_costs SET average_cost = $1, last_cost = $2, updated_at = $3 WHERE sku = $4",
-        )
-        .bind(new_avg)
-        .bind(unit_cost)
-        .bind(now)
-        .bind(sku)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "item_cost.average_updated",
-                aggregate_type: "item_cost",
-                aggregate_id: sku,
-                payload: serde_json::json!({
-                    "sku": sku,
-                    "quantity": quantity.to_string(),
-                    "unit_cost": unit_cost.to_string(),
-                    "previous_average_cost": current_avg.to_string(),
-                    "new_average_cost": new_avg.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::update_average_cost_in_tx(&mut tx, sku, quantity, unit_cost).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_item_cost_async(sku).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn update_last_cost_async(&self, sku: &str, unit_cost: Decimal) -> Result<ItemCost> {

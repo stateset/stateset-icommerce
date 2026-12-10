@@ -1,6 +1,6 @@
 {
   "name": "@stateset/cli",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "AI-powered local-first commerce engine — orders, inventory, payments, policies, and integrations",
   "type": "module",
   "bin": {
@@ -81,6 +81,7 @@
     "./x402-mcp-server": "./src/x402-mcp-server.js",
     "./scaffold-server": "./src/scaffold-server.js",
     "./agent-toolkit": "./src/agent-toolkit.js",
+    "./kernel-host-provider": "./src/kernel-host/provider-handler.js",
     "./marketplace": "./src/marketplace/index.js",
     "./package.json": "./package.json",
     "./standalone": "./src/standalone.js",
@@ -210,6 +211,7 @@
     "npm": ">=10.0.0"
   },
   "files": [
+    "examples/kernel-backup-provider.mjs",
     "examples/commerce-scenario.json",
     "examples/inventory-*.json",
     "bin/",

@@ -225,6 +225,88 @@ pub struct SqliteShipmentRepository {
 }
 
 impl SqliteShipmentRepository {
+    pub(super) fn add_item_with_version_tx(
+        tx: &rusqlite::Transaction<'_>,
+        shipment_id: ShipmentId,
+        item: CreateShipmentItem,
+        expected_version: Option<i32>,
+    ) -> Result<ShipmentItem> {
+        crate::shipment_updates::validate_item(&item)?;
+        let mut shipment = Self::get_with_conn(tx, shipment_id)?.ok_or(CommerceError::NotFound)?;
+        crate::shipment_updates::check_version(&shipment, expected_version)?;
+        let item = Self::normalize_items_tx(tx, shipment.order_id, &[item])?
+            .pop()
+            .ok_or_else(|| CommerceError::Internal("Missing normalized shipment item".into()))?;
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        tx.execute(
+            "INSERT INTO shipment_items (id, shipment_id, order_item_id, product_id, sku, name, quantity, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                id.to_string(),
+                shipment_id.to_string(),
+                item.order_item_id.map(|u| u.to_string()),
+                item.product_id.map(|u| u.to_string()),
+                item.sku,
+                item.name,
+                item.quantity,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let created = ShipmentItem {
+            id,
+            shipment_id,
+            order_item_id: item.order_item_id,
+            product_id: item.product_id,
+            sku: item.sku,
+            name: item.name,
+            quantity: item.quantity,
+            created_at: now,
+            updated_at: now,
+        };
+        Self::record_item_change_tx(tx, &mut shipment, &created, "shipments.item_added.v1", now)?;
+        Ok(created)
+    }
+    pub(super) fn remove_item_with_version_tx(
+        tx: &rusqlite::Transaction<'_>,
+        item_id: Uuid,
+        expected_version: Option<i32>,
+    ) -> Result<()> {
+        let parent: String = match tx.query_row(
+            "SELECT shipment_id FROM shipment_items WHERE id = ?",
+            [item_id.to_string()],
+            |row| row.get(0),
+        ) {
+            Ok(parent) => parent,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Err(CommerceError::NotFound),
+            Err(error) => return Err(map_db_error(error)),
+        };
+        let shipment_id = ShipmentId::from(parse_uuid(&parent, "shipment_item", "shipment_id")?);
+        let mut shipment = Self::get_with_conn(tx, shipment_id)?.ok_or(CommerceError::NotFound)?;
+        crate::shipment_updates::check_version(&shipment, expected_version)?;
+        let item = shipment
+            .items
+            .iter()
+            .find(|item| item.id == item_id)
+            .cloned()
+            .ok_or(CommerceError::NotFound)?;
+        tx.execute("DELETE FROM shipment_items WHERE id = ?", [item_id.to_string()])
+            .map_err(map_db_error)?;
+        Self::record_item_change_tx(
+            tx,
+            &mut shipment,
+            &item,
+            "shipments.item_removed.v1",
+            Utc::now(),
+        )?;
+        Ok(())
+    }
+
     fn normalize_items_tx(
         tx: &rusqlite::Connection,
         order_id: OrderId,
@@ -508,7 +590,7 @@ impl SqliteShipmentRepository {
         }
     }
 
-    fn update_tx(
+    pub(super) fn update_tx(
         tx: &rusqlite::Transaction<'_>,
         id: ShipmentId,
         input: UpdateShipment,
@@ -903,49 +985,11 @@ impl ShipmentRepository for SqliteShipmentRepository {
         item: CreateShipmentItem,
         expected_version: Option<i32>,
     ) -> Result<ShipmentItem> {
-        crate::shipment_updates::validate_item(&item)?;
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let mut shipment = Self::get_with_conn(&tx, shipment_id)?.ok_or(CommerceError::NotFound)?;
-        crate::shipment_updates::check_version(&shipment, expected_version)?;
-        let item = Self::normalize_items_tx(&tx, shipment.order_id, &[item])?
-            .pop()
-            .ok_or_else(|| CommerceError::Internal("Missing normalized shipment item".into()))?;
-
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
-        tx.execute(
-            "INSERT INTO shipment_items (id, shipment_id, order_item_id, product_id, sku, name, quantity, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                shipment_id.to_string(),
-                item.order_item_id.map(|u| u.to_string()),
-                item.product_id.map(|u| u.to_string()),
-                item.sku,
-                item.name,
-                item.quantity,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let created = ShipmentItem {
-            id,
-            shipment_id,
-            order_item_id: item.order_item_id,
-            product_id: item.product_id,
-            sku: item.sku,
-            name: item.name,
-            quantity: item.quantity,
-            created_at: now,
-            updated_at: now,
-        };
-        Self::record_item_change_tx(&tx, &mut shipment, &created, "shipments.item_added.v1", now)?;
+        let result = Self::add_item_with_version_tx(&tx, shipment_id, item, expected_version)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(created)
+        Ok(result)
     }
 
     fn remove_item(&self, item_id: Uuid) -> Result<()> {
@@ -955,33 +999,7 @@ impl ShipmentRepository for SqliteShipmentRepository {
     fn remove_item_with_version(&self, item_id: Uuid, expected_version: Option<i32>) -> Result<()> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let parent: String = match tx.query_row(
-            "SELECT shipment_id FROM shipment_items WHERE id = ?",
-            [item_id.to_string()],
-            |row| row.get(0),
-        ) {
-            Ok(parent) => parent,
-            Err(rusqlite::Error::QueryReturnedNoRows) => return Err(CommerceError::NotFound),
-            Err(error) => return Err(map_db_error(error)),
-        };
-        let shipment_id = ShipmentId::from(parse_uuid(&parent, "shipment_item", "shipment_id")?);
-        let mut shipment = Self::get_with_conn(&tx, shipment_id)?.ok_or(CommerceError::NotFound)?;
-        crate::shipment_updates::check_version(&shipment, expected_version)?;
-        let item = shipment
-            .items
-            .iter()
-            .find(|item| item.id == item_id)
-            .cloned()
-            .ok_or(CommerceError::NotFound)?;
-        tx.execute("DELETE FROM shipment_items WHERE id = ?", [item_id.to_string()])
-            .map_err(map_db_error)?;
-        Self::record_item_change_tx(
-            &tx,
-            &mut shipment,
-            &item,
-            "shipments.item_removed.v1",
-            Utc::now(),
-        )?;
+        Self::remove_item_with_version_tx(&tx, item_id, expected_version)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }

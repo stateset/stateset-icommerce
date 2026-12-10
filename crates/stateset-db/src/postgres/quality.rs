@@ -112,6 +112,548 @@ struct DefectRow {
 }
 
 impl PgQualityRepository {
+    async fn read_hold_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<QualityHold>> {
+        let row = sqlx::query_as::<_, HoldRow>(
+            "SELECT id, sku, lot_number, serial_number, location_id, quantity_held, reason, hold_type,
+                    ncr_id, inspection_id, placed_by, released_by, release_notes, placed_at, released_at, expires_at
+             FROM quality_holds WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_hold).transpose()
+    }
+    pub(super) async fn create_inspection_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateInspection,
+    ) -> Result<Inspection> {
+        let id = Uuid::new_v4();
+        let inspection_number = Self::generate_inspection_number();
+        let now = Utc::now();
+
+        sqlx::query(
+            "INSERT INTO inspections (id, inspection_number, inspection_type, reference_type, reference_id,
+                status, inspector_id, scheduled_at, notes, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        )
+        .bind(id)
+        .bind(&inspection_number)
+        .bind(input.inspection_type.to_string())
+        .bind(&input.reference_type)
+        .bind(input.reference_id)
+        .bind(InspectionStatus::Pending.to_string())
+        .bind(&input.inspector_id)
+        .bind(input.scheduled_at)
+        .bind(&input.notes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let mut items = Vec::with_capacity(input.items.len());
+        for item_input in &input.items {
+            let item_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO inspection_items (id, inspection_id, sku, lot_number, serial_number,
+                    quantity_inspected, quantity_passed, quantity_failed, defect_codes, result, created_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,0,0,$7,$8,$9)",
+            )
+            .bind(item_id)
+            .bind(id)
+            .bind(&item_input.sku)
+            .bind(&item_input.lot_number)
+            .bind(&item_input.serial_number)
+            .bind(item_input.quantity_to_inspect)
+            .bind(serde_json::json!([]))
+            .bind(InspectionResult::Pending.to_string())
+            .bind(now)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            items.push(InspectionItem {
+                id: item_id,
+                inspection_id: id,
+                sku: item_input.sku.clone(),
+                lot_number: item_input.lot_number.clone(),
+                serial_number: item_input.serial_number.clone(),
+                quantity_inspected: item_input.quantity_to_inspect,
+                quantity_passed: Decimal::ZERO,
+                quantity_failed: Decimal::ZERO,
+                defect_codes: vec![],
+                measurements: None,
+                result: InspectionResult::Pending,
+                notes: None,
+                created_at: now,
+            });
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.created",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": inspection_number,
+                    "inspection_type": input.inspection_type.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "status": InspectionStatus::Pending.to_string(),
+                    "item_count": items.len(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(Inspection {
+            id,
+            inspection_number,
+            inspection_type: input.inspection_type,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            status: InspectionStatus::Pending,
+            inspector_id: input.inspector_id,
+            scheduled_at: input.scheduled_at,
+            started_at: None,
+            completed_at: None,
+            notes: input.notes,
+            items,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+    pub(super) async fn start_inspection_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Inspection> {
+        let now = Utc::now();
+
+        let inspection =
+            Self::load_inspection_for_update(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        if !inspection.can_start() {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot start inspection {}: status is {} (must be pending or scheduled)",
+                inspection.inspection_number, inspection.status
+            )));
+        }
+
+        // Status-conditional so a concurrent start cannot re-stamp started_at.
+        let updated = sqlx::query(
+            "UPDATE inspections SET status = $1, started_at = $2, updated_at = $3
+             WHERE id = $4 AND status = $5",
+        )
+        .bind(InspectionStatus::InProgress.to_string())
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .bind(inspection.status.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot start inspection {}: status changed concurrently",
+                inspection.inspection_number
+            )));
+        }
+
+        let started =
+            Self::load_inspection_for_update(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.started",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": started.inspection_number,
+                    "previous_status": inspection.status.to_string(),
+                    "status": started.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(started)
+    }
+    pub(super) async fn complete_inspection_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Inspection> {
+        let now = Utc::now();
+
+        let inspection =
+            Self::load_inspection_for_update(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        if !inspection.can_complete() {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot complete inspection {}: status is {} (must be in_progress)",
+                inspection.inspection_number, inspection.status
+            )));
+        }
+        if !inspection.all_items_inspected() {
+            let pending =
+                inspection.items.iter().filter(|i| i.result == InspectionResult::Pending).count();
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot complete inspection {}: {pending} item(s) still pending a result",
+                inspection.inspection_number
+            )));
+        }
+
+        // Every item has a result, so this is Passed / PartialPass / Failed.
+        let overall_status = inspection.calculate_overall_result();
+
+        let updated = sqlx::query(
+            "UPDATE inspections SET status = $1, completed_at = $2, updated_at = $3
+             WHERE id = $4 AND status = $5",
+        )
+        .bind(overall_status.to_string())
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .bind(InspectionStatus::InProgress.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot complete inspection {}: status changed concurrently",
+                inspection.inspection_number
+            )));
+        }
+
+        // A failed inspection blocks the inspected stock atomically with the
+        // verdict: the lot(s) go to quarantine in this same transaction.
+        Self::quarantine_failed_lots_on(tx, &inspection, overall_status, now).await?;
+
+        let completed =
+            Self::load_inspection_for_update(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.completed",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": completed.inspection_number,
+                    "status": completed.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(completed)
+    }
+    pub(super) async fn create_ncr_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateNonConformance,
+    ) -> Result<NonConformance> {
+        let id = Uuid::new_v4();
+        let ncr_number = Self::generate_ncr_number();
+        let now = Utc::now();
+
+        sqlx::query(
+            "INSERT INTO non_conformances (id, ncr_number, inspection_id, source, severity, status, sku,
+                lot_number, serial_number, quantity_affected, description, assigned_to, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+        )
+        .bind(id)
+        .bind(&ncr_number)
+        .bind(input.inspection_id)
+        .bind(input.source.to_string())
+        .bind(input.severity.to_string())
+        .bind(NcrStatus::Open.to_string())
+        .bind(&input.sku)
+        .bind(&input.lot_number)
+        .bind(&input.serial_number)
+        .bind(input.quantity_affected)
+        .bind(&input.description)
+        .bind(&input.assigned_to)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.created",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": ncr_number,
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                    "source": input.source.to_string(),
+                    "severity": input.severity.to_string(),
+                    "status": NcrStatus::Open.to_string(),
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "quantity_affected": input.quantity_affected.to_string(),
+                }),
+            },
+        )
+        .await?;
+        let created = Self::load_ncr_on(tx, id).await?;
+        Ok(created)
+    }
+    pub(super) async fn update_ncr_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateNonConformance,
+    ) -> Result<NonConformance> {
+        let now = Utc::now();
+
+        let existing = Self::load_ncr_on(tx, id).await?;
+        Self::ensure_ncr_open(&existing, "update")?;
+        // Judge the NCR as this update leaves it: an update that sets the
+        // disposition may also close.
+        if input.status == Some(NcrStatus::Closed) && input.disposition.is_none() {
+            existing.ensure_closable()?;
+        }
+
+        let updated = sqlx::query(
+            r#"
+            UPDATE non_conformances SET
+                status = COALESCE($1, status),
+                severity = COALESCE($2, severity),
+                root_cause = COALESCE($3, root_cause),
+                corrective_action = COALESCE($4, corrective_action),
+                preventive_action = COALESCE($5, preventive_action),
+                disposition = COALESCE($6, disposition),
+                disposition_quantity = COALESCE($7, disposition_quantity),
+                assigned_to = COALESCE($8, assigned_to),
+                updated_at = $9,
+                closed_at = COALESCE($12, closed_at)
+            WHERE id = $10 AND status = $11
+            "#,
+        )
+        .bind(input.status.map(|s| s.to_string()))
+        .bind(input.severity.map(|s| s.to_string()))
+        .bind(input.root_cause)
+        .bind(input.corrective_action)
+        .bind(input.preventive_action)
+        .bind(input.disposition.map(|d| d.to_string()))
+        .bind(input.disposition_quantity)
+        .bind(input.assigned_to)
+        .bind(now)
+        .bind(id)
+        .bind(existing.status.to_string())
+        // Closing through update records the close time, as close_ncr does.
+        .bind((input.status == Some(NcrStatus::Closed)).then_some(now))
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot update NCR {} ({}): status changed concurrently",
+                existing.ncr_number, existing.id
+            )));
+        }
+
+        let result = Self::load_ncr_on(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.updated",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": result.ncr_number,
+                    "sku": result.sku,
+                    "previous_status": existing.status.to_string(),
+                    "status": result.status.to_string(),
+                    "severity": result.severity.to_string(),
+                    "disposition": result.disposition.map(|d| d.to_string()),
+                    "disposition_quantity": result.disposition_quantity.map(|q| q.to_string()),
+                }),
+            },
+        )
+        .await?;
+        Ok(result)
+    }
+    pub(super) async fn finish_ncr_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        to: NcrStatus,
+    ) -> Result<NonConformance> {
+        let now = Utc::now();
+
+        let ncr = Self::load_ncr_on(tx, id).await?;
+        if ncr.status == to {
+            return Ok(ncr); // Idempotent.
+        }
+        Self::ensure_ncr_open(&ncr, if to == NcrStatus::Closed { "close" } else { "cancel" })?;
+        if to == NcrStatus::Closed {
+            ncr.ensure_closable()?;
+        }
+
+        let closed_at = (to == NcrStatus::Closed).then_some(now);
+        let updated = sqlx::query(
+            "UPDATE non_conformances
+             SET status = $1, closed_at = COALESCE($2, closed_at), updated_at = $3
+             WHERE id = $4 AND status = $5",
+        )
+        .bind(to.to_string())
+        .bind(closed_at)
+        .bind(now)
+        .bind(id)
+        .bind(ncr.status.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot move NCR {} ({}) to {to}: status changed concurrently",
+                ncr.ncr_number, ncr.id
+            )));
+        }
+
+        let result = Self::load_ncr_on(tx, id).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: if to == NcrStatus::Closed { "ncr.closed" } else { "ncr.cancelled" },
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": result.ncr_number,
+                    "sku": result.sku,
+                    "previous_status": ncr.status.to_string(),
+                    "status": result.status.to_string(),
+                    "disposition": result.disposition.map(|d| d.to_string()),
+                }),
+            },
+        )
+        .await?;
+        Ok(result)
+    }
+    pub(super) async fn create_hold_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateQualityHold,
+    ) -> Result<QualityHold> {
+        super::stock_guard::lock_hold_scope(tx.as_mut(), &input.sku).await?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            "INSERT INTO quality_holds (id, sku, lot_number, serial_number, location_id, quantity_held, reason,
+                hold_type, ncr_id, inspection_id, placed_by, placed_at, expires_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        )
+        .bind(id)
+        .bind(&input.sku)
+        .bind(&input.lot_number)
+        .bind(&input.serial_number)
+        .bind(input.location_id)
+        .bind(input.quantity)
+        .bind(&input.reason)
+        .bind(input.hold_type.to_string())
+        .bind(input.ncr_id)
+        .bind(input.inspection_id)
+        .bind(&input.placed_by)
+        .bind(now)
+        .bind(input.expires_at)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.created",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "location_id": input.location_id,
+                    "quantity_held": input.quantity.to_string(),
+                    "hold_type": input.hold_type.to_string(),
+                    "ncr_id": input.ncr_id.map(|i| i.to_string()),
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                }),
+            },
+        )
+        .await?;
+        Self::read_hold_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn release_hold_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: ReleaseQualityHold,
+    ) -> Result<QualityHold> {
+        let now = Utc::now();
+        // Only an unreleased hold can be released: the first release's
+        // audit trail (who / when / notes) must never be overwritten.
+        let updated = sqlx::query(
+            "UPDATE quality_holds SET released_by = $1, release_notes = $2, released_at = $3
+             WHERE id = $4 AND released_at IS NULL",
+        )
+        .bind(&input.released_by)
+        .bind(&input.release_notes)
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+
+        let row = sqlx::query_as::<_, HoldRow>(
+            "SELECT id, sku, lot_number, serial_number, location_id, quantity_held, reason, hold_type,
+                    ncr_id, inspection_id, placed_by, released_by, release_notes, placed_at, released_at, expires_at
+             FROM quality_holds WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let hold = Self::row_to_hold(row)?;
+        if updated != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Quality hold {id} was already released at {}",
+                hold.released_at.map(|d| d.to_rfc3339()).unwrap_or_default()
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.released",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": hold.sku,
+                    "lot_number": hold.lot_number,
+                    "location_id": hold.location_id,
+                    "quantity_held": hold.quantity_held.to_string(),
+                    "hold_type": hold.hold_type.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(hold)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -500,105 +1042,9 @@ impl PgQualityRepository {
 
     pub async fn create_inspection_async(&self, input: CreateInspection) -> Result<Inspection> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let inspection_number = Self::generate_inspection_number();
-        let now = Utc::now();
-
-        sqlx::query(
-            "INSERT INTO inspections (id, inspection_number, inspection_type, reference_type, reference_id,
-                status, inspector_id, scheduled_at, notes, created_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-        )
-        .bind(id)
-        .bind(&inspection_number)
-        .bind(input.inspection_type.to_string())
-        .bind(&input.reference_type)
-        .bind(input.reference_id)
-        .bind(InspectionStatus::Pending.to_string())
-        .bind(&input.inspector_id)
-        .bind(input.scheduled_at)
-        .bind(&input.notes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let mut items = Vec::with_capacity(input.items.len());
-        for item_input in &input.items {
-            let item_id = Uuid::new_v4();
-            sqlx::query(
-                "INSERT INTO inspection_items (id, inspection_id, sku, lot_number, serial_number,
-                    quantity_inspected, quantity_passed, quantity_failed, defect_codes, result, created_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,0,0,$7,$8,$9)",
-            )
-            .bind(item_id)
-            .bind(id)
-            .bind(&item_input.sku)
-            .bind(&item_input.lot_number)
-            .bind(&item_input.serial_number)
-            .bind(item_input.quantity_to_inspect)
-            .bind(serde_json::json!([]))
-            .bind(InspectionResult::Pending.to_string())
-            .bind(now)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            items.push(InspectionItem {
-                id: item_id,
-                inspection_id: id,
-                sku: item_input.sku.clone(),
-                lot_number: item_input.lot_number.clone(),
-                serial_number: item_input.serial_number.clone(),
-                quantity_inspected: item_input.quantity_to_inspect,
-                quantity_passed: Decimal::ZERO,
-                quantity_failed: Decimal::ZERO,
-                defect_codes: vec![],
-                measurements: None,
-                result: InspectionResult::Pending,
-                notes: None,
-                created_at: now,
-            });
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.created",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": inspection_number,
-                    "inspection_type": input.inspection_type.to_string(),
-                    "reference_type": input.reference_type,
-                    "reference_id": input.reference_id.to_string(),
-                    "status": InspectionStatus::Pending.to_string(),
-                    "item_count": items.len(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::create_inspection_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(Inspection {
-            id,
-            inspection_number,
-            inspection_type: input.inspection_type,
-            reference_type: input.reference_type,
-            reference_id: input.reference_id,
-            status: InspectionStatus::Pending,
-            inspector_id: input.inspector_id,
-            scheduled_at: input.scheduled_at,
-            started_at: None,
-            completed_at: None,
-            notes: input.notes,
-            items,
-            created_at: now,
-            updated_at: now,
-        })
+        Ok(result)
     }
 
     pub async fn get_inspection_async(&self, id: Uuid) -> Result<Option<Inspection>> {
@@ -806,127 +1252,16 @@ impl PgQualityRepository {
 
     pub async fn start_inspection_async(&self, id: Uuid) -> Result<Inspection> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let inspection =
-            Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        if !inspection.can_start() {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot start inspection {}: status is {} (must be pending or scheduled)",
-                inspection.inspection_number, inspection.status
-            )));
-        }
-
-        // Status-conditional so a concurrent start cannot re-stamp started_at.
-        let updated = sqlx::query(
-            "UPDATE inspections SET status = $1, started_at = $2, updated_at = $3
-             WHERE id = $4 AND status = $5",
-        )
-        .bind(InspectionStatus::InProgress.to_string())
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .bind(inspection.status.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if updated != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot start inspection {}: status changed concurrently",
-                inspection.inspection_number
-            )));
-        }
-
-        let started =
-            Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.started",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": started.inspection_number,
-                    "previous_status": inspection.status.to_string(),
-                    "status": started.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::start_inspection_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(started)
+        Ok(result)
     }
 
     pub async fn complete_inspection_async(&self, id: Uuid) -> Result<Inspection> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let inspection =
-            Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        if !inspection.can_complete() {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot complete inspection {}: status is {} (must be in_progress)",
-                inspection.inspection_number, inspection.status
-            )));
-        }
-        if !inspection.all_items_inspected() {
-            let pending =
-                inspection.items.iter().filter(|i| i.result == InspectionResult::Pending).count();
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot complete inspection {}: {pending} item(s) still pending a result",
-                inspection.inspection_number
-            )));
-        }
-
-        // Every item has a result, so this is Passed / PartialPass / Failed.
-        let overall_status = inspection.calculate_overall_result();
-
-        let updated = sqlx::query(
-            "UPDATE inspections SET status = $1, completed_at = $2, updated_at = $3
-             WHERE id = $4 AND status = $5",
-        )
-        .bind(overall_status.to_string())
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .bind(InspectionStatus::InProgress.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if updated != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot complete inspection {}: status changed concurrently",
-                inspection.inspection_number
-            )));
-        }
-
-        // A failed inspection blocks the inspected stock atomically with the
-        // verdict: the lot(s) go to quarantine in this same transaction.
-        Self::quarantine_failed_lots_on(&mut tx, &inspection, overall_status, now).await?;
-
-        let completed =
-            Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.completed",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": completed.inspection_number,
-                    "status": completed.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::complete_inspection_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(completed)
+        Ok(result)
     }
 
     pub async fn record_inspection_result_async(
@@ -1057,57 +1392,9 @@ impl PgQualityRepository {
 
     pub async fn create_ncr_async(&self, input: CreateNonConformance) -> Result<NonConformance> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let ncr_number = Self::generate_ncr_number();
-        let now = Utc::now();
-
-        sqlx::query(
-            "INSERT INTO non_conformances (id, ncr_number, inspection_id, source, severity, status, sku,
-                lot_number, serial_number, quantity_affected, description, assigned_to, created_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
-        )
-        .bind(id)
-        .bind(&ncr_number)
-        .bind(input.inspection_id)
-        .bind(input.source.to_string())
-        .bind(input.severity.to_string())
-        .bind(NcrStatus::Open.to_string())
-        .bind(&input.sku)
-        .bind(&input.lot_number)
-        .bind(&input.serial_number)
-        .bind(input.quantity_affected)
-        .bind(&input.description)
-        .bind(&input.assigned_to)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ncr.created",
-                aggregate_type: "ncr",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "ncr_id": id_str,
-                    "ncr_number": ncr_number,
-                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
-                    "source": input.source.to_string(),
-                    "severity": input.severity.to_string(),
-                    "status": NcrStatus::Open.to_string(),
-                    "sku": input.sku,
-                    "lot_number": input.lot_number,
-                    "quantity_affected": input.quantity_affected.to_string(),
-                }),
-            },
-        )
-        .await?;
-        let created = Self::load_ncr_on(&mut tx, id).await?;
+        let result = Self::create_ncr_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(created)
+        Ok(result)
     }
 
     pub async fn get_ncr_async(&self, id: Uuid) -> Result<Option<NonConformance>> {
@@ -1184,76 +1471,7 @@ impl PgQualityRepository {
         input: UpdateNonConformance,
     ) -> Result<NonConformance> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let existing = Self::load_ncr_on(&mut tx, id).await?;
-        Self::ensure_ncr_open(&existing, "update")?;
-        // Judge the NCR as this update leaves it: an update that sets the
-        // disposition may also close.
-        if input.status == Some(NcrStatus::Closed) && input.disposition.is_none() {
-            existing.ensure_closable()?;
-        }
-
-        let updated = sqlx::query(
-            r#"
-            UPDATE non_conformances SET
-                status = COALESCE($1, status),
-                severity = COALESCE($2, severity),
-                root_cause = COALESCE($3, root_cause),
-                corrective_action = COALESCE($4, corrective_action),
-                preventive_action = COALESCE($5, preventive_action),
-                disposition = COALESCE($6, disposition),
-                disposition_quantity = COALESCE($7, disposition_quantity),
-                assigned_to = COALESCE($8, assigned_to),
-                updated_at = $9,
-                closed_at = COALESCE($12, closed_at)
-            WHERE id = $10 AND status = $11
-            "#,
-        )
-        .bind(input.status.map(|s| s.to_string()))
-        .bind(input.severity.map(|s| s.to_string()))
-        .bind(input.root_cause)
-        .bind(input.corrective_action)
-        .bind(input.preventive_action)
-        .bind(input.disposition.map(|d| d.to_string()))
-        .bind(input.disposition_quantity)
-        .bind(input.assigned_to)
-        .bind(now)
-        .bind(id)
-        .bind(existing.status.to_string())
-        // Closing through update records the close time, as close_ncr does.
-        .bind((input.status == Some(NcrStatus::Closed)).then_some(now))
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot update NCR {} ({}): status changed concurrently",
-                existing.ncr_number, existing.id
-            )));
-        }
-
-        let result = Self::load_ncr_on(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ncr.updated",
-                aggregate_type: "ncr",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "ncr_id": id_str,
-                    "ncr_number": result.ncr_number,
-                    "sku": result.sku,
-                    "previous_status": existing.status.to_string(),
-                    "status": result.status.to_string(),
-                    "severity": result.severity.to_string(),
-                    "disposition": result.disposition.map(|d| d.to_string()),
-                    "disposition_quantity": result.disposition_quantity.map(|q| q.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::update_ncr_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
@@ -1267,57 +1485,7 @@ impl PgQualityRepository {
     /// terminal statuses is refused.
     async fn finish_ncr_async(&self, id: Uuid, to: NcrStatus) -> Result<NonConformance> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let ncr = Self::load_ncr_on(&mut tx, id).await?;
-        if ncr.status == to {
-            return Ok(ncr); // Idempotent.
-        }
-        Self::ensure_ncr_open(&ncr, if to == NcrStatus::Closed { "close" } else { "cancel" })?;
-        if to == NcrStatus::Closed {
-            ncr.ensure_closable()?;
-        }
-
-        let closed_at = (to == NcrStatus::Closed).then_some(now);
-        let updated = sqlx::query(
-            "UPDATE non_conformances
-             SET status = $1, closed_at = COALESCE($2, closed_at), updated_at = $3
-             WHERE id = $4 AND status = $5",
-        )
-        .bind(to.to_string())
-        .bind(closed_at)
-        .bind(now)
-        .bind(id)
-        .bind(ncr.status.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot move NCR {} ({}) to {to}: status changed concurrently",
-                ncr.ncr_number, ncr.id
-            )));
-        }
-
-        let result = Self::load_ncr_on(&mut tx, id).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: if to == NcrStatus::Closed { "ncr.closed" } else { "ncr.cancelled" },
-                aggregate_type: "ncr",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "ncr_id": id_str,
-                    "ncr_number": result.ncr_number,
-                    "sku": result.sku,
-                    "previous_status": ncr.status.to_string(),
-                    "status": result.status.to_string(),
-                    "disposition": result.disposition.map(|d| d.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::finish_ncr_tx(&mut tx, id, to).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
@@ -1459,68 +1627,14 @@ impl PgQualityRepository {
 
     pub async fn create_hold_async(&self, input: CreateQualityHold) -> Result<QualityHold> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::stock_guard::lock_hold_scope(tx.as_mut(), &input.sku).await?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
-        sqlx::query(
-            "INSERT INTO quality_holds (id, sku, lot_number, serial_number, location_id, quantity_held, reason,
-                hold_type, ncr_id, inspection_id, placed_by, placed_at, expires_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-        )
-        .bind(id)
-        .bind(&input.sku)
-        .bind(&input.lot_number)
-        .bind(&input.serial_number)
-        .bind(input.location_id)
-        .bind(input.quantity)
-        .bind(&input.reason)
-        .bind(input.hold_type.to_string())
-        .bind(input.ncr_id)
-        .bind(input.inspection_id)
-        .bind(&input.placed_by)
-        .bind(now)
-        .bind(input.expires_at)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "quality_hold.created",
-                aggregate_type: "quality_hold",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "hold_id": id_str,
-                    "sku": input.sku,
-                    "lot_number": input.lot_number,
-                    "location_id": input.location_id,
-                    "quantity_held": input.quantity.to_string(),
-                    "hold_type": input.hold_type.to_string(),
-                    "ncr_id": input.ncr_id.map(|i| i.to_string()),
-                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::create_hold_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_hold_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_hold_async(&self, id: Uuid) -> Result<Option<QualityHold>> {
-        let row = sqlx::query_as::<_, HoldRow>(
-            "SELECT id, sku, lot_number, serial_number, location_id, quantity_held, reason, hold_type,
-                    ncr_id, inspection_id, placed_by, released_by, release_notes, placed_at, released_at, expires_at
-             FROM quality_holds WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_hold).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_hold_on(&mut conn, id).await
     }
 
     pub async fn list_holds_async(&self, filter: QualityHoldFilter) -> Result<Vec<QualityHold>> {
@@ -1572,60 +1686,10 @@ impl PgQualityRepository {
         id: Uuid,
         input: ReleaseQualityHold,
     ) -> Result<QualityHold> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        // Only an unreleased hold can be released: the first release's
-        // audit trail (who / when / notes) must never be overwritten.
-        let updated = sqlx::query(
-            "UPDATE quality_holds SET released_by = $1, release_notes = $2, released_at = $3
-             WHERE id = $4 AND released_at IS NULL",
-        )
-        .bind(&input.released_by)
-        .bind(&input.release_notes)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-
-        let row = sqlx::query_as::<_, HoldRow>(
-            "SELECT id, sku, lot_number, serial_number, location_id, quantity_held, reason, hold_type,
-                    ncr_id, inspection_id, placed_by, released_by, release_notes, placed_at, released_at, expires_at
-             FROM quality_holds WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let hold = Self::row_to_hold(row)?;
-        if updated != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Quality hold {id} was already released at {}",
-                hold.released_at.map(|d| d.to_rfc3339()).unwrap_or_default()
-            )));
-        }
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "quality_hold.released",
-                aggregate_type: "quality_hold",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "hold_id": id_str,
-                    "sku": hold.sku,
-                    "lot_number": hold.lot_number,
-                    "location_id": hold.location_id,
-                    "quantity_held": hold.quantity_held.to_string(),
-                    "hold_type": hold.hold_type.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::release_hold_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(hold)
+        Ok(result)
     }
 
     pub async fn get_active_holds_for_sku_async(&self, sku: &str) -> Result<Vec<QualityHold>> {

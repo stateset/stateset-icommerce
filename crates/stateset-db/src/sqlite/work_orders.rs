@@ -25,14 +25,11 @@ pub struct SqliteWorkOrderRepository {
 }
 
 impl SqliteWorkOrderRepository {
-    #[must_use]
-    pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
-        Self { pool }
-    }
-
-    fn load_tasks(&self, work_order_id: Uuid) -> Result<Vec<WorkOrderTask>> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
+    fn load_tasks_on(
+        &self,
+        conn: &rusqlite::Connection,
+        work_order_id: Uuid,
+    ) -> Result<Vec<WorkOrderTask>> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, work_order_id, sequence, task_name, status, estimated_hours,
@@ -100,10 +97,11 @@ impl SqliteWorkOrderRepository {
 
         Ok(tasks)
     }
-
-    fn load_materials(&self, work_order_id: Uuid) -> Result<Vec<WorkOrderMaterial>> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
+    fn load_materials_on(
+        &self,
+        conn: &rusqlite::Connection,
+        work_order_id: Uuid,
+    ) -> Result<Vec<WorkOrderMaterial>> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, work_order_id, component_id, component_sku, component_name,
@@ -163,6 +161,182 @@ impl SqliteWorkOrderRepository {
         }
 
         Ok(materials)
+    }
+    fn get_on(&self, conn: &rusqlite::Connection, id: Uuid) -> Result<Option<WorkOrder>> {
+        let wo_data = {
+            let result = conn.query_row(
+                "SELECT id, work_order_number, product_id, bom_id, work_center_id, assigned_to,
+                        status, priority, quantity_to_build, quantity_completed, scheduled_start,
+                        scheduled_end, actual_start, actual_end, notes, created_at, updated_at
+                 FROM manufacturing_work_orders WHERE id = ?",
+                [id.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<String>>(12)?,
+                        row.get::<_, Option<String>>(13)?,
+                        row.get::<_, Option<String>>(14)?,
+                        row.get::<_, String>(15)?,
+                        row.get::<_, String>(16)?,
+                    ))
+                },
+            );
+
+            match result {
+                Ok(data) => Some(data),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(CommerceError::DatabaseError(e.to_string())),
+            }
+        };
+
+        match wo_data {
+            Some((
+                id_str,
+                work_order_number,
+                product_id,
+                bom_id,
+                work_center_id,
+                assigned_to,
+                status,
+                priority,
+                quantity_to_build,
+                quantity_completed,
+                scheduled_start,
+                scheduled_end,
+                actual_start,
+                actual_end,
+                notes,
+                created_at,
+                updated_at,
+            )) => {
+                let wo_id = parse_uuid(&id_str, "work_order", "id")?;
+                let tasks = self.load_tasks_on(conn, wo_id)?;
+                let materials = self.load_materials_on(conn, wo_id)?;
+
+                Ok(Some(WorkOrder {
+                    stock: { super::work_order_stock::stock(conn, wo_id).map_err(map_db_error)? },
+                    id: wo_id,
+                    work_order_number,
+                    product_id: ProductId::from(parse_uuid(
+                        &product_id,
+                        "work_order",
+                        "product_id",
+                    )?),
+                    bom_id: parse_uuid_opt(bom_id, "work_order", "bom_id")?,
+                    work_center_id,
+                    assigned_to: parse_uuid_opt(assigned_to, "work_order", "assigned_to")?,
+                    status: parse_enum(&status, "work_order", "status")?,
+                    priority: parse_enum(&priority, "work_order", "priority")?,
+                    quantity_to_build: parse_decimal_strict(
+                        &quantity_to_build,
+                        "work_order",
+                        "quantity_to_build",
+                    )?,
+                    quantity_completed: parse_decimal_strict(
+                        &quantity_completed,
+                        "work_order",
+                        "quantity_completed",
+                    )?,
+                    scheduled_start: parse_datetime_opt(
+                        scheduled_start,
+                        "work_order",
+                        "scheduled_start",
+                    )?,
+                    scheduled_end: parse_datetime_opt(
+                        scheduled_end,
+                        "work_order",
+                        "scheduled_end",
+                    )?,
+                    actual_start: parse_datetime_opt(actual_start, "work_order", "actual_start")?,
+                    actual_end: parse_datetime_opt(actual_end, "work_order", "actual_end")?,
+                    notes,
+                    tasks,
+                    materials,
+                    version: {
+                        conn.query_row(
+                            "SELECT version FROM manufacturing_work_orders WHERE id = ?1",
+                            [&id_str],
+                            |r| r.get(0),
+                        )
+                        .map_err(map_db_error)?
+                    }, // Default to 1 for backwards compatibility
+                    created_at: parse_datetime(&created_at, "work_order", "created_at")?,
+                    updated_at: parse_datetime(&updated_at, "work_order", "updated_at")?,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+    pub(super) fn create_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateWorkOrder,
+    ) -> Result<WorkOrder> {
+        let id = Uuid::new_v4();
+        super::work_order_stock::create(tx, id, &input).map_err(super::map_db_error)?;
+        self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) fn update_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateWorkOrder,
+    ) -> Result<WorkOrder> {
+        super::work_order_stock::update(tx, id, &input).map_err(super::map_db_error)?;
+        self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) fn start_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<WorkOrder> {
+        super::work_order_stock::transition(tx, id, WorkOrderStatus::InProgress)
+            .map_err(super::map_db_error)?;
+        self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) fn complete_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        quantity_completed: Decimal,
+    ) -> Result<WorkOrder> {
+        super::work_order_stock::complete(tx, id, quantity_completed)
+            .map_err(super::map_db_error)?;
+        self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) fn cancel_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<WorkOrder> {
+        super::work_order_stock::transition(tx, id, WorkOrderStatus::Cancelled)
+            .map_err(super::map_db_error)?;
+        self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+    #[must_use]
+    pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
+        Self { pool }
+    }
+
+    fn load_tasks(&self, work_order_id: Uuid) -> Result<Vec<WorkOrderTask>> {
+        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        self.load_tasks_on(&conn, work_order_id)
+    }
+
+    fn load_materials(&self, work_order_id: Uuid) -> Result<Vec<WorkOrderMaterial>> {
+        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        self.load_materials_on(&conn, work_order_id)
     }
 
     fn get_task_on(conn: &rusqlite::Connection, task_id: Uuid) -> rusqlite::Result<WorkOrderTask> {
@@ -235,141 +409,14 @@ impl SqliteWorkOrderRepository {
 
 impl WorkOrderRepository for SqliteWorkOrderRepository {
     fn create(&self, input: CreateWorkOrder) -> Result<WorkOrder> {
-        let id = Uuid::new_v4();
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::create(tx, id, &input)
-        })?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            self.create_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn get(&self, id: Uuid) -> Result<Option<WorkOrder>> {
-        // Query work order in a scoped block to release connection before loading tasks/materials
-        let wo_data = {
-            let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-            let result = conn.query_row(
-                "SELECT id, work_order_number, product_id, bom_id, work_center_id, assigned_to,
-                        status, priority, quantity_to_build, quantity_completed, scheduled_start,
-                        scheduled_end, actual_start, actual_end, notes, created_at, updated_at
-                 FROM manufacturing_work_orders WHERE id = ?",
-                [id.to_string()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, String>(7)?,
-                        row.get::<_, String>(8)?,
-                        row.get::<_, String>(9)?,
-                        row.get::<_, Option<String>>(10)?,
-                        row.get::<_, Option<String>>(11)?,
-                        row.get::<_, Option<String>>(12)?,
-                        row.get::<_, Option<String>>(13)?,
-                        row.get::<_, Option<String>>(14)?,
-                        row.get::<_, String>(15)?,
-                        row.get::<_, String>(16)?,
-                    ))
-                },
-            );
-
-            match result {
-                Ok(data) => Some(data),
-                Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(CommerceError::DatabaseError(e.to_string())),
-            }
-        }; // Connection released here
-
-        match wo_data {
-            Some((
-                id_str,
-                work_order_number,
-                product_id,
-                bom_id,
-                work_center_id,
-                assigned_to,
-                status,
-                priority,
-                quantity_to_build,
-                quantity_completed,
-                scheduled_start,
-                scheduled_end,
-                actual_start,
-                actual_end,
-                notes,
-                created_at,
-                updated_at,
-            )) => {
-                let wo_id = parse_uuid(&id_str, "work_order", "id")?;
-                let tasks = self.load_tasks(wo_id)?;
-                let materials = self.load_materials(wo_id)?;
-
-                Ok(Some(WorkOrder {
-                    stock: {
-                        let conn = self
-                            .pool
-                            .get()
-                            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-                        super::work_order_stock::stock(&conn, wo_id).map_err(map_db_error)?
-                    },
-                    id: wo_id,
-                    work_order_number,
-                    product_id: ProductId::from(parse_uuid(
-                        &product_id,
-                        "work_order",
-                        "product_id",
-                    )?),
-                    bom_id: parse_uuid_opt(bom_id, "work_order", "bom_id")?,
-                    work_center_id,
-                    assigned_to: parse_uuid_opt(assigned_to, "work_order", "assigned_to")?,
-                    status: parse_enum(&status, "work_order", "status")?,
-                    priority: parse_enum(&priority, "work_order", "priority")?,
-                    quantity_to_build: parse_decimal_strict(
-                        &quantity_to_build,
-                        "work_order",
-                        "quantity_to_build",
-                    )?,
-                    quantity_completed: parse_decimal_strict(
-                        &quantity_completed,
-                        "work_order",
-                        "quantity_completed",
-                    )?,
-                    scheduled_start: parse_datetime_opt(
-                        scheduled_start,
-                        "work_order",
-                        "scheduled_start",
-                    )?,
-                    scheduled_end: parse_datetime_opt(
-                        scheduled_end,
-                        "work_order",
-                        "scheduled_end",
-                    )?,
-                    actual_start: parse_datetime_opt(actual_start, "work_order", "actual_start")?,
-                    actual_end: parse_datetime_opt(actual_end, "work_order", "actual_end")?,
-                    notes,
-                    tasks,
-                    materials,
-                    version: {
-                        let conn = self
-                            .pool
-                            .get()
-                            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-                        conn.query_row(
-                            "SELECT version FROM manufacturing_work_orders WHERE id = ?1",
-                            [&id_str],
-                            |r| r.get(0),
-                        )
-                        .map_err(map_db_error)?
-                    }, // Default to 1 for backwards compatibility
-                    created_at: parse_datetime(&created_at, "work_order", "created_at")?,
-                    updated_at: parse_datetime(&updated_at, "work_order", "updated_at")?,
-                }))
-            }
-            None => Ok(None),
-        }
+        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        self.get_on(&conn, id)
     }
 
     fn get_by_number(&self, work_order_number: &str) -> Result<Option<WorkOrder>> {
@@ -398,9 +445,8 @@ impl WorkOrderRepository for SqliteWorkOrderRepository {
 
     fn update(&self, id: Uuid, input: UpdateWorkOrder) -> Result<WorkOrder> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::update(tx, id, &input)
-        })?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            self.update_in_tx(tx, id, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn list(&self, filter: WorkOrderFilter) -> Result<Vec<WorkOrder>> {
@@ -496,16 +542,14 @@ impl WorkOrderRepository for SqliteWorkOrderRepository {
 
     fn start(&self, id: Uuid) -> Result<WorkOrder> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::transition(tx, id, WorkOrderStatus::InProgress)
-        })?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            self.start_in_tx(tx, id).map_err(super::bins::smuggle)
+        })
     }
 
     fn complete(&self, id: Uuid, quantity_completed: Decimal) -> Result<WorkOrder> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::complete(tx, id, quantity_completed)
-        })?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            self.complete_in_tx(tx, id, quantity_completed).map_err(super::bins::smuggle)
+        })
     }
 
     fn hold(&self, id: Uuid) -> Result<WorkOrder> {
@@ -524,9 +568,8 @@ impl WorkOrderRepository for SqliteWorkOrderRepository {
 
     fn cancel(&self, id: Uuid) -> Result<WorkOrder> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::transition(tx, id, WorkOrderStatus::Cancelled)
-        })?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            self.cancel_in_tx(tx, id).map_err(super::bins::smuggle)
+        })
     }
 
     fn add_task(&self, work_order_id: Uuid, task: CreateWorkOrderTask) -> Result<WorkOrderTask> {

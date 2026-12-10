@@ -8,9 +8,9 @@ import { importTools } from '../../src/tools/import.js';
 // ---------------------------------------------------------------------------
 
 describe('importTools — module exports', () => {
-  it('exports an array of 7 tools', () => {
+  it('exports an array of 12 tools', () => {
     assert.ok(Array.isArray(importTools));
-    assert.equal(importTools.length, 10);
+    assert.equal(importTools.length, 12);
   });
 
   it('exports expected tool names', () => {
@@ -25,6 +25,8 @@ describe('importTools — module exports', () => {
       'export_data',
       'import_woocommerce_data',
       'configure_stripe_webhooks',
+      'configure_checkout_com_webhooks',
+      'configure_adyen_webhooks',
       'configure_woocommerce_webhooks',
     ]);
   });
@@ -133,6 +135,53 @@ describe('importTools — apply guard', () => {
     });
     assert.ok(result.error.includes('--apply'));
     assert.ok(result.hint);
+  });
+
+  it('configure_checkout_com_webhooks enforces --apply and configures source when applied', async () => {
+    const preview = await byName['configure_checkout_com_webhooks'].handler({
+      commerce: {},
+      params: { webhookSecret: 'whsec_cko_test', port: 3005 },
+      allowApply: false,
+    });
+    assert.ok(preview.error.includes('--apply'));
+
+    const applied = await byName['configure_checkout_com_webhooks'].handler({
+      commerce: {},
+      params: { webhookSecret: 'whsec_cko_test', port: 3005 },
+      allowApply: true,
+    });
+    assert.equal(applied.success, true);
+    assert.equal(applied.source.path, '/webhooks/checkout-com');
+    assert.equal(applied.source.signatureHeader, 'cko-signature');
+    assert.equal(applied.source.hasCustomVerifier, true);
+    assert.ok(!JSON.stringify(applied).includes('whsec_cko_test'));
+  });
+
+  it('configure_adyen_webhooks validates hex HMAC key, enforces --apply, and configures source', async () => {
+    const preview = await byName['configure_adyen_webhooks'].handler({
+      commerce: {},
+      params: { hmacKey: '00112233445566778899aabbccddeeff', port: 3006 },
+      allowApply: false,
+    });
+    assert.ok(preview.error.includes('--apply'));
+
+    const badHex = await byName['configure_adyen_webhooks'].handler({
+      commerce: {},
+      params: { hmacKey: 'not-hex!!', port: 3006 },
+      allowApply: true,
+    });
+    assert.equal(badHex.success, false);
+    assert.match(badHex.error, /hexadecimal/i);
+
+    const applied = await byName['configure_adyen_webhooks'].handler({
+      commerce: {},
+      params: { hmacKey: '00112233445566778899aabbccddeeff', port: 3006 },
+      allowApply: true,
+    });
+    assert.equal(applied.success, true);
+    assert.equal(applied.source.path, '/webhooks/adyen');
+    assert.equal(applied.source.hasCustomVerifier, true);
+    assert.ok(!JSON.stringify(applied).includes('00112233445566778899aabbccddeeff'));
   });
 });
 

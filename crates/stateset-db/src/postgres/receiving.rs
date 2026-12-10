@@ -99,7 +99,7 @@ impl PgReceivingRepository {
         Ok(())
     }
 
-    async fn po_receipt_tx(
+    pub(super) async fn po_receipt_tx(
         tx: &mut sqlx::Transaction<'_, Postgres>,
         po_id: Uuid,
         warehouse_id: i32,
@@ -765,8 +765,17 @@ impl PgReceivingRepository {
 
     /// Start receiving against a receipt ([`ReceiptStatus::Expected`] only).
     pub async fn start_receiving_async(&self, id: Uuid) -> Result<Receipt> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::start_receiving_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn start_receiving_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<Receipt> {
+        let now = Utc::now();
 
         let changed = sqlx::query(
             "UPDATE receipts SET status = $1, received_date = $2
@@ -804,7 +813,6 @@ impl PgReceivingRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_receipt(row)
     }
@@ -1094,7 +1102,15 @@ impl PgReceivingRepository {
     /// statement.
     pub async fn cancel_receipt_async(&self, id: Uuid) -> Result<Receipt> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::cancel_receipt_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
 
+    pub(super) async fn cancel_receipt_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<Receipt> {
         let (previous_status, blocked): (String, bool) = sqlx::query_as("SELECT status, COALESCE(reference_type = 'purchase_order', FALSE) AND received_quantity > 0 FROM receipts WHERE id = $1 FOR UPDATE")
             .bind(id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?.ok_or(CommerceError::NotFound)?;
         if blocked {
@@ -1138,8 +1154,6 @@ impl PgReceivingRepository {
             .fetch_one(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_receipt(row)
     }
@@ -1344,7 +1358,16 @@ impl PgReceivingRepository {
     /// of `receipts.put_away_quantity` on the next recompute.
     pub async fn assign_put_away_async(&self, id: Uuid, assigned_to: &str) -> Result<PutAway> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::assign_put_away_tx(&mut tx, id, assigned_to).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
 
+    pub(super) async fn assign_put_away_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> Result<PutAway> {
         let changed = sqlx::query(
             "UPDATE put_aways SET assigned_to = $1, status = $2
              WHERE id = $3 AND status IN ('pending', 'assigned')",
@@ -1373,13 +1396,22 @@ impl PgReceivingRepository {
         )
         .await?;
 
-        Self::commit_and_read_put_away(tx, id).await
+        Self::read_put_away_tx(tx, id).await
     }
 
     /// Start a put-away task (`Pending`/`Assigned` only).
     pub async fn start_put_away_async(&self, id: Uuid) -> Result<PutAway> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::start_put_away_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn start_put_away_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<PutAway> {
+        let now = Utc::now();
 
         let changed = sqlx::query(
             "UPDATE put_aways SET status = $1, started_at = $2
@@ -1409,7 +1441,7 @@ impl PgReceivingRepository {
         )
         .await?;
 
-        Self::commit_and_read_put_away(tx, id).await
+        Self::read_put_away_tx(tx, id).await
     }
 
     /// Complete a put-away task, move the stock, and fold its quantity into the
@@ -1558,7 +1590,15 @@ impl PgReceivingRepository {
     /// happened (cancellation does not recompute that total).
     pub async fn cancel_put_away_async(&self, id: Uuid) -> Result<PutAway> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::cancel_put_away_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
 
+    pub(super) async fn cancel_put_away_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<PutAway> {
         let changed = sqlx::query(
             "UPDATE put_aways SET status = $1
              WHERE id = $2 AND status IN ('pending', 'assigned', 'in_progress')",
@@ -1586,22 +1626,7 @@ impl PgReceivingRepository {
         )
         .await?;
 
-        Self::commit_and_read_put_away(tx, id).await
-    }
-
-    /// Read a put-away back inside its transaction, then commit.
-    async fn commit_and_read_put_away(
-        mut tx: sqlx::Transaction<'_, Postgres>,
-        id: Uuid,
-    ) -> Result<PutAway> {
-        let row = sqlx::query_as::<_, PutAwayRow>("SELECT * FROM put_aways WHERE id = $1")
-            .bind(id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::NotFound)?;
-        tx.commit().await.map_err(map_db_error)?;
-        Self::row_to_put_away(row)
+        Self::read_put_away_tx(tx, id).await
     }
 
     pub async fn get_pending_put_aways_async(&self, receipt_id: Uuid) -> Result<Vec<PutAway>> {

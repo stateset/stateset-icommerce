@@ -55,6 +55,7 @@ async function loadChains() {
  * @property {boolean} [simulate]    - If true, build tx but don't broadcast (default: false)
  * @property {string} [configDir]    - Key/wallet config directory (default: '.stateset')
  * @property {string} [tokenSymbol]  - Override token (default: chain's default payment token)
+ * @property {boolean} [createIfMissing] - Permit chain-specific wallet creation when resolving an address
  * @property {Function} [onProgress] - Progress callback for chain operations
  * @property {Function} [logger]     - Logging function
  */
@@ -104,7 +105,10 @@ export function createSettlementService(config, { loadChains: loadChainModule = 
   async function getAddress() {
     if (_cachedAddress) return _cachedAddress;
     const chains = await loadChainModule();
-    _cachedAddress = await chains.getWalletAddress(agentId, chainId, { configDir });
+    _cachedAddress = await chains.getWalletAddress(agentId, chainId, {
+      configDir,
+      ...(config.createIfMissing === false ? { createIfMissing: false } : {}),
+    });
     return _cachedAddress;
   }
 

@@ -5,7 +5,7 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**992 tools** across **89 domains**, plus 15 agentic runtime tools.
+**994 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
@@ -13,13 +13,13 @@ Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/t
 | --- | ---: | --- |
 | core | 210 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
 | extended | 533 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
-| experimental | 264 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
+| experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1007 | every domain |
+| all | 1009 | every domain |
 | checkout | 162 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 210 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 214 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
@@ -59,7 +59,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [suppliers](#suppliers) | extended | 12 |
 | [invoices](#invoices) | extended | 7 |
 | [warranties](#warranties) | extended | 7 |
-| [import](#import) | experimental | 10 |
+| [import](#import) | experimental | 12 |
 | [policies](#policies) | extended | 5 |
 | [vector](#vector) | experimental | 16 |
 | [gift-cards](#gift-cards) | core | 7 |
@@ -723,6 +723,8 @@ Tier: **experimental** — IdMapStore needs a database handle the binding does n
 | `export_data` | experimental | read | Export StateSet data to JSON format. Useful for parity testing after imports. |
 | `import_woocommerce_data` | experimental | write | Import data from a WooCommerce store via REST API. Imports customers, products, orders, and inventory in dependency order. |
 | `configure_stripe_webhooks` | experimental | write | Configure Stripe webhook endpoint in the webhook server. Sets up the Stripe v1 signature verification and registers the webhook source. |
+| `configure_checkout_com_webhooks` | experimental | write | Configure Checkout.com webhook endpoint in the webhook server. Sets up Cko-Signature HMAC-SHA256 verification and registers the webhook source. |
+| `configure_adyen_webhooks` | experimental | write | Configure Adyen webhook endpoint in the webhook server. Sets up Adyen canonical HMAC-SHA256 verification and [accepted] notification acknowledgements. |
 | `configure_woocommerce_webhooks` | experimental | write | Configure WooCommerce webhook endpoint in the webhook server. Sets up HMAC-SHA256 signature verification. |
 
 ## policies
@@ -1508,7 +1510,7 @@ Tier: **extended**
 | --- | --- | --- | --- |
 | `backup_database` | extended | write | Create a consistent, checksum-verified backup of the database plus a sidecar manifest. Safe to run while the store is being written to. |
 | `restore_database` | extended | write | Restore a backup to a target path. Verifies the manifest checksum, refuses backups from a newer engine, and refuses to overwrite an existing database unless overwrite is set. |
-| `export_full_data` | extended | read | Export the full store to a versioned JSON file (distinct from export_data, which dumps a single entity type for parity testing). Covers the core commerce and finance domains; see the maintenance module docs for exactly what is and is not included. |
+| `export_full_data` | extended | write | Export the full store to a versioned JSON file (distinct from export_data, which dumps a single entity type for parity testing). Covers the core commerce and finance domains; see the maintenance module docs for exactly what is and is not included. |
 | `import_full_data` | extended | write | Import a JSON export into this store. Records are replayed through the normal create paths, so IDs are re-minted and foreign keys remapped. |
 | `list_portable_domains` | extended | read | List the domains that data export and import can cover. |
 
@@ -1750,7 +1752,7 @@ Server-level tools that belong to no domain (planning, simulation, replay, event
 | `agentic_prepare_payment` | extended | read | Prepare a Machine Payments Protocol challenge and retry template for a priced MCP tool call. |
 | `agentic_plan` | core | read | Evaluate a proposed tool sequence for deterministic simulation: policy, permission, and replayability checks. |
 | `agentic_simulate_mutation` | core | read | Run deterministic dry-run simulation for a mutating tool with policy, permission, rollback, and replay metadata. |
-| `agentic_replay_mutation` | core | read | Replay a previously logged mutating tool call from the deterministic replay log, with dry-run by default. |
+| `agentic_replay_mutation` | core | write | Replay a previously logged mutating tool call from the deterministic replay log, with dry-run by default. |
 | `agentic_replay` | core | read | Read recent deterministic execution events for auditability and replay tooling. |
 | `agentic_subscribe_events` | core | read | Subscribe to MCP execution events for a session or global stream. |
 | `agentic_unsubscribe_events` | core | read | Unsubscribe from a previously-created MCP event subscription. |

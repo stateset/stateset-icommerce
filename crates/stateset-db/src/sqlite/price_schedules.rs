@@ -20,6 +20,208 @@ pub struct SqlitePriceScheduleRepository {
 }
 
 impl SqlitePriceScheduleRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreatePriceSchedule,
+    ) -> rusqlite::Result<PriceSchedule> {
+        let id = PriceScheduleId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let starts_str = input.starts_at.map(|d| d.to_rfc3339());
+        let ends_str = input.ends_at.map(|d| d.to_rfc3339());
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        let currency_str = currency.to_string();
+        tx.execute(
+            "INSERT INTO price_schedules (id, name, code, currency, starts_at, ends_at, is_active, priority, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.name,
+                &input.code,
+                &currency_str,
+                &starts_str,
+                &ends_str,
+                input.priority,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_schedule.created",
+                aggregate_type: "price_schedule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_schedule_id": &id_str,
+                    "code": &input.code,
+                    "currency": &currency_str,
+                    "starts_at": &starts_str,
+                    "ends_at": &ends_str,
+                    "priority": input.priority,
+                    "is_active": true,
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM price_schedules WHERE id = ?", [&id_str], Self::row_to_schedule)
+    }
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceScheduleId,
+        input: &UpdatePriceSchedule,
+    ) -> rusqlite::Result<PriceSchedule> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let mut sets = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str)];
+
+        if let Some(ref name) = input.name {
+            sets.push("name = ?".into());
+            params.push(Box::new(name.clone()));
+        }
+        if let Some(ref code) = input.code {
+            sets.push("code = ?".into());
+            params.push(Box::new(code.clone()));
+        }
+        if let Some(starts_at) = input.starts_at {
+            sets.push("starts_at = ?".into());
+            params.push(Box::new(starts_at.to_rfc3339()));
+        }
+        if let Some(ends_at) = input.ends_at {
+            sets.push("ends_at = ?".into());
+            params.push(Box::new(ends_at.to_rfc3339()));
+        }
+        if let Some(is_active) = input.is_active {
+            sets.push("is_active = ?".into());
+            params.push(Box::new(is_active as i32));
+        }
+        if let Some(priority) = input.priority {
+            sets.push("priority = ?".into());
+            params.push(Box::new(priority));
+        }
+
+        let sql = format!("UPDATE price_schedules SET {} WHERE id = ?", sets.join(", "));
+        params.push(Box::new(id_str.clone()));
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        let changed = tx.execute(&sql, param_refs.as_slice())?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let schedule = tx.query_row(
+            "SELECT * FROM price_schedules WHERE id = ?",
+            [&id_str],
+            Self::row_to_schedule,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_schedule.updated",
+                aggregate_type: "price_schedule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_schedule_id": &id_str,
+                    "code": &schedule.code,
+                    "starts_at": schedule.starts_at.map(|d| d.to_rfc3339()),
+                    "ends_at": schedule.ends_at.map(|d| d.to_rfc3339()),
+                    "priority": schedule.priority,
+                    "is_active": schedule.is_active,
+                }),
+            },
+        )?;
+        Ok(schedule)
+    }
+    pub(super) fn delete_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceScheduleId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let entries_deleted = tx
+            .execute("DELETE FROM price_schedule_entries WHERE price_schedule_id = ?", [&id_str])?;
+        let schedules_deleted =
+            tx.execute("DELETE FROM price_schedules WHERE id = ?", [&id_str])?;
+        if schedules_deleted > 0 || entries_deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_schedule.deleted",
+                    aggregate_type: "price_schedule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_schedule_id": &id_str,
+                        "entries_deleted": entries_deleted,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn set_entry_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceScheduleId,
+        product_id: ProductId,
+        price: Decimal,
+    ) -> rusqlite::Result<PriceScheduleEntry> {
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
+        let price_str = price.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO price_schedule_entries (price_schedule_id, product_id, price, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(price_schedule_id, product_id) DO UPDATE SET
+                price = excluded.price,
+                updated_at = excluded.updated_at",
+            rusqlite::params![&id_str, &product_str, &price_str, &now_str, &now_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "price_schedule.entry_set",
+                aggregate_type: "price_schedule",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "price_schedule_id": &id_str,
+                    "product_id": &product_str,
+                    "price": &price_str,
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM price_schedule_entries WHERE price_schedule_id = ? AND product_id = ?",
+            rusqlite::params![&id_str, &product_str],
+            Self::row_to_entry,
+        )
+    }
+    pub(super) fn delete_entry_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PriceScheduleId,
+        product_id: ProductId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let product_str = product_id.to_string();
+        let deleted = tx.execute(
+            "DELETE FROM price_schedule_entries WHERE price_schedule_id = ? AND product_id = ?",
+            rusqlite::params![&id_str, &product_str],
+        )?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "price_schedule.entry_deleted",
+                    aggregate_type: "price_schedule",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "price_schedule_id": &id_str,
+                        "product_id": &product_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -99,52 +301,7 @@ impl SqlitePriceScheduleRepository {
 
 impl PriceScheduleRepository for SqlitePriceScheduleRepository {
     fn create(&self, input: CreatePriceSchedule) -> Result<PriceSchedule> {
-        let id = PriceScheduleId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let starts_str = input.starts_at.map(|d| d.to_rfc3339());
-        let ends_str = input.ends_at.map(|d| d.to_rfc3339());
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            let currency_str = currency.to_string();
-            tx.execute(
-                "INSERT INTO price_schedules (id, name, code, currency, starts_at, ends_at, is_active, priority, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.name,
-                    &input.code,
-                    &currency_str,
-                    &starts_str,
-                    &ends_str,
-                    input.priority,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "price_schedule.created",
-                    aggregate_type: "price_schedule",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "price_schedule_id": &id_str,
-                        "code": &input.code,
-                        "currency": &currency_str,
-                        "starts_at": &starts_str,
-                        "ends_at": &ends_str,
-                        "priority": input.priority,
-                        "is_active": true,
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM price_schedules WHERE id = ?",
-                [&id_str],
-                Self::row_to_schedule,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: PriceScheduleId) -> Result<Option<PriceSchedule>> {
@@ -161,69 +318,7 @@ impl PriceScheduleRepository for SqlitePriceScheduleRepository {
     }
 
     fn update(&self, id: PriceScheduleId, input: UpdatePriceSchedule) -> Result<PriceSchedule> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_str.clone())];
-
-            if let Some(ref name) = input.name {
-                sets.push("name = ?".into());
-                params.push(Box::new(name.clone()));
-            }
-            if let Some(ref code) = input.code {
-                sets.push("code = ?".into());
-                params.push(Box::new(code.clone()));
-            }
-            if let Some(starts_at) = input.starts_at {
-                sets.push("starts_at = ?".into());
-                params.push(Box::new(starts_at.to_rfc3339()));
-            }
-            if let Some(ends_at) = input.ends_at {
-                sets.push("ends_at = ?".into());
-                params.push(Box::new(ends_at.to_rfc3339()));
-            }
-            if let Some(is_active) = input.is_active {
-                sets.push("is_active = ?".into());
-                params.push(Box::new(is_active as i32));
-            }
-            if let Some(priority) = input.priority {
-                sets.push("priority = ?".into());
-                params.push(Box::new(priority));
-            }
-
-            let sql = format!("UPDATE price_schedules SET {} WHERE id = ?", sets.join(", "));
-            params.push(Box::new(id_str.clone()));
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let changed = tx.execute(&sql, param_refs.as_slice())?;
-            if changed == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let schedule = tx.query_row(
-                "SELECT * FROM price_schedules WHERE id = ?",
-                [&id_str],
-                Self::row_to_schedule,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "price_schedule.updated",
-                    aggregate_type: "price_schedule",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "price_schedule_id": &id_str,
-                        "code": &schedule.code,
-                        "starts_at": schedule.starts_at.map(|d| d.to_rfc3339()),
-                        "ends_at": schedule.ends_at.map(|d| d.to_rfc3339()),
-                        "priority": schedule.priority,
-                        "is_active": schedule.is_active,
-                    }),
-                },
-            )?;
-            Ok(schedule)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_tx(tx, id, &input))
     }
 
     fn list(&self, filter: PriceScheduleFilter) -> Result<Vec<PriceSchedule>> {
@@ -248,30 +343,7 @@ impl PriceScheduleRepository for SqlitePriceScheduleRepository {
     }
 
     fn delete(&self, id: PriceScheduleId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let entries_deleted = tx.execute(
-                "DELETE FROM price_schedule_entries WHERE price_schedule_id = ?",
-                [&id_str],
-            )?;
-            let schedules_deleted =
-                tx.execute("DELETE FROM price_schedules WHERE id = ?", [&id_str])?;
-            if schedules_deleted > 0 || entries_deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "price_schedule.deleted",
-                        aggregate_type: "price_schedule",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "price_schedule_id": &id_str,
-                            "entries_deleted": entries_deleted,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 
     fn set_entry(
@@ -280,64 +352,11 @@ impl PriceScheduleRepository for SqlitePriceScheduleRepository {
         product_id: ProductId,
         price: Decimal,
     ) -> Result<PriceScheduleEntry> {
-        let id_str = id.to_string();
-        let product_str = product_id.to_string();
-        let price_str = price.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO price_schedule_entries (price_schedule_id, product_id, price, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(price_schedule_id, product_id) DO UPDATE SET
-                    price = excluded.price,
-                    updated_at = excluded.updated_at",
-                rusqlite::params![&id_str, &product_str, &price_str, &now_str, &now_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "price_schedule.entry_set",
-                    aggregate_type: "price_schedule",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "price_schedule_id": &id_str,
-                        "product_id": &product_str,
-                        "price": &price_str,
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM price_schedule_entries WHERE price_schedule_id = ? AND product_id = ?",
-                rusqlite::params![&id_str, &product_str],
-                Self::row_to_entry,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::set_entry_tx(tx, id, product_id, price))
     }
 
     fn delete_entry(&self, id: PriceScheduleId, product_id: ProductId) -> Result<()> {
-        let id_str = id.to_string();
-        let product_str = product_id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let deleted = tx.execute(
-                "DELETE FROM price_schedule_entries WHERE price_schedule_id = ? AND product_id = ?",
-                rusqlite::params![&id_str, &product_str],
-            )?;
-            if deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "price_schedule.entry_deleted",
-                        aggregate_type: "price_schedule",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "price_schedule_id": &id_str,
-                            "product_id": &product_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_entry_tx(tx, id, product_id))
     }
 
     fn list_entries(&self, id: PriceScheduleId) -> Result<Vec<PriceScheduleEntry>> {

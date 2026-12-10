@@ -21,6 +21,392 @@ pub struct SqliteBomRepository {
 }
 
 impl SqliteBomRepository {
+    fn load_components_on(
+        &self,
+        conn: &rusqlite::Connection,
+        bom_id: Uuid,
+    ) -> Result<Vec<BomComponent>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, bom_id, component_product_id, component_sku, name, quantity,
+                        unit_of_measure, position, notes, created_at, updated_at
+                 FROM manufacturing_bom_components WHERE bom_id = ?
+                 ORDER BY position, created_at",
+            )
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let rows = stmt
+            .query_map([bom_id.to_string()], |row| {
+                Ok(BomComponent {
+                    id: parse_uuid_row(&row.get::<_, String>(0)?, "bom_component", "id")?,
+                    bom_id: parse_uuid_row(&row.get::<_, String>(1)?, "bom_component", "bom_id")?,
+                    component_product_id: parse_uuid_opt_row(
+                        row.get::<_, Option<String>>(2)?,
+                        "bom_component",
+                        "component_product_id",
+                    )?
+                    .map(ProductId::from),
+                    component_sku: row.get(3)?,
+                    name: row.get(4)?,
+                    quantity: parse_decimal_row(
+                        &row.get::<_, String>(5)?,
+                        "bom_component",
+                        "quantity",
+                    )?,
+                    unit_of_measure: row.get(6)?,
+                    position: row.get(7)?,
+                    notes: row.get(8)?,
+                    created_at: parse_datetime_row(
+                        &row.get::<_, String>(9)?,
+                        "bom_component",
+                        "created_at",
+                    )?,
+                    updated_at: parse_datetime_row(
+                        &row.get::<_, String>(10)?,
+                        "bom_component",
+                        "updated_at",
+                    )?,
+                })
+            })
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let mut components = Vec::new();
+        for row in rows {
+            components.push(row.map_err(|e| CommerceError::DatabaseError(e.to_string()))?);
+        }
+
+        Ok(components)
+    }
+    pub(super) fn create_batch_atomic_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        inputs: Vec<CreateBom>,
+    ) -> Result<Vec<BillOfMaterials>> {
+        validate_batch_size(&inputs)?;
+        if inputs.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut results = Vec::with_capacity(inputs.len());
+
+        for input in inputs {
+            let id = Uuid::new_v4();
+            let bom_number = BillOfMaterials::generate_bom_number();
+            let now = Utc::now();
+            let revision = input.revision.clone().unwrap_or_else(|| "A".to_string());
+
+            tx.execute(
+                "INSERT INTO manufacturing_boms (id, bom_number, product_id, name, description, revision, status, created_by, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+                rusqlite::params![
+                    id.to_string(),
+                    bom_number,
+                    input.product_id.to_string(),
+                    input.name,
+                    input.description,
+                    revision,
+                    input.created_by.map(|u| u.to_string()),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+            super::bom_integrity::validate_revision(tx, id, &now.to_rfc3339())
+                .map_err(super::map_db_error)?;
+
+            // Insert components if provided
+            let mut components = Vec::new();
+            if let Some(comp_inputs) = input.components {
+                for comp_input in comp_inputs {
+                    crate::bom_integrity::component(&comp_input)?;
+                    let comp_id = Uuid::new_v4();
+                    let uom =
+                        comp_input.unit_of_measure.clone().unwrap_or_else(|| "each".to_string());
+
+                    tx.execute(
+                        "INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        rusqlite::params![
+                            comp_id.to_string(),
+                            id.to_string(),
+                            comp_input.component_product_id.map(|u| u.to_string()),
+                            comp_input.component_sku,
+                            comp_input.name,
+                            comp_input.quantity.to_string(),
+                            uom,
+                            comp_input.position,
+                            comp_input.notes,
+                            now.to_rfc3339(),
+                            now.to_rfc3339(),
+                        ],
+                    )
+                    .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+                    components.push(BomComponent {
+                        id: comp_id,
+                        bom_id: id,
+                        component_product_id: comp_input.component_product_id,
+                        component_sku: comp_input.component_sku,
+                        name: comp_input.name,
+                        quantity: comp_input.quantity,
+                        unit_of_measure: uom,
+                        position: comp_input.position,
+                        notes: comp_input.notes,
+                        created_at: now,
+                        updated_at: now,
+                    });
+                }
+            }
+
+            results.push(BillOfMaterials {
+                id,
+                bom_number,
+                product_id: input.product_id,
+                name: input.name,
+                description: input.description,
+                revision,
+                status: BomStatus::Draft,
+                components,
+                created_by: input.created_by,
+                updated_by: None,
+                created_at: now,
+                updated_at: now,
+            });
+        }
+
+        for bom in &results {
+            super::bom_integrity::validate_graph(tx, bom.id, &Utc::now().to_rfc3339())
+                .map_err(super::map_db_error)?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.created",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                        "component_count": bom.components.len(),
+                    }),
+                },
+            )
+            .map_err(super::map_db_error)?;
+        }
+        Ok(results)
+    }
+    pub(super) fn update_batch_atomic_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        updates: Vec<(Uuid, UpdateBom)>,
+    ) -> Result<Vec<BillOfMaterials>> {
+        validate_batch_size(&updates)?;
+        if updates.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut results = Vec::with_capacity(updates.len());
+
+        for (id, input) in updates {
+            let now = Utc::now();
+            super::bom_integrity::prepare_update(tx, id, &input, &now.to_rfc3339())
+                .map_err(super::map_db_error)?;
+
+            // Fetch existing BOM data within the transaction
+            let existing_data: (String, Option<String>, String, String) = tx
+                .query_row(
+                    "SELECT name, description, revision, status FROM manufacturing_boms WHERE id = ?",
+                    [id.to_string()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => CommerceError::NotFound,
+                    _ => CommerceError::DatabaseError(e.to_string()),
+                })?;
+
+            let new_name = input.name.unwrap_or(existing_data.0);
+            let new_description = input.description.or(existing_data.1);
+            let new_revision = input.revision.unwrap_or(existing_data.2);
+            let existing_status = Self::parse_bom_status(&existing_data.3)?;
+            let new_status = input.status.unwrap_or(existing_status);
+
+            tx.execute(
+                "UPDATE manufacturing_boms SET name = ?, description = ?, revision = ?, status = ?, updated_by = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![
+                    new_name,
+                    new_description,
+                    new_revision,
+                    new_status.to_string(),
+                    input.updated_by.map(|u| u.to_string()),
+                    now.to_rfc3339(),
+                    id.to_string(),
+                ],
+            )
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+            super::bom_integrity::validate_revision(tx, id, &now.to_rfc3339())
+                .map_err(super::map_db_error)?;
+            super::bom_integrity::validate_graph(tx, id, &now.to_rfc3339())
+                .map_err(super::map_db_error)?;
+
+            // Fetch updated BOM with full data for the result
+            let bom_data: (String, String, Option<String>, Option<String>, String, String) = tx
+                .query_row(
+                    "SELECT bom_number, product_id, created_by, updated_by, created_at, updated_at
+                     FROM manufacturing_boms WHERE id = ?",
+                    [id.to_string()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                        ))
+                    },
+                )
+                .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+            results.push(BillOfMaterials {
+                id,
+                bom_number: bom_data.0,
+                product_id: ProductId::from(parse_uuid(&bom_data.1, "bom", "product_id")?),
+                name: new_name,
+                description: new_description,
+                revision: new_revision,
+                status: new_status,
+                components: vec![], // Components loaded separately after commit
+                created_by: match bom_data.2 {
+                    Some(ref s) if !s.is_empty() => Some(parse_uuid(s, "bom", "created_by")?),
+                    _ => None,
+                },
+                updated_by: match bom_data.3 {
+                    Some(ref s) if !s.is_empty() => Some(parse_uuid(s, "bom", "updated_by")?),
+                    _ => None,
+                },
+                created_at: parse_datetime(&bom_data.4, "bom", "created_at")?,
+                updated_at: parse_datetime(&bom_data.5, "bom", "updated_at")?,
+            });
+        }
+
+        // Activating a later revision in this batch can retire an earlier result.
+        for bom in &mut results {
+            let (status, updated_at): (String, String) = tx
+                .query_row(
+                    "SELECT status, updated_at FROM manufacturing_boms WHERE id = ?",
+                    [bom.id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(super::map_db_error)?;
+            bom.status = Self::parse_bom_status(&status)?;
+            bom.updated_at = parse_datetime(&updated_at, "bom", "updated_at")?;
+            let bom_id_str = bom.id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom.updated",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "bom_number": bom.bom_number,
+                        "product_id": bom.product_id.to_string(),
+                        "revision": bom.revision,
+                        "status": bom.status.to_string(),
+                    }),
+                },
+            )
+            .map_err(super::map_db_error)?;
+        }
+
+        // Load components for each BOM after commit
+        for bom in &mut results {
+            bom.components = self.load_components_on(tx, bom.id)?;
+        }
+
+        Ok(results)
+    }
+    pub(super) fn add_component_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        bom_id: Uuid,
+        component: CreateBomComponent,
+    ) -> Result<BomComponent> {
+        let conn = tx;
+
+        super::bom_integrity::editable(tx, bom_id, &Utc::now().to_rfc3339())
+            .map_err(super::map_db_error)?;
+        crate::bom_integrity::component(&component)?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
+
+        conn.execute(
+            "INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                id.to_string(),
+                bom_id.to_string(),
+                component.component_product_id.map(|u| u.to_string()),
+                component.component_sku,
+                component.name,
+                component.quantity.to_string(),
+                uom,
+                component.position,
+                component.notes,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        super::bom_integrity::validate_graph(tx, bom_id, &Utc::now().to_rfc3339())
+            .map_err(super::map_db_error)?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.added",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .map_err(super::map_db_error)?;
+        Ok(BomComponent {
+            id,
+            bom_id,
+            component_product_id: component.component_product_id,
+            component_sku: component.component_sku,
+            name: component.name,
+            quantity: component.quantity,
+            unit_of_measure: uom,
+            position: component.position,
+            notes: component.notes,
+            created_at: now,
+            updated_at: now,
+        })
+    }
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -106,57 +492,7 @@ impl SqliteBomRepository {
 
     fn load_components(&self, bom_id: Uuid) -> Result<Vec<BomComponent>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, bom_id, component_product_id, component_sku, name, quantity,
-                        unit_of_measure, position, notes, created_at, updated_at
-                 FROM manufacturing_bom_components WHERE bom_id = ?
-                 ORDER BY position, created_at",
-            )
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let rows = stmt
-            .query_map([bom_id.to_string()], |row| {
-                Ok(BomComponent {
-                    id: parse_uuid_row(&row.get::<_, String>(0)?, "bom_component", "id")?,
-                    bom_id: parse_uuid_row(&row.get::<_, String>(1)?, "bom_component", "bom_id")?,
-                    component_product_id: parse_uuid_opt_row(
-                        row.get::<_, Option<String>>(2)?,
-                        "bom_component",
-                        "component_product_id",
-                    )?
-                    .map(ProductId::from),
-                    component_sku: row.get(3)?,
-                    name: row.get(4)?,
-                    quantity: parse_decimal_row(
-                        &row.get::<_, String>(5)?,
-                        "bom_component",
-                        "quantity",
-                    )?,
-                    unit_of_measure: row.get(6)?,
-                    position: row.get(7)?,
-                    notes: row.get(8)?,
-                    created_at: parse_datetime_row(
-                        &row.get::<_, String>(9)?,
-                        "bom_component",
-                        "created_at",
-                    )?,
-                    updated_at: parse_datetime_row(
-                        &row.get::<_, String>(10)?,
-                        "bom_component",
-                        "updated_at",
-                    )?,
-                })
-            })
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        let mut components = Vec::new();
-        for row in rows {
-            components.push(row.map_err(|e| CommerceError::DatabaseError(e.to_string()))?);
-        }
-
-        Ok(components)
+        self.load_components_on(&conn, bom_id)
     }
 }
 
@@ -378,71 +714,11 @@ impl BomRepository for SqliteBomRepository {
     }
 
     fn add_component(&self, bom_id: Uuid, component: CreateBomComponent) -> Result<BomComponent> {
-        let mut connection = self.conn()?;
-        let tx = super::begin_immediate(&mut connection).map_err(super::map_db_error)?;
-        let conn = &tx;
-
-        super::bom_integrity::editable(&tx, bom_id, &Utc::now().to_rfc3339())
-            .map_err(super::map_db_error)?;
-        crate::bom_integrity::component(&component)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
-
-        conn.execute(
-            "INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                bom_id.to_string(),
-                component.component_product_id.map(|u| u.to_string()),
-                component.component_sku,
-                component.name,
-                component.quantity.to_string(),
-                uom,
-                component.position,
-                component.notes,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        super::bom_integrity::validate_graph(&tx, bom_id, &Utc::now().to_rfc3339())
-            .map_err(super::map_db_error)?;
-        let bom_id_str = bom_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "bom_component.added",
-                aggregate_type: "bom",
-                aggregate_id: &bom_id_str,
-                payload: serde_json::json!({
-                    "bom_id": bom_id_str,
-                    "component_id": id.to_string(),
-                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
-                    "component_sku": component.component_sku,
-                    "quantity": component.quantity.to_string(),
-                    "unit_of_measure": uom,
-                    "position": component.position,
-                }),
-            },
-        )
-        .map_err(super::map_db_error)?;
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(super::map_db_error)?;
+        let result = self.add_component_in_tx(&tx, bom_id, component)?;
         tx.commit().map_err(super::map_db_error)?;
-        Ok(BomComponent {
-            id,
-            bom_id,
-            component_product_id: component.component_product_id,
-            component_sku: component.component_sku,
-            name: component.name,
-            quantity: component.quantity,
-            unit_of_measure: uom,
-            position: component.position,
-            notes: component.notes,
-            created_at: now,
-            updated_at: now,
-        })
+        Ok(result)
     }
 
     fn update_component(
@@ -631,126 +907,11 @@ impl BomRepository for SqliteBomRepository {
     }
 
     fn create_batch_atomic(&self, inputs: Vec<CreateBom>) -> Result<Vec<BillOfMaterials>> {
-        validate_batch_size(&inputs)?;
-        if inputs.is_empty() {
-            return Ok(vec![]);
-        }
-
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let mut results = Vec::with_capacity(inputs.len());
-
-        for input in inputs {
-            let id = Uuid::new_v4();
-            let bom_number = BillOfMaterials::generate_bom_number();
-            let now = Utc::now();
-            let revision = input.revision.clone().unwrap_or_else(|| "A".to_string());
-
-            tx.execute(
-                "INSERT INTO manufacturing_boms (id, bom_number, product_id, name, description, revision, status, created_by, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
-                rusqlite::params![
-                    id.to_string(),
-                    bom_number,
-                    input.product_id.to_string(),
-                    input.name,
-                    input.description,
-                    revision,
-                    input.created_by.map(|u| u.to_string()),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-            super::bom_integrity::validate_revision(&tx, id, &now.to_rfc3339())
-                .map_err(super::map_db_error)?;
-
-            // Insert components if provided
-            let mut components = Vec::new();
-            if let Some(comp_inputs) = input.components {
-                for comp_input in comp_inputs {
-                    crate::bom_integrity::component(&comp_input)?;
-                    let comp_id = Uuid::new_v4();
-                    let uom =
-                        comp_input.unit_of_measure.clone().unwrap_or_else(|| "each".to_string());
-
-                    tx.execute(
-                        "INSERT INTO manufacturing_bom_components (id, bom_id, component_product_id, component_sku, name, quantity, unit_of_measure, position, notes, created_at, updated_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        rusqlite::params![
-                            comp_id.to_string(),
-                            id.to_string(),
-                            comp_input.component_product_id.map(|u| u.to_string()),
-                            comp_input.component_sku,
-                            comp_input.name,
-                            comp_input.quantity.to_string(),
-                            uom,
-                            comp_input.position,
-                            comp_input.notes,
-                            now.to_rfc3339(),
-                            now.to_rfc3339(),
-                        ],
-                    )
-                    .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-                    components.push(BomComponent {
-                        id: comp_id,
-                        bom_id: id,
-                        component_product_id: comp_input.component_product_id,
-                        component_sku: comp_input.component_sku,
-                        name: comp_input.name,
-                        quantity: comp_input.quantity,
-                        unit_of_measure: uom,
-                        position: comp_input.position,
-                        notes: comp_input.notes,
-                        created_at: now,
-                        updated_at: now,
-                    });
-                }
-            }
-
-            results.push(BillOfMaterials {
-                id,
-                bom_number,
-                product_id: input.product_id,
-                name: input.name,
-                description: input.description,
-                revision,
-                status: BomStatus::Draft,
-                components,
-                created_by: input.created_by,
-                updated_by: None,
-                created_at: now,
-                updated_at: now,
-            });
-        }
-
-        for bom in &results {
-            super::bom_integrity::validate_graph(&tx, bom.id, &Utc::now().to_rfc3339())
-                .map_err(super::map_db_error)?;
-            let bom_id_str = bom.id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bom.created",
-                    aggregate_type: "bom",
-                    aggregate_id: &bom_id_str,
-                    payload: serde_json::json!({
-                        "bom_id": bom_id_str,
-                        "bom_number": bom.bom_number,
-                        "product_id": bom.product_id.to_string(),
-                        "revision": bom.revision,
-                        "status": bom.status.to_string(),
-                        "component_count": bom.components.len(),
-                    }),
-                },
-            )
-            .map_err(super::map_db_error)?;
-        }
-        tx.commit().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        Ok(results)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(super::map_db_error)?;
+        let result = self.create_batch_atomic_in_tx(&tx, inputs)?;
+        tx.commit().map_err(super::map_db_error)?;
+        Ok(result)
     }
 
     fn update_batch(
@@ -771,144 +932,11 @@ impl BomRepository for SqliteBomRepository {
     }
 
     fn update_batch_atomic(&self, updates: Vec<(Uuid, UpdateBom)>) -> Result<Vec<BillOfMaterials>> {
-        validate_batch_size(&updates)?;
-        if updates.is_empty() {
-            return Ok(vec![]);
-        }
-
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let mut results = Vec::with_capacity(updates.len());
-
-        for (id, input) in updates {
-            let now = Utc::now();
-            super::bom_integrity::prepare_update(&tx, id, &input, &now.to_rfc3339())
-                .map_err(super::map_db_error)?;
-
-            // Fetch existing BOM data within the transaction
-            let existing_data: (String, Option<String>, String, String) = tx
-                .query_row(
-                    "SELECT name, description, revision, status FROM manufacturing_boms WHERE id = ?",
-                    [id.to_string()],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                        ))
-                    },
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => CommerceError::NotFound,
-                    _ => CommerceError::DatabaseError(e.to_string()),
-                })?;
-
-            let new_name = input.name.unwrap_or(existing_data.0);
-            let new_description = input.description.or(existing_data.1);
-            let new_revision = input.revision.unwrap_or(existing_data.2);
-            let existing_status = Self::parse_bom_status(&existing_data.3)?;
-            let new_status = input.status.unwrap_or(existing_status);
-
-            tx.execute(
-                "UPDATE manufacturing_boms SET name = ?, description = ?, revision = ?, status = ?, updated_by = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![
-                    new_name,
-                    new_description,
-                    new_revision,
-                    new_status.to_string(),
-                    input.updated_by.map(|u| u.to_string()),
-                    now.to_rfc3339(),
-                    id.to_string(),
-                ],
-            )
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-            super::bom_integrity::validate_revision(&tx, id, &now.to_rfc3339())
-                .map_err(super::map_db_error)?;
-            super::bom_integrity::validate_graph(&tx, id, &now.to_rfc3339())
-                .map_err(super::map_db_error)?;
-
-            // Fetch updated BOM with full data for the result
-            let bom_data: (String, String, Option<String>, Option<String>, String, String) = tx
-                .query_row(
-                    "SELECT bom_number, product_id, created_by, updated_by, created_at, updated_at
-                     FROM manufacturing_boms WHERE id = ?",
-                    [id.to_string()],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, Option<String>>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, String>(5)?,
-                        ))
-                    },
-                )
-                .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-            results.push(BillOfMaterials {
-                id,
-                bom_number: bom_data.0,
-                product_id: ProductId::from(parse_uuid(&bom_data.1, "bom", "product_id")?),
-                name: new_name,
-                description: new_description,
-                revision: new_revision,
-                status: new_status,
-                components: vec![], // Components loaded separately after commit
-                created_by: match bom_data.2 {
-                    Some(ref s) if !s.is_empty() => Some(parse_uuid(s, "bom", "created_by")?),
-                    _ => None,
-                },
-                updated_by: match bom_data.3 {
-                    Some(ref s) if !s.is_empty() => Some(parse_uuid(s, "bom", "updated_by")?),
-                    _ => None,
-                },
-                created_at: parse_datetime(&bom_data.4, "bom", "created_at")?,
-                updated_at: parse_datetime(&bom_data.5, "bom", "updated_at")?,
-            });
-        }
-
-        // Activating a later revision in this batch can retire an earlier result.
-        for bom in &mut results {
-            let (status, updated_at): (String, String) = tx
-                .query_row(
-                    "SELECT status, updated_at FROM manufacturing_boms WHERE id = ?",
-                    [bom.id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(super::map_db_error)?;
-            bom.status = Self::parse_bom_status(&status)?;
-            bom.updated_at = parse_datetime(&updated_at, "bom", "updated_at")?;
-            let bom_id_str = bom.id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bom.updated",
-                    aggregate_type: "bom",
-                    aggregate_id: &bom_id_str,
-                    payload: serde_json::json!({
-                        "bom_id": bom_id_str,
-                        "bom_number": bom.bom_number,
-                        "product_id": bom.product_id.to_string(),
-                        "revision": bom.revision,
-                        "status": bom.status.to_string(),
-                    }),
-                },
-            )
-            .map_err(super::map_db_error)?;
-        }
-
-        tx.commit().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        // Load components for each BOM after commit
-        for bom in &mut results {
-            bom.components = self.load_components(bom.id)?;
-        }
-
-        Ok(results)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(super::map_db_error)?;
+        let result = self.update_batch_atomic_in_tx(&tx, updates)?;
+        tx.commit().map_err(super::map_db_error)?;
+        Ok(result)
     }
 
     fn delete_batch(&self, ids: Vec<Uuid>) -> Result<BatchResult<Uuid>> {

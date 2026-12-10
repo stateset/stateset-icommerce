@@ -1,5 +1,11 @@
 //! Envelope-aware execution for high-risk PostgreSQL commerce commands.
 
+mod catalog;
+mod host_effect;
+mod month_close;
+mod repository;
+mod wishlist_conversion;
+
 use super::backorder::PgBackorderRepository;
 use super::carts::PgCartRepository;
 use super::customers::PgCustomerRepository;
@@ -4522,7 +4528,12 @@ impl PgKernelExecutor {
                 "subtotal": cart.subtotal.to_string(),
                 "grand_total": cart.grand_total.to_string(),
             });
-            outcome(cart, input.cart_id.to_string(), "carts.item_added.v1", payload)
+            outcome(
+                redact_payment_token(cart),
+                input.cart_id.to_string(),
+                "carts.item_added.v1",
+                payload,
+            )
         }
         .await;
         let mut receipt = finish_storefront_step_pg(
@@ -4575,7 +4586,12 @@ impl PgKernelExecutor {
                 "country": &input.address.country,
                 "postal_code": &input.address.postal_code,
             });
-            outcome(cart, input.cart_id.to_string(), "carts.shipping_address_set.v1", payload)
+            outcome(
+                redact_payment_token(cart),
+                input.cart_id.to_string(),
+                "carts.shipping_address_set.v1",
+                payload,
+            )
         }
         .await;
         let mut receipt = finish_storefront_step_pg(
@@ -4683,7 +4699,12 @@ impl PgKernelExecutor {
                 "discount_amount": cart.discount_amount.to_string(),
                 "grand_total": cart.grand_total.to_string(),
             });
-            outcome(cart, input.cart_id.to_string(), "carts.coupon_applied.v1", payload)
+            outcome(
+                redact_payment_token(cart),
+                input.cart_id.to_string(),
+                "carts.coupon_applied.v1",
+                payload,
+            )
         }
         .await;
         let mut receipt = finish_storefront_step_pg(

@@ -94,6 +94,7 @@ OPTIONS:
   --kernel-principal <path>
                          Trusted principal JSON (env STATESET_KERNEL_PRINCIPAL)
   --kernel-store-id <id> Logical store scope (env STATESET_KERNEL_STORE_ID)
+  --kernel-host-effects <path>  Operator-owned provider and file bindings (env STATESET_KERNEL_HOST_EFFECTS)
   --kernel-allow-legacy-writes
                          Expose writes without typed commands (unsafe migration only)
   --allowed-host <host>  Allowed Host header hostname (repeatable); DNS-rebinding
@@ -153,6 +154,7 @@ async function main() {
       'kernel-policy': { type: 'string' },
       'kernel-principal': { type: 'string' },
       'kernel-store-id': { type: 'string' },
+      'kernel-host-effects': { type: 'string' },
       'kernel-allow-legacy-writes': { type: 'boolean', default: false },
       'allowed-host': { type: 'string', multiple: true },
       'allowed-origin': { type: 'string', multiple: true },
@@ -216,6 +218,7 @@ async function main() {
     policyPath: values['kernel-policy'],
     principalPath: values['kernel-principal'],
     storeId: values['kernel-store-id'],
+    hostEffectsPath: values['kernel-host-effects'],
     allowLegacyWrites: values['kernel-allow-legacy-writes'],
     requireForApply: values.apply,
   });

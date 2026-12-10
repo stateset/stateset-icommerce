@@ -20,6 +20,213 @@ pub struct SqliteInboundShipmentRepository {
 }
 
 impl SqliteInboundShipmentRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateInboundShipment,
+    ) -> rusqlite::Result<InboundShipment> {
+        if input.items.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "an inbound shipment requires at least one item".into(),
+            )));
+        }
+        let id = InboundShipmentId::new();
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let number = format!("ASN-{}", &id_str[..8]);
+        tx.execute(
+            "INSERT INTO inbound_shipments (id, number, supplier_id, purchase_order_id, warehouse_id, carrier, tracking_number, status, expected_at, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &number,
+                input.supplier_id.to_string(),
+                input.purchase_order_id.map(|p| p.to_string()),
+                input.warehouse_id.map(|w| w.to_string()),
+                &input.carrier,
+                &input.tracking_number,
+                input.expected_at.map(|d| d.to_rfc3339()),
+                &input.notes,
+                &now,
+                &now,
+            ],
+        )?;
+        for item in &input.items {
+            tx.execute(
+                "INSERT INTO inbound_shipment_items (id, inbound_shipment_id, product_id, sku, quantity_expected, quantity_received)
+                 VALUES (?, ?, ?, ?, ?, '0')",
+                rusqlite::params![
+                    InboundShipmentItemId::new().to_string(),
+                    &id_str,
+                    item.product_id.to_string(),
+                    &item.sku,
+                    item.quantity_expected.to_string(),
+                ],
+            )?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.created",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "number": &number,
+                    "supplier_id": input.supplier_id.to_string(),
+                    "purchase_order_id": input.purchase_order_id.map(|p| p.to_string()),
+                    "warehouse_id": input.warehouse_id.map(|w| w.to_string()),
+                    "status": "pending",
+                    "item_count": input.items.len(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn advance_status_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InboundShipmentId,
+        status: InboundShipmentStatus,
+    ) -> rusqlite::Result<InboundShipment> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let rows = tx.execute(
+            "UPDATE inbound_shipments SET status = ?, updated_at = ?
+             WHERE id = ? AND status <> 'cancelled'",
+            rusqlite::params![status.to_string(), &now, &id_str],
+        )?;
+        if rows == 0 {
+            let exists: bool = tx
+                .query_row("SELECT 1 FROM inbound_shipments WHERE id = ?", [&id_str], |_| Ok(true))
+                .optional()?
+                .unwrap_or(false);
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(if exists {
+                CommerceError::Conflict(
+                    "Cannot change the status of a cancelled inbound shipment".into(),
+                )
+            } else {
+                CommerceError::NotFound
+            })));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.status_changed",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "status": status.to_string(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn receive_line_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InboundShipmentId,
+        item_id: InboundShipmentItemId,
+        quantity: Decimal,
+    ) -> rusqlite::Result<InboundShipment> {
+        if quantity <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "receive quantity must be positive".into(),
+            )));
+        }
+        let id_str = id.to_string();
+        let item_str = item_id.to_string();
+        let now = Utc::now().to_rfc3339();
+        // Read the HEAD through this write transaction before touching the
+        // line: a cancelled ASN must not take in stock, and the derived
+        // status write below would otherwise reopen it as
+        // `partially_received` / `received`. Mirrors the `FOR UPDATE` head
+        // lock in `postgres/inbound_shipments.rs`.
+        let head_status: Option<String> = tx
+            .query_row("SELECT status FROM inbound_shipments WHERE id = ?", [&id_str], |r| r.get(0))
+            .optional()?;
+        let Some(head_status) = head_status else {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        };
+        if head_status == InboundShipmentStatus::Cancelled.to_string() {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(
+                    "Cannot receive against a cancelled inbound shipment".into(),
+                ),
+            )));
+        }
+
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT quantity_expected, quantity_received FROM inbound_shipment_items WHERE id = ? AND inbound_shipment_id = ?",
+                rusqlite::params![&item_str, &id_str],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((expected, current)) = row else {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        };
+        let expected: Decimal = expected.parse().unwrap_or(Decimal::ZERO);
+        let new_received: Decimal = current.parse::<Decimal>().unwrap_or(Decimal::ZERO) + quantity;
+        if new_received > expected {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "receiving {quantity} would exceed the {expected} expected on this line"
+                )),
+            )));
+        }
+        tx.execute(
+            "UPDATE inbound_shipment_items SET quantity_received = ? WHERE id = ?",
+            rusqlite::params![new_received.to_string(), &item_str],
+        )?;
+
+        let shipment = Self::load_full(tx, &id_str)?;
+        let derived = shipment.derive_receipt_status();
+        let received_at =
+            if derived == InboundShipmentStatus::Received { Some(now.clone()) } else { None };
+        tx.execute(
+            "UPDATE inbound_shipments SET status = ?, received_at = COALESCE(?, received_at), updated_at = ? WHERE id = ?",
+            rusqlite::params![derived.to_string(), received_at, &now, &id_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inbound_shipment.line_received",
+                aggregate_type: "inbound_shipment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "item_id": &item_str,
+                    "quantity": quantity.to_string(),
+                    "new_received": new_received.to_string(),
+                    "status": derived.to_string(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+    pub(super) fn cancel_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InboundShipmentId,
+    ) -> rusqlite::Result<InboundShipment> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let current: Option<String> = tx
+            .query_row("SELECT status FROM inbound_shipments WHERE id = ?", [&id_str], |r| r.get(0))
+            .optional()?;
+        let Some(current) = current else {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        };
+        let parsed: InboundShipmentStatus = parse_enum_row(&current, "inbound_shipment", "status")?;
+        if parsed.is_terminal() {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "Cannot cancel an inbound shipment in status {parsed}"
+                )),
+            )));
+        }
+        Self::apply_cancel_in_tx(tx, &id_str, &current, &now)?;
+        Self::load_full(tx, &id_str)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -168,43 +375,7 @@ impl SqliteInboundShipmentRepository {
         id: InboundShipmentId,
         status: InboundShipmentStatus,
     ) -> Result<InboundShipment> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let rows = tx.execute(
-                "UPDATE inbound_shipments SET status = ?, updated_at = ?
-                 WHERE id = ? AND status <> 'cancelled'",
-                rusqlite::params![status.to_string(), &now, &id_str],
-            )?;
-            if rows == 0 {
-                let exists: bool = tx
-                    .query_row("SELECT 1 FROM inbound_shipments WHERE id = ?", [&id_str], |_| {
-                        Ok(true)
-                    })
-                    .optional()?
-                    .unwrap_or(false);
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(if exists {
-                    CommerceError::Conflict(
-                        "Cannot change the status of a cancelled inbound shipment".into(),
-                    )
-                } else {
-                    CommerceError::NotFound
-                })));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "inbound_shipment.status_changed",
-                    aggregate_type: "inbound_shipment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "status": status.to_string(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::advance_status_tx(tx, id, status))
     }
 
     /// Write the cancel for a shipment the caller has already guarded.
@@ -252,65 +423,7 @@ impl SqliteInboundShipmentRepository {
 
 impl stateset_core::InboundShipmentRepository for SqliteInboundShipmentRepository {
     fn create(&self, input: CreateInboundShipment) -> Result<InboundShipment> {
-        if input.items.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "an inbound shipment requires at least one item".into(),
-            ));
-        }
-        let id = InboundShipmentId::new();
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let number = format!("ASN-{}", &id_str[..8]);
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO inbound_shipments (id, number, supplier_id, purchase_order_id, warehouse_id, carrier, tracking_number, status, expected_at, notes, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &number,
-                    input.supplier_id.to_string(),
-                    input.purchase_order_id.map(|p| p.to_string()),
-                    input.warehouse_id.map(|w| w.to_string()),
-                    &input.carrier,
-                    &input.tracking_number,
-                    input.expected_at.map(|d| d.to_rfc3339()),
-                    &input.notes,
-                    &now,
-                    &now,
-                ],
-            )?;
-            for item in &input.items {
-                tx.execute(
-                    "INSERT INTO inbound_shipment_items (id, inbound_shipment_id, product_id, sku, quantity_expected, quantity_received)
-                     VALUES (?, ?, ?, ?, ?, '0')",
-                    rusqlite::params![
-                        InboundShipmentItemId::new().to_string(),
-                        &id_str,
-                        item.product_id.to_string(),
-                        &item.sku,
-                        item.quantity_expected.to_string(),
-                    ],
-                )?;
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "inbound_shipment.created",
-                    aggregate_type: "inbound_shipment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "number": &number,
-                        "supplier_id": input.supplier_id.to_string(),
-                        "purchase_order_id": input.purchase_order_id.map(|p| p.to_string()),
-                        "warehouse_id": input.warehouse_id.map(|w| w.to_string()),
-                        "status": "pending",
-                        "item_count": input.items.len(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: InboundShipmentId) -> Result<Option<InboundShipment>> {
@@ -372,83 +485,8 @@ impl stateset_core::InboundShipmentRepository for SqliteInboundShipmentRepositor
         item_id: InboundShipmentItemId,
         quantity: Decimal,
     ) -> Result<InboundShipment> {
-        if quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError("receive quantity must be positive".into()));
-        }
-        let id_str = id.to_string();
-        let item_str = item_id.to_string();
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            // Read the HEAD through this write transaction before touching the
-            // line: a cancelled ASN must not take in stock, and the derived
-            // status write below would otherwise reopen it as
-            // `partially_received` / `received`. Mirrors the `FOR UPDATE` head
-            // lock in `postgres/inbound_shipments.rs`.
-            let head_status: Option<String> = tx
-                .query_row("SELECT status FROM inbound_shipments WHERE id = ?", [&id_str], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let Some(head_status) = head_status else {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            };
-            if head_status == InboundShipmentStatus::Cancelled.to_string() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(
-                        "Cannot receive against a cancelled inbound shipment".into(),
-                    ),
-                )));
-            }
-
-            let row: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT quantity_expected, quantity_received FROM inbound_shipment_items WHERE id = ? AND inbound_shipment_id = ?",
-                    rusqlite::params![&item_str, &id_str],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((expected, current)) = row else {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            };
-            let expected: Decimal = expected.parse().unwrap_or(Decimal::ZERO);
-            let new_received: Decimal =
-                current.parse::<Decimal>().unwrap_or(Decimal::ZERO) + quantity;
-            if new_received > expected {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "receiving {quantity} would exceed the {expected} expected on this line"
-                    )),
-                )));
-            }
-            tx.execute(
-                "UPDATE inbound_shipment_items SET quantity_received = ? WHERE id = ?",
-                rusqlite::params![new_received.to_string(), &item_str],
-            )?;
-
-            let shipment = Self::load_full(tx, &id_str)?;
-            let derived = shipment.derive_receipt_status();
-            let received_at =
-                if derived == InboundShipmentStatus::Received { Some(now.clone()) } else { None };
-            tx.execute(
-                "UPDATE inbound_shipments SET status = ?, received_at = COALESCE(?, received_at), updated_at = ? WHERE id = ?",
-                rusqlite::params![derived.to_string(), received_at, &now, &id_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "inbound_shipment.line_received",
-                    aggregate_type: "inbound_shipment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "item_id": &item_str,
-                        "quantity": quantity.to_string(),
-                        "new_received": new_received.to_string(),
-                        "status": derived.to_string(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
+            Self::receive_line_tx(tx, id, item_id, quantity)
         })
     }
 
@@ -461,29 +499,7 @@ impl stateset_core::InboundShipmentRepository for SqliteInboundShipmentRepositor
     /// land on a shipment that reached `received` after the check, leaving a
     /// cancelled ASN holding received stock.
     fn cancel(&self, id: InboundShipmentId) -> Result<InboundShipment> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let current: Option<String> = tx
-                .query_row("SELECT status FROM inbound_shipments WHERE id = ?", [&id_str], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let Some(current) = current else {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            };
-            let parsed: InboundShipmentStatus =
-                parse_enum_row(&current, "inbound_shipment", "status")?;
-            if parsed.is_terminal() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "Cannot cancel an inbound shipment in status {parsed}"
-                    )),
-                )));
-            }
-            Self::apply_cancel_in_tx(tx, &id_str, &current, &now)?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_tx(tx, id))
     }
 }
 

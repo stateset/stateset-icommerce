@@ -20,6 +20,7 @@ pub const fn status_name(status: ExecutionStatus) -> &'static str {
         ExecutionStatus::Previewed => "previewed",
         ExecutionStatus::Succeeded => "succeeded",
         ExecutionStatus::Rejected => "rejected",
+        ExecutionStatus::Pending => "pending",
         ExecutionStatus::Failed => "failed",
     }
 }

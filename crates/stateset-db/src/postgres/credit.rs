@@ -94,6 +94,182 @@ struct CreditTransactionRow {
 }
 
 impl PgCreditRepository {
+    pub(super) async fn get_credit_account_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<CreditAccount>> {
+        let row = sqlx::query_as::<_, CreditAccountRow>(
+            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
+                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
+                    notes, created_at, updated_at
+             FROM credit_accounts WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_credit_account).transpose()
+    }
+
+    pub(super) async fn get_credit_account_by_customer_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        customer_id: Uuid,
+    ) -> Result<Option<CreditAccount>> {
+        let row = sqlx::query_as::<_, CreditAccountRow>(
+            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
+                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
+                    notes, created_at, updated_at
+             FROM credit_accounts WHERE customer_id = $1",
+        )
+        .bind(customer_id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_credit_account).transpose()
+    }
+
+    pub(super) async fn create_credit_account_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCreditAccount,
+    ) -> Result<CreditAccount> {
+        Self::validate_credit_limit(input.credit_limit)?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        Self::create_credit_account_tx(tx, id, &input, now).await?;
+
+        Self::get_credit_account_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn adjust_credit_limit_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: Uuid,
+        new_limit: Decimal,
+        reason: &str,
+    ) -> Result<CreditAccount> {
+        // The limit write, its `limit_change` ledger row and the available-credit
+        // recompute are ONE transaction: a limit that moved without an audit row
+        // (or vice versa) is unreconcilable.
+        Self::validate_credit_limit(new_limit)?;
+        let now = Utc::now();
+        Self::adjust_credit_limit_tx(tx, customer_id, new_limit, reason, now).await?;
+
+        Self::get_credit_account_by_customer_on(tx.as_mut(), customer_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn suspend_credit_account_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: Uuid,
+        reason: &str,
+    ) -> Result<CreditAccount> {
+        // `closed` is terminal — suspending a closed account would resurrect a
+        // line nobody re-underwrote. The locked status read and the guarded
+        // write share one transaction, so a concurrent close cannot slip
+        // between them; a zero-row UPDATE means exactly that race.
+        let now = Utc::now();
+        let note = format!("\nSuspended: {reason}");
+
+        let current = Self::locked_account_status_tx(tx, customer_id).await?;
+        if current == CreditAccountStatus::Closed {
+            return Err(CommerceError::Conflict(format!(
+                "Credit account for customer {customer_id} is '{current}' and cannot be suspended"
+            )));
+        }
+
+        let result = sqlx::query(
+            "UPDATE credit_accounts SET status = $1, notes = COALESCE(notes, '') || $2, updated_at = $3
+             WHERE customer_id = $4 AND status = $5",
+        )
+        .bind(CreditAccountStatus::Suspended.to_string())
+        .bind(note)
+        .bind(now)
+        .bind(customer_id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!(
+                "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
+            )));
+        }
+        let customer_str = customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.suspended",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "customer_id": customer_id,
+                    "previous_status": current.to_string(),
+                    "status": CreditAccountStatus::Suspended.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_credit_account_by_customer_on(tx.as_mut(), customer_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn reactivate_credit_account_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: Uuid,
+    ) -> Result<CreditAccount> {
+        // Mirror of `suspend_credit_account_async`: `closed` is terminal, so a
+        // closed account cannot be flipped back to active.
+        let now = Utc::now();
+
+        let current = Self::locked_account_status_tx(tx, customer_id).await?;
+        if current == CreditAccountStatus::Closed {
+            return Err(CommerceError::Conflict(format!(
+                "Credit account for customer {customer_id} is '{current}' and cannot be reactivated"
+            )));
+        }
+
+        let result = sqlx::query(
+            "UPDATE credit_accounts SET status = $1, updated_at = $2
+             WHERE customer_id = $3 AND status = $4",
+        )
+        .bind(CreditAccountStatus::Active.to_string())
+        .bind(now)
+        .bind(customer_id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!(
+                "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
+            )));
+        }
+        let customer_str = customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.reactivated",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "customer_id": customer_id,
+                    "previous_status": current.to_string(),
+                    "status": CreditAccountStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_credit_account_by_customer_on(tx.as_mut(), customer_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -559,48 +735,21 @@ impl PgCreditRepository {
         &self,
         input: CreateCreditAccount,
     ) -> Result<CreditAccount> {
-        Self::validate_credit_limit(input.credit_limit)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::create_credit_account_tx(&mut tx, id, &input, now).await?;
+        let result = Self::create_credit_account_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_credit_account_async(&self, id: Uuid) -> Result<Option<CreditAccount>> {
-        let row = sqlx::query_as::<_, CreditAccountRow>(
-            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
-                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
-                    notes, created_at, updated_at
-             FROM credit_accounts WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_credit_account).transpose()
+        Self::get_credit_account_on(&self.pool, id).await
     }
 
     pub async fn get_credit_account_by_customer_async(
         &self,
         customer_id: Uuid,
     ) -> Result<Option<CreditAccount>> {
-        let row = sqlx::query_as::<_, CreditAccountRow>(
-            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
-                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
-                    notes, created_at, updated_at
-             FROM credit_accounts WHERE customer_id = $1",
-        )
-        .bind(customer_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_credit_account).transpose()
+        Self::get_credit_account_by_customer_on(&self.pool, customer_id).await
     }
 
     pub async fn update_credit_account_async(
@@ -727,16 +876,11 @@ impl PgCreditRepository {
         new_limit: Decimal,
         reason: &str,
     ) -> Result<CreditAccount> {
-        // The limit write, its `limit_change` ledger row and the available-credit
-        // recompute are ONE transaction: a limit that moved without an audit row
-        // (or vice versa) is unreconcilable.
-        Self::validate_credit_limit(new_limit)?;
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::adjust_credit_limit_tx(&mut tx, customer_id, new_limit, reason, now).await?;
+        let result =
+            Self::adjust_credit_limit_in_tx(&mut tx, customer_id, new_limit, reason).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn suspend_credit_account_async(
@@ -744,108 +888,20 @@ impl PgCreditRepository {
         customer_id: Uuid,
         reason: &str,
     ) -> Result<CreditAccount> {
-        // `closed` is terminal — suspending a closed account would resurrect a
-        // line nobody re-underwrote. The locked status read and the guarded
-        // write share one transaction, so a concurrent close cannot slip
-        // between them; a zero-row UPDATE means exactly that race.
-        let now = Utc::now();
-        let note = format!("\nSuspended: {reason}");
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::locked_account_status_tx(&mut tx, customer_id).await?;
-        if current == CreditAccountStatus::Closed {
-            return Err(CommerceError::Conflict(format!(
-                "Credit account for customer {customer_id} is '{current}' and cannot be suspended"
-            )));
-        }
-
-        let result = sqlx::query(
-            "UPDATE credit_accounts SET status = $1, notes = COALESCE(notes, '') || $2, updated_at = $3
-             WHERE customer_id = $4 AND status = $5",
-        )
-        .bind(CreditAccountStatus::Suspended.to_string())
-        .bind(note)
-        .bind(now)
-        .bind(customer_id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!(
-                "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
-            )));
-        }
-        let customer_str = customer_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_account.suspended",
-                aggregate_type: "credit_account",
-                aggregate_id: &customer_str,
-                payload: serde_json::json!({
-                    "customer_id": customer_id,
-                    "previous_status": current.to_string(),
-                    "status": CreditAccountStatus::Suspended.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::suspend_credit_account_in_tx(&mut tx, customer_id, reason).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn reactivate_credit_account_async(
         &self,
         customer_id: Uuid,
     ) -> Result<CreditAccount> {
-        // Mirror of `suspend_credit_account_async`: `closed` is terminal, so a
-        // closed account cannot be flipped back to active.
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::locked_account_status_tx(&mut tx, customer_id).await?;
-        if current == CreditAccountStatus::Closed {
-            return Err(CommerceError::Conflict(format!(
-                "Credit account for customer {customer_id} is '{current}' and cannot be reactivated"
-            )));
-        }
-
-        let result = sqlx::query(
-            "UPDATE credit_accounts SET status = $1, updated_at = $2
-             WHERE customer_id = $3 AND status = $4",
-        )
-        .bind(CreditAccountStatus::Active.to_string())
-        .bind(now)
-        .bind(customer_id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!(
-                "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
-            )));
-        }
-        let customer_str = customer_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_account.reactivated",
-                aggregate_type: "credit_account",
-                aggregate_id: &customer_str,
-                payload: serde_json::json!({
-                    "customer_id": customer_id,
-                    "previous_status": current.to_string(),
-                    "status": CreditAccountStatus::Active.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::reactivate_credit_account_in_tx(&mut tx, customer_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn check_credit_async(

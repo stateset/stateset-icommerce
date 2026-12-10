@@ -66,8 +66,10 @@ export function parseCsvLine(line) {
  * @param {string} filePath
  * @returns {AsyncGenerator<string[]>}
  */
-async function* streamCsvRows(filePath) {
-  const stream = createReadStream(filePath, { encoding: 'utf-8' });
+async function* streamCsvRows(filePath, strict) {
+  const stream = filePath?.[Symbol.asyncIterator]
+    ? filePath
+    : createReadStream(filePath, { encoding: 'utf-8' });
   let firstChunk = true;
   let fields = [];
   let current = '';
@@ -129,6 +131,7 @@ async function* streamCsvRows(filePath) {
   if (pendingQuote) {
     inQuotes = false;
   }
+  if (inQuotes && strict) throw new Error('Unterminated CSV value');
 
   if (fields.length > 0 || current.length > 0) {
     fields.push(current);
@@ -146,16 +149,24 @@ async function* streamCsvRows(filePath) {
  * @param {number} [batchSize=50]
  * @returns {AsyncGenerator<{records: Object[], page: number, hasMore: boolean}>}
  */
-export async function* parseCsvFile(filePath, batchSize = 50) {
+export async function* parseCsvFile(filePath, batchSize = 50, { strict = false } = {}) {
   let headers = null;
   let batch = [];
   let page = 0;
 
-  for await (const values of streamCsvRows(filePath)) {
+  for await (const values of streamCsvRows(filePath, strict)) {
     if (!headers) {
       headers = values;
+      if (
+        strict &&
+        (new Set(headers).size !== headers.length ||
+          headers.some((h) => !h || ['constructor', 'prototype', '__proto__'].includes(h)))
+      )
+        throw new Error('Missing or duplicate CSV field name');
       continue;
     }
+    if (strict && values.length !== headers.length)
+      throw new Error('CSV row does not match its header');
 
     const record = {};
     for (let i = 0; i < headers.length; i++) {

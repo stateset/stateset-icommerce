@@ -9,6 +9,7 @@
  * Factory function pattern: createAgentCatalog(store) → catalog API object.
  */
 
+import { compareDecimals, formatDecimal } from '../utils/exact-decimal.js';
 import { randomUUID } from 'node:crypto';
 
 // ============================================================================
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS agent_catalog (
   fulfillment_chains TEXT DEFAULT '[]',
   min_trust_level TEXT DEFAULT 'sandbox',
   max_price REAL,
+  max_price_exact TEXT,
   currency TEXT DEFAULT 'USD',
   machine_spec TEXT DEFAULT '{}',
   tags TEXT DEFAULT '[]',
@@ -148,7 +150,17 @@ function validateUpdateKeys(keys) {
  */
 export function createAgentCatalog(store) {
   const { db } = store;
-  db.exec(CATALOG_SCHEMA);
+  db.transaction(() => {
+    db.exec(CATALOG_SCHEMA);
+    if (
+      !db
+        .prepare('PRAGMA table_info(agent_catalog)')
+        .all()
+        .some((column) => column.name === 'max_price_exact')
+    )
+      db.exec('ALTER TABLE agent_catalog ADD COLUMN max_price_exact TEXT');
+  }).immediate();
+  db.function('stateset_catalog_compare', { deterministic: true }, compareDecimals);
 
   // --------------------------------------------------------------------------
   // publishProduct
@@ -182,9 +194,9 @@ export function createAgentCatalog(store) {
       `
       INSERT INTO agent_catalog
         (id, product_id, name, description, capabilities, agent_requirements,
-         fulfillment_agents, fulfillment_chains, min_trust_level, max_price,
+         fulfillment_agents, fulfillment_chains, min_trust_level, max_price,max_price_exact,
          currency, machine_spec, tags, category, status, version, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)
     `,
     ).run(
       id,
@@ -197,6 +209,7 @@ export function createAgentCatalog(store) {
       JSON.stringify(fulfillmentChains || []),
       minTrustLevel || 'sandbox',
       maxPrice ?? null,
+      maxPrice === null || maxPrice === undefined ? null : formatDecimal(maxPrice),
       currency || 'USD',
       JSON.stringify(machineSpec || {}),
       JSON.stringify(tags || []),
@@ -250,8 +263,10 @@ export function createAgentCatalog(store) {
     }
 
     if (maxPrice !== undefined && maxPrice !== null) {
-      conditions.push('(max_price <= ? OR max_price IS NULL)');
-      params.push(maxPrice);
+      conditions.push(
+        '(max_price IS NULL OR stateset_catalog_compare(COALESCE(max_price_exact, max_price),?)<=0)',
+      );
+      params.push(formatDecimal(maxPrice));
     }
 
     if (fulfillmentChain) {
@@ -337,6 +352,10 @@ export function createAgentCatalog(store) {
       if (value !== undefined) {
         fields.push(`${key} = ?`);
         values.push(JSON_FIELDS.has(key) ? maybeStringify(value) : value);
+        if (key === 'max_price') {
+          fields.push('max_price_exact = ?');
+          values.push(value === null ? null : formatDecimal(value));
+        }
       }
     }
 

@@ -15,6 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod errors;
+mod host_effect;
+use host_effect::HostEffectTask;
 
 use errors::{ErrCode, coded, from_cause, guard, guard_async, wrap};
 
@@ -506,6 +508,46 @@ impl Commerce {
                 .map_err(|error| wrap(ErrCode::Internal, "Kernel execution failed", error))
         })
         .await
+    }
+
+    /// Trusted-host API. A fresh apply returns a secret single-dispatch token.
+    #[napi(
+        ts_args_type = "command: KernelHostCommand, policy: KernelPolicy",
+        ts_return_type = "Promise<KernelHostBegin>"
+    )]
+    pub fn begin_kernel_host_effect(
+        &self,
+        command: serde_json::Value,
+        policy: serde_json::Value,
+    ) -> AsyncTask<HostEffectTask> {
+        AsyncTask::new(HostEffectTask::begin(self.inner.clone(), command, policy))
+    }
+
+    /// Seal verified provider evidence for the current dispatch claim.
+    #[napi(
+        ts_args_type = "command: KernelHostCommand, policy: KernelPolicy, confirmation: KernelHostFinish",
+        ts_return_type = "Promise<KernelHostReceipt>"
+    )]
+    pub fn finish_kernel_host_effect(
+        &self,
+        command: serde_json::Value,
+        policy: serde_json::Value,
+        confirmation: serde_json::Value,
+    ) -> AsyncTask<HostEffectTask> {
+        AsyncTask::new(HostEffectTask::finish(self.inner.clone(), command, policy, confirmation))
+    }
+
+    /// Resolve a lost acknowledgement using independently verified operator evidence.
+    #[napi(
+        ts_args_type = "command: KernelHostReconciliation, policy: KernelPolicy",
+        ts_return_type = "Promise<KernelHostReconciliationReceipt>"
+    )]
+    pub fn reconcile_kernel_host_effect(
+        &self,
+        command: serde_json::Value,
+        policy: serde_json::Value,
+    ) -> AsyncTask<HostEffectTask> {
+        AsyncTask::new(HostEffectTask::reconcile(self.inner.clone(), command, policy))
     }
 
     /// Provision immutable, durable monetary authority for governed commands.

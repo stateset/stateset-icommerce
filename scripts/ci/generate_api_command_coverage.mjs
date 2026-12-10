@@ -3,6 +3,7 @@
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOOL_SUPPORT_FILES } from '../../cli/src/coverage/tool-module-files.js';
 import { commands, RESOURCE_ALIASES } from '../../cli/src/commands/index.js';
 import { agentCardTools } from '../../cli/src/tools/agent-cards.js';
 import { agentRuntimeTools } from '../../cli/src/tools/agent-runtime.js';
@@ -67,7 +68,7 @@ async function detectCoverageStyle(moduleName) {
 
 async function buildInventory() {
   const toolModules = await listModuleNames(toolsDir, {
-    exclude: ['index.js', 'domain-registry.js'],
+    exclude: TOOL_SUPPORT_FILES,
   });
   const commandModulesOnDisk = await listModuleNames(commandsDir, { exclude: ['index.js'] });
   const commandRegistryModules = Object.keys(commands).sort((left, right) =>

@@ -165,7 +165,7 @@ const TREASURY_MODULE = ['..', 'treasury', 'index.js'].join('/');
  * @typedef {{ payerAddress: string, asset?: string, network?: string }} CreditBalanceParams
  * @typedef {{ payerAddress: string, amount: number, asset?: string, network?: string, reason?: string, referenceId?: string, metadata?: string }} CreditMutationParams
  * @typedef {{ payerAddress?: string, asset?: string, network?: string, direction?: string, limit?: number }} CreditTransactionsParams
- * @typedef {ToolHandlerInput & { params: SettleIntentParams }} SettleIntentHandlerInput
+ * @typedef {ToolHandlerInput & { params: SettleIntentParams, kernelChainConfig?: { configDir: string } }} SettleIntentHandlerInput
  * @typedef {{
  *   success: boolean,
  *   [key: string]: unknown,
@@ -242,7 +242,12 @@ function normalizeIntent(intent) {
     payerAddress: firstValue(intent, ['payerAddress', 'payer_address']),
     payeeAddress: firstValue(intent, ['payeeAddress', 'payee_address']),
     amount: firstValue(intent, ['amount']),
-    amountDecimal: firstValue(intent, ['amountDecimal', 'amount_decimal']),
+    amountDecimal: firstValue(intent, [
+      'amountDecimalExact',
+      'amount_decimal_exact',
+      'amountDecimal',
+      'amount_decimal',
+    ]),
     asset: firstValue(intent, ['asset']),
     network: firstValue(intent, ['network']),
     chainId: firstValue(intent, ['chainId', 'chain_id']),
@@ -605,7 +610,7 @@ async function resolveIntentChainId(intent, chainOverride) {
  *   keyId: number | null,
  * }>}
  */
-async function signIntentWithLocalAgent({
+export async function signIntentWithLocalAgent({
   commerce,
   intentId,
   agentId,
@@ -698,6 +703,7 @@ async function handleSettleIntentOnchain({
   allowApply,
   resolveTreasuryAgentId,
   treasuryContextOptions,
+  kernelChainConfig,
   buildAuditContext,
   buildTreasuryIdentityMetadata,
   extra,
@@ -791,7 +797,7 @@ async function handleSettleIntentOnchain({
   const effectiveAgentId =
     agentId || (resolveTreasuryAgentId ? await resolveTreasuryAgentId() : 'default');
   const payerWallet = await getWalletAddress(effectiveAgentId, chainId, {
-    configDir: '.stateset',
+    configDir: kernelChainConfig?.configDir ?? '.stateset',
   });
   const normalizeAddress = createAddressNormalizer(chainId, isEvmChain);
   const payerAddress = String(intent.payerAddress);
@@ -808,7 +814,7 @@ async function handleSettleIntentOnchain({
   }
   if (payeeAgentId) {
     const payeeWallet = await getWalletAddress(payeeAgentId, chainId, {
-      configDir: '.stateset',
+      configDir: kernelChainConfig?.configDir ?? '.stateset',
     });
     if (normalizeAddress(payeeWallet) !== normalizeAddress(payeeAddress)) {
       return {
@@ -854,7 +860,7 @@ async function handleSettleIntentOnchain({
       },
     },
     {
-      configDir: '.stateset',
+      configDir: kernelChainConfig?.configDir ?? '.stateset',
       simulate: false,
     },
   );
@@ -976,6 +982,7 @@ async function handleSettleIntentOnchain({
       }
     }
   } catch (auditError) {
+    if (kernelChainConfig) throw new Error('Treasury settlement projection is unconfirmed');
     console.warn(
       `[Treasury] Failed to record x402 settlement withdrawal: ${messageFromError(auditError)}`,
     );
@@ -1614,6 +1621,7 @@ export const x402Tools = [
       params,
       allowApply,
       treasuryContextOptions,
+      kernelChainConfig,
       buildAuditContext,
       extra,
     }) => {
@@ -1701,7 +1709,7 @@ export const x402Tools = [
 
       const normalizeAddress = createAddressNormalizer(chainId, isEvmChain);
       const payeeWallet = await getWalletAddress(payeeAgentId, chainId, {
-        configDir: '.stateset',
+        configDir: kernelChainConfig?.configDir ?? '.stateset',
       });
       if (normalizeAddress(payeeWallet) !== normalizeAddress(intent.payeeAddress)) {
         return {

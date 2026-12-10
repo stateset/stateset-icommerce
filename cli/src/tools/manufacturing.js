@@ -104,7 +104,15 @@ export const manufacturingTools = [
       bomId: z.string().min(1).describe('BOM ID to add component to'),
       name: z.string().min(1).describe('Component name (e.g., "Yellow Onions")'),
       sku: z.string().optional().describe('Component SKU if from inventory'),
-      quantity: z.number().positive().describe('Quantity needed per unit produced'),
+      quantity: z
+        .union([
+          z
+            .string()
+            .regex(/^\d+(?:\.\d+)?$/)
+            .refine((v) => /[1-9]/.test(v)),
+          z.number().positive(),
+        ])
+        .describe('Quantity needed per unit produced, preferably an exact decimal string'),
       unitOfMeasure: z
         .string()
         .optional()
@@ -120,12 +128,11 @@ export const manufacturingTools = [
         };
       }
 
-      // Binding CreateBomComponentInput: quantity is a number, componentSku an
-      // Option<String> (omitted when absent, never null); it has no notes field.
-      /** @type {{ name: string, quantity: number, unitOfMeasure: string, componentSku?: string }} */
       const input = {
         name: params.name,
-        quantity: params.quantity,
+        ...(typeof params.quantity === 'string'
+          ? { quantityExact: params.quantity }
+          : { quantity: params.quantity }),
         unitOfMeasure: params.unitOfMeasure || 'each',
       };
       if (params.sku) input.componentSku = params.sku;

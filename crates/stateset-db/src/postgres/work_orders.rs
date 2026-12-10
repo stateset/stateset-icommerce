@@ -76,6 +76,99 @@ struct WorkOrderMaterialRow {
 }
 
 impl PgWorkOrderRepository {
+    async fn get_tasks_on(
+        conn: &mut sqlx::PgConnection,
+        work_order_id: Uuid,
+    ) -> Result<Vec<WorkOrderTask>> {
+        let rows = sqlx::query_as::<_, WorkOrderTaskRow>(
+            "SELECT * FROM manufacturing_work_order_tasks WHERE work_order_id = $1 ORDER BY sequence",
+        )
+        .bind(work_order_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        let mut tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            tasks.push(Self::row_to_task(row)?);
+        }
+        Ok(tasks)
+    }
+    async fn get_materials_on(
+        conn: &mut sqlx::PgConnection,
+        work_order_id: Uuid,
+    ) -> Result<Vec<WorkOrderMaterial>> {
+        let rows = sqlx::query_as::<_, WorkOrderMaterialRow>(
+            "SELECT * FROM manufacturing_work_order_materials WHERE work_order_id = $1",
+        )
+        .bind(work_order_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        Ok(rows.into_iter().map(Self::row_to_material).collect())
+    }
+    async fn get_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<WorkOrder>> {
+        let result = sqlx::query_as::<_, WorkOrderRow>(
+            "SELECT * FROM manufacturing_work_orders WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        match result {
+            Some(row) => {
+                let tasks = Self::get_tasks_on(conn, row.id).await?;
+                let materials = Self::get_materials_on(conn, row.id).await?;
+                Ok(Some(Self::row_to_work_order(row, tasks, materials)?))
+            }
+            None => Ok(None),
+        }
+    }
+    pub(super) async fn create_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateWorkOrder,
+    ) -> Result<WorkOrder> {
+        let id = Uuid::new_v4();
+        super::work_order_stock::create(tx, id, &input).await?;
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn update_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateWorkOrder,
+    ) -> Result<WorkOrder> {
+        super::work_order_stock::update(tx, id, &input).await?;
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn start_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<WorkOrder> {
+        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
+        super::work_order_stock::transition(tx, &inventory, id, WorkOrderStatus::InProgress)
+            .await?;
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn complete_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        quantity_completed: Decimal,
+    ) -> Result<WorkOrder> {
+        super::work_order_stock::complete(tx, id, quantity_completed).await?;
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn cancel_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<WorkOrder> {
+        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
+        super::work_order_stock::transition(tx, &inventory, id, WorkOrderStatus::Cancelled).await?;
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -215,34 +308,16 @@ impl PgWorkOrderRepository {
     }
 
     async fn get_tasks_async(&self, work_order_id: Uuid) -> Result<Vec<WorkOrderTask>> {
-        let rows = sqlx::query_as::<_, WorkOrderTaskRow>(
-            "SELECT * FROM manufacturing_work_order_tasks WHERE work_order_id = $1 ORDER BY sequence",
-        )
-        .bind(work_order_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        let mut tasks = Vec::with_capacity(rows.len());
-        for row in rows {
-            tasks.push(Self::row_to_task(row)?);
-        }
-        Ok(tasks)
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_tasks_on(&mut conn, work_order_id).await
     }
 
     async fn get_materials_async_internal(
         &self,
         work_order_id: Uuid,
     ) -> Result<Vec<WorkOrderMaterial>> {
-        let rows = sqlx::query_as::<_, WorkOrderMaterialRow>(
-            "SELECT * FROM manufacturing_work_order_materials WHERE work_order_id = $1",
-        )
-        .bind(work_order_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        Ok(rows.into_iter().map(Self::row_to_material).collect())
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_materials_on(&mut conn, work_order_id).await
     }
 
     async fn get_tasks_batch_async(
@@ -317,31 +392,16 @@ impl PgWorkOrderRepository {
 
     /// Create work order (async)
     pub async fn create_async(&self, input: CreateWorkOrder) -> Result<WorkOrder> {
-        let id = Uuid::new_v4();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::work_order_stock::create(&mut tx, id, &input).await?;
+        let result = Self::create_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get work order by ID (async)
     pub async fn get_async(&self, id: Uuid) -> Result<Option<WorkOrder>> {
-        let result = sqlx::query_as::<_, WorkOrderRow>(
-            "SELECT * FROM manufacturing_work_orders WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match result {
-            Some(row) => {
-                let tasks = self.get_tasks_async(row.id).await?;
-                let materials = self.get_materials_async_internal(row.id).await?;
-                Ok(Some(Self::row_to_work_order(row, tasks, materials)?))
-            }
-            None => Ok(None),
-        }
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
     }
 
     /// Get by number (async)
@@ -367,9 +427,9 @@ impl PgWorkOrderRepository {
     /// Update work order (async)
     pub async fn update_async(&self, id: Uuid, input: UpdateWorkOrder) -> Result<WorkOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::work_order_stock::update(&mut tx, id, &input).await?;
+        let result = Self::update_in_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// List work orders (async)
@@ -464,19 +524,17 @@ impl PgWorkOrderRepository {
     /// Start work order (async)
     pub async fn start_async(&self, id: Uuid) -> Result<WorkOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
-        super::work_order_stock::transition(&mut tx, &inventory, id, WorkOrderStatus::InProgress)
-            .await?;
+        let result = self.start_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Complete work order (async)
     pub async fn complete_async(&self, id: Uuid, quantity_completed: Decimal) -> Result<WorkOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::work_order_stock::complete(&mut tx, id, quantity_completed).await?;
+        let result = Self::complete_in_tx(&mut tx, id, quantity_completed).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Hold work order (async)
@@ -502,11 +560,9 @@ impl PgWorkOrderRepository {
     /// Cancel work order (async)
     pub async fn cancel_async(&self, id: Uuid) -> Result<WorkOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
-        super::work_order_stock::transition(&mut tx, &inventory, id, WorkOrderStatus::Cancelled)
-            .await?;
+        let result = self.cancel_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Add task (async)

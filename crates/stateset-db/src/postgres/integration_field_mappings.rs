@@ -33,121 +33,35 @@ struct IntegrationFieldMappingRow {
 }
 
 impl PgIntegrationFieldMappingRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    fn row_to_mapping(row: IntegrationFieldMappingRow) -> Result<IntegrationFieldMapping> {
-        let transform: FieldTransform = row.transform.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid integration_field_mapping.transform '{}': {}",
-                row.transform, e
-            ))
-        })?;
-        Ok(IntegrationFieldMapping {
-            id: row.id.into(),
-            integration_account: row.integration_account,
-            mapping_group: row.mapping_group,
-            source_field: row.source_field,
-            destination_field: row.destination_field,
-            template: row.template,
-            transform,
-            fallback: row.fallback,
-            is_active: row.is_active,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    async fn fetch_async(&self, id: Uuid) -> Result<Option<IntegrationFieldMapping>> {
+    async fn read_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<IntegrationFieldMapping>> {
         let row = sqlx::query_as::<_, IntegrationFieldMappingRow>(
             "SELECT * FROM integration_field_mappings WHERE id = $1",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn)
         .await
         .map_err(map_db_error)?;
         row.map(Self::row_to_mapping).transpose()
     }
-
-    async fn insert_one(
-        tx: &mut sqlx::PgConnection,
-        input: &CreateIntegrationFieldMapping,
-        now: DateTime<Utc>,
-    ) -> Result<Uuid> {
-        let id = Uuid::from(IntegrationFieldMappingId::new());
-        let id_str = id.to_string();
-        let transform_str = input.transform.to_string();
-        sqlx::query(
-            "INSERT INTO integration_field_mappings (id, integration_account, mapping_group, source_field, destination_field, template, transform, fallback, is_active, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $9)",
-        )
-        .bind(id)
-        .bind(&input.integration_account)
-        .bind(&input.mapping_group)
-        .bind(&input.source_field)
-        .bind(&input.destination_field)
-        .bind(&input.template)
-        .bind(&transform_str)
-        .bind(&input.fallback)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "integration_field_mapping.created",
-                aggregate_type: "integration_field_mapping",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "mapping_id": &id_str,
-                    "mapping_group": &input.mapping_group,
-                    "source_field": &input.source_field,
-                    "destination_field": &input.destination_field,
-                    "transform": &transform_str,
-                    "is_active": true,
-                }),
-            },
-        )
-        .await?;
-        Ok(id)
-    }
-
-    /// Create a field mapping (async)
-    pub async fn create_async(
-        &self,
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: CreateIntegrationFieldMapping,
     ) -> Result<IntegrationFieldMapping> {
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let id = Self::insert_one(tx.as_mut(), &input, now).await?;
-        tx.commit().await.map_err(map_db_error)?;
-        self.fetch_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::read_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
-
-    /// Get a field mapping by ID (async)
-    pub async fn get_async(
-        &self,
-        id: IntegrationFieldMappingId,
-    ) -> Result<Option<IntegrationFieldMapping>> {
-        self.fetch_async(id.into()).await
-    }
-
-    /// Update a field mapping (async, partial).
-    ///
-    /// Mirrors the SQLite semantics: `None` fields are left unchanged (there is
-    /// no way to null out `template`/`fallback` through this input).
-    pub async fn update_async(
-        &self,
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: IntegrationFieldMappingId,
         input: UpdateIntegrationFieldMapping,
     ) -> Result<IntegrationFieldMapping> {
         let id_str = id.to_string();
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing_row = sqlx::query_as::<_, IntegrationFieldMappingRow>(
             "SELECT * FROM integration_field_mappings WHERE id = $1 FOR UPDATE",
         )
@@ -203,9 +117,188 @@ impl PgIntegrationFieldMappingRepository {
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Self::row_to_mapping(row)
+    }
+    pub(super) async fn delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: IntegrationFieldMappingId,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let deleted = sqlx::query("DELETE FROM integration_field_mappings WHERE id = $1")
+            .bind(Uuid::from(id))
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_field_mapping.deleted",
+                    aggregate_type: "integration_field_mapping",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "mapping_id": &id_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    pub(super) async fn bulk_create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        items: Vec<CreateIntegrationFieldMapping>,
+    ) -> Result<u64> {
+        let now = Utc::now();
+        let mut count = 0u64;
+        for item in &items {
+            Self::insert_one(tx.as_mut(), item, now).await?;
+            count += 1;
+        }
+        Ok(count)
+    }
+    pub(super) async fn bulk_delete_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ids: Vec<IntegrationFieldMappingId>,
+    ) -> Result<u64> {
+        let mut count = 0u64;
+        for id in &ids {
+            let result = sqlx::query("DELETE FROM integration_field_mappings WHERE id = $1")
+                .bind(Uuid::from(*id))
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+            count += result.rows_affected();
+        }
+        if count > 0 {
+            let agg_id = ids.first().map(ToString::to_string).unwrap_or_else(|| "bulk".to_string());
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "integration_field_mapping.bulk_deleted",
+                    aggregate_type: "integration_field_mapping",
+                    aggregate_id: &agg_id,
+                    payload: serde_json::json!({
+                        "requested_count": ids.len(),
+                        "deleted_count": count,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(count)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_mapping(row: IntegrationFieldMappingRow) -> Result<IntegrationFieldMapping> {
+        let transform: FieldTransform = row.transform.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid integration_field_mapping.transform '{}': {}",
+                row.transform, e
+            ))
+        })?;
+        Ok(IntegrationFieldMapping {
+            id: row.id.into(),
+            integration_account: row.integration_account,
+            mapping_group: row.mapping_group,
+            source_field: row.source_field,
+            destination_field: row.destination_field,
+            template: row.template,
+            transform,
+            fallback: row.fallback,
+            is_active: row.is_active,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    async fn fetch_async(&self, id: Uuid) -> Result<Option<IntegrationFieldMapping>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_on(&mut conn, id).await
+    }
+
+    async fn insert_one(
+        tx: &mut sqlx::PgConnection,
+        input: &CreateIntegrationFieldMapping,
+        now: DateTime<Utc>,
+    ) -> Result<Uuid> {
+        let id = Uuid::from(IntegrationFieldMappingId::new());
+        let id_str = id.to_string();
+        let transform_str = input.transform.to_string();
+        sqlx::query(
+            "INSERT INTO integration_field_mappings (id, integration_account, mapping_group, source_field, destination_field, template, transform, fallback, is_active, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $9)",
+        )
+        .bind(id)
+        .bind(&input.integration_account)
+        .bind(&input.mapping_group)
+        .bind(&input.source_field)
+        .bind(&input.destination_field)
+        .bind(&input.template)
+        .bind(&transform_str)
+        .bind(&input.fallback)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "integration_field_mapping.created",
+                aggregate_type: "integration_field_mapping",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "mapping_id": &id_str,
+                    "mapping_group": &input.mapping_group,
+                    "source_field": &input.source_field,
+                    "destination_field": &input.destination_field,
+                    "transform": &transform_str,
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+        Ok(id)
+    }
+
+    /// Create a field mapping (async)
+    pub async fn create_async(
+        &self,
+        input: CreateIntegrationFieldMapping,
+    ) -> Result<IntegrationFieldMapping> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Get a field mapping by ID (async)
+    pub async fn get_async(
+        &self,
+        id: IntegrationFieldMappingId,
+    ) -> Result<Option<IntegrationFieldMapping>> {
+        self.fetch_async(id.into()).await
+    }
+
+    /// Update a field mapping (async, partial).
+    ///
+    /// Mirrors the SQLite semantics: `None` fields are left unchanged (there is
+    /// no way to null out `template`/`fallback` through this input).
+    pub async fn update_async(
+        &self,
+        id: IntegrationFieldMappingId,
+        input: UpdateIntegrationFieldMapping,
+    ) -> Result<IntegrationFieldMapping> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     /// List field mappings (async)
@@ -259,28 +352,8 @@ impl PgIntegrationFieldMappingRepository {
 
     /// Delete a field mapping (async)
     pub async fn delete_async(&self, id: IntegrationFieldMappingId) -> Result<()> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let deleted = sqlx::query("DELETE FROM integration_field_mappings WHERE id = $1")
-            .bind(Uuid::from(id))
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .rows_affected();
-        if deleted > 0 {
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "integration_field_mapping.deleted",
-                    aggregate_type: "integration_field_mapping",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "mapping_id": &id_str,
-                    }),
-                },
-            )
-            .await?;
-        }
+        Self::delete_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -290,47 +363,18 @@ impl PgIntegrationFieldMappingRepository {
         &self,
         items: Vec<CreateIntegrationFieldMapping>,
     ) -> Result<u64> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let mut count = 0u64;
-        for item in &items {
-            Self::insert_one(tx.as_mut(), item, now).await?;
-            count += 1;
-        }
+        let result = Self::bulk_create_tx(&mut tx, items).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(count)
+        Ok(result)
     }
 
     /// Bulk delete field mappings by ID (async). Returns the number deleted.
     pub async fn bulk_delete_async(&self, ids: Vec<IntegrationFieldMappingId>) -> Result<u64> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let mut count = 0u64;
-        for id in &ids {
-            let result = sqlx::query("DELETE FROM integration_field_mappings WHERE id = $1")
-                .bind(Uuid::from(*id))
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-            count += result.rows_affected();
-        }
-        if count > 0 {
-            let agg_id = ids.first().map(ToString::to_string).unwrap_or_else(|| "bulk".to_string());
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "integration_field_mapping.bulk_deleted",
-                    aggregate_type: "integration_field_mapping",
-                    aggregate_id: &agg_id,
-                    payload: serde_json::json!({
-                        "requested_count": ids.len(),
-                        "deleted_count": count,
-                    }),
-                },
-            )
-            .await?;
-        }
+        let result = Self::bulk_delete_tx(&mut tx, ids).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(count)
+        Ok(result)
     }
 
     /// List distinct mapping groups for an integration account (async)

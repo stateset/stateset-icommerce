@@ -36,6 +36,194 @@ fn to_rusqlite(e: CommerceError) -> rusqlite::Error {
 }
 
 impl SqliteCreditRepository {
+    pub(super) fn get_credit_account_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: CreditId,
+    ) -> Result<Option<CreditAccount>> {
+        let result = conn.query_row(
+            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
+                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
+                    notes, created_at, updated_at
+             FROM credit_accounts WHERE id = ?",
+            [id.to_string()],
+            |row| self.row_to_credit_account(row),
+        );
+
+        match result {
+            Ok(account) => Ok(Some(account)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn get_credit_account_by_customer_on(
+        &self,
+        conn: &rusqlite::Connection,
+        customer_id: CustomerId,
+    ) -> Result<Option<CreditAccount>> {
+        let result = conn.query_row(
+            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
+                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
+                    notes, created_at, updated_at
+             FROM credit_accounts WHERE customer_id = ?",
+            [customer_id.to_string()],
+            |row| self.row_to_credit_account(row),
+        );
+
+        match result {
+            Ok(account) => Ok(Some(account)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn create_credit_account_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateCreditAccount,
+    ) -> Result<CreditAccount> {
+        Self::validate_credit_limit(input.credit_limit)?;
+        let id = CreditId::new();
+        let now = Utc::now();
+
+        // The account row and the fact announcing it commit together, so the
+        // standalone create takes the transaction the approval path
+        // (`review_application`) already held.
+        let now_str = now.to_rfc3339();
+        Self::create_credit_account_with_conn(tx, id, &input, &now_str).map_err(map_db_error)?;
+
+        self.get_credit_account_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn adjust_credit_limit_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+        new_limit: Decimal,
+        reason: &str,
+    ) -> Result<CreditAccount> {
+        // The limit write, its `limit_change` ledger row and the available-credit
+        // recompute are ONE IMMEDIATE transaction: a limit that moved without an
+        // audit row (or vice versa) is unreconcilable.
+        Self::validate_credit_limit(new_limit)?;
+        let now = Utc::now().to_rfc3339();
+        Self::adjust_credit_limit_with_conn(tx, customer_id, new_limit, reason, &now)
+            .map_err(map_db_error)?;
+
+        self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn suspend_credit_account_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+        reason: &str,
+    ) -> Result<CreditAccount> {
+        // `closed` is terminal — suspending a closed account would resurrect a
+        // line nobody re-underwrote. The status read and the guarded write share
+        // one IMMEDIATE transaction so a concurrent close cannot slip between
+        // them; a zero-row UPDATE means exactly that race and surfaces as
+        // `Conflict`.
+        let now = Utc::now().to_rfc3339();
+        let note = format!("\nSuspended: {reason}");
+
+        (|| -> rusqlite::Result<_> {
+            let current = Self::account_status_with_conn(tx, customer_id).map_err(to_rusqlite)?;
+            if current == CreditAccountStatus::Closed {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit account for customer {customer_id} is '{current}' and cannot be suspended"
+                ))));
+            }
+
+            let rows = tx.execute(
+                "UPDATE credit_accounts SET status = ?, notes = COALESCE(notes, '') || ? || '\n', updated_at = ?
+                 WHERE customer_id = ? AND status = ?",
+                rusqlite::params![
+                    CreditAccountStatus::Suspended.to_string(),
+                    &note,
+                    &now,
+                    customer_id.to_string(),
+                    current.to_string(),
+                ],
+            )?;
+            if rows == 0 {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
+                ))));
+            }
+            let customer_str = customer_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_account.suspended",
+                    aggregate_type: "credit_account",
+                    aggregate_id: &customer_str,
+                    payload: serde_json::json!({
+                        "customer_id": customer_id,
+                        "previous_status": current.to_string(),
+                        "status": CreditAccountStatus::Suspended.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })().map_err(map_db_error)?;
+
+        self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn reactivate_credit_account_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+    ) -> Result<CreditAccount> {
+        // Mirror of `suspend_credit_account`: `closed` is terminal, so a closed
+        // account cannot be flipped back to active.
+        let now = Utc::now().to_rfc3339();
+
+        (|| -> rusqlite::Result<_> {
+            let current = Self::account_status_with_conn(tx, customer_id).map_err(to_rusqlite)?;
+            if current == CreditAccountStatus::Closed {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit account for customer {customer_id} is '{current}' and cannot be reactivated"
+                ))));
+            }
+
+            let rows = tx.execute(
+                "UPDATE credit_accounts SET status = ?, updated_at = ?
+                 WHERE customer_id = ? AND status = ?",
+                rusqlite::params![
+                    CreditAccountStatus::Active.to_string(),
+                    &now,
+                    customer_id.to_string(),
+                    current.to_string(),
+                ],
+            )?;
+            if rows == 0 {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
+                ))));
+            }
+            let customer_str = customer_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_account.reactivated",
+                    aggregate_type: "credit_account",
+                    aggregate_id: &customer_str,
+                    payload: serde_json::json!({
+                        "customer_id": customer_id,
+                        "previous_status": current.to_string(),
+                        "status": CreditAccountStatus::Active.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })().map_err(map_db_error)?;
+
+        self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -542,37 +730,14 @@ impl SqliteCreditRepository {
 
 impl CreditRepository for SqliteCreditRepository {
     fn create_credit_account(&self, input: CreateCreditAccount) -> Result<CreditAccount> {
-        Self::validate_credit_limit(input.credit_limit)?;
-        let id = CreditId::new();
-        let now = Utc::now();
-
-        // The account row and the fact announcing it commit together, so the
-        // standalone create takes the transaction the approval path
-        // (`review_application`) already held.
-        let now_str = now.to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            Self::create_credit_account_with_conn(tx, id, &input, &now_str)
-        })?;
-
-        self.get_credit_account(id)?.ok_or(CommerceError::NotFound)
+            self.create_credit_account_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_credit_account(&self, id: CreditId) -> Result<Option<CreditAccount>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
-                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
-                    notes, created_at, updated_at
-             FROM credit_accounts WHERE id = ?",
-            [id.to_string()],
-            |row| self.row_to_credit_account(row),
-        );
-
-        match result {
-            Ok(account) => Ok(Some(account)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_credit_account_on(&conn, id)
     }
 
     fn get_credit_account_by_customer(
@@ -580,20 +745,7 @@ impl CreditRepository for SqliteCreditRepository {
         customer_id: CustomerId,
     ) -> Result<Option<CreditAccount>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, customer_id, credit_limit, available_credit, current_balance, hold_amount,
-                    currency, status, payment_terms, risk_rating, last_review_date, next_review_date,
-                    notes, created_at, updated_at
-             FROM credit_accounts WHERE customer_id = ?",
-            [customer_id.to_string()],
-            |row| self.row_to_credit_account(row),
-        );
-
-        match result {
-            Ok(account) => Ok(Some(account)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_credit_account_by_customer_on(&conn, customer_id)
     }
 
     fn update_credit_account(
@@ -736,16 +888,10 @@ impl CreditRepository for SqliteCreditRepository {
         new_limit: Decimal,
         reason: &str,
     ) -> Result<CreditAccount> {
-        // The limit write, its `limit_change` ledger row and the available-credit
-        // recompute are ONE IMMEDIATE transaction: a limit that moved without an
-        // audit row (or vice versa) is unreconcilable.
-        Self::validate_credit_limit(new_limit)?;
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            Self::adjust_credit_limit_with_conn(tx, customer_id, new_limit, reason, &now)
-        })?;
-
-        self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
+            self.adjust_credit_limit_in_tx(tx, customer_id, new_limit, reason)
+                .map_err(super::bins::smuggle)
+        })
     }
 
     fn suspend_credit_account(
@@ -753,104 +899,15 @@ impl CreditRepository for SqliteCreditRepository {
         customer_id: CustomerId,
         reason: &str,
     ) -> Result<CreditAccount> {
-        // `closed` is terminal — suspending a closed account would resurrect a
-        // line nobody re-underwrote. The status read and the guarded write share
-        // one IMMEDIATE transaction so a concurrent close cannot slip between
-        // them; a zero-row UPDATE means exactly that race and surfaces as
-        // `Conflict`.
-        let now = Utc::now().to_rfc3339();
-        let note = format!("\nSuspended: {reason}");
-
         with_immediate_transaction(&self.pool, |tx| {
-            let current = Self::account_status_with_conn(tx, customer_id).map_err(to_rusqlite)?;
-            if current == CreditAccountStatus::Closed {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit account for customer {customer_id} is '{current}' and cannot be suspended"
-                ))));
-            }
-
-            let rows = tx.execute(
-                "UPDATE credit_accounts SET status = ?, notes = COALESCE(notes, '') || ? || '\n', updated_at = ?
-                 WHERE customer_id = ? AND status = ?",
-                rusqlite::params![
-                    CreditAccountStatus::Suspended.to_string(),
-                    &note,
-                    &now,
-                    customer_id.to_string(),
-                    current.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
-                ))));
-            }
-            let customer_str = customer_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_account.suspended",
-                    aggregate_type: "credit_account",
-                    aggregate_id: &customer_str,
-                    payload: serde_json::json!({
-                        "customer_id": customer_id,
-                        "previous_status": current.to_string(),
-                        "status": CreditAccountStatus::Suspended.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
+            self.suspend_credit_account_in_tx(tx, customer_id, reason).map_err(super::bins::smuggle)
+        })
     }
 
     fn reactivate_credit_account(&self, customer_id: CustomerId) -> Result<CreditAccount> {
-        // Mirror of `suspend_credit_account`: `closed` is terminal, so a closed
-        // account cannot be flipped back to active.
-        let now = Utc::now().to_rfc3339();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let current = Self::account_status_with_conn(tx, customer_id).map_err(to_rusqlite)?;
-            if current == CreditAccountStatus::Closed {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit account for customer {customer_id} is '{current}' and cannot be reactivated"
-                ))));
-            }
-
-            let rows = tx.execute(
-                "UPDATE credit_accounts SET status = ?, updated_at = ?
-                 WHERE customer_id = ? AND status = ?",
-                rusqlite::params![
-                    CreditAccountStatus::Active.to_string(),
-                    &now,
-                    customer_id.to_string(),
-                    current.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit account for customer {customer_id} changed concurrently; expected status '{current}'"
-                ))));
-            }
-            let customer_str = customer_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_account.reactivated",
-                    aggregate_type: "credit_account",
-                    aggregate_id: &customer_str,
-                    payload: serde_json::json!({
-                        "customer_id": customer_id,
-                        "previous_status": current.to_string(),
-                        "status": CreditAccountStatus::Active.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
+            self.reactivate_credit_account_in_tx(tx, customer_id).map_err(super::bins::smuggle)
+        })
     }
 
     fn check_credit(

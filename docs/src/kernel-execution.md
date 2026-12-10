@@ -5,6 +5,15 @@ commerce kernel contract adds a uniform control plane around them: a versioned
 command enters, policy and concurrency guards run, the domain mutation and its
 event commit atomically, and a machine-readable receipt leaves.
 
+Strict mode covers all 524 mutations in the MCP registry. Of those, 355 call
+native commands, 167 use named host commands, and two orchestrate governed
+steps for plans and replay. Each endpoint still limits the available tools by
+profile, operator policy and principal. External integrations require their
+configured drivers. Each host entry in the [generated boundary](../../kernel/mutation-boundary.json)
+identifies whether its adapter runs at the endpoint, ships as a provider
+implementation, or must be supplied by the operator. The [host deployment guide](kernel-host-effects.md)
+lists the resources those commands need.
+
 ## Contract
 
 `stateset_core::CommandEnvelope<T>` carries the fields that must not be hidden
@@ -301,6 +310,112 @@ shows a signed procurement-style rule with a `$25,000.00` hard ceiling and
 human approval above `$2,500.00`; its all-zero public key is intentionally a
 non-production placeholder.
 
+## Finance, inventory, subscriptions and receiving
+
+Each capability below can be granted independently in the host policy and principal.
+The native executor runs the repository operation on the same SQLite or PostgreSQL
+transaction that seals its receipt. Preview runs the operation under a savepoint and
+rolls back the domain changes, including repository outbox events. Apply records
+the domain result and a command-context event. The retry key is bound to the
+authenticated request.
+
+| Operations | Capabilities |
+| --- | --- |
+| Create a GL account or initialize the standard chart | `ledger.account.create`, `ledger.chart.initialize` |
+| Create a manual journal draft or create and post it immediately | `ledger.journal.draft`, `ledger.journal.create_posted` (required for `autoPost: true`) |
+| Void a posted journal | `ledger.void` |
+| Create and change an accounting period | `ledger.period.create`, `ledger.period.open`, `ledger.period.close`, `ledger.period.reopen`, `ledger.period.lock` |
+| Run month-end close | `ledger.month.close` |
+| Reverse a posted journal or revalue foreign-currency balances | `ledger.reverse`, `ledger.revalue` |
+| Approve a supplier bill or resolve its dispute | `ap.bill.approve`, `ap.bill.dispute.resolve` |
+| Apply captured customer funds to invoices or undo an application | `ar.payment.apply`, `ar.payment.unapply` |
+| Enroll a subscriber and control billing | `subscriptions.enroll`, `subscriptions.pause`, `subscriptions.resume`, `subscriptions.cancel` |
+| Enroll a paid order or record a processor-collected membership renewal | `subscriptions.membership.enroll`, `subscriptions.membership.renew` |
+| Edit subscription terms and status | `subscriptions.update`, `subscriptions.update_status` (required for a status change) |
+| Skip or settle a billing cycle | `subscriptions.cycle.skip`, `subscriptions.cycle.mark_paid` |
+| Create, apply and void customer credit memos | `ar.credit_memo.create`, `ar.credit_memo.apply`, `ar.credit_memo.void` |
+| Create, issue, settle or void an invoice | `invoices.create`, `invoices.send`, `invoices.payment.record`, `invoices.void` |
+| Replace automatic posting accounts or reclose an adjusted period | `ledger.posting_config.set`, `ledger.period.reclose` |
+| Write off or reinstate an invoice balance | `ar.write_off.create`, `ar.write_off.reverse` |
+| Enter, dispute or cancel a supplier bill | `ap.bill.create`, `ap.bill.dispute`, `ap.bill.cancel` |
+| Create or void an allocated supplier payment | `ap.payment.create`, `ap.payment.void` |
+| Create, approve, process and cancel supplier payment runs | `ap.run.create`, `ap.run.approve`, `ap.run.process`, `ap.run.cancel` |
+| Adjust stock and allocate available stock to backorders | `inventory.adjust`, `backorders.allocate_available` |
+| Create and price subscription plans, activate or archive them | `subscriptions.plan.create`, `subscriptions.plan.update`, `subscriptions.plan.activate`, `subscriptions.plan.archive` |
+| Create a warehouse receipt manually or from an outstanding purchase order | `receiving.receipt.create`, `receiving.receipt.create_from_po` |
+| Start receiving, record quantities, finish or cancel the receipt | `receiving.receipt.start`, `receiving.items.receive`, `receiving.receipt.complete`, `receiving.receipt.cancel` |
+| Create, release, complete and cancel picking waves | `fulfillment.wave.create`, `fulfillment.wave.release`, `fulfillment.wave.complete`, `fulfillment.wave.cancel` |
+| Assign, start and cancel warehouse pick tasks | `fulfillment.pick.assign`, `fulfillment.pick.start`, `fulfillment.pick.cancel` |
+| Transfer stock between locations, receive lines and reconcile shortages | `transfers.create`, `transfers.ship`, `transfers.receive_line`, `transfers.complete`, `transfers.cancel` |
+| Create, update, cancel or fulfill backorders | `backorders.create`, `backorders.update`, `backorders.cancel`, `backorders.fulfill` |
+| Reserve inventory for a backorder, confirm, release or expire allocations | `backorders.allocate`, `backorders.allocation.confirm`, `backorders.allocation.release`, `backorders.allocation.expire` |
+| Create, advance, receive and cancel supplier shipments | `warehouse.inbound.create`, `warehouse.inbound.in_transit`, `warehouse.inbound.arrive`, `warehouse.inbound.receive_line`, `warehouse.inbound.cancel` |
+| Record failed payments or cancel unsettled payments | `payments.fail`, `payments.cancel` |
+| Post physical stock for a shipped order | `inventory.order.fulfill` |
+| Register lots and hold or release related stock and serial numbers | `lots.create`, `lots.quarantine`, `lots.release_quarantine` |
+| Register, sell or quarantine a serial number | `serials.create`, `serials.sell`, `serials.quarantine` |
+| Create, start and complete a quality inspection | `quality.inspection.create`, `quality.inspection.start`, `quality.inspection.complete` |
+| Open a non-conformance report, record its disposition and close it | `quality.ncr.create`, `quality.ncr.close` |
+| Place and release stock quality holds | `quality.hold.create`, `quality.hold.release` |
+| Capitalize, place in service, dispose and write off fixed assets | `assets.create`, `assets.place_in_service`, `assets.dispose`, `assets.write_off` |
+| Generate depreciation schedules and post periodic depreciation | `assets.schedule.generate`, `assets.depreciation.post` |
+| Create revenue contracts, schedule obligations and recognize revenue | `revenue.contract.create`, `revenue.schedule.generate`, `revenue.recognize` |
+| Register a supplier and create, submit, approve, send or cancel purchase orders | `suppliers.create`, `procurement.create`, `procurement.submit`, `procurement.approve`, `procurement.send`, `procurement.cancel` |
+| Receive a purchase order and post physical stock | `procurement.receive` |
+| Manage sales channels and channel locks | `channels.create`, `channels.update`, `channels.delete`, `channels.lock.set` |
+| Maintain price levels and per-product prices | `price_levels.create`, `price_levels.update`, `price_levels.delete`, `price_levels.entry.set`, `price_levels.entry.delete` |
+| Maintain scheduled prices and schedule entries | `price_schedules.create`, `price_schedules.update`, `price_schedules.delete`, `price_schedules.entry.set`, `price_schedules.entry.delete` |
+| Maintain external value mappings | `integration_mappings.create`, `integration_mappings.update`, `integration_mappings.delete`, `integration_mappings.bulk_upsert` |
+| Maintain field mappings and bulk imports | `integration_field_mappings.create`, `integration_field_mappings.update`, `integration_field_mappings.delete`, `integration_field_mappings.bulk_create`, `integration_field_mappings.bulk_delete` |
+| Maintain supplier catalog and unit costs | `supplier_skus.create`, `supplier_skus.update`, `supplier_skus.delete`, `supplier_skus.bulk_upsert` |
+| Maintain unit classes, base units and conversion rules | `units.class.create`, `units.class.delete`, `units.unit.create`, `units.unit.set_base`, `units.unit.delete`, `units.rule.create`, `units.rule.delete` |
+| Manage B2B companies and contacts | `companies.create`, `companies.update`, `companies.delete`, `companies.create_contact` |
+| Manage production batches and membership | `production_batches.create`, `production_batches.update`, `production_batches.delete`, `production_batches.add_work_orders`, `production_batches.remove_work_order` |
+| Configure shipping zones | `shipping_zones.create`, `shipping_zones.update` |
+| Configure zone shipping rates | `zone_shipping_methods.create` |
+| Issue and manage stored-value gift cards | `gift_cards.create`, `gift_cards.charge`, `gift_cards.refund`, `gift_cards.disable` |
+| Issue and redeem customer credit | `store_credits.apply`, `store_credits.create`, `store_credits.adjust` |
+| Capture stock balances | `stock_snapshots.capture`, `stock_snapshots.delete` |
+| Record topology metrics | `topology_snapshots.delete`, `topology_snapshots.capture` |
+| Manage search configuration and activation | `search_configs.delete`, `search_configs.create`, `search_configs.update`, `search_configs.update_activation`, `search_configs.set_active` |
+| Record authenticated subject activity | `activity_logs.record` |
+| Maintain customer segment rules | `segments.create`, `segments.update` |
+| Manage supplier prepayments and reversals | `prepayments.create`, `prepayments.apply`, `prepayments.reverse_application`, `prepayments.refund` |
+| Manage vendor credits and applications | `vendor_credits.create`, `vendor_credits.apply`, `vendor_credits.reverse_application`, `vendor_credits.cancel` |
+| Manage amounts owed to suppliers | `payment_obligations.create`, `payment_obligations.record_payment`, `payment_obligations.set_status`, `payment_obligations.link_bill` |
+| Ingest and transition EDI documents | `edi_documents.create`, `edi_documents.set_status` |
+| Return stock to suppliers and issue linked credit | `vendor_returns.create`, `vendor_returns.submit`, `vendor_returns.cancel`, `vendor_returns.process` |
+| Resolve and post incoming orders | `purgatory.ingest`, `purgatory.map_line`, `purgatory.post`, `purgatory.delete` |
+| Record fraud assessments, reviews and rules | `fraud.create_rule`, `fraud.update_rule`, `fraud.create_assessment`, `fraud.review_assessment` |
+| Manage customer wishlists | `wishlists.create`, `wishlists.add_item`, `wishlists.remove_item` |
+| Create loyalty rewards | `rewards.create` |
+| Enroll customers and manage points | `loyalty.create`, `loyalty.enroll`, `loyalty.points.earn`, `loyalty.points.redeem` |
+| Verify and moderate product reviews | `reviews.create`, `reviews.approve`, `reviews.reject`, `reviews.flag` |
+| Edit cart items, totals, addresses and lifecycle | `carts.delete`, `carts.items.clear`, `carts.discount.remove`, `carts.ready_for_payment`, `carts.checkout.begin`, `carts.cancel`, `carts.abandon`, `carts.expire`, `carts.inventory.reserve`, `carts.inventory.release`, `carts.recalculate`, `carts.item.update`, `carts.item.remove`, `carts.update`, `carts.update_with_coupon`, `carts.billing_address.set`, `carts.shipping.set`, `carts.tax.set` |
+| Maintain customer accounts and address books | `customers.update`, `customers.update_status`, `customers.delete`, `customers.find_or_create`, `customers.address.add`, `customers.address.update`, `customers.address.delete`, `customers.address.set_default` |
+| Edit catalog products and variants | `products.update`, `products.update_status`, `products.delete`, `products.activate`, `products.archive`, `products.variant.add`, `products.variant.update`, `products.variant.delete` |
+| Manage parcel lines and shipment transitions | `shipments.update`, `shipments.update_status`, `shipments.ship`, `shipments.deliver`, `shipments.cancel`, `shipments.item.add`, `shipments.item.remove` |
+| Create an order, reserve its stock and redeem its quoted coupon | `orders.create` |
+| Warranty coverage and claims | `warranties.create`, `warranties.claim.create`, `warranties.claim.approve`, `warranties.claim.deny`, `warranties.claim.complete` |
+| Customer credit limits and status | `credit.account.create`, `credit.account.adjust_limit`, `credit.account.suspend`, `credit.account.reactivate` |
+| Inventory costing methods | `costs.item.set`, `costs.item.average` |
+| Store currencies and exchange rates | `currency.rate.set`, `currency.rate.set_many`, `currency.rate.delete`, `currency.settings.update`, `currency.settings.base`, `currency.settings.enable` |
+| Tax settings and jurisdictions | `tax.jurisdiction.create`, `tax.rate.create`, `tax.exemption.create`, `tax.settings.update`, `tax.settings.enable` |
+| Custom records and schemas | `custom_objects.type.create`, `custom_objects.type.update`, `custom_objects.type.delete`, `custom_objects.record.create`, `custom_objects.record.update`, `custom_objects.record.delete` |
+| Print stations and jobs | `print.station.revoke`, `print.job.enqueue`, `print.job.pick_up`, `print.job.complete`, `print.station.pair` |
+| Promotion and coupon administration | `promotions.create`, `promotions.update`, `promotions.update_status`, `promotions.activate`, `promotions.deactivate`, `promotions.delete`, `promotions.condition.add`, `promotions.coupon.create`, `promotions.usage.record`, `promotions.cart.apply` |
+| Manufacturing operations | `manufacturing.bom.create`, `manufacturing.bom.component.add`, `manufacturing.bom.activate`, `manufacturing.work_order.create`, `manufacturing.work_order.route`, `manufacturing.work_order.start`, `manufacturing.work_order.complete`, `manufacturing.work_order.cancel` |
+| Wishlist conversion | `wishlists.convert`, `wishlists.convert_and_clear` |
+| Create warehouses and storage locations | `warehouse.create`, `warehouse.location.create` |
+| Schedule and reconcile physical inventory counts | `warehouse.count.create`, `warehouse.count.start`, `warehouse.count.record`, `warehouse.count.complete`, `warehouse.count.cancel` |
+| Create, assign, start, cancel or complete a put-away task | `receiving.put_away.create`, `receiving.put_away.assign`, `receiving.put_away.start`, `receiving.put_away.complete`, `receiving.put_away.cancel` |
+
+Send plan prices and fees as decimal strings. A positive governed stock adjustment
+also allocates newly available stock to eligible backorders within the transaction.
+Bill approval uses the authenticated principal for three-way match overrides and
+the maker/checker check. For receiving tools, the warehouse document is in
+`result` and the kernel execution receipt is in `receipt`.
+
 ## A complete checkout on the strict profile
 
 Strict mode exposes only governed writes, so the storefront journey itself is
@@ -349,12 +464,7 @@ The refund, payment/order projection, configured GL posting, event, receipt
 and audit entry commit together. Replaying the same command returns its
 original receipt; a different command cannot complete the same refund again.
 
-Promotions and coupons are merchant configuration, not agent actions:
-`create_promotion`, `activate_promotion` and `create_coupon` stay outside the
-governed catalog and are blocked on a strict endpoint. The operator provisions
-them (for example directly on `Commerce`, or through a separate
-`--kernel-allow-legacy-writes` admin endpoint); agents redeem them with
-`carts.coupon.apply`, which enforces every redemption rule.
+The example strict checkout policy grants coupon redemption. Operators can delegate promotion management separately with `promotions.create`, `promotions.activate` and `promotions.coupon.create`. Redemption checks the promotion and coupon usage rules inside the cart or order transaction.
 
 Once kernel configuration is present (strict or `--kernel-allow-legacy-writes`
 with a policy), these tools always run as kernel commands, so an existing
@@ -720,10 +830,10 @@ demo store durable.
 When a trusted `kernel` configuration is supplied to the Node toolkit or MCP
 server, strict exposure is the default: read tools remain discoverable, but a
 mutation is advertised and executable only when it maps to a typed command in
-the governed catalog. The one explicit governed composite,
-`agentic_execute_plan`, is classified as `write`; it remains available for
-multi-step automation, but every nested live write crosses the same typed
-command executor and an unmapped step fails closed before its handler runs.
+the governed catalog. The plan executor and mutation replay tool both require write permission.
+Every nested live write uses the same command executor and policy. A live replay
+of a governed mutation verifies the successful receipt against the store with
+the original idempotency key. A missing receipt or a mismatch refuses replay.
 Mutation classification is fail closed: `write`,
 `delete`, `admin`, missing, and any future permission class are mutating; only
 an explicit `read` permission bypasses the command boundary. This closes direct
@@ -746,18 +856,63 @@ on the balance row and cannot oversell stock. Policy denials, missing entities,
 invalid money or quantities, over-refunds, insufficient stock, and version
 conflicts are durable rejection receipts and never create a domain row or event.
 
-## Remaining adoption work
+## Provider and host commands
 
-1. Move every mutation currently classified `blocked` into a typed executor
-   command (or remove it from autonomous exposure); Node and Python agent
-   adapters already expose the governed boundary for the critical catalog.
-2. Add transactional outbox events to remaining lower-risk mutation paths, prioritizing
-   subscriptions and finance automation.
-3. Expand multi-process crash-recovery and policy-version compatibility
-   suites beyond the current release-gated critical command catalog.
-4. Extend durable budget binding beyond payment/refund commands, then add
-   explicit release, settlement, and period-rollover semantics for long-lived
-   reservations.
+Strict MCP endpoints keep their local policies, replay history and agent checkpoints under `.stateset/stores/<database-filename>/` beside each SQLite file. Each `:memory:` endpoint gets its own private temporary directory, removed when the server closes. A configured `policyStorePath` continues to select the entire state directory explicitly.
 
-This preserves the embedded, single-file deployment model while making safety,
-authority, causality, and retries deterministic enough for autonomous agents.
+When upgrading a default store, the server continues enforcing policies from the former `.stateset/policies/` directory as a read-only baseline. For `:memory:`, this is the legacy policy directory in the working directory. Newly registered policies belong to the individual store. A scoped policy attempting to replace an inherited ID is rejected. Legacy replay and checkpoint files stay in their original directory because they lack a reliable originating store. An operator can inspect those files there or set `policyStorePath` to the old root to keep an intentionally shared deployment.
+
+The registry identifies commands that send a payment, write a file, or invoke a provider with `execution: "host_effect"`. Each has its own capability, for example `host.backup_database`. The operator grants that capability to a principal and configures the required file roots, wallet or provider. For CLI, HTTP MCP and the self-hosted server, pass `--kernel-host-effects ./host-effects.json` or set `STATESET_KERNEL_HOST_EFFECTS`. Relative file roots in that file resolve beside the configuration file.
+
+A host command binds the principal, tenant, store, operation, argument digest and adapter configuration to its receipt. Preview checks authority without invoking the adapter. On apply, the kernel records a pending claim before the first invocation. Only the holder of that claim can submit completion evidence. A confirmed result, its event and its audit entry commit together. A lost acknowledgement leaves a recoverable outstanding or uncertain operation.
+
+For an apply call, send a stable key in MCP request metadata `_meta["stateset.com/idempotency-key"]` or use the SDK execution option `idempotencyKey`. Reuse the same key after a timeout. A retry can retrieve the existing receipt without invoking the provider again. For private operations the replay log retains hashes and receipt references. Supply `originalParams` when replaying such an event.
+
+With independent provider evidence, an operator can call `reconcileKernelHostEffect(command, policy)` with the `kernel.host_effect.reconcile` capability and a human or system principal scoped to the original tenant and store. Include `original_idempotency_key`, `expected_receipt_id` and evidence with a definite outcome, result digest and public summary. This records both the resolved original receipt and the operator's reconciliation receipt.
+
+The self-hosted server mounts the same governed tool dispatcher at `/mcp`. Its operator HTTP routes enforce their own role, maintenance and spend controls. See [the server guide](icommerce-server.md) and the [host capability catalog](../../kernel/host-effects.json).
+
+## Further adoption work
+
+1. Add transactional outbox events to remaining lower-risk mutation paths, prioritizing subscriptions and finance automation.
+2. Expand multi-process crash-recovery and policy-version compatibility suites beyond the release-gated command catalog.
+3. Extend durable budget binding beyond payment and refund commands. Long-lived reservations also need explicit release, settlement and period-rollover semantics.
+
+## Run a signed backup provider on localhost
+
+This example uses a dedicated SQLite store, a loopback HTTPS receiver and a real checksum-verified database backup. From a checkout with the matching CLI and embedded binding installed, use Bash, OpenSSL and Node.js 22.18 or later. The receiver creates `policy.json`, `principal.json` and `host-effects.json` in the private demo directory. It grants `host.backup_database` to `agent:backup` for `tenant:demo` and `store:demo`, routes `backup_database` to the `archive` provider, and limits its output to `backups/`. [Runnable provider and exact generated configuration](../../cli/examples/kernel-backup-provider.mjs)
+
+```bash
+umask 077
+export BACKUP_DEMO="$(mktemp -d)"
+openssl genpkey -algorithm ED25519 -out "$BACKUP_DEMO/provider.key"
+openssl rand -hex 32 > "$BACKUP_DEMO/provider.token"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
+  -addext 'subjectAltName=IP:127.0.0.1' \
+  -keyout "$BACKUP_DEMO/tls.key" -out "$BACKUP_DEMO/tls.crt"
+node cli/examples/kernel-backup-provider.mjs "$BACKUP_DEMO" &
+export ARCHIVE_PROVIDER_TOKEN="$(cat "$BACKUP_DEMO/provider.token")"
+export NODE_EXTRA_CA_CERTS="$BACKUP_DEMO/tls.crt"
+```
+
+Once the receiver prints its listening address, run the normal stdio MCP server from the same shell. For an MCP client that launches the server, pass the same arguments and environment to its child process. Omit `--apply` for preview. Add it for the backup.
+
+```bash
+node cli/bin/stateset-mcp.js --db "$BACKUP_DEMO/store.db" --domains maintenance \
+  --kernel-policy "$BACKUP_DEMO/policy.json" --kernel-principal "$BACKUP_DEMO/principal.json" \
+  --kernel-store-id store:demo --kernel-host-effects "$BACKUP_DEMO/host-effects.json" --apply
+```
+
+Send these `tools/call` parameters from the initialized MCP client.
+
+```json
+{
+  "name": "backup_database",
+  "arguments": { "backupPath": "snapshot.db" },
+  "_meta": { "stateset.com/idempotency-key": "backup-demo-001" }
+}
+```
+
+Preview returns the authorized operation. Apply writes `backups/snapshot.db` and its manifest. The receiver requires a fresh destination and checks the manifest's source database, byte count and SHA-256 against the backup on disk before signing. The kernel verifies the receiver's Ed25519 signature and the request and result digests before returning a successful receipt. Its `reference` matches the SHA-256 checksum from `sha256sum "$BACKUP_DEMO/backups/snapshot.db"`. Repeat the same call and key to retrieve the sealed receipt. If the result is pending or uncertain, preserve that key and reconcile against the provider's dispatch record and backup manifest.
+
+Catalog coverage measures which commands the kernel can govern. Each external integration still needs a configured operation, credentials, a matching scope and verifiable outcome evidence. The current host protocol rejects monetary limits, resource commitments and other policy predicates for which the driver cannot supply a native binding. [Provider contracts and adapters](kernel-host-effects.md)

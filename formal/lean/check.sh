@@ -101,7 +101,7 @@ fi
 echo "== receipt replay decisions must equal the Rust fixture table"
 lean --run ReceiptPromotionGolden.lean > "$build/receipt_promotion.golden"
 if diff -u receipt_promotion.golden "$build/receipt_promotion.golden"; then
-  echo "ok: 32 receipt replay decisions, identical"
+  echo "ok: 40 receipt replay decisions, identical"
 else
   echo "FAIL: receipt replay decisions drifted from the Lean model" >&2
   fail=1

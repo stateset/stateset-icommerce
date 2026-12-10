@@ -93,8 +93,8 @@ async function safeValidateUrl(url) {
  * @param {RequestInit} options
  * @returns {Promise<Response>}
  */
-async function safeFetchUrl(url, options) {
-  if (fetchWithValidatedRedirects) {
+async function safeFetchUrl(url, options, allowRedirects = true) {
+  if (allowRedirects && fetchWithValidatedRedirects) {
     return fetchWithValidatedRedirects(url, options);
   }
   await safeValidateUrl(url);
@@ -180,7 +180,7 @@ function formatNotificationLog(row) {
  * @param {Function} store.listWebhookConfigs - List webhook configs with optional filter
  * @returns {Object} Notification service API
  */
-export function createNotificationService(store) {
+export function createNotificationService(store, { allowRedirects = true } = {}) {
   /**
    * Send a webhook notification to a recipient agent
    *
@@ -280,7 +280,7 @@ export function createNotificationService(store) {
       if (mtlsAgent) {
         fetchOptions.agent = mtlsAgent;
       }
-      const response = await safeFetchUrl(endpointUrl, fetchOptions);
+      const response = await safeFetchUrl(endpointUrl, fetchOptions, allowRedirects);
 
       if (response.ok) {
         status = 'delivered';

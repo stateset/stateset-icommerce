@@ -16,7 +16,7 @@ Add to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/stateset/stateset-icommerce", from: "2.0.0")
+    .package(url: "https://github.com/stateset/stateset-icommerce", from: "2.1.0")
 ]
 ```
 

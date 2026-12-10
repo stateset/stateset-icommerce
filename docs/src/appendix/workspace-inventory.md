@@ -13,7 +13,7 @@ Machine-readable output lives at `artifacts/compatibility/workspace-inventory.js
 
 | Metric | Value |
 | --- | --- |
-| Workspace version | `2.0.0` |
+| Workspace version | `2.1.0` |
 | Workspace members | 31 |
 | Default members | 19 |
 | Rust crates in workspace | 23 |
@@ -80,7 +80,7 @@ workspace membership because they require host runtimes or headers.
 
 | Metric | Value |
 | --- | --- |
-| Top-level source groups | 115 |
+| Top-level source groups | 122 |
 | Tool modules | 100 |
 | A2A modules | 78 |
 | JS dependencies | 14 |
@@ -93,11 +93,12 @@ workspace membership because they require host runtimes or headers.
 | `tools` | 100 |
 | `commands` | 90 |
 | `a2a` | 78 |
-| `server` | 42 |
+| `server` | 49 |
 | `mcp` | 39 |
 | `channels` | 29 |
+| `adapters` | 26 |
+| `kernel-host` | 26 |
 | `sync` | 26 |
-| `adapters` | 23 |
 | `simulation` | 22 |
 | `utils` | 17 |
 | `harness` | 14 |
@@ -113,13 +114,13 @@ workspace membership because they require host runtimes or headers.
 | `providers` | 4 |
 | `approvals` | 3 |
 | `autonomous` | 3 |
+| `coverage` | 3 |
 | `heartbeat` | 3 |
 | `mpp` | 3 |
 | `plugins` | 3 |
 | `policies` | 3 |
 | `voice` | 3 |
 | `workflows` | 3 |
-| `coverage` | 2 |
 | `marketplace` | 2 |
 | `teams` | 2 |
 | `webhooks` | 2 |
@@ -164,7 +165,13 @@ workspace membership because they require host runtimes or headers.
 | `imessage` | 1 |
 | `index.js` | 1 |
 | `kernel-boundary.js` | 1 |
+| `kernel-catalog-commands.js` | 1 |
+| `kernel-composites.js` | 1 |
 | `kernel-config.js` | 1 |
+| `kernel-host-catalog.js` | 1 |
+| `kernel-host-digest.js` | 1 |
+| `kernel-host-effects.js` | 1 |
+| `kernel-repository-commands.js` | 1 |
 | `kernel-tool-execution.js` | 1 |
 | `load-env.js` | 1 |
 | `logger.js` | 1 |

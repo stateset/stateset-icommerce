@@ -129,6 +129,527 @@ struct CouponRow {
 }
 
 impl PgPromotionRepository {
+    async fn get_on(conn: &mut sqlx::PgConnection, id: PromotionId) -> Result<Option<Promotion>> {
+        let row = sqlx::query_as::<_, PromotionRow>(
+            "SELECT id, code, name, description, internal_notes, promotion_type, trigger, target,
+                    stacking, status, percentage_off, fixed_amount_off, max_discount_amount,
+                    buy_quantity, get_quantity, get_discount_percent, tiers, bundle_product_ids,
+                    bundle_discount, starts_at, ends_at, total_usage_limit, per_customer_limit,
+                    usage_count, applicable_product_ids, applicable_category_ids, applicable_skus,
+                    excluded_product_ids, excluded_category_ids, eligible_customer_ids,
+                    eligible_customer_groups, currency, priority, metadata, created_at, updated_at
+             FROM promotions WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        Ok(Self::attach_conditions_on(conn, row.into_iter().collect()).await?.pop())
+    }
+    async fn get_coupon_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<CouponCode>> {
+        let row = sqlx::query_as::<_, CouponRow>(
+            "SELECT id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count,
+                    starts_at, ends_at, metadata, created_at, updated_at
+             FROM coupon_codes WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_coupon).transpose()
+    }
+    pub(super) async fn evaluate_on(
+        conn: &mut sqlx::PgConnection,
+        mut request: ApplyPromotionsRequest,
+    ) -> Result<ApplyPromotionsResult> {
+        let mut result = ApplyPromotionsResult {
+            original_subtotal: request.subtotal,
+            original_shipping: request.shipping_amount,
+            ..Default::default()
+        };
+
+        // One connection for the whole read, so candidates and usage counts
+        // come from the same snapshot.
+
+        Self::settle_first_order_on(conn, &mut request, None).await?;
+        let candidates = Self::candidate_promotions_on(
+            conn,
+            &request,
+            Utc::now(),
+            &mut result.rejected_promotions,
+        )
+        .await?;
+
+        let customer_usage = match request.customer_id {
+            Some(customer_id) => {
+                Self::customer_usage_counts_on(conn, &candidates, customer_id).await?
+            }
+            None => CustomerUsageCounts::new(),
+        };
+
+        // Evaluation is read-only: it prices the cart and never consumes
+        // usage. Usage is consumed exactly once, at checkout, by
+        // `consume_cart_coupon_in_tx` / `consume_cart_promotions_in_tx`.
+        evaluate_promotions(&request, candidates, &customer_usage, &mut result)?;
+
+        Ok(result)
+    }
+    pub(super) async fn create_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreatePromotion,
+    ) -> Result<Promotion> {
+        input.validate()?;
+        let id = PromotionId::new();
+        let id_str = id.to_string();
+        let code = input.code.unwrap_or_else(generate_promotion_code);
+        let now = Utc::now();
+        let starts_at = input.starts_at.unwrap_or(now);
+
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO promotions (
+                id, code, name, description, internal_notes,
+                promotion_type, trigger, target, stacking, status,
+                percentage_off, fixed_amount_off, max_discount_amount,
+                buy_quantity, get_quantity, get_discount_percent,
+                tiers, bundle_product_ids, bundle_discount,
+                starts_at, ends_at,
+                total_usage_limit, per_customer_limit, usage_count,
+                applicable_product_ids, applicable_category_ids, applicable_skus,
+                excluded_product_ids, excluded_category_ids,
+                eligible_customer_ids, eligible_customer_groups,
+                currency, priority, metadata, created_at, updated_at
+            ) VALUES (
+                $1,$2,$3,$4,$5,
+                $6,$7,$8,$9,$10,
+                $11,$12,$13,
+                $14,$15,$16,
+                $17,$18,$19,
+                $20,$21,
+                $22,$23,0,
+                $24,$25,$26,
+                $27,$28,
+                $29,$30,
+                $31,$32,$33,$34,$35
+            )
+            "#,
+        )
+        .bind(id.into_uuid())
+        .bind(&code)
+        .bind(&input.name)
+        .bind(&input.description)
+        .bind(&input.internal_notes)
+        .bind(input.promotion_type.to_string())
+        .bind(input.trigger.to_string())
+        .bind(input.target.to_string())
+        .bind(input.stacking.to_string())
+        .bind("draft")
+        .bind(input.percentage_off)
+        .bind(input.fixed_amount_off)
+        .bind(input.max_discount_amount)
+        .bind(input.buy_quantity)
+        .bind(input.get_quantity)
+        .bind(input.get_discount_percent)
+        .bind(input.tiers.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
+        .bind(
+            input
+                .bundle_product_ids
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .unwrap_or_default(),
+        )
+        .bind(input.bundle_discount)
+        .bind(starts_at)
+        .bind(input.ends_at)
+        .bind(input.total_usage_limit)
+        .bind(input.per_customer_limit)
+        .bind(
+            serde_json::to_value(input.applicable_product_ids.unwrap_or_default())
+                .unwrap_or_default(),
+        )
+        .bind(
+            serde_json::to_value(input.applicable_category_ids.unwrap_or_default())
+                .unwrap_or_default(),
+        )
+        .bind(serde_json::to_value(input.applicable_skus.unwrap_or_default()).unwrap_or_default())
+        .bind(
+            serde_json::to_value(input.excluded_product_ids.unwrap_or_default())
+                .unwrap_or_default(),
+        )
+        .bind(
+            serde_json::to_value(input.excluded_category_ids.unwrap_or_default())
+                .unwrap_or_default(),
+        )
+        .bind(
+            serde_json::to_value(input.eligible_customer_ids.unwrap_or_default())
+                .unwrap_or_default(),
+        )
+        .bind(
+            serde_json::to_value(input.eligible_customer_groups.unwrap_or_default())
+                .unwrap_or_default(),
+        )
+        .bind(currency)
+        .bind(input.priority.unwrap_or(0))
+        .bind(input.metadata.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 promotion row inserted, affected {inserted}"
+            )));
+        }
+
+        let condition_count = input.conditions.as_ref().map_or(0, Vec::len);
+        if let Some(conditions) = input.conditions {
+            for cond in conditions {
+                let cond_id = Uuid::new_v4();
+                let cond_inserted = sqlx::query(
+                    "INSERT INTO promotion_conditions (id, promotion_id, condition_type, operator, value, is_required)
+                     VALUES ($1,$2,$3,$4,$5,$6)",
+                )
+                .bind(cond_id)
+                .bind(id.into_uuid())
+                .bind(cond.condition_type.to_string())
+                .bind(cond.operator.to_string())
+                .bind(cond.value)
+                .bind(cond.is_required)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .rows_affected();
+                if cond_inserted != 1 {
+                    return Err(CommerceError::DatabaseError(format!(
+                        "Expected 1 promotion condition inserted, affected {cond_inserted}"
+                    )));
+                }
+            }
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.created",
+                aggregate_type: "promotion",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "promotion_id": id_str,
+                    "promotion_type": input.promotion_type.to_string(),
+                    "trigger": input.trigger.to_string(),
+                    "target": input.target.to_string(),
+                    "status": "draft",
+                    "currency": currency.to_string(),
+                    "condition_count": condition_count,
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_on(tx.as_mut(), id).await?.ok_or_else(|| {
+            CommerceError::DatabaseError("Failed to retrieve created promotion".into())
+        })
+    }
+    pub(super) async fn update_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdatePromotion,
+    ) -> Result<Promotion> {
+        let now = Utc::now();
+        let id_str = id.to_string();
+
+        let updated = sqlx::query(
+            r#"
+            UPDATE promotions SET
+                name = COALESCE($1, name),
+                description = COALESCE($2, description),
+                internal_notes = COALESCE($3, internal_notes),
+                status = COALESCE($4, status),
+                percentage_off = COALESCE($5, percentage_off),
+                fixed_amount_off = COALESCE($6, fixed_amount_off),
+                max_discount_amount = COALESCE($7, max_discount_amount),
+                starts_at = COALESCE($8, starts_at),
+                ends_at = COALESCE($9, ends_at),
+                total_usage_limit = COALESCE($10, total_usage_limit),
+                per_customer_limit = COALESCE($11, per_customer_limit),
+                priority = COALESCE($12, priority),
+                updated_at = $13
+            WHERE id = $14
+            "#,
+        )
+        .bind(input.name)
+        .bind(input.description)
+        .bind(input.internal_notes)
+        .bind(input.status.map(|s| s.to_string()))
+        .bind(input.percentage_off)
+        .bind(input.fixed_amount_off)
+        .bind(input.max_discount_amount)
+        .bind(input.starts_at)
+        .bind(input.ends_at)
+        .bind(input.total_usage_limit)
+        .bind(input.per_customer_limit)
+        .bind(input.priority)
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM promotions WHERE id = $1)")
+                    .bind(id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            return Err(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 promotion row updated, affected {updated}"
+                ))
+            } else {
+                CommerceError::NotFound
+            });
+        }
+
+        let row = sqlx::query_as::<_, PromotionRow>(&format!("{PROMOTION_SELECT} WHERE id = $1"))
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let promo = Self::attach_conditions_on(tx.as_mut(), vec![row])
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(CommerceError::NotFound)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.updated",
+                aggregate_type: "promotion",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "promotion_id": id_str,
+                    "status": promo.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(promo)
+    }
+    pub(super) async fn delete_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let deleted = sqlx::query("DELETE FROM promotions WHERE id = $1")
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .rows_affected();
+        if deleted == 0 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM promotions WHERE id = $1)")
+                    .bind(id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            if exists {
+                return Err(CommerceError::DatabaseError(
+                    "Expected 1 promotion row deleted, affected 0".into(),
+                ));
+            }
+            return Ok(());
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.deleted",
+                aggregate_type: "promotion",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "promotion_id": id_str,
+                }),
+            },
+        )
+        .await?;
+
+        Ok(())
+    }
+    pub(super) async fn add_condition_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        promotion_id: PromotionId,
+        input: CreatePromotionCondition,
+    ) -> Result<Promotion> {
+        input.validate()?;
+        let condition = input.into_condition(promotion_id);
+        let inserted = sqlx::query(
+            "INSERT INTO promotion_conditions
+                (id, promotion_id, condition_type, operator, value, is_required)
+             SELECT $1, $2, $3, $4, $5, $6
+             WHERE EXISTS (SELECT 1 FROM promotions WHERE id = $2)",
+        )
+        .bind(condition.id)
+        .bind(promotion_id.into_uuid())
+        .bind(condition.condition_type.to_string())
+        .bind(condition.operator.to_string())
+        .bind(&condition.value)
+        .bind(condition.is_required)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "promotion.condition_added",
+                aggregate_type: "promotion",
+                aggregate_id: &promotion_id.to_string(),
+                payload: serde_json::json!({
+                    "promotion_id": promotion_id,
+                    "condition_id": condition.id,
+                    "condition_type": condition.condition_type.to_string(),
+                    "operator": condition.operator.to_string(),
+                    "value": condition.value,
+                    "is_required": condition.is_required,
+                }),
+            },
+        )
+        .await?;
+        Self::get_on(tx.as_mut(), promotion_id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn create_coupon_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCouponCode,
+    ) -> Result<CouponCode> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let promo_id_str = input.promotion_id.to_string();
+        let now = Utc::now();
+
+        let promo_exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM promotions WHERE id = $1 FOR SHARE")
+                .bind(input.promotion_id.into_uuid())
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if promo_exists.is_none() {
+            return Err(CommerceError::NotFound);
+        }
+
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO coupon_codes (
+                id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count,
+                starts_at, ends_at, metadata, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11)
+            "#,
+        )
+        .bind(id)
+        .bind(input.promotion_id.into_uuid())
+        .bind(input.code.to_uppercase())
+        .bind("active")
+        .bind(input.usage_limit)
+        .bind(input.per_customer_limit)
+        .bind(input.starts_at)
+        .bind(input.ends_at)
+        .bind(input.metadata.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 coupon code row inserted, affected {inserted}"
+            )));
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "coupon_code.created",
+                aggregate_type: "coupon_code",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "coupon_id": id_str,
+                    "promotion_id": promo_id_str,
+                    "status": "active",
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_coupon_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Mirrors the public usage-recording repository method"
+    )]
+    pub(super) async fn record_promotion_usage_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        promotion_id: PromotionId,
+        coupon_id: Option<Uuid>,
+        customer_id: Option<CustomerId>,
+        order_id: Option<OrderId>,
+        cart_id: Option<CartId>,
+        discount_amount: Decimal,
+        currency: &str,
+    ) -> Result<PromotionUsage> {
+        // Validate the currency up front: an unparsable code is a
+        // `ValidationError`, never silently recorded as the default (USD).
+        // Mirrors SQLite.
+        let currency = currency.parse::<CurrencyCode>().map_err(|e| {
+            CommerceError::ValidationError(format!("Invalid currency code '{currency}': {e}"))
+        })?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        // One transaction, limit-guarded increments first — the
+        // evaluation-time check reads a snapshot, so concurrent redemptions
+        // would race past the limits otherwise, and a rejected limit must not
+        // leave an orphaned usage row.
+        Self::record_usage_in_tx(
+            tx,
+            id,
+            now,
+            promotion_id,
+            coupon_id,
+            customer_id,
+            order_id,
+            cart_id,
+            discount_amount,
+            currency.as_str(),
+        )
+        .await?;
+
+        Ok(PromotionUsage {
+            id,
+            promotion_id,
+            coupon_id,
+            customer_id,
+            order_id,
+            cart_id,
+            discount_amount,
+            currency,
+            used_at: now,
+        })
+    }
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -403,47 +924,10 @@ impl PgPromotionRepository {
         promotion_id: PromotionId,
         input: CreatePromotionCondition,
     ) -> Result<Promotion> {
-        input.validate()?;
-        let condition = input.into_condition(promotion_id);
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let inserted = sqlx::query(
-            "INSERT INTO promotion_conditions
-                (id, promotion_id, condition_type, operator, value, is_required)
-             SELECT $1, $2, $3, $4, $5, $6
-             WHERE EXISTS (SELECT 1 FROM promotions WHERE id = $2)",
-        )
-        .bind(condition.id)
-        .bind(promotion_id.into_uuid())
-        .bind(condition.condition_type.to_string())
-        .bind(condition.operator.to_string())
-        .bind(&condition.value)
-        .bind(condition.is_required)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if inserted == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "promotion.condition_added",
-                aggregate_type: "promotion",
-                aggregate_id: &promotion_id.to_string(),
-                payload: serde_json::json!({
-                    "promotion_id": promotion_id,
-                    "condition_id": condition.id,
-                    "condition_type": condition.condition_type.to_string(),
-                    "operator": condition.operator.to_string(),
-                    "value": condition.value,
-                    "is_required": condition.is_required,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::add_condition_in_tx(&mut tx, promotion_id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(promotion_id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Load promotions (with their conditions) from `rows` on `conn`.
@@ -706,190 +1190,15 @@ impl PgPromotionRepository {
     }
 
     pub async fn create_async(&self, input: CreatePromotion) -> Result<Promotion> {
-        input.validate()?;
-        let id = PromotionId::new();
-        let id_str = id.to_string();
-        let code = input.code.unwrap_or_else(generate_promotion_code);
-        let now = Utc::now();
-        let starts_at = input.starts_at.unwrap_or(now);
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
-
-        let inserted = sqlx::query(
-            r#"
-            INSERT INTO promotions (
-                id, code, name, description, internal_notes,
-                promotion_type, trigger, target, stacking, status,
-                percentage_off, fixed_amount_off, max_discount_amount,
-                buy_quantity, get_quantity, get_discount_percent,
-                tiers, bundle_product_ids, bundle_discount,
-                starts_at, ends_at,
-                total_usage_limit, per_customer_limit, usage_count,
-                applicable_product_ids, applicable_category_ids, applicable_skus,
-                excluded_product_ids, excluded_category_ids,
-                eligible_customer_ids, eligible_customer_groups,
-                currency, priority, metadata, created_at, updated_at
-            ) VALUES (
-                $1,$2,$3,$4,$5,
-                $6,$7,$8,$9,$10,
-                $11,$12,$13,
-                $14,$15,$16,
-                $17,$18,$19,
-                $20,$21,
-                $22,$23,0,
-                $24,$25,$26,
-                $27,$28,
-                $29,$30,
-                $31,$32,$33,$34,$35
-            )
-            "#,
-        )
-        .bind(id.into_uuid())
-        .bind(&code)
-        .bind(&input.name)
-        .bind(&input.description)
-        .bind(&input.internal_notes)
-        .bind(input.promotion_type.to_string())
-        .bind(input.trigger.to_string())
-        .bind(input.target.to_string())
-        .bind(input.stacking.to_string())
-        .bind("draft")
-        .bind(input.percentage_off)
-        .bind(input.fixed_amount_off)
-        .bind(input.max_discount_amount)
-        .bind(input.buy_quantity)
-        .bind(input.get_quantity)
-        .bind(input.get_discount_percent)
-        .bind(input.tiers.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
-        .bind(
-            input
-                .bundle_product_ids
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()
-                .unwrap_or_default(),
-        )
-        .bind(input.bundle_discount)
-        .bind(starts_at)
-        .bind(input.ends_at)
-        .bind(input.total_usage_limit)
-        .bind(input.per_customer_limit)
-        .bind(
-            serde_json::to_value(input.applicable_product_ids.unwrap_or_default())
-                .unwrap_or_default(),
-        )
-        .bind(
-            serde_json::to_value(input.applicable_category_ids.unwrap_or_default())
-                .unwrap_or_default(),
-        )
-        .bind(serde_json::to_value(input.applicable_skus.unwrap_or_default()).unwrap_or_default())
-        .bind(
-            serde_json::to_value(input.excluded_product_ids.unwrap_or_default())
-                .unwrap_or_default(),
-        )
-        .bind(
-            serde_json::to_value(input.excluded_category_ids.unwrap_or_default())
-                .unwrap_or_default(),
-        )
-        .bind(
-            serde_json::to_value(input.eligible_customer_ids.unwrap_or_default())
-                .unwrap_or_default(),
-        )
-        .bind(
-            serde_json::to_value(input.eligible_customer_groups.unwrap_or_default())
-                .unwrap_or_default(),
-        )
-        .bind(currency)
-        .bind(input.priority.unwrap_or(0))
-        .bind(input.metadata.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 promotion row inserted, affected {inserted}"
-            )));
-        }
-
-        let condition_count = input.conditions.as_ref().map_or(0, Vec::len);
-        if let Some(conditions) = input.conditions {
-            for cond in conditions {
-                let cond_id = Uuid::new_v4();
-                let cond_inserted = sqlx::query(
-                    "INSERT INTO promotion_conditions (id, promotion_id, condition_type, operator, value, is_required)
-                     VALUES ($1,$2,$3,$4,$5,$6)",
-                )
-                .bind(cond_id)
-                .bind(id.into_uuid())
-                .bind(cond.condition_type.to_string())
-                .bind(cond.operator.to_string())
-                .bind(cond.value)
-                .bind(cond.is_required)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .rows_affected();
-                if cond_inserted != 1 {
-                    return Err(CommerceError::DatabaseError(format!(
-                        "Expected 1 promotion condition inserted, affected {cond_inserted}"
-                    )));
-                }
-            }
-        }
-
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "promotion.created",
-                aggregate_type: "promotion",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "promotion_id": id_str,
-                    "promotion_type": input.promotion_type.to_string(),
-                    "trigger": input.trigger.to_string(),
-                    "target": input.target.to_string(),
-                    "status": "draft",
-                    "currency": currency.to_string(),
-                    "condition_count": condition_count,
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or_else(|| {
-            CommerceError::DatabaseError("Failed to retrieve created promotion".into())
-        })
+        Ok(result)
     }
 
     pub async fn get_async(&self, id: PromotionId) -> Result<Option<Promotion>> {
-        let row = sqlx::query_as::<_, PromotionRow>(
-            "SELECT id, code, name, description, internal_notes, promotion_type, trigger, target,
-                    stacking, status, percentage_off, fixed_amount_off, max_discount_amount,
-                    buy_quantity, get_quantity, get_discount_percent, tiers, bundle_product_ids,
-                    bundle_discount, starts_at, ends_at, total_usage_limit, per_customer_limit,
-                    usage_count, applicable_product_ids, applicable_category_ids, applicable_skus,
-                    excluded_product_ids, excluded_category_ids, eligible_customer_ids,
-                    eligible_customer_groups, currency, priority, metadata, created_at, updated_at
-             FROM promotions WHERE id = $1",
-        )
-        .bind(id.into_uuid())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        if let Some(row) = row {
-            let mut promo = Self::row_to_promotion(row)?;
-            promo.conditions = self.get_conditions_async(id.into_uuid()).await?;
-            Ok(Some(promo))
-        } else {
-            Ok(None)
-        }
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
     }
 
     pub async fn get_by_code_async(&self, code: &str) -> Result<Option<Promotion>> {
@@ -989,134 +1298,16 @@ impl PgPromotionRepository {
     }
 
     pub async fn update_async(&self, id: Uuid, input: UpdatePromotion) -> Result<Promotion> {
-        let now = Utc::now();
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let updated = sqlx::query(
-            r#"
-            UPDATE promotions SET
-                name = COALESCE($1, name),
-                description = COALESCE($2, description),
-                internal_notes = COALESCE($3, internal_notes),
-                status = COALESCE($4, status),
-                percentage_off = COALESCE($5, percentage_off),
-                fixed_amount_off = COALESCE($6, fixed_amount_off),
-                max_discount_amount = COALESCE($7, max_discount_amount),
-                starts_at = COALESCE($8, starts_at),
-                ends_at = COALESCE($9, ends_at),
-                total_usage_limit = COALESCE($10, total_usage_limit),
-                per_customer_limit = COALESCE($11, per_customer_limit),
-                priority = COALESCE($12, priority),
-                updated_at = $13
-            WHERE id = $14
-            "#,
-        )
-        .bind(input.name)
-        .bind(input.description)
-        .bind(input.internal_notes)
-        .bind(input.status.map(|s| s.to_string()))
-        .bind(input.percentage_off)
-        .bind(input.fixed_amount_off)
-        .bind(input.max_discount_amount)
-        .bind(input.starts_at)
-        .bind(input.ends_at)
-        .bind(input.total_usage_limit)
-        .bind(input.per_customer_limit)
-        .bind(input.priority)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if updated != 1 {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM promotions WHERE id = $1)")
-                    .bind(id)
-                    .fetch_one(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-            return Err(if exists {
-                CommerceError::DatabaseError(format!(
-                    "Expected 1 promotion row updated, affected {updated}"
-                ))
-            } else {
-                CommerceError::NotFound
-            });
-        }
-
-        let row = sqlx::query_as::<_, PromotionRow>(&format!("{PROMOTION_SELECT} WHERE id = $1"))
-            .bind(id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::NotFound)?;
-        let promo = Self::attach_conditions_on(tx.as_mut(), vec![row])
-            .await?
-            .into_iter()
-            .next()
-            .ok_or(CommerceError::NotFound)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "promotion.updated",
-                aggregate_type: "promotion",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "promotion_id": id_str,
-                    "status": promo.status.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::update_in_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(promo)
+        Ok(result)
     }
 
     pub async fn delete_async(&self, id: Uuid) -> Result<()> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let deleted = sqlx::query("DELETE FROM promotions WHERE id = $1")
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .rows_affected();
-        if deleted == 0 {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM promotions WHERE id = $1)")
-                    .bind(id)
-                    .fetch_one(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-            if exists {
-                return Err(CommerceError::DatabaseError(
-                    "Expected 1 promotion row deleted, affected 0".into(),
-                ));
-            }
-            tx.commit().await.map_err(map_db_error)?;
-            return Ok(());
-        }
-
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "promotion.deleted",
-                aggregate_type: "promotion",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "promotion_id": id_str,
-                }),
-            },
-        )
-        .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-        Ok(())
+        Self::delete_in_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)
     }
 
     pub async fn activate_async(&self, id: Uuid) -> Result<Promotion> {
@@ -1144,83 +1335,15 @@ impl PgPromotionRepository {
     /// taken — the raw foreign-key / unique violations never leak out as
     /// `DatabaseError`. Mirrors the SQLite backend.
     pub async fn create_coupon_async(&self, input: CreateCouponCode) -> Result<CouponCode> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let promo_id_str = input.promotion_id.to_string();
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let promo_exists: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM promotions WHERE id = $1 FOR SHARE")
-                .bind(input.promotion_id.into_uuid())
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        if promo_exists.is_none() {
-            return Err(CommerceError::NotFound);
-        }
-
-        let inserted = sqlx::query(
-            r#"
-            INSERT INTO coupon_codes (
-                id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count,
-                starts_at, ends_at, metadata, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11)
-            "#,
-        )
-        .bind(id)
-        .bind(input.promotion_id.into_uuid())
-        .bind(input.code.to_uppercase())
-        .bind("active")
-        .bind(input.usage_limit)
-        .bind(input.per_customer_limit)
-        .bind(input.starts_at)
-        .bind(input.ends_at)
-        .bind(input.metadata.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 coupon code row inserted, affected {inserted}"
-            )));
-        }
-
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "coupon_code.created",
-                aggregate_type: "coupon_code",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "coupon_id": id_str,
-                    "promotion_id": promo_id_str,
-                    "status": "active",
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_coupon_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_coupon_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_coupon_async(&self, id: Uuid) -> Result<Option<CouponCode>> {
-        let row = sqlx::query_as::<_, CouponRow>(
-            "SELECT id, promotion_id, code, status, usage_limit, per_customer_limit, usage_count,
-                    starts_at, ends_at, metadata, created_at, updated_at
-             FROM coupon_codes WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_coupon).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_coupon_on(&mut conn, id).await
     }
 
     pub async fn get_coupon_by_code_async(&self, code: &str) -> Result<Option<CouponCode>> {
@@ -1317,39 +1440,10 @@ impl PgPromotionRepository {
 
     pub async fn apply_promotions_async(
         &self,
-        mut request: ApplyPromotionsRequest,
+        request: ApplyPromotionsRequest,
     ) -> Result<ApplyPromotionsResult> {
-        let mut result = ApplyPromotionsResult {
-            original_subtotal: request.subtotal,
-            original_shipping: request.shipping_amount,
-            ..Default::default()
-        };
-
-        // One connection for the whole read, so candidates and usage counts
-        // come from the same snapshot.
         let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
-        Self::settle_first_order_on(&mut conn, &mut request, None).await?;
-        let candidates = Self::candidate_promotions_on(
-            &mut conn,
-            &request,
-            Utc::now(),
-            &mut result.rejected_promotions,
-        )
-        .await?;
-
-        let customer_usage = match request.customer_id {
-            Some(customer_id) => {
-                Self::customer_usage_counts_on(&mut conn, &candidates, customer_id).await?
-            }
-            None => CustomerUsageCounts::new(),
-        };
-
-        // Evaluation is read-only: it prices the cart and never consumes
-        // usage. Usage is consumed exactly once, at checkout, by
-        // `consume_cart_coupon_in_tx` / `consume_cart_promotions_in_tx`.
-        evaluate_promotions(&request, candidates, &customer_usage, &mut result)?;
-
-        Ok(result)
+        Self::evaluate_on(&mut conn, request).await
     }
 
     /// Record usage for the AUTOMATIC promotions that apply to `cart` as part
@@ -1939,37 +2033,9 @@ impl PgPromotionRepository {
         discount_amount: Decimal,
         currency: &str,
     ) -> Result<PromotionUsage> {
-        // Validate the currency up front: an unparsable code is a
-        // `ValidationError`, never silently recorded as the default (USD).
-        // Mirrors SQLite.
-        let currency = currency.parse::<CurrencyCode>().map_err(|e| {
-            CommerceError::ValidationError(format!("Invalid currency code '{currency}': {e}"))
-        })?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
-        // One transaction, limit-guarded increments first — the
-        // evaluation-time check reads a snapshot, so concurrent redemptions
-        // would race past the limits otherwise, and a rejected limit must not
-        // leave an orphaned usage row.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::record_usage_in_tx(
+        let result = Self::record_promotion_usage_in_tx(
             &mut tx,
-            id,
-            now,
-            promotion_id,
-            coupon_id,
-            customer_id,
-            order_id,
-            cart_id,
-            discount_amount,
-            currency.as_str(),
-        )
-        .await?;
-        tx.commit().await.map_err(map_db_error)?;
-
-        Ok(PromotionUsage {
-            id,
             promotion_id,
             coupon_id,
             customer_id,
@@ -1977,8 +2043,10 @@ impl PgPromotionRepository {
             cart_id,
             discount_amount,
             currency,
-            used_at: now,
-        })
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 }
 

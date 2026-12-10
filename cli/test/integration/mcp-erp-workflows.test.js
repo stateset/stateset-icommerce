@@ -1,147 +1,359 @@
 /** Real ERP workflows through MCP and the native engine; no mocked repositories. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createStatesetMcpServer } from '../../src/mcp-server.js';
-import { getCommerce, getGlobalManager } from '../../src/database.js';
+import { sqliteExec, sqliteGet } from '../helpers/sqlite-process.js';
+import { fixture, call } from '../helpers/kernel-workflow.js';
 
-async function fixture(t, profile, governedLedger = false) {
-  const dir = mkdtempSync(join(tmpdir(), 'erp-mcp-workflow-'));
-  const dbPath = join(dir, 'store.db');
-  const maker = createStatesetMcpServer({
-    dbPath,
-    allowApply: true,
-    toolProfile: profile,
-    actorId: 'maker',
+for (const governed of [false, true]) {
+  test(`operations receives a PO into shelf stock (governed=${governed})`, async (t) => {
+    const commands = [
+      'receiving.receipt.create',
+      'receiving.receipt.create_from_po',
+      'receiving.receipt.cancel',
+      'receiving.receipt.start',
+      'receiving.items.receive',
+      'receiving.receipt.complete',
+      'receiving.put_away.create',
+      'receiving.put_away.assign',
+      'receiving.put_away.start',
+      'receiving.put_away.complete',
+      'receiving.put_away.cancel',
+      'warehouse.create',
+      'warehouse.location.create',
+      'warehouse.count.create',
+      'warehouse.count.start',
+      'warehouse.count.record',
+      'warehouse.count.complete',
+      'warehouse.count.cancel',
+    ];
+    const { checker, commerce } = await fixture(t, 'operations', governed ? commands : []);
+
+    const { warehouse } = await call(checker, 'create_warehouse', {
+      code: 'MCP',
+      name: 'MCP warehouse',
+    });
+    const { location: dock } = await call(checker, 'create_location', {
+      warehouseId: warehouse.id,
+      locationType: 'receiving',
+    });
+    const { location: shelf } = await call(checker, 'create_location', {
+      warehouseId: warehouse.id,
+      locationType: 'bulk',
+    });
+    const supplier = await commerce.purchaseOrders.createSupplier({ name: 'MCP supplier' });
+    const po = await commerce.purchaseOrders.create({
+      supplierId: supplier.id,
+      items: [{ sku: 'MCP-STOCK', name: 'Stock', quantity: 3, unitCostExact: '2.15' }],
+    });
+    await commerce.purchaseOrders.submit(po.id);
+    await commerce.purchaseOrders.approve(po.id, 'buyer');
+    await commerce.purchaseOrders.send(po.id);
+    const [poLine] = await commerce.purchaseOrders.getItems(po.id);
+    const manualCall = await call(checker, 'create_receipt', {
+      receiptType: 'purchase_order',
+      warehouseId: warehouse.id,
+      purchaseOrderId: po.id,
+      supplierId: supplier.id,
+      items: [{ sku: poLine.sku, poLineId: poLine.id, expectedQuantity: '3', unitCost: '2.15' }],
+    });
+    const manual = governed ? manualCall.result : manualCall.receipt;
+    assert.ok(manual.id);
+    await call(checker, 'cancel_receipt', { receiptId: manual.id });
+    const purchaseReceipt = await call(checker, 'create_receipt_from_purchase_order', {
+      purchaseOrderId: po.id,
+      warehouseId: warehouse.id,
+    });
+    const receipt = governed ? purchaseReceipt.result : purchaseReceipt.receipt;
+    const { items } = await call(checker, 'get_receipt', { receiptId: receipt.id });
+    assert.equal(items.length, 1);
+    await call(checker, 'start_receiving', { receiptId: receipt.id });
+    await call(checker, 'receive_receipt_items', {
+      receiptId: receipt.id,
+      receivingLocationId: dock.id,
+      items: [{ receiptItemId: items[0].id, quantityReceived: '3' }],
+    });
+    await call(checker, 'complete_receiving', { receiptId: receipt.id });
+    const putAwayParams = {
+      receiptId: receipt.id,
+      receiptItemId: items[0].id,
+      sku: 'MCP-STOCK',
+      toLocationId: shelf.id,
+      quantity: '3',
+    };
+    const cancelled = await call(checker, 'create_put_away', putAwayParams);
+    assert.equal(
+      (await call(checker, 'cancel_put_away', { putAwayId: cancelled.putAway.id })).putAway.status,
+      'cancelled',
+    );
+    const { putAway } = await call(checker, 'create_put_away', putAwayParams);
+    await call(checker, 'assign_put_away', { putAwayId: putAway.id, assignedTo: 'worker' });
+    await call(checker, 'start_put_away', { putAwayId: putAway.id });
+    await call(checker, 'complete_put_away', { putAwayId: putAway.id });
+    assert.match((await commerce.inventory.getStock('MCP-STOCK')).totalOnHand, /^3(?:\.0+)?$/);
+    assert.equal(
+      (await call(checker, 'get_put_away', { putAwayId: putAway.id })).putAway.status,
+      'completed',
+    );
+    const retry = await checker.executeTool('complete_put_away', { putAwayId: putAway.id });
+    assert.equal(retry.ok, false);
+    assert.match((await commerce.inventory.getStock('MCP-STOCK')).totalOnHand, /^3(?:\.0+)?$/);
+    const countParams = {
+      warehouseId: warehouse.id,
+      locationId: shelf.id,
+      lines: [{ sku: 'MCP-STOCK' }],
+    };
+    const abandoned = (await call(checker, 'create_cycle_count', countParams)).cycleCount;
+    assert.equal(
+      (await call(checker, 'cancel_cycle_count', { cycleCountId: abandoned.id })).cycleCount.status,
+      'cancelled',
+    );
+    const count = (await call(checker, 'create_cycle_count', countParams)).cycleCount;
+    const cycleCountId = count.id;
+    await call(checker, 'start_cycle_count', { cycleCountId });
+    await call(checker, 'record_cycle_counts', {
+      cycleCountId,
+      counts: [{ sku: 'MCP-STOCK', countedQuantity: '2.25' }],
+    });
+    const completed = await call(checker, 'complete_cycle_count', { cycleCountId });
+    assert.equal(completed.cycleCount.status, 'completed');
+    assert.equal((await commerce.inventory.getStock('MCP-STOCK')).totalOnHand, '2.25');
+    if (governed) {
+      const bundle = JSON.parse(await commerce.kernelAudit.exportBundle());
+      const ran = bundle.entries.filter(({ receipt }) => receipt.status === 'succeeded');
+      assert.deepEqual(
+        [...new Set(ran.map(({ receipt }) => receipt.command_type))].sort(),
+        commands.sort(),
+      );
+      assert.ok(
+        ran.every(({ audit_hash, receipt }) => audit_hash && receipt.event_ids.length === 1),
+      );
+      assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+    }
   });
-  const kernel = governedLedger
-    ? {
-        strict: false,
-        storeId: 'store:erp',
-        principal: {
-          id: 'checker',
-          kind: 'agent',
-          tenantId: 'tenant:erp',
-          delegatedBy: 'operator',
-          capabilities: ['ledger.post'],
-        },
-        policy: {
-          version: 'erp-test',
-          commands: {
-            'ledger.post': {
-              required_capabilities: ['ledger.post'],
-              requires_approval: false,
-              requires_tenant: true,
-              requires_store: true,
-              allowed_tenant_ids: ['tenant:erp'],
-              allowed_store_ids: ['store:erp'],
-              requires_agent_delegation: true,
-              requires_signed_authority: false,
-            },
-          },
-          trusted_authority_keys: {},
-        },
-      }
-    : undefined;
-  const checker = createStatesetMcpServer({
-    dbPath,
-    allowApply: true,
-    toolProfile: profile,
-    actorId: 'checker',
-    kernel,
-  });
-  t.after(async () => {
-    await maker.dispose();
-    await checker.dispose();
-    getGlobalManager().close(dbPath);
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return { maker, checker, commerce: getCommerce(dbPath) };
 }
 
-async function call(server, name, params = {}) {
-  const response = await server.executeTool(name, params);
+test('strict backorders reserve, release and fulfill exact quantities', async (t) => {
+  const { checker, commerce } = await fixture(t, 'operations', [
+    'backorders.create',
+    'backorders.update',
+    'backorders.cancel',
+    'backorders.fulfill',
+    'backorders.allocate',
+    'backorders.allocation.confirm',
+    'backorders.allocation.release',
+    'backorders.allocation.expire',
+  ]);
+  const sku = 'BACKORDER-SKU';
+  const customer = await commerce.customers.create({
+    email: 'backorder@example.invalid',
+    firstName: 'B',
+    lastName: 'O',
+  });
+  const order = await commerce.orders.create({
+    customerId: customer.id,
+    items: [{ sku, name: 'Goods', quantity: 2, unitPriceExact: '7.25' }],
+  });
+  await commerce.inventory.createItem({ sku, name: 'Goods', initialQuantity: 8 });
+  const request = { orderId: order.id, customerId: customer.id, sku, quantity: '1.125' };
+  const backorder = (await call(checker, 'create_backorder', request)).backorder;
+  const target = { backorderId: backorder.id };
   assert.equal(
-    response.ok,
-    true,
-    `${name}: ${JSON.stringify(response.failure ?? response.result)}`,
+    (await call(checker, 'update_backorder', { ...target, priority: 'High' })).backorder.priority,
+    'high',
   );
-  assert.equal(response.preview, false, `${name} unexpectedly previewed`);
-  return response.result;
-}
-
-test('operations agent receives a PO and puts accepted goods into shelf stock', async (t) => {
-  const { maker, commerce } = await fixture(t, 'operations');
-  const warehouse = await commerce.warehouse.createWarehouse({
-    code: 'MCP',
-    name: 'MCP warehouse',
-  });
-  const dock = await commerce.warehouse.createLocation({
-    warehouseId: warehouse.id,
-    locationType: 'receiving',
-  });
-  const shelf = await commerce.warehouse.createLocation({
-    warehouseId: warehouse.id,
-    locationType: 'bulk',
-  });
-  const supplier = await commerce.purchaseOrders.createSupplier({ name: 'MCP supplier' });
-  const po = await commerce.purchaseOrders.create({
-    supplierId: supplier.id,
-    items: [{ sku: 'MCP-STOCK', name: 'Stock', quantity: 3, unitCostExact: '2.15' }],
-  });
-  await commerce.purchaseOrders.submit(po.id);
-  await commerce.purchaseOrders.approve(po.id, 'buyer');
-  await commerce.purchaseOrders.send(po.id);
-  const [poLine] = await commerce.purchaseOrders.getItems(po.id);
-  const { receipt: manual } = await call(maker, 'create_receipt', {
-    receiptType: 'purchase_order',
-    warehouseId: warehouse.id,
-    purchaseOrderId: po.id,
-    supplierId: supplier.id,
-    items: [{ sku: poLine.sku, poLineId: poLine.id, expectedQuantity: '3', unitCost: '2.15' }],
-  });
-  assert.ok(manual.id);
-  await call(maker, 'cancel_receipt', { receiptId: manual.id });
-  const { receipt } = await call(maker, 'create_receipt_from_purchase_order', {
-    purchaseOrderId: po.id,
-    warehouseId: warehouse.id,
-  });
-  const { items } = await call(maker, 'get_receipt', { receiptId: receipt.id });
-  assert.equal(items.length, 1);
-  await call(maker, 'start_receiving', { receiptId: receipt.id });
-  await call(maker, 'receive_receipt_items', {
-    receiptId: receipt.id,
-    receivingLocationId: dock.id,
-    items: [{ receiptItemId: items[0].id, quantityReceived: '3' }],
-  });
-  await call(maker, 'complete_receiving', { receiptId: receipt.id });
-  const { putAway } = await call(maker, 'create_put_away', {
-    receiptId: receipt.id,
-    receiptItemId: items[0].id,
-    sku: 'MCP-STOCK',
-    toLocationId: shelf.id,
-    quantity: '3',
-  });
-  await call(maker, 'assign_put_away', { putAwayId: putAway.id, assignedTo: 'worker' });
-  await call(maker, 'start_put_away', { putAwayId: putAway.id });
-  await call(maker, 'complete_put_away', { putAwayId: putAway.id });
-  assert.match((await commerce.inventory.getStock('MCP-STOCK')).totalOnHand, /^3(?:\.0+)?$/);
+  const allocate = async (quantity, extras = {}) =>
+    (await call(checker, 'allocate_backorder', { ...target, quantity, ...extras })).allocation;
+  const released = await allocate('0.125');
   assert.equal(
-    (await call(maker, 'get_put_away', { putAwayId: putAway.id })).putAway.status,
+    (await call(checker, 'release_backorder_allocation', { allocationId: released.id })).allocation
+      .status,
+    'released',
+  );
+  const hold = await allocate('1.125');
+  assert.equal(
+    (await call(checker, 'confirm_backorder_allocation', { allocationId: hold.id })).allocation
+      .status,
+    'confirmed',
+  );
+  const done = await call(checker, 'fulfill_backorder', {
+    ...target,
+    quantity: '1.125',
+    sourceType: 'inventory',
+    fulfilledBy: 'spoofed',
+  });
+  assert.equal(done.backorder.status, 'fulfilled');
+  const { history } = await call(checker, 'get_backorder_fulfillment_history', target);
+  assert.equal(history[0].fulfilledBy, 'checker');
+  const pending = (await call(checker, 'create_backorder', request)).backorder;
+  const pendingTarget = { backorderId: pending.id };
+  await call(checker, 'allocate_backorder', {
+    ...pendingTarget,
+    quantity: '0.375',
+    expiresAt: '2000-01-01T00:00:00Z',
+  });
+  assert.equal((await call(checker, 'expire_backorder_allocations')).expired, 1);
+  assert.equal(
+    (await call(checker, 'cancel_backorder', pendingTarget)).backorder.status,
+    'cancelled',
+  );
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '6.875');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict warehouse transfers reconcile shortages and pick tasks respect wave state', async (t) => {
+  const { checker, commerce } = await fixture(t, 'operations', [
+    'warehouse.create',
+    'warehouse.location.create',
+    'warehouse.count.create',
+    'warehouse.count.start',
+    'warehouse.count.record',
+    'warehouse.count.complete',
+    'transfers.create',
+    'transfers.ship',
+    'transfers.receive_line',
+    'transfers.complete',
+    'transfers.cancel',
+    'fulfillment.wave.create',
+    'fulfillment.wave.release',
+    'fulfillment.wave.complete',
+    'fulfillment.wave.cancel',
+    'fulfillment.pick.assign',
+    'fulfillment.pick.start',
+    'fulfillment.pick.cancel',
+  ]);
+  const warehouse = (await call(checker, 'create_warehouse', { name: 'Hub', code: 'HUB' }))
+    .warehouse;
+  const destination = (await call(checker, 'create_warehouse', { name: 'Depot', code: 'DEPOT' }))
+    .warehouse;
+  const createLocation = async (warehouseId, bin) =>
+    (await call(checker, 'create_location', { warehouseId, bin, locationType: 'bulk' })).location;
+  const source = await createLocation(warehouse.id, 'S1');
+  const dest = await createLocation(destination.id, 'D1');
+  const sku = 'TRANSFER-SKU';
+  const product = await commerce.products.create({
+    name: 'Transfer item',
+    variants: [{ sku, priceExact: '1.00' }],
+  });
+  await commerce.products.activate(product.id);
+  await commerce.inventory.createItem({ sku, name: 'Transfer item' });
+  const count = (
+    await call(checker, 'create_cycle_count', {
+      warehouseId: warehouse.id,
+      locationId: source.id,
+      lines: [{ sku }],
+    })
+  ).cycleCount;
+  await call(checker, 'start_cycle_count', { cycleCountId: count.id });
+  await call(checker, 'record_cycle_counts', {
+    cycleCountId: count.id,
+    counts: [{ sku, countedQuantity: '4' }],
+  });
+  await call(checker, 'complete_cycle_count', { cycleCountId: count.id });
+  const request = {
+    sourceLocationId: source.id,
+    destinationLocationId: dest.id,
+    sourceWarehouseId: '65466235-7b32-4f6e-baa0-fc100d91aeca',
+    destinationWarehouseId: '9907e8a1-82ab-4ede-a301-0def61159604',
+    items: [{ sku, productId: product.id, quantity: '3' }],
+  };
+  const unused = (await call(checker, 'create_transfer_order', request)).transferOrder;
+  assert.equal(
+    (await call(checker, 'cancel_transfer_order', { transferOrderId: unused.id })).transferOrder
+      .status,
+    'cancelled',
+  );
+  const order = (await call(checker, 'create_transfer_order', request)).transferOrder;
+  const target = { transferOrderId: order.id };
+  await call(checker, 'ship_transfer_order', target);
+  await call(checker, 'receive_transfer_order_line', {
+    ...target,
+    itemId: order.items[0].id,
+    quantity: '2.25',
+  });
+  const closed = (await call(checker, 'complete_transfer_order_receiving', target)).transferOrder;
+  assert.equal(closed.status, 'received');
+  assert.equal(closed.items[0].quantity_variance, '0.75');
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '3.25');
+
+  const customer = await commerce.customers.create({
+    email: 'picker@example.invalid',
+    firstName: 'P',
+    lastName: 'K',
+  });
+  const sale = await commerce.orders.create({
+    customerId: customer.id,
+    items: [{ sku, name: 'Transfer item', quantity: 1, unitPriceExact: '1.00' }],
+  });
+  const waveParams = { warehouseId: warehouse.id, orderIds: [sale.id] };
+  const abandoned = (await call(checker, 'create_fulfillment_wave', waveParams)).wave;
+  await call(checker, 'cancel_fulfillment_wave', { waveId: abandoned.id });
+  const wave = (await call(checker, 'create_fulfillment_wave', waveParams)).wave;
+  assert.equal(wave.created_by, 'checker');
+  const [line] = sale.items;
+  const pick = await commerce.fulfillment.createPick({
+    waveId: wave.id,
+    orderId: sale.id,
+    orderItemId: line.id,
+    warehouseId: warehouse.id,
+    sku,
+    sourceLocationId: source.id,
+    quantityRequested: '1',
+  });
+  await call(checker, 'release_fulfillment_wave', { waveId: wave.id });
+  await call(checker, 'assign_pick_task', { pickId: pick.id, assignedTo: 'picker' });
+  await call(checker, 'start_pick_task', { pickId: pick.id });
+  assert.equal(
+    (await checker.executeTool('complete_fulfillment_wave', { waveId: wave.id })).ok,
+    false,
+  );
+  await call(checker, 'cancel_pick_task', { pickId: pick.id });
+  assert.equal(
+    (await call(checker, 'complete_fulfillment_wave', { waveId: wave.id })).wave.status,
     'completed',
   );
-  const retry = await maker.executeTool('complete_put_away', { putAwayId: putAway.id });
-  assert.equal(retry.ok, false);
-  assert.match((await commerce.inventory.getStock('MCP-STOCK')).totalOnHand, /^3(?:\.0+)?$/);
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
 
 test('finance agent creates, posts and reverses an exact journal, then closes and locks', async (t) => {
-  const { checker } = await fixture(t, 'finance', true);
+  const { checker, dbPath, kernel } = await fixture(t, 'finance', [
+    'ledger.post',
+    'ledger.reverse',
+    'ledger.revalue',
+    'ledger.journal.draft',
+    'ledger.journal.create_posted',
+    'ledger.chart.initialize',
+    'ledger.account.create',
+    'ledger.void',
+    'ledger.period.create',
+    'ledger.period.open',
+    'ledger.period.close',
+    'ledger.period.reopen',
+    'ledger.period.lock',
+    'ledger.period.reclose',
+    'ledger.posting_config.set',
+  ]);
   const { accounts } = await call(checker, 'initialize_chart_of_accounts');
-  const cash = accounts.find((a) => a.accountNumber === '1010');
-  const sales = accounts.find((a) => a.accountNumber === '4010');
+  const cash = accounts.find((a) => (a.account_number ?? a.accountNumber) === '1010');
+  const sales = accounts.find((a) => (a.account_number ?? a.accountNumber) === '4010');
+  const byNumber = (number) => accounts.find((a) => a.account_number === number).id;
+  const { config } = await call(checker, 'set_gl_posting_config', {
+    configName: 'Governed posting defaults',
+    cashAccountId: cash.id,
+    accountsReceivableAccountId: byNumber('1100'),
+    inventoryAccountId: byNumber('1200'),
+    accountsPayableAccountId: byNumber('2010'),
+    salesRevenueAccountId: sales.id,
+    cogsAccountId: byNumber('5010'),
+  });
+  assert.equal(config.is_active, true);
+  const { account } = await call(checker, 'create_gl_account', {
+    accountNumber: '90182',
+    accountType: 'expense',
+    name: 'Freight adjustments',
+  });
+  assert.equal(account.name, 'Freight adjustments');
+  assert.equal((await call(checker, 'initialize_chart_of_accounts')).count, 0);
   const { period } = await call(checker, 'create_gl_period', {
     periodName: 'October 2026',
     fiscalYear: 2026,
@@ -150,14 +362,39 @@ test('finance agent creates, posts and reverses an exact journal, then closes an
     endDate: '2026-10-31',
   });
   await call(checker, 'open_gl_period', { periodId: period.id });
-  const { journalEntry } = await call(checker, 'create_journal_entry', {
+  const draft = {
     entryDate: '2026-10-15',
     description: 'Exact sale',
     lines: [
       { accountId: cash.id, debitAmount: '123.45' },
       { accountId: sales.id, creditAmount: '123.45' },
     ],
+  };
+  const draftOnly = createStatesetMcpServer({
+    dbPath,
+    kernel,
+    allowApply: true,
+    toolProfile: 'finance',
+    capabilities: ['ledger.journal.draft'],
   });
+  t.after(() => draftOnly.dispose());
+  const deniedPost = await draftOnly.executeTool('create_journal_entry', {
+    ...draft,
+    autoPost: true,
+  });
+  assert.equal(deniedPost.ok, false);
+  const { journalEntry } = await call(draftOnly, 'create_journal_entry', draft);
+  assert.equal(journalEntry.status, 'draft');
+  const postedOnCreation = await call(checker, 'create_journal_entry', {
+    ...draft,
+    autoPost: true,
+  });
+  assert.equal(postedOnCreation.receipt.command_type, 'ledger.journal.create_posted');
+  assert.equal(postedOnCreation.journalEntry.posted_by, 'checker');
+  const voided = await call(checker, 'void_journal_entry', {
+    journalEntryId: postedOnCreation.journalEntry.id,
+  });
+  assert.equal(voided.journalEntry.status, 'voided');
   const posted = await call(checker, 'post_journal_entry', {
     journalEntryId: journalEntry.id,
     postedBy: 'spoofed',
@@ -168,18 +405,33 @@ test('finance agent creates, posts and reverses an exact journal, then closes an
       .postedBy,
     'checker',
   );
-  await call(checker, 'reverse_journal_entry', {
+  await call(checker, 'revalue_gl', { asOfDate: '2026-10-16', baseCurrency: 'USD' });
+  const reversal = await call(checker, 'reverse_journal_entry', {
     journalEntryId: journalEntry.id,
     reversalDate: '2026-10-16',
   });
+  assert.equal(reversal.receipt.command_type, 'ledger.reverse');
+  assert.equal(reversal.journalEntry.posted_by, 'checker');
   assert.match(
     (await call(checker, 'get_gl_account_balance', { accountId: cash.id })).balance,
     /^0(?:\.0+)?$/,
   );
   await call(checker, 'close_gl_period', { periodId: period.id });
   await call(checker, 'reopen_gl_period', { periodId: period.id });
-  await call(checker, 'close_gl_period', { periodId: period.id });
-  await call(checker, 'lock_gl_period', { periodId: period.id });
+  await call(checker, 'create_journal_entry', { ...draft, autoPost: true });
+  const reclosed = await call(checker, 'reclose_gl_period', { periodId: period.id });
+  assert.equal(reclosed.result.status, 'posted');
+  await call(checker, 'reopen_gl_period', { periodId: period.id });
+  const replaced = await call(checker, 'reclose_gl_period', { periodId: period.id });
+  assert.notEqual(replaced.result.id, reclosed.result.id);
+  assert.equal(
+    (await call(checker, 'get_journal_entry', { journalEntryId: reclosed.result.id })).journalEntry
+      .status,
+    'Voided',
+  );
+  const locked = await call(checker, 'lock_gl_period', { periodId: period.id });
+  assert.equal(locked.result.locked_by, 'checker');
+  assert.equal(locked.receipt.command_type, 'ledger.period.lock');
   assert.match(
     (await call(checker, 'get_gl_period', { periodId: period.id })).period.status,
     /locked/i,
@@ -187,7 +439,19 @@ test('finance agent creates, posts and reverses an exact journal, then closes an
 });
 
 test('bill and payment-run approval require another actor, and pay the exact bill currency', async (t) => {
-  const { maker, checker, commerce } = await fixture(t, 'finance');
+  const { maker, checker, commerce } = await fixture(t, 'finance', [
+    'ap.bill.create',
+    'ap.bill.approve',
+    'ap.bill.cancel',
+    'ap.bill.dispute',
+    'ap.bill.dispute.resolve',
+    'ap.payment.create',
+    'ap.payment.void',
+    'ap.run.create',
+    'ap.run.approve',
+    'ap.run.process',
+    'ap.run.cancel',
+  ]);
   const supplier = await commerce.purchaseOrders.createSupplier({ name: 'European supplier' });
   const { bill } = await call(maker, 'create_bill', {
     supplierId: supplier.id,
@@ -195,9 +459,13 @@ test('bill and payment-run approval require another actor, and pay the exact bil
     dueDate: '2026-10-31T00:00:00Z',
     items: [{ description: 'Goods', quantity: '1', unitPrice: '18.25' }],
   });
-  assert.equal(bill.createdBy, 'maker');
+  assert.equal(bill.created_by, 'maker');
   assert.equal((await maker.executeTool('approve_bill', { billId: bill.id })).ok, false);
-  await call(checker, 'approve_bill', { billId: bill.id });
+  await call(maker, 'dispute_bill', { billId: bill.id });
+  const resolved = await call(checker, 'resolve_bill_dispute', { billId: bill.id });
+  assert.equal(resolved.receipt.status, 'succeeded');
+  const approved = await call(checker, 'approve_bill', { billId: bill.id });
+  assert.equal(approved.receipt.status, 'succeeded');
   const { result: run } = await call(maker, 'create_bill_payment_run', {
     paymentDate: '2026-10-27T00:00:00Z',
     paymentMethod: 'ach',
@@ -210,10 +478,56 @@ test('bill and payment-run approval require another actor, and pay the exact bil
   const paid = (await call(checker, 'get_bill', { billId: bill.id })).bill;
   assert.match(paid.status, /paid/i);
   assert.equal(paid.amountPaid, '18.25');
+  const second = (
+    await call(maker, 'create_bill', {
+      supplierId: supplier.id,
+      currency: 'EUR',
+      dueDate: '2026-10-31T00:00:00Z',
+      items: [{ description: 'Services', quantity: '1', unitPrice: '12.50' }],
+    })
+  ).bill;
+  await call(checker, 'approve_bill', { billId: second.id });
+  const cancelledRun = await call(maker, 'create_bill_payment_run', {
+    paymentDate: '2026-10-27T00:00:00Z',
+    paymentMethod: 'ach',
+    billIds: [second.id],
+  });
+  assert.equal(
+    (await call(maker, 'cancel_bill_payment_run', { runId: cancelledRun.result.id })).result.status,
+    'cancelled',
+  );
+  const payment = await call(checker, 'create_bill_payment', {
+    supplierId: supplier.id,
+    paymentMethod: 'wire',
+    currency: 'EUR',
+    amount: '12.50',
+    allocations: [{ billId: second.id, amount: '12.50' }],
+  });
+  assert.equal(
+    (await call(checker, 'void_bill_payment', { paymentId: payment.result.id })).result.status,
+    'voided',
+  );
+  assert.equal(
+    (await call(checker, 'cancel_bill', { billId: second.id })).bill.status,
+    'cancelled',
+  );
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
 
 test('receivables agent applies cash, writes off part, reverses and releases cash', async (t) => {
-  const { checker, commerce } = await fixture(t, 'finance');
+  const { checker, commerce } = await fixture(t, 'finance', [
+    'invoices.create',
+    'invoices.send',
+    'invoices.void',
+    'invoices.payment.record',
+    'ar.payment.apply',
+    'ar.payment.unapply',
+    'ar.credit_memo.create',
+    'ar.credit_memo.apply',
+    'ar.credit_memo.void',
+    'ar.write_off.create',
+    'ar.write_off.reverse',
+  ]);
   const customer = await commerce.customers.create({
     email: 'mcp-ar@example.invalid',
     firstName: 'AR',
@@ -243,11 +557,600 @@ test('receivables agent applies cash, writes off part, reverses and releases cas
     (await call(checker, 'get_invoice', { invoiceId: invoice.id })).invoice.status.toLowerCase(),
     'written_off',
   );
-  assert.equal(writeOff.approvedBy, 'checker');
+  assert.equal(writeOff.approved_by, 'checker');
   await call(checker, 'reverse_write_off', { writeOffId: writeOff.id });
   await call(checker, 'unapply_invoice_payment', { applicationId: applications[0].id });
   assert.match(
     (await call(checker, 'get_invoice', { invoiceId: invoice.id })).invoice.amountPaid,
     /^0(?:\.0+)?$/,
   );
+  const credit = {
+    customerId: customer.id,
+    amount: '8.75',
+    reason: 'billing_error',
+    originalInvoiceId: invoice.id,
+  };
+  const memo = (await call(checker, 'create_credit_memo', credit)).creditMemo;
+  const applied = await call(checker, 'apply_credit_memo', {
+    creditMemoId: memo.id,
+    invoiceId: invoice.id,
+    amount: '3.25',
+  });
+  assert.equal(applied.result.applied_amount, '3.25');
+  assert.equal(
+    (await checker.executeTool('void_credit_memo', { creditMemoId: memo.id })).ok,
+    false,
+  );
+  const unused = (await call(checker, 'create_credit_memo', credit)).creditMemo;
+  assert.equal(
+    (await call(checker, 'void_credit_memo', { creditMemoId: unused.id })).creditMemo.status,
+    'voided',
+  );
+  const paid = await call(checker, 'record_invoice_payment', {
+    invoiceId: invoice.id,
+    amount: '15.25',
+    paymentId: '37eb2970-723a-4816-a0c0-cb763f47f685',
+  });
+  assert.equal(paid.invoice.balance_due, '81.50');
+  const second = await call(checker, 'create_invoice', {
+    customerId: customer.id,
+    items: JSON.stringify([
+      { description: 'Additional goods', quantity: '1', unitPriceExact: '9.75' },
+    ]),
+  });
+  await call(checker, 'send_invoice', { invoiceId: second.invoice.id });
+  assert.equal(
+    (await call(checker, 'void_invoice', { invoiceId: second.invoice.id })).invoice.status,
+    'voided',
+  );
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('governed stock adjustment seals the same mutation once across preview, retries and a failed audit insert', async (t) => {
+  const { checker, commerce, dbPath, kernel } = await fixture(t, 'all', [
+    'inventory.adjust',
+    'backorders.allocate_available',
+  ]);
+  const sku = 'GOVERNED-STOCK';
+  await commerce.inventory.createItem({ sku, name: 'Stock' });
+  const params = { sku, quantity: '0.125', reason: 'count correction' };
+  const options = { idempotencyKey: 'adjust-1' };
+  const preview = createStatesetMcpServer({
+    dbPath,
+    toolProfile: 'all',
+    allowApply: false,
+    kernel,
+  });
+  t.after(() => preview.dispose());
+  const first = await preview.executeTool('adjust_inventory', params, options);
+  assert.equal(first.result.receipt.status, 'previewed', JSON.stringify(first));
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '0');
+  const gated = createStatesetMcpServer({
+    dbPath,
+    toolProfile: 'all',
+    allowApply: true,
+    kernel,
+    permissionGate: { checkPermission: async () => ({ allowed: false, preview: true }) },
+  });
+  t.after(() => gated.dispose());
+  const gatedResult = await gated.executeTool('adjust_inventory', params, {
+    idempotencyKey: 'gate-preview',
+    forcePreview: false,
+  });
+  assert.equal(gatedResult.result.receipt.status, 'previewed');
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '0');
+  sqliteExec(
+    dbPath,
+    "CREATE TRIGGER reject_adjust_audit BEFORE INSERT ON kernel_receipt_audit_log BEGIN SELECT RAISE(ABORT, 'test audit refusal'); END;",
+  );
+  const failed = await checker.executeTool('adjust_inventory', params, options);
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /test audit refusal/);
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '0');
+  sqliteExec(dbPath, 'DROP TRIGGER reject_adjust_audit');
+  const [a, b] = await Promise.all([
+    checker.executeTool('adjust_inventory', params, options),
+    checker.executeTool('adjust_inventory', params, options),
+  ]);
+  assert.equal(a.result.receipt.status, 'succeeded', JSON.stringify(a));
+  assert.equal(a.result.receipt.receipt_id, b.result.receipt.receipt_id);
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '0.125');
+  const replay = await checker.replayMutation({
+    requestId: a.requestId,
+    tool: 'adjust_inventory',
+    dryRun: false,
+  });
+  assert.equal(replay.replay.status, 'success', JSON.stringify(replay));
+  assert.equal(replay.replay.result.receipt.receipt_id, a.result.receipt.receipt_id);
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '0.125');
+  const conflict = await checker.executeTool(
+    'adjust_inventory',
+    { ...params, quantity: '2' },
+    options,
+  );
+  assert.equal(conflict.result.receipt.error_code, 'kernel.idempotency_conflict');
+  assert.equal(
+    sqliteGet(
+      dbPath,
+      "SELECT count(*) AS n FROM kernel_outbox WHERE event_type='inventory.adjust.v1'",
+    ).n,
+    1,
+  );
+  const allocation = await call(checker, 'auto_allocate_inventory', { sku });
+  assert.deepEqual(allocation.allocations, []);
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict subscription plan commands preserve exact prices and enforce separate lifecycle capabilities', async (t) => {
+  const names = [
+    'subscriptions.plan.create',
+    'subscriptions.plan.update',
+    'subscriptions.plan.activate',
+    'subscriptions.plan.archive',
+  ];
+  const { checker, commerce, dbPath, kernel } = await fixture(t, 'all', names);
+  const created = await call(checker, 'create_subscription_plan', {
+    name: 'Governed monthly',
+    billingInterval: 'monthly',
+    price: '19.123456789012345678',
+    setupFee: '0.12',
+  });
+  assert.equal(created.plan.price, '19.123456789012345678');
+  const params = { planId: created.plan.id };
+  const limited = createStatesetMcpServer({
+    dbPath,
+    toolProfile: 'all',
+    allowApply: true,
+    kernel: {
+      ...kernel,
+      principal: { ...kernel.principal, capabilities: ['subscriptions.plan.update'] },
+    },
+  });
+  t.after(() => limited.dispose());
+  const denied = await limited.executeTool('activate_subscription_plan', params);
+  assert.equal(denied.result.receipt.error_code, 'kernel.policy_denied');
+  const bad = await limited.executeTool('update_subscription_plan', {
+    ...params,
+    updates: { status: 'active' },
+  });
+  assert.equal(bad.ok, false);
+  const updated = await call(limited, 'update_subscription_plan', {
+    ...params,
+    updates: { price: '20.00001' },
+  });
+  assert.equal(updated.plan.price, '20.00001');
+  assert.equal(updated.plan.status, 'draft');
+  const active = await call(checker, 'activate_subscription_plan', params);
+  assert.equal(active.plan.status, 'active');
+  const archived = await call(checker, 'archive_subscription_plan', params);
+  assert.equal(archived.plan.status, 'archived');
+  const refused = await checker.executeTool('activate_subscription_plan', params);
+  assert.equal(refused.result.receipt.status, 'rejected');
+  assert.equal((await commerce.subscriptions.getPlan(params.planId)).status, 'archived');
+});
+
+test('strict subscription lifecycle and billing keep cycle changes inside their receipts', async (t) => {
+  const { checker, commerce, kernel, dbPath } = await fixture(t, 'all', [
+    'subscriptions.enroll',
+    'subscriptions.pause',
+    'subscriptions.resume',
+    'subscriptions.update',
+    'subscriptions.update_status',
+    'subscriptions.cancel',
+    'subscriptions.cycle.skip',
+    'subscriptions.cycle.mark_paid',
+  ]);
+  const customer = await commerce.customers.create({
+    email: 'member@example.com',
+    firstName: 'M',
+    lastName: 'Ember',
+  });
+  const plan = await commerce.subscriptions.createPlan({
+    name: 'Monthly',
+    priceExact: '12.50',
+    billingInterval: 'monthly',
+  });
+  await commerce.subscriptions.activatePlan(plan.id);
+  const enrolled = await call(checker, 'create_subscription', {
+    customerId: customer.id,
+    planId: plan.id,
+    skipTrial: true,
+  });
+  const target = { subscriptionId: enrolled.subscription.id };
+  const { subscription } = await call(checker, 'update_subscription', {
+    ...target,
+    updates: { price: '11.125' },
+  });
+  assert.equal(subscription.price, '11.125');
+  const termsOnly = createStatesetMcpServer({
+    dbPath,
+    toolProfile: 'all',
+    allowApply: true,
+    kernel,
+    capabilities: ['subscriptions.update'],
+  });
+  t.after(() => termsOnly.dispose());
+  const denied = await termsOnly.executeTool('update_subscription', {
+    ...target,
+    updates: { status: 'paused' },
+  });
+  assert.equal(denied.ok, false);
+  const skipped = await call(checker, 'skip_billing_cycle', {
+    ...target,
+    reason: 'Skipped shipment',
+  });
+  assert.ok(skipped.nextBillingDate);
+  const { cycles } = await call(checker, 'list_billing_cycles', target);
+  assert.ok(cycles.find((cycle) => cycle.status === 'skipped'));
+  const cycle = cycles.find((cycle) => cycle.status === 'scheduled');
+  const paid = await call(checker, 'mark_billing_cycle_paid', { cycleId: cycle.id });
+  assert.equal(paid.billingCycle.status, 'paid');
+  assert.equal(
+    (await call(checker, 'pause_subscription', { ...target, reason: 'Vacation' })).subscription
+      .status,
+    'paused',
+  );
+  assert.equal((await call(checker, 'resume_subscription', target)).subscription.status, 'active');
+  const statusUpdate = await call(checker, 'update_subscription', {
+    ...target,
+    updates: { status: 'paused' },
+  });
+  assert.equal(statusUpdate.receipt.command_type, 'subscriptions.update_status');
+  const ended = await call(checker, 'cancel_subscription', { ...target, immediate: true });
+  assert.equal(ended.subscription.status, 'expired');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('governed membership enrollment and renewal require matching settled payments', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'subscriptions.membership.enroll',
+    'subscriptions.membership.renew',
+  ]);
+  const customer = await commerce.customers.create({
+    email: 'purchaser@example.com',
+    firstName: 'Paid',
+    lastName: 'Member',
+  });
+  const plan = await commerce.subscriptions.createPlan({
+    name: 'Membership',
+    priceExact: '10.00',
+    billingInterval: 'monthly',
+  });
+  await commerce.subscriptions.activatePlan(plan.id);
+  const order = await commerce.orders.create({
+    customerId: customer.id,
+    items: [{ sku: 'MEMBER', name: 'Membership', quantity: 1, unitPriceExact: '10.00' }],
+  });
+  await commerce.orders.updateStatus(order.id, 'confirmed');
+  const payment = await commerce.payments.create({
+    customerId: customer.id,
+    orderId: order.id,
+    amountExact: '10.00',
+    currency: 'USD',
+  });
+  const purchase = { paymentId: payment.id, planId: plan.id };
+  const pending = await checker.executeTool('enroll_paid_membership', purchase);
+  assert.equal(pending.ok, false);
+  await commerce.payments.markCompleted(payment.id);
+  const enrolled = await call(checker, 'enroll_paid_membership', purchase);
+  assert.equal(enrolled.subscription.next_billing_date, null);
+  assert.equal(
+    (await call(checker, 'enroll_paid_membership', purchase)).subscription.id,
+    enrolled.subscription.id,
+  );
+  const renewal = await commerce.payments.create({
+    customerId: customer.id,
+    amountExact: '11.25',
+    currency: 'USD',
+  });
+  await commerce.payments.markCompleted(renewal.id);
+  const params = {
+    subscriptionId: enrolled.subscription.id,
+    paymentId: renewal.id,
+    invoiceKey: 'processor:inv1',
+    periodStart: '2027-01-01T00:00:00Z',
+    periodEnd: '2027-02-01T00:00:00Z',
+    tax: '1.25',
+  };
+  const { billingCycle } = await call(checker, 'record_paid_renewal', params);
+  assert.equal(billingCycle.status, 'paid');
+  assert.equal(billingCycle.tax, '1.25');
+  assert.equal(
+    (await call(checker, 'record_paid_renewal', params)).billingCycle.id,
+    billingCycle.id,
+  );
+  assert.equal(
+    (await checker.executeTool('record_paid_renewal', { ...params, tax: '1.10' })).ok,
+    false,
+  );
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict supplier inbound shipment receipts cap the quantity across retries', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'warehouse.inbound.create',
+    'warehouse.inbound.in_transit',
+    'warehouse.inbound.arrive',
+    'warehouse.inbound.receive_line',
+    'warehouse.inbound.cancel',
+  ]);
+  const supplier = await commerce.purchaseOrders.createSupplier({ name: 'Receiving supplier' });
+  const product = await commerce.products.create({ name: 'Inbound goods' });
+  const request = {
+    supplierId: supplier.id,
+    items: [{ productId: product.id, sku: 'INBOUND-FRACTION', quantityExpected: '1.375' }],
+  };
+  const create = async () =>
+    (await call(checker, 'create_inbound_shipment', request)).inboundShipment;
+  const cancelled = await create();
+  assert.equal(
+    (await call(checker, 'cancel_inbound_shipment', { shipmentId: cancelled.id })).inboundShipment
+      .status,
+    'cancelled',
+  );
+  const inbound = await create();
+  const target = { shipmentId: inbound.id };
+  await call(checker, 'mark_inbound_shipment_in_transit', target);
+  await call(checker, 'mark_inbound_shipment_arrived', target);
+  const line = { ...target, itemId: inbound.items[0].id, quantity: '0.375' };
+  const options = { idempotencyKey: 'inbound-first-line' };
+  const send = () => checker.executeTool('receive_inbound_shipment_line', line, options);
+  const first = await send();
+  assert.equal(first.result.inboundShipment.status, 'partially_received');
+  assert.equal((await send()).result.receipt.receipt_id, first.result.receipt.receipt_id);
+  assert.equal(
+    (await checker.executeTool('receive_inbound_shipment_line', { ...line, quantity: '1.1' })).ok,
+    false,
+  );
+  const full = (await call(checker, 'receive_inbound_shipment_line', { ...line, quantity: '1' }))
+    .inboundShipment;
+  assert.equal(full.status, 'received');
+  assert.equal(full.items[0].quantity_received, '1.375');
+  assert.equal((await checker.executeTool('cancel_inbound_shipment', target)).ok, false);
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict payment failure and cancellation release the order money guard', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'payments.fail',
+    'payments.cancel',
+    'orders.transition',
+    'inventory.order.fulfill',
+  ]);
+  const customer = await commerce.customers.create({
+    email: 'cancellation@example.invalid',
+    firstName: 'Payment',
+    lastName: 'Test',
+  });
+  const sku = 'POST-SHIPPED';
+  await commerce.inventory.createItem({ sku, name: 'Goods', initialQuantity: 5 });
+  const makeOrder = () =>
+    commerce.orders.create({
+      customerId: customer.id,
+      items: [{ sku, name: 'Goods', quantity: 1, unitPriceExact: '8' }],
+    });
+  const order = await makeOrder();
+  const target = { orderId: order.id };
+  const pay = () =>
+    commerce.payments.create({
+      ...target,
+      customerId: customer.id,
+      amountExact: '8',
+      currency: 'USD',
+    });
+  const first = await pay();
+  assert.equal((await checker.executeTool('cancel_order', target)).ok, false);
+  const failed = await call(checker, 'mark_failed_payment', {
+    paymentId: first.id,
+    reason: 'Declined',
+    code: 'X',
+  });
+  assert.equal(failed.payment.failure_code, 'X');
+  const second = await pay();
+  assert.equal(
+    (await call(checker, 'cancel_payment', { paymentId: second.id })).payment.status,
+    'cancelled',
+  );
+  assert.equal((await call(checker, 'cancel_order', target)).order.status, 'cancelled');
+  const shipped = await makeOrder();
+  const stock = { orderId: shipped.id };
+  assert.equal((await commerce.inventory.getStock(sku)).totalAllocated, '1');
+  assert.equal((await checker.executeTool('fulfill_order_stock', stock)).ok, false);
+  await commerce.orders.ship(shipped.id);
+  await call(checker, 'fulfill_order_stock', stock);
+  await call(checker, 'fulfill_order_stock', stock);
+  assert.equal((await commerce.inventory.getStock(sku)).totalOnHand, '4');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict lot quarantine fences linked serials and preserves fractional stock', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'lots.create',
+    'lots.quarantine',
+    'lots.release_quarantine',
+    'serials.create',
+    'serials.sell',
+    'serials.quarantine',
+  ]);
+  const sku = 'TRACE-SKU';
+  const { lot } = await call(checker, 'create_lot', {
+    sku,
+    lotNumber: 'TRACE-LOT',
+    quantityProduced: '2.125',
+  });
+  assert.equal(lot.quantity_produced, '2.125');
+  const { serial } = await call(checker, 'create_serial', {
+    sku,
+    serial: 'TRACE-1',
+    lotNumber: lot.lot_number,
+  });
+  assert.equal(serial.lot_id, lot.id);
+  const customer = await commerce.customers.create({
+    email: 'trace@example.invalid',
+    firstName: 'Serial',
+    lastName: 'Buyer',
+  });
+  const sale = { serialId: serial.id, customerId: customer.id };
+  const { lot: held } = await call(checker, 'quarantine_lot', {
+    lotId: lot.id,
+    reason: 'Supplier recall',
+  });
+  assert.equal(held.quantity_quarantined, '2.125');
+  assert.equal((await checker.executeTool('mark_serial_sold', sale)).ok, false);
+  await call(checker, 'release_lot_quarantine', { lotId: lot.id });
+  assert.equal(
+    (await call(checker, 'mark_serial_sold', sale)).serial.current_owner_id,
+    customer.id,
+  );
+  const second = (await call(checker, 'create_serial', { sku, serial: 'TRACE-2' })).serial;
+  assert.equal(
+    (await call(checker, 'quarantine_serial', { serialId: second.id, reason: 'Damage' })).serial
+      .status,
+    'quarantined',
+  );
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict quality inspection, NCR disposition and hold release retain their audit records', async (t) => {
+  const { checker, commerce, dbPath } = await fixture(t, 'all', [
+    'quality.inspection.create',
+    'quality.inspection.start',
+    'quality.inspection.complete',
+    'quality.ncr.create',
+    'quality.ncr.close',
+    'quality.hold.create',
+    'quality.hold.release',
+  ]);
+  const sku = 'QC-SKU';
+  const inspection = (
+    await call(checker, 'create_inspection', {
+      inspectionType: 'Incoming',
+      referenceType: 'receipt',
+      referenceId: 'ed66b4ba-d852-4003-9b7e-e14473ebce80',
+      items: [{ sku, quantityToInspect: '1.125' }],
+    })
+  ).inspection;
+  const target = { inspectionId: inspection.id };
+  await call(checker, 'start_inspection', target);
+  assert.equal((await checker.executeTool('complete_inspection', target)).ok, false);
+  await commerce.quality.recordInspectionResult({
+    itemId: inspection.items[0].id,
+    quantityPassed: '1.125',
+    quantityFailed: '0',
+    result: 'pass',
+  });
+  assert.equal((await call(checker, 'complete_inspection', target)).inspection.status, 'passed');
+  const report = (
+    await call(checker, 'create_ncr', {
+      sku,
+      source: 'supplier',
+      severity: 'minor',
+      description: 'Damage',
+      quantityAffected: '0.125',
+    })
+  ).ncr;
+  const close = { ncrId: report.id, disposition: 'scrap', dispositionQuantity: '0.125' };
+  assert.equal((await checker.executeTool('close_ncr', { ncrId: report.id })).ok, false);
+  sqliteExec(
+    dbPath,
+    "CREATE TRIGGER reject_ncr_close BEFORE UPDATE OF status ON non_conformances WHEN NEW.status='closed' BEGIN SELECT RAISE(ABORT,'test close refusal'); END;",
+  );
+  assert.equal((await checker.executeTool('close_ncr', close)).ok, false);
+  assert.equal(
+    sqliteGet(dbPath, 'SELECT disposition FROM non_conformances WHERE id=?', [report.id])
+      .disposition,
+    null,
+  );
+  sqliteExec(dbPath, 'DROP TRIGGER reject_ncr_close');
+  assert.equal((await call(checker, 'close_ncr', close)).ncr.status, 'closed');
+  const { hold } = await call(checker, 'create_quality_hold', {
+    sku,
+    quantityHeld: '0.125',
+    reason: 'Damage',
+    holdType: 'damage',
+    placedBy: 'spoofed',
+  });
+  assert.equal(hold.placed_by, 'checker');
+  const release = await call(checker, 'release_quality_hold', {
+    holdId: hold.id,
+    releasedBy: 'spoofed',
+    notes: 'Inspected',
+  });
+  assert.equal(release.hold.released_by, 'checker');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict subledgers post exact depreciation, asset disposal and revenue recognition', async (t) => {
+  const { checker, commerce } = await fixture(t, 'finance', [
+    'assets.create',
+    'assets.place_in_service',
+    'assets.dispose',
+    'assets.write_off',
+    'assets.schedule.generate',
+    'assets.depreciation.post',
+    'revenue.contract.create',
+    'revenue.schedule.generate',
+    'revenue.recognize',
+  ]);
+  const create = async () =>
+    (
+      await call(checker, 'create_fixed_asset', {
+        name: 'Packing machine',
+        category: 'equipment',
+        acquisitionCost: '120.00',
+        acquisitionDate: '2026-01-01',
+        depreciationMethod: 'straight_line',
+        usefulLifeMonths: 12,
+      })
+    ).asset;
+  const place = async (id) =>
+    call(checker, 'place_asset_in_service', { assetId: id, inServiceDate: '2026-01-01' });
+  const asset = await create();
+  const target = { assetId: asset.id };
+  await place(asset.id);
+  const { schedule } = await call(checker, 'generate_depreciation_schedule', target);
+  assert.equal(schedule.entries.length, 12);
+  const posted = (await call(checker, 'post_depreciation', { ...target, periods: 2 })).result;
+  assert.match(posted.accumulated_depreciation, /^20(?:\.0+)?$/);
+  const disposed = await call(checker, 'dispose_fixed_asset', {
+    ...target,
+    disposalDate: '2026-03-01',
+    disposalProceeds: '105.25',
+  });
+  assert.equal(disposed.asset.disposal.gain_loss, '5.25');
+  const damaged = await create();
+  await place(damaged.id);
+  assert.equal(
+    (await call(checker, 'write_off_fixed_asset', { assetId: damaged.id, reason: 'Damaged' })).asset
+      .status,
+    'written_off',
+  );
+  const customer = await commerce.customers.create({
+    email: 'revenue@example.invalid',
+    firstName: 'Paid',
+    lastName: 'Contract',
+  });
+  const { contract } = await call(checker, 'create_revenue_contract', {
+    customerId: customer.id,
+    transactionPrice: '110.01',
+    effectiveDate: '2026-01-01',
+    obligations: [
+      {
+        description: 'Services',
+        allocatedAmount: '110.01',
+        recognitionMethod: 'ratable_over_time',
+        recognitionStart: '2026-01-01',
+        recognitionEnd: '2026-03-01',
+      },
+    ],
+  });
+  const obligation = { obligationId: contract.obligations[0].id };
+  const scheduled = (await call(checker, 'generate_revenue_schedule', obligation)).schedule;
+  assert.equal(scheduled.total_amount, '110.01');
+  const recognize = { ...obligation, through: '2026-03-31' };
+  assert.equal((await checker.executeTool('recognize_revenue', recognize)).ok, false);
+  await commerce.revenueRecognition.updateContract(contract.id, { status: 'active' });
+  const recognized = (await call(checker, 'recognize_revenue', recognize)).result;
+  assert.ok(recognized.entries.every((e) => e.status === 'recognized'));
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });

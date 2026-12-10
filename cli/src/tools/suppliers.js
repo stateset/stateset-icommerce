@@ -25,6 +25,10 @@ const purchaseLines = z
   .min(1)
   .max(100);
 
+export function parsePurchaseLines(items) {
+  return purchaseLines.parse(JSON.parse(items));
+}
+
 /**
  * Supplier tool definitions
  */
@@ -168,7 +172,7 @@ export const supplierTools = [
 
       let items;
       try {
-        items = purchaseLines.parse(JSON.parse(params.items));
+        items = parsePurchaseLines(params.items);
       } catch (err) {
         return {
           success: false,

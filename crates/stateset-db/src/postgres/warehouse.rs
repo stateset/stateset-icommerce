@@ -335,10 +335,19 @@ impl PgWarehouseRepository {
     }
 
     pub async fn create_warehouse_async(&self, input: CreateWarehouse) -> Result<Warehouse> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::create_warehouse_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn create_warehouse_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateWarehouse,
+    ) -> Result<Warehouse> {
         let now = Utc::now();
         let address_json = serde_json::to_value(&input.address).unwrap_or_default();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row: (i32,) = sqlx::query_as(
             r#"
             INSERT INTO warehouses (code, name, warehouse_type, address_json, timezone, is_active, created_at, updated_at)
@@ -370,7 +379,6 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(Warehouse {
             id: row.0,
@@ -687,12 +695,21 @@ impl PgWarehouseRepository {
     }
 
     pub async fn create_location_async(&self, input: CreateLocation) -> Result<Location> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::create_location_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn create_location_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateLocation,
+    ) -> Result<Location> {
         let now = Utc::now();
         let code = input.code.clone().unwrap_or_else(|| Self::generate_location_code(&input));
         let is_pickable = input.is_pickable.unwrap_or(true);
         let is_receivable = input.is_receivable.unwrap_or(true);
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row: (i32,) = sqlx::query_as(
             r#"
             INSERT INTO locations (
@@ -736,7 +753,6 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(Location {
             id: row.0,
@@ -1474,22 +1490,39 @@ impl PgWarehouseRepository {
     }
 
     pub async fn get_cycle_count_async(&self, id: Uuid) -> Result<Option<CycleCount>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::read_cycle_count_on(&mut conn, id).await
+    }
+
+    async fn read_cycle_count_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<CycleCount>> {
         let row = sqlx::query_as::<_, CycleCountRow>("SELECT * FROM cycle_counts WHERE id = $1")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(map_db_error)?;
         let Some(row) = row else { return Ok(None) };
         let mut cc = Self::row_to_cycle_count(row)?;
-        cc.lines = Self::load_cycle_count_lines(&self.pool, id).await?;
+        cc.lines = Self::load_cycle_count_lines(conn, id).await?;
         Ok(Some(cc))
     }
 
     pub async fn create_cycle_count_async(&self, input: CreateCycleCount) -> Result<CycleCount> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::create_cycle_count_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn create_cycle_count_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCycleCount,
+    ) -> Result<CycleCount> {
         input.validate()?;
         let id = Uuid::new_v4();
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             "INSERT INTO cycle_counts (id, warehouse_id, location_id, status, scheduled_date, counted_by, created_at, updated_at)
@@ -1556,9 +1589,8 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_cycle_count_async(id).await?.ok_or_else(|| {
+        Self::read_cycle_count_on(tx.as_mut(), id).await?.ok_or_else(|| {
             CommerceError::DatabaseError("Failed to retrieve created cycle count".into())
         })
     }
@@ -1625,6 +1657,16 @@ impl PgWarehouseRepository {
         next: CycleCountStatus,
     ) -> Result<CycleCount> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::transition_cycle_count_tx(&mut tx, id, next).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn transition_cycle_count_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        next: CycleCountStatus,
+    ) -> Result<CycleCount> {
         let current_status: String =
             sqlx::query_scalar("SELECT status FROM cycle_counts WHERE id = $1 FOR UPDATE")
                 .bind(id)
@@ -1668,9 +1710,8 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_cycle_count_async(id).await?.ok_or_else(|| {
+        Self::read_cycle_count_on(tx.as_mut(), id).await?.ok_or_else(|| {
             CommerceError::DatabaseError("Failed to retrieve updated cycle count".into())
         })
     }
@@ -1690,7 +1731,18 @@ impl PgWarehouseRepository {
         id: Uuid,
         counts: Vec<RecordCycleCountLine>,
     ) -> Result<CycleCount> {
-        for count in &counts {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::record_cycle_counts_tx(&mut tx, id, &counts).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn record_cycle_counts_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        counts: &[RecordCycleCountLine],
+    ) -> Result<CycleCount> {
+        for count in counts {
             count.validate()?;
         }
 
@@ -1700,7 +1752,6 @@ impl PgWarehouseRepository {
         // let a concurrent `complete_cycle_count` land in between, so counts
         // were recorded onto an already-completed count whose variances had
         // already been applied to stock.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let current_status: String =
             sqlx::query_scalar("SELECT status FROM cycle_counts WHERE id = $1 FOR UPDATE")
                 .bind(id)
@@ -1715,7 +1766,7 @@ impl PgWarehouseRepository {
         }
         let lines = Self::load_cycle_count_lines(tx.as_mut(), id).await?;
 
-        for count in &counts {
+        for count in counts {
             let line = lines
                 .iter()
                 .find(|l| l.sku == count.sku && l.lot_id == count.lot_id)
@@ -1767,14 +1818,23 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_cycle_count_async(id).await?.ok_or_else(|| {
+        Self::read_cycle_count_on(tx.as_mut(), id).await?.ok_or_else(|| {
             CommerceError::DatabaseError("Failed to retrieve updated cycle count".into())
         })
     }
 
     pub async fn complete_cycle_count_async(&self, id: Uuid) -> Result<CycleCount> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::complete_cycle_count_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn complete_cycle_count_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<CycleCount> {
         let now = Utc::now();
 
         // The status guard, the variance adjustments and the status flip all
@@ -1784,7 +1844,6 @@ impl PgWarehouseRepository {
         // pass `can_transition_to` and each apply the same variance adjustment,
         // multiplying stock. SQLite already read the status inside its
         // IMMEDIATE transaction; this brings Postgres to parity.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let current_status: String =
             sqlx::query_scalar("SELECT status FROM cycle_counts WHERE id = $1 FOR UPDATE")
@@ -1846,7 +1905,7 @@ impl PgWarehouseRepository {
                 continue;
             }
             super::stock_move::post(
-                &mut tx,
+                tx,
                 &crate::stock_move::StockMove {
                     id: Uuid::new_v4(),
                     sku: &line.sku,
@@ -1903,9 +1962,8 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_cycle_count_async(id).await?.ok_or_else(|| {
+        Self::read_cycle_count_on(tx.as_mut(), id).await?.ok_or_else(|| {
             CommerceError::DatabaseError("Failed to retrieve completed cycle count".into())
         })
     }

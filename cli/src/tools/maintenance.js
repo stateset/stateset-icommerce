@@ -13,9 +13,7 @@
  * - `export_full_data` / `import_full_data` move business records as versioned JSON.
  *   Backend-independent and diffable, but IDs are re-minted on import.
  *
- * All three write operations are gated behind `--apply`: restore replaces a
- * database file, import mutates the store, and backup writes to the filesystem
- * outside the store.
+ * Database and filesystem writes require `--apply`, including backups and structured exports.
  */
 
 import { z } from 'zod';
@@ -127,8 +125,9 @@ export const maintenanceTools = withPolicyDomain('maintenance', [
         .optional()
         .describe('Restrict the export to these domains (default: all)'),
     },
-    permission: 'read',
-    handler: async ({ commerce, params }) => {
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Export store data', params);
       const resolved = resolveMaintenance(commerce);
       if (!resolved.ok) {
         return resolved.error;

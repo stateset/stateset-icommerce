@@ -56,136 +56,65 @@ struct RevenueScheduleEntryRow {
 }
 
 impl PgRevenueRecognitionRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    async fn load_full_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<RevenueContract>> {
+        let row = sqlx::query_as::<_, RevenueContractRow>(
+            "SELECT * FROM revenue_contracts WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+        match row {
+            Some(row) => {
+                let mut head = Self::row_to_contract(row)?;
+                head.obligations = Self::load_obligations_on(conn, id).await?;
+                Ok(Some(head))
+            }
+            None => Ok(None),
+        }
     }
-
-    fn parse_field<T: std::str::FromStr>(raw: &str, field: &str) -> Result<T>
-    where
-        T::Err: std::fmt::Display,
-    {
-        raw.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid revenue_contract.{field} '{raw}': {e}"))
-        })
-    }
-
-    fn row_to_contract(row: RevenueContractRow) -> Result<RevenueContract> {
-        Ok(RevenueContract {
-            id: row.id,
-            contract_number: row.contract_number,
-            customer_id: row.customer_id,
-            order_id: row.order_id,
-            invoice_id: row.invoice_id,
-            transaction_price: row.transaction_price,
-            currency: Self::parse_field::<CurrencyCode>(&row.currency, "currency")?,
-            status: Self::parse_field::<RevenueContractStatus>(&row.status, "status")?,
-            effective_date: row.effective_date,
-            obligations: Vec::new(),
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_obligation(row: PerformanceObligationRow) -> Result<PerformanceObligation> {
-        Ok(PerformanceObligation {
-            id: row.id,
-            contract_id: row.contract_id,
-            description: row.description,
-            standalone_selling_price: row.standalone_selling_price,
-            allocated_amount: row.allocated_amount,
-            recognition_method: serde_json::from_str::<RecognitionMethod>(&row.recognition_method)
-                .map_err(|e| {
-                    CommerceError::DatabaseError(format!(
-                        "Invalid performance_obligation.recognition_method: {e}"
-                    ))
-                })?,
-            recognized_amount: row.recognized_amount,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_entry(row: RevenueScheduleEntryRow) -> Result<RevenueScheduleEntry> {
-        Ok(RevenueScheduleEntry {
-            period: u32::try_from(row.period).unwrap_or(0),
-            period_start: row.period_start,
-            amount: row.amount,
-            status: Self::parse_field::<RevenueEntryStatus>(&row.status, "entry.status")?,
-        })
-    }
-
-    async fn load_obligations_async(
-        &self,
+    async fn load_obligations_on(
+        conn: &mut sqlx::PgConnection,
         contract_id: Uuid,
     ) -> Result<Vec<PerformanceObligation>> {
         let rows = sqlx::query_as::<_, PerformanceObligationRow>(
             "SELECT * FROM performance_obligations WHERE contract_id = $1 ORDER BY created_at, id",
         )
         .bind(contract_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(map_db_error)?;
         rows.into_iter().map(Self::row_to_obligation).collect()
     }
-
-    async fn load_full_async(&self, id: Uuid) -> Result<Option<RevenueContract>> {
-        let row = sqlx::query_as::<_, RevenueContractRow>(
-            "SELECT * FROM revenue_contracts WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-        match row {
-            Some(row) => {
-                let mut head = Self::row_to_contract(row)?;
-                head.obligations = self.load_obligations_async(id).await?;
-                Ok(Some(head))
-            }
-            None => Ok(None),
-        }
-    }
-
-    async fn load_entries_async(&self, obligation_id: Uuid) -> Result<Vec<RevenueScheduleEntry>> {
+    async fn load_entries_on(
+        conn: &mut sqlx::PgConnection,
+        obligation_id: Uuid,
+    ) -> Result<Vec<RevenueScheduleEntry>> {
         let rows = sqlx::query_as::<_, RevenueScheduleEntryRow>(
             "SELECT * FROM revenue_schedule_entries WHERE obligation_id = $1 ORDER BY period",
         )
         .bind(obligation_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(map_db_error)?;
         rows.into_iter().map(Self::row_to_entry).collect()
     }
-
-    async fn require_obligation_locked(
+    pub(super) async fn create_contract_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        id: Uuid,
-    ) -> Result<PerformanceObligation> {
-        let row = sqlx::query_as::<_, PerformanceObligationRow>(
-            "SELECT * FROM performance_obligations WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        row.map(Self::row_to_obligation).transpose()?.ok_or(CommerceError::NotFound)
-    }
-
-    /// Create a revenue contract with obligations (async)
-    pub async fn create_contract_async(
-        &self,
-        input: CreateRevenueContract,
+        input: &CreateRevenueContract,
     ) -> Result<RevenueContract> {
         input.validate()?;
         let id = Uuid::new_v4();
         let now = Utc::now();
         let contract_number =
             input.contract_number.clone().unwrap_or_else(generate_revenue_contract_number);
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
         if let Some(invoice) = input.invoice_id {
             super::revenue_invoice::validate_link(
-                &mut tx,
+                tx,
                 id,
                 invoice,
                 input.customer_id,
@@ -250,8 +179,317 @@ impl PgRevenueRecognitionRepository {
             },
         )
         .await?;
+        Self::load_full_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn generate_schedule_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        obligation_id: Uuid,
+    ) -> Result<RevenueSchedule> {
+        let obligation = Self::require_obligation_locked(tx, obligation_id).await?;
+        // A cancelled contract is dead: generating (or regenerating) a
+        // recognition schedule for it would tee up revenue that must never
+        // be recognized.
+        let contract_status: String =
+            sqlx::query_scalar("SELECT status FROM revenue_contracts WHERE id = $1")
+                .bind(obligation.contract_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if contract_status == "cancelled" {
+            return Err(CommerceError::Conflict(
+                "cannot generate a revenue schedule for a cancelled contract".into(),
+            ));
+        }
+        let recognized: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM revenue_schedule_entries WHERE obligation_id = $1 AND status = 'recognized'",
+        )
+        .bind(obligation_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if recognized > 0 {
+            return Err(CommerceError::Conflict(
+                "cannot regenerate a schedule with recognized revenue entries".into(),
+            ));
+        }
+        let recognition_date: NaiveDate =
+            sqlx::query_scalar("SELECT effective_date FROM revenue_contracts WHERE id = $1")
+                .bind(obligation.contract_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let currency: CurrencyCode =
+            sqlx::query_scalar::<_, String>("SELECT currency FROM revenue_contracts WHERE id = $1")
+                .bind(obligation.contract_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .parse()
+                .map_err(|_| CommerceError::ValidationError("Invalid contract currency".into()))?;
+        let entries = generate_revenue_schedule_for_currency(
+            obligation.recognition_method,
+            obligation.allocated_amount,
+            recognition_date,
+            currency,
+        );
+        if entries.is_empty() {
+            return Err(CommerceError::ValidationError(
+                "cannot generate a time-based revenue schedule for this obligation".into(),
+            ));
+        }
+        sqlx::query("DELETE FROM revenue_schedule_entries WHERE obligation_id = $1")
+            .bind(obligation_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        for e in &entries {
+            sqlx::query(
+                "INSERT INTO revenue_schedule_entries (obligation_id, period, period_start, amount, status)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(obligation_id)
+            .bind(i32::try_from(e.period).unwrap_or(i32::MAX))
+            .bind(e.period_start)
+            .bind(e.amount)
+            .bind(e.status.to_string())
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+        let ob_str = obligation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_schedule.generated",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": obligation.contract_id.to_string(),
+                    "total_amount": obligation.allocated_amount.to_string(),
+                    "period_count": entries.len(),
+                }),
+            },
+        )
+        .await?;
+        Ok(RevenueSchedule {
+            obligation_id,
+            method: obligation.recognition_method,
+            total_amount: obligation.allocated_amount,
+            entries,
+        })
+    }
+    pub(super) async fn recognize_period_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        obligation_id: Uuid,
+        through: NaiveDate,
+    ) -> Result<RevenueSchedule> {
+        let obligation = Self::require_obligation_locked(tx, obligation_id).await?;
+        // Revenue may only be recognized on a live contract: a draft has not
+        // been agreed and a cancelled contract is dead. Completed stays
+        // allowed so a retry after a final recognition remains an idempotent
+        // no-op. Mirrors the SQLite backend.
+        let contract_status: String =
+            sqlx::query_scalar("SELECT status FROM revenue_contracts WHERE id = $1")
+                .bind(obligation.contract_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if matches!(contract_status.as_str(), "draft" | "cancelled") {
+            return Err(CommerceError::Conflict(format!(
+                "cannot recognize revenue on a {contract_status} contract"
+            )));
+        }
+        let total_entries: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM revenue_schedule_entries WHERE obligation_id = $1",
+        )
+        .bind(obligation_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if total_entries == 0 {
+            return Err(CommerceError::Conflict(
+                "no revenue schedule has been generated for this obligation".into(),
+            ));
+        }
+        let newly_recognized: Option<Decimal> = sqlx::query_scalar(
+            "SELECT SUM(amount) FROM revenue_schedule_entries WHERE obligation_id = $1 AND status = 'deferred' AND period_start <= $2",
+        )
+        .bind(obligation_id)
+        .bind(through)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let newly_recognized = newly_recognized.unwrap_or(Decimal::ZERO);
+        let entries_recognized = sqlx::query(
+            "UPDATE revenue_schedule_entries SET status = 'recognized' WHERE obligation_id = $1 AND status = 'deferred' AND period_start <= $2",
+        )
+        .bind(obligation_id)
+        .bind(through)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        let now = Utc::now();
+        let total_recognized = obligation.recognized_amount + newly_recognized;
+        sqlx::query(
+            "UPDATE performance_obligations SET recognized_amount = recognized_amount + $1, updated_at = $2 WHERE id = $3",
+        )
+        .bind(newly_recognized)
+        .bind(now)
+        .bind(obligation_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        // Complete the contract when every obligation is fully recognized.
+        let contract_completed = sqlx::query(
+            "UPDATE revenue_contracts SET status = 'completed', updated_at = $1
+             WHERE id = $2 AND status = 'active' AND NOT EXISTS (
+                 SELECT 1 FROM performance_obligations
+                 WHERE contract_id = $2 AND recognized_amount < allocated_amount
+             )",
+        )
+        .bind(now)
+        .bind(obligation.contract_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected()
+            > 0;
+        // The GL entry posts on THIS transaction: the subledger recognition
+        // and its journal entry are one atomic fact — a GL failure rolls back
+        // the recognition, so a retry recognizes and posts the full amount.
+        // Mirrors the SQLite backend.
+        self.auto_post_recognition_entry_tx(tx, obligation_id, newly_recognized, through).await?;
+
+        let ob_str = obligation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_period.recognized",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": obligation.contract_id.to_string(),
+                    "through": through.to_string(),
+                    "newly_recognized": newly_recognized.to_string(),
+                    "total_recognized": total_recognized.to_string(),
+                    "entries_recognized": entries_recognized,
+                    "contract_completed": contract_completed,
+                }),
+            },
+        )
+        .await?;
+        let entries = Self::load_entries_on(tx.as_mut(), obligation_id).await?;
+        Ok(RevenueSchedule {
+            obligation_id,
+            method: obligation.recognition_method,
+            total_amount: entries.iter().map(|e| e.amount).sum(),
+            entries,
+        })
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn parse_field<T: std::str::FromStr>(raw: &str, field: &str) -> Result<T>
+    where
+        T::Err: std::fmt::Display,
+    {
+        raw.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid revenue_contract.{field} '{raw}': {e}"))
+        })
+    }
+
+    fn row_to_contract(row: RevenueContractRow) -> Result<RevenueContract> {
+        Ok(RevenueContract {
+            id: row.id,
+            contract_number: row.contract_number,
+            customer_id: row.customer_id,
+            order_id: row.order_id,
+            invoice_id: row.invoice_id,
+            transaction_price: row.transaction_price,
+            currency: Self::parse_field::<CurrencyCode>(&row.currency, "currency")?,
+            status: Self::parse_field::<RevenueContractStatus>(&row.status, "status")?,
+            effective_date: row.effective_date,
+            obligations: Vec::new(),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_obligation(row: PerformanceObligationRow) -> Result<PerformanceObligation> {
+        Ok(PerformanceObligation {
+            id: row.id,
+            contract_id: row.contract_id,
+            description: row.description,
+            standalone_selling_price: row.standalone_selling_price,
+            allocated_amount: row.allocated_amount,
+            recognition_method: serde_json::from_str::<RecognitionMethod>(&row.recognition_method)
+                .map_err(|e| {
+                    CommerceError::DatabaseError(format!(
+                        "Invalid performance_obligation.recognition_method: {e}"
+                    ))
+                })?,
+            recognized_amount: row.recognized_amount,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_entry(row: RevenueScheduleEntryRow) -> Result<RevenueScheduleEntry> {
+        Ok(RevenueScheduleEntry {
+            period: u32::try_from(row.period).unwrap_or(0),
+            period_start: row.period_start,
+            amount: row.amount,
+            status: Self::parse_field::<RevenueEntryStatus>(&row.status, "entry.status")?,
+        })
+    }
+
+    async fn load_obligations_async(
+        &self,
+        contract_id: Uuid,
+    ) -> Result<Vec<PerformanceObligation>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::load_obligations_on(&mut conn, contract_id).await
+    }
+
+    async fn load_full_async(&self, id: Uuid) -> Result<Option<RevenueContract>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::load_full_on(&mut conn, id).await
+    }
+
+    async fn load_entries_async(&self, obligation_id: Uuid) -> Result<Vec<RevenueScheduleEntry>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::load_entries_on(&mut conn, obligation_id).await
+    }
+
+    async fn require_obligation_locked(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<PerformanceObligation> {
+        let row = sqlx::query_as::<_, PerformanceObligationRow>(
+            "SELECT * FROM performance_obligations WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        row.map(Self::row_to_obligation).transpose()?.ok_or(CommerceError::NotFound)
+    }
+
+    /// Create a revenue contract with obligations (async)
+    pub async fn create_contract_async(
+        &self,
+        input: CreateRevenueContract,
+    ) -> Result<RevenueContract> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_contract_tx(&mut tx, &input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.load_full_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Get a revenue contract with obligations (async)
@@ -434,100 +672,9 @@ impl PgRevenueRecognitionRepository {
     /// Generate and persist the recognition schedule (async)
     pub async fn generate_schedule_async(&self, obligation_id: Uuid) -> Result<RevenueSchedule> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let obligation = Self::require_obligation_locked(&mut tx, obligation_id).await?;
-        // A cancelled contract is dead: generating (or regenerating) a
-        // recognition schedule for it would tee up revenue that must never
-        // be recognized.
-        let contract_status: String =
-            sqlx::query_scalar("SELECT status FROM revenue_contracts WHERE id = $1")
-                .bind(obligation.contract_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        if contract_status == "cancelled" {
-            return Err(CommerceError::Conflict(
-                "cannot generate a revenue schedule for a cancelled contract".into(),
-            ));
-        }
-        let recognized: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM revenue_schedule_entries WHERE obligation_id = $1 AND status = 'recognized'",
-        )
-        .bind(obligation_id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if recognized > 0 {
-            return Err(CommerceError::Conflict(
-                "cannot regenerate a schedule with recognized revenue entries".into(),
-            ));
-        }
-        let recognition_date: NaiveDate =
-            sqlx::query_scalar("SELECT effective_date FROM revenue_contracts WHERE id = $1")
-                .bind(obligation.contract_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        let currency: CurrencyCode =
-            sqlx::query_scalar::<_, String>("SELECT currency FROM revenue_contracts WHERE id = $1")
-                .bind(obligation.contract_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .parse()
-                .map_err(|_| CommerceError::ValidationError("Invalid contract currency".into()))?;
-        let entries = generate_revenue_schedule_for_currency(
-            obligation.recognition_method,
-            obligation.allocated_amount,
-            recognition_date,
-            currency,
-        );
-        if entries.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "cannot generate a time-based revenue schedule for this obligation".into(),
-            ));
-        }
-        sqlx::query("DELETE FROM revenue_schedule_entries WHERE obligation_id = $1")
-            .bind(obligation_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        for e in &entries {
-            sqlx::query(
-                "INSERT INTO revenue_schedule_entries (obligation_id, period, period_start, amount, status)
-                 VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(obligation_id)
-            .bind(i32::try_from(e.period).unwrap_or(i32::MAX))
-            .bind(e.period_start)
-            .bind(e.amount)
-            .bind(e.status.to_string())
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-        let ob_str = obligation_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "revenue_schedule.generated",
-                aggregate_type: "revenue_obligation",
-                aggregate_id: &ob_str,
-                payload: serde_json::json!({
-                    "obligation_id": &ob_str,
-                    "contract_id": obligation.contract_id.to_string(),
-                    "total_amount": obligation.allocated_amount.to_string(),
-                    "period_count": entries.len(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::generate_schedule_tx(&mut tx, obligation_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(RevenueSchedule {
-            obligation_id,
-            method: obligation.recognition_method,
-            total_amount: obligation.allocated_amount,
-            entries,
-        })
+        Ok(result)
     }
 
     /// Get the persisted recognition schedule (async)
@@ -561,112 +708,9 @@ impl PgRevenueRecognitionRepository {
         through: NaiveDate,
     ) -> Result<RevenueSchedule> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let obligation = Self::require_obligation_locked(&mut tx, obligation_id).await?;
-        // Revenue may only be recognized on a live contract: a draft has not
-        // been agreed and a cancelled contract is dead. Completed stays
-        // allowed so a retry after a final recognition remains an idempotent
-        // no-op. Mirrors the SQLite backend.
-        let contract_status: String =
-            sqlx::query_scalar("SELECT status FROM revenue_contracts WHERE id = $1")
-                .bind(obligation.contract_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        if matches!(contract_status.as_str(), "draft" | "cancelled") {
-            return Err(CommerceError::Conflict(format!(
-                "cannot recognize revenue on a {contract_status} contract"
-            )));
-        }
-        let total_entries: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM revenue_schedule_entries WHERE obligation_id = $1",
-        )
-        .bind(obligation_id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if total_entries == 0 {
-            return Err(CommerceError::Conflict(
-                "no revenue schedule has been generated for this obligation".into(),
-            ));
-        }
-        let newly_recognized: Option<Decimal> = sqlx::query_scalar(
-            "SELECT SUM(amount) FROM revenue_schedule_entries WHERE obligation_id = $1 AND status = 'deferred' AND period_start <= $2",
-        )
-        .bind(obligation_id)
-        .bind(through)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let newly_recognized = newly_recognized.unwrap_or(Decimal::ZERO);
-        let entries_recognized = sqlx::query(
-            "UPDATE revenue_schedule_entries SET status = 'recognized' WHERE obligation_id = $1 AND status = 'deferred' AND period_start <= $2",
-        )
-        .bind(obligation_id)
-        .bind(through)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        let now = Utc::now();
-        let total_recognized = obligation.recognized_amount + newly_recognized;
-        sqlx::query(
-            "UPDATE performance_obligations SET recognized_amount = recognized_amount + $1, updated_at = $2 WHERE id = $3",
-        )
-        .bind(newly_recognized)
-        .bind(now)
-        .bind(obligation_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        // Complete the contract when every obligation is fully recognized.
-        let contract_completed = sqlx::query(
-            "UPDATE revenue_contracts SET status = 'completed', updated_at = $1
-             WHERE id = $2 AND status = 'active' AND NOT EXISTS (
-                 SELECT 1 FROM performance_obligations
-                 WHERE contract_id = $2 AND recognized_amount < allocated_amount
-             )",
-        )
-        .bind(now)
-        .bind(obligation.contract_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected()
-            > 0;
-        // The GL entry posts on THIS transaction: the subledger recognition
-        // and its journal entry are one atomic fact — a GL failure rolls back
-        // the recognition, so a retry recognizes and posts the full amount.
-        // Mirrors the SQLite backend.
-        self.auto_post_recognition_entry_tx(&mut tx, obligation_id, newly_recognized, through)
-            .await?;
-
-        let ob_str = obligation_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "revenue_period.recognized",
-                aggregate_type: "revenue_obligation",
-                aggregate_id: &ob_str,
-                payload: serde_json::json!({
-                    "obligation_id": &ob_str,
-                    "contract_id": obligation.contract_id.to_string(),
-                    "through": through.to_string(),
-                    "newly_recognized": newly_recognized.to_string(),
-                    "total_recognized": total_recognized.to_string(),
-                    "entries_recognized": entries_recognized,
-                    "contract_completed": contract_completed,
-                }),
-            },
-        )
-        .await?;
+        let result = self.recognize_period_tx(&mut tx, obligation_id, through).await?;
         tx.commit().await.map_err(map_db_error)?;
-        let entries = self.load_entries_async(obligation_id).await?;
-        Ok(RevenueSchedule {
-            obligation_id,
-            method: obligation.recognition_method,
-            total_amount: entries.iter().map(|e| e.amount).sum(),
-            entries,
-        })
+        Ok(result)
     }
 
     /// Create and post a balanced revenue-recognition journal entry

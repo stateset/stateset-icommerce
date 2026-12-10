@@ -100,7 +100,9 @@ it('cannot replay a mutation outside the current toolkit capabilities', async (t
   const execution = await writer.executeTool('create_customer', customerParams);
   assert.equal(execution.success, true);
   const reader = create({ capabilities: ['read:*'] });
-  const replay = await reader.executeTool('agentic_replay_mutation', {
+  assert.ok(!reader.getRawTools().some(({ name }) => name === 'agentic_replay_mutation'));
+  const replayOnly = create({ capabilities: ['agentic_replay_mutation', 'read:*'] });
+  const replay = await replayOnly.executeTool('agentic_replay_mutation', {
     requestId: execution.requestId,
     tool: 'create_customer',
     dryRun: false,

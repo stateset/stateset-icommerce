@@ -215,12 +215,18 @@ impl PgTransferOrderRepository {
         Ok(Some(order))
     }
 
-    async fn require_full(&self, id: TransferOrderId) -> Result<TransferOrder> {
-        self.load_full(id).await?.ok_or(CommerceError::NotFound)
-    }
-
     /// Create a new transfer order.
     pub async fn create_async(&self, input: CreateTransferOrder) -> Result<TransferOrder> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CreateTransferOrder,
+    ) -> Result<TransferOrder> {
         if input.source_warehouse_id == input.destination_warehouse_id {
             return Err(CommerceError::ValidationError(
                 "source and destination warehouses must differ".into(),
@@ -236,8 +242,7 @@ impl PgTransferOrderRepository {
         // Human-readable number derived from a short id fragment.
         let number = format!("TO-{}", &id.to_string()[..8]);
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::validate_locations(&mut tx, input.source_location_id, input.destination_location_id)
+        Self::validate_locations(tx, input.source_location_id, input.destination_location_id)
             .await?;
 
         sqlx::query(
@@ -311,9 +316,7 @@ impl PgTransferOrderRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.require_full(id).await
+        Self::load_full_tx(tx, id).await
     }
 
     /// Get a transfer order by ID (with line items).
@@ -408,17 +411,26 @@ impl PgTransferOrderRepository {
 
     /// Mark a transfer order as shipped from the source.
     pub async fn ship_async(&self, id: TransferOrderId) -> Result<TransferOrder> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let status = Self::lock_order(&mut tx, id).await?;
+        let value = Self::ship_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn ship_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: TransferOrderId,
+    ) -> Result<TransferOrder> {
+        let now = Utc::now();
+        let status = Self::lock_order(tx, id).await?;
         if !matches!(status, TransferOrderStatus::Draft | TransferOrderStatus::Pending) {
             return Err(CommerceError::Conflict(format!(
                 "Cannot ship a transfer order in status {status}"
             )));
         }
-        let order = Self::load_full_tx(&mut tx, id).await?;
+        let order = Self::load_full_tx(tx, id).await?;
         for item in &order.items {
-            Self::post_stock(&mut tx, &order, item, item.quantity, false, now).await?;
+            Self::post_stock(tx, &order, item, item.quantity, false, now).await?;
         }
         // Shipping sets quantity_shipped = quantity on each line.
         sqlx::query(
@@ -451,8 +463,7 @@ impl PgTransferOrderRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        self.require_full(id).await
+        Self::load_full_tx(tx, id).await
     }
 
     /// Receive quantities at the destination for a single line.
@@ -477,13 +488,24 @@ impl PgTransferOrderRepository {
         item_id: TransferOrderItemId,
         quantity: Decimal,
     ) -> Result<TransferOrder> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::receive_line_tx(&mut tx, id, item_id, quantity).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn receive_line_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: TransferOrderId,
+        item_id: TransferOrderItemId,
+        quantity: Decimal,
+    ) -> Result<TransferOrder> {
         if quantity <= Decimal::ZERO {
             return Err(CommerceError::ValidationError("receive quantity must be positive".into()));
         }
         let now = Utc::now();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let status = Self::lock_order(&mut tx, id).await?;
+        let status = Self::lock_order(tx, id).await?;
         if !matches!(
             status,
             TransferOrderStatus::InTransit | TransferOrderStatus::PartiallyReceived
@@ -517,10 +539,10 @@ impl PgTransferOrderRepository {
                 "receiving {quantity} would exceed the {shipped} shipped on this line ({current} already received)"
             )));
         }
-        let order = Self::load_full_tx(&mut tx, id).await?;
+        let order = Self::load_full_tx(tx, id).await?;
         let item =
             order.items.iter().find(|item| item.id == item_id).ok_or(CommerceError::NotFound)?;
-        Self::post_stock(&mut tx, &order, item, quantity, true, now).await?;
+        Self::post_stock(tx, &order, item, quantity, true, now).await?;
         sqlx::query(
             "UPDATE transfer_order_items SET quantity_received = quantity_received + $1 WHERE id = $2",
         )
@@ -532,7 +554,7 @@ impl PgTransferOrderRepository {
 
         // Recompute order status from line receipts, still under the same locks
         // and reading this transaction's own write.
-        let order = Self::load_full_tx(&mut tx, id).await?;
+        let order = Self::load_full_tx(tx, id).await?;
         let derived = order.derive_receipt_status();
         let received_at = if derived == TransferOrderStatus::Received { Some(now) } else { None };
         sqlx::query(
@@ -563,16 +585,23 @@ impl PgTransferOrderRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.require_full(id).await
+        Self::load_full_tx(tx, id).await
     }
 
     /// Close transit custody and record any missing units as a shortage.
     pub async fn complete_receiving_async(&self, id: TransferOrderId) -> Result<TransferOrder> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let status = Self::lock_order(&mut tx, id).await?;
+        let value = Self::complete_receiving_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn complete_receiving_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: TransferOrderId,
+    ) -> Result<TransferOrder> {
+        let now = Utc::now();
+        let status = Self::lock_order(tx, id).await?;
         if !matches!(
             status,
             TransferOrderStatus::InTransit | TransferOrderStatus::PartiallyReceived
@@ -581,7 +610,7 @@ impl PgTransferOrderRepository {
                 "Only in-transit transfers can close receiving".into(),
             ));
         }
-        let order = Self::load_full_tx(&mut tx, id).await?;
+        let order = Self::load_full_tx(tx, id).await?;
         Self::stock_locations(&order)?;
         for item in &order.items {
             let missing = item.quantity_shipped - item.quantity_received;
@@ -593,7 +622,7 @@ impl PgTransferOrderRepository {
                 .map_err(map_db_error)?;
             if missing > Decimal::ZERO {
                 super::stock_move::post(
-                    &mut tx,
+                    tx,
                     &crate::stock_move::StockMove {
                         id: uuid::Uuid::new_v4(),
                         sku: &item.sku,
@@ -638,8 +667,7 @@ impl PgTransferOrderRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        self.require_full(id).await
+        Self::load_full_tx(tx, id).await
     }
 
     /// Cancel a transfer order.
@@ -651,7 +679,16 @@ impl PgTransferOrderRepository {
     /// cancel could land on an order that became `received` after the check.
     pub async fn cancel_async(&self, id: TransferOrderId) -> Result<TransferOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let status = Self::lock_order(&mut tx, id).await?;
+        let value = Self::cancel_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn cancel_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: TransferOrderId,
+    ) -> Result<TransferOrder> {
+        let status = Self::lock_order(tx, id).await?;
         if !matches!(status, TransferOrderStatus::Draft | TransferOrderStatus::Pending) {
             return Err(CommerceError::ValidationError(format!(
                 "Cannot cancel a transfer order in status {status}"
@@ -679,8 +716,7 @@ impl PgTransferOrderRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        self.require_full(id).await
+        Self::load_full_tx(tx, id).await
     }
 }
 

@@ -220,6 +220,48 @@ pub(crate) struct OrderItemRow {
 }
 
 impl PgOrderRepository {
+    pub(super) async fn create_order_with_coupon_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: CreateOrder,
+        coupon: &str,
+    ) -> Result<Order> {
+        use super::{carts::PgCartRepository, promotions::PgPromotionRepository};
+        sqlx::query("SELECT id FROM carts WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM orders WHERE cart_id = $1")
+            .bind(id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if let Some(existing) = existing {
+            return Self::load_order_in_tx(tx, existing).await;
+        }
+        let mut cart = PgCartRepository::load_cart_in_tx(tx, id).await?;
+        if cart.customer_id.is_none() {
+            cart.customer_id = Some(input.customer_id);
+        }
+        let code = coupon.to_uppercase();
+        let promotions = PgPromotionRepository::new(self.pool.clone());
+        let (_, promotion) = promotions
+            .validate_coupon_for_cart_in_tx(tx.as_mut(), &cart, &code, Utc::now())
+            .await?;
+        crate::cart_rules::validate_order_coupon_quote(&mut cart, &input, &code, &promotion)?;
+        let customer = input.customer_id;
+        let expected_notes = input.notes.clone();
+        let expected_discount = input.discount_amount;
+        let order = self.create_from_cart_in_tx(tx, id, input).await?;
+        if order.notes != expected_notes || Some(order.discount_amount) != expected_discount {
+            return Err(CommerceError::Conflict("Cart already has another order".into()));
+        }
+        PgPromotionRepository::consume_cart_coupon_in_tx(tx, &cart, Some(customer), order.id)
+            .await?;
+        Ok(order)
+    }
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -324,42 +366,10 @@ impl PgOrderRepository {
         input: CreateOrder,
         coupon: &str,
     ) -> Result<Order> {
-        use super::{carts::PgCartRepository, promotions::PgPromotionRepository};
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query("SELECT id FROM carts WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM orders WHERE cart_id = $1")
-            .bind(id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        if let Some(existing) = existing {
-            return Self::load_order_in_tx(&mut tx, existing).await;
-        }
-        let mut cart = PgCartRepository::load_cart_in_tx(&mut tx, id).await?;
-        if cart.customer_id.is_none() {
-            cart.customer_id = Some(input.customer_id);
-        }
-        let code = coupon.to_uppercase();
-        let promotions = PgPromotionRepository::new(self.pool.clone());
-        let (_, promotion) = promotions
-            .validate_coupon_for_cart_in_tx(tx.as_mut(), &cart, &code, Utc::now())
-            .await?;
-        crate::cart_rules::validate_order_coupon_quote(&mut cart, &input, &code, &promotion)?;
-        let customer = input.customer_id;
-        let expected_notes = input.notes.clone();
-        let expected_discount = input.discount_amount;
-        let order = self.create_from_cart_in_tx(&mut tx, id, input).await?;
-        if order.notes != expected_notes || Some(order.discount_amount) != expected_discount {
-            return Err(CommerceError::Conflict("Cart already has another order".into()));
-        }
-        PgPromotionRepository::consume_cart_coupon_in_tx(&mut tx, &cart, Some(customer), order.id)
-            .await?;
+        let result = self.create_order_with_coupon_tx(&mut tx, id, input, coupon).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(order)
+        Ok(result)
     }
 
     /// Everything `create_in_tx` would refuse, evaluated without writing: the
@@ -579,7 +589,7 @@ impl PgOrderRepository {
         self.create_in_tx(tx, Some(cart_id), true, input).await
     }
 
-    async fn create_in_tx(
+    pub(super) async fn create_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         cart_id: Option<Uuid>,

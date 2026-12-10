@@ -7,13 +7,13 @@ The Kotlin binding provides `StateSetCommerce` with idiomatic Kotlin APIs for bu
 ### Gradle (Kotlin DSL)
 
 ```kotlin
-implementation("com.stateset:embedded-kotlin:2.0.0")
+implementation("com.stateset:embedded-kotlin:2.1.0")
 ```
 
 ### Gradle (Groovy)
 
 ```groovy
-implementation 'com.stateset:embedded-kotlin:2.0.0'
+implementation 'com.stateset:embedded-kotlin:2.1.0'
 ```
 
 ## Quick Start

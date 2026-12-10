@@ -151,6 +151,28 @@ impl PgFulfillmentRepository {
     where
         R: for<'r> FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
     {
+        let value = Self::transition_result_tx(
+            &mut tx, changed, table, entity, id, action, map, build_fact,
+        )
+        .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn transition_result_tx<T, R>(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        changed: u64,
+        table: &str,
+        entity: &str,
+        id: Uuid,
+        action: &str,
+        map: impl FnOnce(R) -> Result<T>,
+        build_fact: impl FnOnce(&T) -> (&'static str, &'static str, serde_json::Value),
+    ) -> Result<T>
+    where
+        R: for<'r> FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+    {
         if changed == 0 {
             let current: Option<String> =
                 sqlx::query_scalar(&format!("SELECT status FROM {table} WHERE id = $1"))
@@ -184,7 +206,6 @@ impl PgFulfillmentRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(value)
     }
 
@@ -362,6 +383,15 @@ impl PgFulfillmentRepository {
 
     pub async fn create_wave_async(&self, input: CreateWave) -> Result<Wave> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::create_wave_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn create_wave_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CreateWave,
+    ) -> Result<Wave> {
         let now = Utc::now();
         let id = Uuid::new_v4();
         let wave_number = generate_wave_number();
@@ -436,8 +466,6 @@ impl PgFulfillmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(wave)
     }
 
@@ -499,8 +527,17 @@ impl PgFulfillmentRepository {
     /// `AND status = 'draft'` that reported success (returning the untouched
     /// wave) when it matched nothing.
     pub async fn release_wave_async(&self, id: Uuid) -> Result<Wave> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::release_wave_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn release_wave_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<Wave> {
+        let now = Utc::now();
 
         let changed = sqlx::query(
             "UPDATE waves SET status = $1, started_at = $2 WHERE id = $3 AND status = 'draft'",
@@ -513,7 +550,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "waves",
@@ -549,8 +586,17 @@ impl PgFulfillmentRepository {
     /// `pick_tasks` table rather than the `pick_count` counter so waves created
     /// before the counter was maintained are judged correctly.
     pub async fn complete_wave_async(&self, id: Uuid) -> Result<Wave> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::complete_wave_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn complete_wave_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<Wave> {
+        let now = Utc::now();
 
         let changed = sqlx::query(
             "UPDATE waves SET status = $1, completed_at = $2
@@ -590,7 +636,7 @@ impl PgFulfillmentRepository {
             }
         }
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "waves",
@@ -623,7 +669,15 @@ impl PgFulfillmentRepository {
     /// into its counters and a `Cancelled` one is terminal.
     pub async fn cancel_wave_async(&self, id: Uuid) -> Result<Wave> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::cancel_wave_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
 
+    pub(super) async fn cancel_wave_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<Wave> {
         let changed = sqlx::query(
             "UPDATE waves SET status = $1
              WHERE id = $2 AND status IN ('draft', 'released', 'in_progress')",
@@ -635,7 +689,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "waves",
@@ -869,7 +923,16 @@ impl PgFulfillmentRepository {
     /// double-count it into the wave).
     pub async fn assign_pick_async(&self, id: Uuid, assigned_to: &str) -> Result<PickTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::assign_pick_tx(&mut tx, id, assigned_to).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
 
+    pub(super) async fn assign_pick_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> Result<PickTask> {
         let changed = sqlx::query(
             "UPDATE pick_tasks SET assigned_to = $1, status = $2
              WHERE id = $3 AND status IN ('pending', 'assigned')",
@@ -882,7 +945,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pick_tasks",
@@ -913,8 +976,17 @@ impl PgFulfillmentRepository {
     /// an already-started pick would reset `started_at` (destroying the pick's
     /// measured duration); starting a finished or cancelled one is refused.
     pub async fn start_pick_async(&self, id: Uuid) -> Result<PickTask> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::start_pick_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
+
+    pub(super) async fn start_pick_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<PickTask> {
+        let now = Utc::now();
 
         let changed = sqlx::query(
             "UPDATE pick_tasks SET status = $1, started_at = $2
@@ -928,7 +1000,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pick_tasks",
@@ -1214,7 +1286,15 @@ impl PgFulfillmentRepository {
     /// happened, so the wave's counters stopped describing reality.
     pub async fn cancel_pick_async(&self, id: Uuid) -> Result<PickTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let value = Self::cancel_pick_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(value)
+    }
 
+    pub(super) async fn cancel_pick_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<PickTask> {
         let changed = sqlx::query(
             "UPDATE pick_tasks SET status = $1
              WHERE id = $2 AND status IN ('pending', 'assigned', 'in_progress')",
@@ -1238,7 +1318,7 @@ impl PgFulfillmentRepository {
             .map_err(map_db_error)?;
         }
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pick_tasks",

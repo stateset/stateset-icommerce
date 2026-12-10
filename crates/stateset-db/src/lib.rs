@@ -312,6 +312,18 @@ pub trait Database: Send + Sync {
         "external"
     }
 
+    /// Execute a versioned mutation using the backend's transaction and receipt ledger.
+    fn execute_kernel_command(
+        &self,
+        _command: serde_json::Value,
+        _policy: stateset_core::KernelPolicy,
+    ) -> Result<serde_json::Value> {
+        Err(CommerceError::NotPermitted(format!(
+            "{} does not implement governed commands",
+            self.backend_name()
+        )))
+    }
+
     /// Whether the backend supports a given optional repository domain.
     fn supports_capability(&self, _capability: DatabaseCapability) -> bool {
         true
@@ -489,6 +501,14 @@ pub trait Database: Send + Sync {
     /// one. Backends without durable idempotency support return `None`, in
     /// which case callers fall back to in-memory behavior.
     fn http_idempotency(&self) -> Option<Box<dyn HttpIdempotencyRepository + '_>> {
+        None
+    }
+
+    /// Host-effect claim and confirmation service under operator-supplied policy.
+    fn kernel_host_effects(
+        &self,
+        _policy: stateset_core::KernelPolicy,
+    ) -> Option<Box<dyn kernel::host_effect::KernelHostEffects>> {
         None
     }
 
@@ -922,6 +942,14 @@ macro_rules! impl_database_accessors {
 
             fn supports_capability(&self, capability: DatabaseCapability) -> bool {
                 impl_database_accessors!(@supports_capability $db_type, capability)
+            }
+
+            fn kernel_host_effects(&self, policy: stateset_core::KernelPolicy) -> Option<Box<dyn kernel::host_effect::KernelHostEffects>> {
+                Some(Box::new(self.kernel_executor(policy)))
+            }
+
+            fn execute_kernel_command(&self, command: serde_json::Value, policy: stateset_core::KernelPolicy) -> Result<serde_json::Value> {
+                self.dispatch_kernel(command, policy)
             }
 
             fn kernel_audit_chain(&self) -> Option<Box<dyn crate::kernel::KernelAuditChain>> {

@@ -23,6 +23,292 @@ pub struct SqliteFixedAssetRepository {
 }
 
 impl SqliteFixedAssetRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateFixedAsset,
+    ) -> rusqlite::Result<FixedAsset> {
+        input.validate().map_err(super::bins::smuggle)?;
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let asset_number = input.asset_number.clone().unwrap_or_else(generate_asset_number);
+        let status = if input.in_service_date.is_some() {
+            FixedAssetStatus::InService
+        } else {
+            FixedAssetStatus::Draft
+        };
+        let method_json = serde_json::to_string(&input.depreciation_method)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        tx.execute(
+            "INSERT INTO fixed_assets (id, asset_number, name, description, category, acquisition_date, acquisition_cost, salvage_value, useful_life_months, depreciation_method, status, in_service_date, location_id, asset_account_id, accumulated_depreciation_account_id, depreciation_expense_account_id, accumulated_depreciation, currency, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &asset_number,
+                &input.name,
+                &input.description,
+                input.category.to_string(),
+                input.acquisition_date.to_string(),
+                input.acquisition_cost.to_string(),
+                input.salvage_value.to_string(),
+                i64::from(input.useful_life_months),
+                &method_json,
+                status.to_string(),
+                input.in_service_date.map(|d| d.to_string()),
+                input.location_id.map(|u| u.to_string()),
+                input.asset_account_id.map(|u| u.to_string()),
+                input.accumulated_depreciation_account_id.map(|u| u.to_string()),
+                input.depreciation_expense_account_id.map(|u| u.to_string()),
+                currency.to_string(),
+                &now,
+                &now,
+            ],
+        )?;
+        tx.execute("UPDATE fixed_assets SET acquisition_offset_account_id = ?1,disposal_gain_loss_account_id = ?2 WHERE id = ?3", rusqlite::params![(input.acquisition_offset_account_id).map(|id| id.to_string()), (input.disposal_gain_loss_account_id).map(|id| id.to_string()), (id).to_string()])?;
+        let asset = Self::load_asset(tx, &id_str)?;
+        super::asset_posting::acquire(tx, &asset)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.created",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "asset_number": asset.asset_number,
+                    "category": asset.category.to_string(),
+                    "acquisition_cost": asset.acquisition_cost.to_string(),
+                    "salvage_value": asset.salvage_value.to_string(),
+                    "useful_life_months": asset.useful_life_months,
+                    "currency": asset.currency.to_string(),
+                    "status": asset.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(asset)
+    }
+    pub(super) fn transition_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        next: FixedAssetStatus,
+        date: NaiveDate,
+        proceeds: Option<Decimal>,
+        notes: Option<&str>,
+    ) -> rusqlite::Result<FixedAsset> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let asset = Self::load_asset(tx, &id_str)?;
+        if !asset.status.can_transition_to(next) {
+            return Err(Self::conflict(&format!(
+                "fixed asset cannot transition from {} to {next}",
+                asset.status
+            )));
+        }
+        match next {
+            FixedAssetStatus::InService => {
+                tx.execute(
+                    "UPDATE fixed_assets SET status = 'in_service', in_service_date = ?, updated_at = ? WHERE id = ?",
+                    rusqlite::params![date.to_string(), &now, &id_str],
+                )?;
+            }
+            FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff => {
+                let proceeds = proceeds.unwrap_or(Decimal::ZERO);
+                let disposal = AssetDisposal::new(
+                    date,
+                    proceeds,
+                    asset.book_value(),
+                    notes.map(str::to_owned),
+                );
+                tx.execute(
+                    "UPDATE fixed_assets SET status = ?, disposal_date = ?, disposal_proceeds = ?, disposal_book_value = ?, disposal_gain_loss = ?, disposal_notes = ?, updated_at = ? WHERE id = ?",
+                    rusqlite::params![
+                        next.to_string(),
+                        disposal.disposal_date.to_string(),
+                        disposal.proceeds.to_string(),
+                        disposal.book_value_at_disposal.to_string(),
+                        disposal.gain_loss.to_string(),
+                        &disposal.notes,
+                        &now,
+                        &id_str,
+                    ],
+                )?;
+            }
+            _ => {
+                tx.execute(
+                    "UPDATE fixed_assets SET status = ?, updated_at = ? WHERE id = ?",
+                    rusqlite::params![next.to_string(), &now, &id_str],
+                )?;
+            }
+        }
+        let after = Self::load_asset(tx, &id_str)?;
+        if matches!(next, FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff) {
+            super::asset_posting::dispose(tx, &asset, date, proceeds.unwrap_or(Decimal::ZERO))?;
+        } else {
+            super::asset_posting::revise(tx, &asset, &after)?;
+        }
+        let final_asset = Self::load_asset(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.status_changed",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "asset_number": final_asset.asset_number,
+                    "previous_status": asset.status.to_string(),
+                    "status": final_asset.status.to_string(),
+                    "date": date.to_string(),
+                    "proceeds": proceeds.map(|p| p.to_string()),
+                    "gain_loss": final_asset.disposal.as_ref().map(|d| d.gain_loss.to_string()),
+                }),
+            },
+        )?;
+        Ok(final_asset)
+    }
+    pub(super) fn generate_schedule_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<DepreciationSchedule> {
+        let id_str = id.to_string();
+        let asset = Self::load_asset(tx, &id_str)?;
+        let posted: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM fixed_asset_depreciation_entries WHERE asset_id = ? AND status = 'posted'",
+            [&id_str],
+            |r| r.get(0),
+        )?;
+        if posted > 0 {
+            return Err(Self::conflict(
+                "cannot regenerate a schedule with posted depreciation entries",
+            ));
+        }
+        let entries = generate_depreciation_schedule(
+            asset.depreciation_method,
+            asset.acquisition_cost,
+            asset.salvage_value,
+            asset.useful_life_months,
+        );
+        if entries.is_empty() {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(
+                    "cannot generate a time-based depreciation schedule for this asset".into(),
+                ),
+            )));
+        }
+        tx.execute("DELETE FROM fixed_asset_depreciation_entries WHERE asset_id = ?", [&id_str])?;
+        for e in &entries {
+            tx.execute(
+                "INSERT INTO fixed_asset_depreciation_entries (asset_id, period, amount, accumulated, book_value, status)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    i64::from(e.period),
+                    e.amount.to_string(),
+                    e.accumulated.to_string(),
+                    e.book_value.to_string(),
+                    e.status.to_string(),
+                ],
+            )?;
+        }
+        let total_depreciation = asset.depreciable_base();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.schedule_generated",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "asset_id": id_str,
+                    "entry_count": entries.len(),
+                    "total_depreciation": total_depreciation.to_string(),
+                }),
+            },
+        )?;
+        Ok(DepreciationSchedule {
+            asset_id: id,
+            method: asset.depreciation_method,
+            total_depreciation,
+            entries,
+        })
+    }
+    pub(super) fn post_depreciation_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        periods: u32,
+    ) -> rusqlite::Result<FixedAsset> {
+        if periods == 0 {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "periods must be positive".into(),
+            )));
+        }
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let asset = Self::load_asset(tx, &id_str)?;
+        if asset.status != FixedAssetStatus::InService {
+            return Err(Self::conflict("depreciation can only be posted for in-service assets"));
+        }
+        let pending: Vec<DepreciationEntry> = {
+            let mut stmt = tx.prepare(
+                "SELECT * FROM fixed_asset_depreciation_entries WHERE asset_id = ? AND status = 'scheduled' ORDER BY period LIMIT ?",
+            )?;
+            stmt.query_map(rusqlite::params![&id_str, i64::from(periods)], Self::row_to_entry)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if pending.is_empty() {
+            return Err(Self::conflict("no scheduled depreciation entries remain to post"));
+        }
+        let today = Utc::now().date_naive();
+        for entry in &pending {
+            let end = asset
+                .depreciation_period_end(entry.period)
+                .ok_or_else(|| Self::conflict("Asset has no valid in-service schedule date"))?;
+            if end > today {
+                return Err(Self::conflict(&format!(
+                    "Depreciation period {} is not due until {end}",
+                    entry.period
+                )));
+            }
+        }
+        for e in &pending {
+            tx.execute(
+                "UPDATE fixed_asset_depreciation_entries SET status = 'posted' WHERE asset_id = ? AND period = ?",
+                rusqlite::params![&id_str, i64::from(e.period)],
+            )?;
+        }
+        // Accumulated depreciation through the last posted entry is exact.
+        let accumulated =
+            pending.last().map(|e| e.accumulated).unwrap_or(asset.accumulated_depreciation);
+        let fully = accumulated >= asset.depreciable_base();
+        let status =
+            if fully { FixedAssetStatus::FullyDepreciated } else { FixedAssetStatus::InService };
+        tx.execute(
+            "UPDATE fixed_assets SET accumulated_depreciation = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![accumulated.to_string(), status.to_string(), &now, &id_str],
+        )?;
+        // Each elapsed month retains its own accounting date, even when
+        // several months are posted together. Any failure rolls back all of them.
+        for entry in &pending {
+            Self::auto_post_depreciation_entry_with_conn(tx, &asset, entry.amount, entry.period)?;
+        }
+        let asset = Self::load_asset(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.depreciation_posted",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "asset_id": id_str,
+                    "periods_posted": pending.len(),
+                    "accumulated_depreciation": asset.accumulated_depreciation.to_string(),
+                    "status": asset.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(asset)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -202,141 +488,15 @@ impl SqliteFixedAssetRepository {
         proceeds: Option<Decimal>,
         notes: Option<String>,
     ) -> Result<FixedAsset> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            let asset = Self::load_asset(tx, &id_str)?;
-            if !asset.status.can_transition_to(next) {
-                return Err(Self::conflict(&format!(
-                    "fixed asset cannot transition from {} to {next}",
-                    asset.status
-                )));
-            }
-            match next {
-                FixedAssetStatus::InService => {
-                    tx.execute(
-                        "UPDATE fixed_assets SET status = 'in_service', in_service_date = ?, updated_at = ? WHERE id = ?",
-                        rusqlite::params![date.to_string(), &now, &id_str],
-                    )?;
-                }
-                FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff => {
-                    let proceeds = proceeds.unwrap_or(Decimal::ZERO);
-                    let disposal =
-                        AssetDisposal::new(date, proceeds, asset.book_value(), notes.clone());
-                    tx.execute(
-                        "UPDATE fixed_assets SET status = ?, disposal_date = ?, disposal_proceeds = ?, disposal_book_value = ?, disposal_gain_loss = ?, disposal_notes = ?, updated_at = ? WHERE id = ?",
-                        rusqlite::params![
-                            next.to_string(),
-                            disposal.disposal_date.to_string(),
-                            disposal.proceeds.to_string(),
-                            disposal.book_value_at_disposal.to_string(),
-                            disposal.gain_loss.to_string(),
-                            &disposal.notes,
-                            &now,
-                            &id_str,
-                        ],
-                    )?;
-                }
-                _ => {
-                    tx.execute(
-                        "UPDATE fixed_assets SET status = ?, updated_at = ? WHERE id = ?",
-                        rusqlite::params![next.to_string(), &now, &id_str],
-                    )?;
-                }
-            }
-            let after = Self::load_asset(tx, &id_str)?;
-            if matches!(next, FixedAssetStatus::Disposed | FixedAssetStatus::WrittenOff) {
-                super::asset_posting::dispose(tx, &asset, date, proceeds.unwrap_or(Decimal::ZERO))?;
-            } else {
-                super::asset_posting::revise(tx, &asset, &after)?;
-            }
-            let final_asset = Self::load_asset(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fixed_asset.status_changed",
-                    aggregate_type: "fixed_asset",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "asset_number": final_asset.asset_number,
-                        "previous_status": asset.status.to_string(),
-                        "status": final_asset.status.to_string(),
-                        "date": date.to_string(),
-                        "proceeds": proceeds.map(|p| p.to_string()),
-                        "gain_loss": final_asset.disposal.as_ref().map(|d| d.gain_loss.to_string()),
-                    }),
-                },
-            )?;
-            Ok(final_asset)
+            Self::transition_tx(tx, id, next, date, proceeds, notes.as_deref())
         })
     }
 }
 
 impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
     fn create(&self, input: CreateFixedAsset) -> Result<FixedAsset> {
-        input.validate()?;
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let asset_number = input.asset_number.clone().unwrap_or_else(generate_asset_number);
-        let status = if input.in_service_date.is_some() {
-            FixedAssetStatus::InService
-        } else {
-            FixedAssetStatus::Draft
-        };
-        let method_json = serde_json::to_string(&input.depreciation_method)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            tx.execute(
-                "INSERT INTO fixed_assets (id, asset_number, name, description, category, acquisition_date, acquisition_cost, salvage_value, useful_life_months, depreciation_method, status, in_service_date, location_id, asset_account_id, accumulated_depreciation_account_id, depreciation_expense_account_id, accumulated_depreciation, currency, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &asset_number,
-                    &input.name,
-                    &input.description,
-                    input.category.to_string(),
-                    input.acquisition_date.to_string(),
-                    input.acquisition_cost.to_string(),
-                    input.salvage_value.to_string(),
-                    i64::from(input.useful_life_months),
-                    &method_json,
-                    status.to_string(),
-                    input.in_service_date.map(|d| d.to_string()),
-                    input.location_id.map(|u| u.to_string()),
-                    input.asset_account_id.map(|u| u.to_string()),
-                    input.accumulated_depreciation_account_id.map(|u| u.to_string()),
-                    input.depreciation_expense_account_id.map(|u| u.to_string()),
-                    currency.to_string(),
-                    &now,
-                    &now,
-                ],
-            )?;
-            tx.execute("UPDATE fixed_assets SET acquisition_offset_account_id = ?1,disposal_gain_loss_account_id = ?2 WHERE id = ?3", rusqlite::params![(input.acquisition_offset_account_id).map(|id| id.to_string()), (input.disposal_gain_loss_account_id).map(|id| id.to_string()), (id).to_string()])?;
-            let asset = Self::load_asset(tx, &id_str)?;
-            super::asset_posting::acquire(tx, &asset)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fixed_asset.created",
-                    aggregate_type: "fixed_asset",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "asset_number": asset.asset_number,
-                        "category": asset.category.to_string(),
-                        "acquisition_cost": asset.acquisition_cost.to_string(),
-                        "salvage_value": asset.salvage_value.to_string(),
-                        "useful_life_months": asset.useful_life_months,
-                        "currency": asset.currency.to_string(),
-                        "status": asset.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(asset)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: Uuid) -> Result<Option<FixedAsset>> {
@@ -483,71 +643,7 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
     }
 
     fn generate_schedule(&self, id: Uuid) -> Result<DepreciationSchedule> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let asset = Self::load_asset(tx, &id_str)?;
-            let posted: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM fixed_asset_depreciation_entries WHERE asset_id = ? AND status = 'posted'",
-                [&id_str],
-                |r| r.get(0),
-            )?;
-            if posted > 0 {
-                return Err(Self::conflict(
-                    "cannot regenerate a schedule with posted depreciation entries",
-                ));
-            }
-            let entries = generate_depreciation_schedule(
-                asset.depreciation_method,
-                asset.acquisition_cost,
-                asset.salvage_value,
-                asset.useful_life_months,
-            );
-            if entries.is_empty() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(
-                        "cannot generate a time-based depreciation schedule for this asset".into(),
-                    ),
-                )));
-            }
-            tx.execute(
-                "DELETE FROM fixed_asset_depreciation_entries WHERE asset_id = ?",
-                [&id_str],
-            )?;
-            for e in &entries {
-                tx.execute(
-                    "INSERT INTO fixed_asset_depreciation_entries (asset_id, period, amount, accumulated, book_value, status)
-                     VALUES (?, ?, ?, ?, ?, ?)",
-                    rusqlite::params![
-                        &id_str,
-                        i64::from(e.period),
-                        e.amount.to_string(),
-                        e.accumulated.to_string(),
-                        e.book_value.to_string(),
-                        e.status.to_string(),
-                    ],
-                )?;
-            }
-            let total_depreciation = asset.depreciable_base();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fixed_asset.schedule_generated",
-                    aggregate_type: "fixed_asset",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "asset_id": id_str,
-                        "entry_count": entries.len(),
-                        "total_depreciation": total_depreciation.to_string(),
-                    }),
-                },
-            )?;
-            Ok(DepreciationSchedule {
-                asset_id: id,
-                method: asset.depreciation_method,
-                total_depreciation,
-                entries,
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::generate_schedule_tx(tx, id))
     }
 
     fn get_schedule(&self, id: Uuid) -> Result<Option<DepreciationSchedule>> {
@@ -571,86 +667,7 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
     }
 
     fn post_depreciation(&self, id: Uuid, periods: u32) -> Result<FixedAsset> {
-        if periods == 0 {
-            return Err(CommerceError::ValidationError("periods must be positive".into()));
-        }
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let asset = Self::load_asset(tx, &id_str)?;
-            if asset.status != FixedAssetStatus::InService {
-                return Err(Self::conflict(
-                    "depreciation can only be posted for in-service assets",
-                ));
-            }
-            let pending: Vec<DepreciationEntry> = {
-                let mut stmt = tx.prepare(
-                    "SELECT * FROM fixed_asset_depreciation_entries WHERE asset_id = ? AND status = 'scheduled' ORDER BY period LIMIT ?",
-                )?;
-                stmt.query_map(rusqlite::params![&id_str, i64::from(periods)], Self::row_to_entry)?
-                    .collect::<std::result::Result<Vec<_>, _>>()?
-            };
-            if pending.is_empty() {
-                return Err(Self::conflict("no scheduled depreciation entries remain to post"));
-            }
-            let today = Utc::now().date_naive();
-            for entry in &pending {
-                let end = asset
-                    .depreciation_period_end(entry.period)
-                    .ok_or_else(|| Self::conflict("Asset has no valid in-service schedule date"))?;
-                if end > today {
-                    return Err(Self::conflict(&format!(
-                        "Depreciation period {} is not due until {end}",
-                        entry.period
-                    )));
-                }
-            }
-            for e in &pending {
-                tx.execute(
-                    "UPDATE fixed_asset_depreciation_entries SET status = 'posted' WHERE asset_id = ? AND period = ?",
-                    rusqlite::params![&id_str, i64::from(e.period)],
-                )?;
-            }
-            // Accumulated depreciation through the last posted entry is exact.
-            let accumulated =
-                pending.last().map(|e| e.accumulated).unwrap_or(asset.accumulated_depreciation);
-            let fully = accumulated >= asset.depreciable_base();
-            let status = if fully {
-                FixedAssetStatus::FullyDepreciated
-            } else {
-                FixedAssetStatus::InService
-            };
-            tx.execute(
-                "UPDATE fixed_assets SET accumulated_depreciation = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![accumulated.to_string(), status.to_string(), &now, &id_str],
-            )?;
-            // Each elapsed month retains its own accounting date, even when
-            // several months are posted together. Any failure rolls back all of them.
-            for entry in &pending {
-                Self::auto_post_depreciation_entry_with_conn(
-                    tx,
-                    &asset,
-                    entry.amount,
-                    entry.period,
-                )?;
-            }
-            let asset = Self::load_asset(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "fixed_asset.depreciation_posted",
-                    aggregate_type: "fixed_asset",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "asset_id": id_str,
-                        "periods_posted": pending.len(),
-                        "accumulated_depreciation": asset.accumulated_depreciation.to_string(),
-                        "status": asset.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(asset)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::post_depreciation_tx(tx, id, periods))
     }
 }
 

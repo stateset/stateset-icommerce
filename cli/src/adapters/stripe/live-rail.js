@@ -13,7 +13,7 @@
  */
 
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { openSqliteDatabase } from '../../server/sqlite.js';
 import {
   currencyCode,
   decimal,
@@ -159,7 +159,7 @@ export class StripeRailStore {
    */
   constructor(dbOrPath = ':memory:') {
     if (typeof dbOrPath === 'string') {
-      this.db = new DatabaseSync(dbOrPath);
+      this.db = openSqliteDatabase(dbOrPath, { skipWalInit: true });
       this._ownsDb = true;
     } else if (
       dbOrPath &&
@@ -230,7 +230,13 @@ export class StripeRailStore {
    * Returns `{ claimed: true }` on first receipt or `{ claimed: false, duplicate: true, record }`
    * on identical replay. Throws if the same event_id arrives with a different payload hash.
    */
-  claimWebhookEvent({ eventId, eventType, stripeAccount = '', payloadHash }) {
+  claimWebhookEvent({
+    eventId,
+    eventType,
+    stripeAccount = '',
+    payloadHash,
+    retryIncomplete = true,
+  }) {
     const now = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -251,7 +257,8 @@ export class StripeRailStore {
             result: existing.result_json ? JSON.parse(existing.result_json) : null,
           };
         }
-        // Previously failed event — allow deterministic retry
+        if (!retryIncomplete) throw new Error('Stripe webhook already has an outstanding claim');
+        // Existing callers may retry a previously interrupted event.
         this.db
           .prepare(
             "UPDATE stripe_webhook_inbox SET status = 'processing', error = NULL WHERE event_id = ?",
@@ -1366,7 +1373,7 @@ export class StripeLiveRail {
   async processWebhook(
     rawBody,
     signatureHeader,
-    { toleranceSeconds = 300, actor = this.actor } = {},
+    { toleranceSeconds = 300, actor = this.actor, retryIncomplete = true } = {},
   ) {
     const webhookSecret = this.adapter.config.webhookSecret;
     if (!webhookSecret) {
@@ -1408,6 +1415,7 @@ export class StripeLiveRail {
       eventType: event.type,
       stripeAccount: event.account || this.adapter.config.stripeAccountId || '',
       payloadHash,
+      retryIncomplete,
     });
     if (!claim.claimed) {
       return {

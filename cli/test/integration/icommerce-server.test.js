@@ -950,11 +950,17 @@ test('iCommerce Server enforces --apply gate on commerce mutations and strict ke
     principalPath: path.join(repoRoot, 'kernel/examples/strict-principal.json'),
     storeId: 'store:replace-me',
   });
+  kernel.principal.capabilities.push('inventory.adjust');
+  kernel.policy.commands['inventory.adjust'] = {
+    ...kernel.policy.commands['inventory.item.create'],
+    required_capabilities: ['inventory.adjust'],
+  };
 
   const liveServer = await createIcommerceServer({
     host: '127.0.0.1',
     port: 0,
     serverName: 'Governed Production Store',
+    toolProfile: 'all',
     seedDemo: true,
     allowApply: true,
     enableMcp: true,
@@ -1052,6 +1058,65 @@ test('iCommerce Server enforces --apply gate on commerce mutations and strict ke
       }),
     });
     assert.equal(mcpInit.status, 200);
+
+    async function kernelCall(name, args, key) {
+      const reply = await fetch(info.url + '/mcp', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2026-07-28',
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': name,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name,
+            arguments: args,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'server-kernel', version: '1' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+              'stateset.com/idempotency-key': key,
+            },
+          },
+        }),
+      });
+      assert.equal(reply.status, 200);
+      const body = await reply.text();
+      const message = body
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .at(-1);
+      const rpc = JSON.parse(message ? message.slice(5) : body);
+      assert.ok(rpc.result?.content?.[0], body);
+      return JSON.parse(rpc.result.content[0].text);
+    }
+    const buyer = { email: 'mcp-buyer@example.invalid', firstName: 'MCP', lastName: 'Buyer' };
+    const first = await kernelCall('create_customer', buyer, 'server-buyer');
+    assert.equal(first.receipt?.status, 'succeeded', JSON.stringify(first));
+    const again = await kernelCall('create_customer', buyer, 'server-buyer');
+    assert.equal(again.receipt.receipt_id, first.receipt.receipt_id);
+    const refused = await kernelCall(
+      'delete_customer',
+      { customerId: first.customer.id },
+      'server-delete',
+    );
+    assert.equal(refused.receipt?.status, 'rejected', JSON.stringify(refused));
+    assert.equal((await liveServer.commerce.customers.get(first.customer.id)).status, 'active');
+
+    const sku = 'FRACTIONAL-COUNT';
+    await liveServer.commerce.inventory.createItem({ sku, name: 'Measured stock' });
+    const count = { sku, quantity: '1.375', reason: 'Cycle count correction' };
+    const adjustment = await kernelCall('adjust_inventory', count, 'server-count');
+    assert.equal(adjustment.receipt?.status, 'succeeded', JSON.stringify(adjustment));
+    assert.equal(adjustment.receipt.command_type, 'inventory.adjust');
+    const retry = await kernelCall('adjust_inventory', count, 'server-count');
+    assert.equal(retry.receipt.audit_hash, adjustment.receipt.audit_hash);
+    assert.equal((await liveServer.commerce.inventory.getStock(sku)).totalOnHand, '1.375');
 
     const events = liveServer.store.listEventsSince(0, { limit: 100 });
     assert.ok(events.some((e) => e.type === 'commerce.inventory.adjusted'));

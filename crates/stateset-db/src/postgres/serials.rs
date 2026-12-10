@@ -101,6 +101,139 @@ struct SerialReservationRow {
 }
 
 impl PgSerialRepository {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateSerialNumber,
+    ) -> Result<SerialNumber> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let serial = input.serial.unwrap_or_else(|| Self::generate_serial(None));
+        let attributes = input.attributes.unwrap_or(serde_json::Value::Null);
+        let lot_id = resolve_lot_id(tx.as_mut(), input.lot_id, input.lot_number.as_deref()).await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO serial_numbers (
+                id, serial, sku, status, lot_id, lot_number, current_location_id,
+                manufactured_at, notes, attributes, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
+            "#,
+        )
+        .bind(id)
+        .bind(&serial)
+        .bind(&input.sku)
+        .bind(SerialStatus::Available.to_string())
+        .bind(lot_id)
+        .bind(&input.lot_number)
+        .bind(input.location_id)
+        .bind(input.manufactured_at)
+        .bind(&input.notes)
+        .bind(attributes)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.created",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial,
+                    "sku": input.sku,
+                    "status": "available",
+                    "lot_id": lot_id.map(|v| v.to_string()),
+                    "location_id": input.location_id,
+                }),
+            },
+        )
+        .await?;
+
+        Self::load_for_update(tx, id).await
+    }
+    pub(super) async fn quarantine_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        reason: &str,
+    ) -> Result<SerialNumber> {
+        let now = Utc::now();
+
+        let serial = Self::load_for_update(tx, id).await?;
+
+        Self::write_transition(tx, &serial, SerialStatus::Quarantined, now).await?;
+
+        Self::record_history_tx(
+            tx,
+            id,
+            SerialEventType::Quarantined,
+            None,
+            None,
+            serial.status,
+            SerialStatus::Quarantined,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(reason),
+        )
+        .await?;
+
+        Self::load_for_update(tx, id).await
+    }
+    pub(super) async fn mark_sold_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        customer_id: Uuid,
+        order_id: Option<Uuid>,
+    ) -> Result<SerialNumber> {
+        let now = Utc::now();
+
+        let serial = Self::load_for_update(tx, id).await?;
+
+        // Selling consumes the open reservation (write_transition closes it
+        // when leaving `Reserved`).
+        Self::write_transition(tx, &serial, SerialStatus::Sold, now).await?;
+
+        sqlx::query(
+            r#"
+            UPDATE serial_numbers SET
+                current_owner_id = $1,
+                current_owner_type = 'customer',
+                sold_at = $2
+            WHERE id = $3
+            "#,
+        )
+        .bind(customer_id)
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        Self::record_history_tx(
+            tx,
+            id,
+            SerialEventType::Sold,
+            order_id.map(|_| "order"),
+            order_id,
+            serial.status,
+            SerialStatus::Sold,
+            None,
+            None,
+            None,
+            Some(customer_id),
+            None,
+            None,
+        )
+        .await?;
+
+        Self::load_for_update(tx, id).await
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -351,56 +484,10 @@ impl PgSerialRepository {
     }
 
     pub async fn create_async(&self, input: CreateSerialNumber) -> Result<SerialNumber> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let serial = input.serial.unwrap_or_else(|| Self::generate_serial(None));
-        let attributes = input.attributes.unwrap_or(serde_json::Value::Null);
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let lot_id = resolve_lot_id(tx.as_mut(), input.lot_id, input.lot_number.as_deref()).await?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO serial_numbers (
-                id, serial, sku, status, lot_id, lot_number, current_location_id,
-                manufactured_at, notes, attributes, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
-            "#,
-        )
-        .bind(id)
-        .bind(&serial)
-        .bind(&input.sku)
-        .bind(SerialStatus::Available.to_string())
-        .bind(lot_id)
-        .bind(&input.lot_number)
-        .bind(input.location_id)
-        .bind(input.manufactured_at)
-        .bind(&input.notes)
-        .bind(attributes)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "serial.created",
-                aggregate_type: "serial",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "serial_id": id_str,
-                    "serial": serial,
-                    "sku": input.sku,
-                    "status": "available",
-                    "lot_id": lot_id.map(|v| v.to_string()),
-                    "location_id": input.location_id,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn create_bulk_async(
@@ -1289,50 +1376,9 @@ impl PgSerialRepository {
         order_id: Option<Uuid>,
     ) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let serial = Self::load_for_update(&mut tx, id).await?;
-
-        // Selling consumes the open reservation (write_transition closes it
-        // when leaving `Reserved`).
-        Self::write_transition(&mut tx, &serial, SerialStatus::Sold, now).await?;
-
-        sqlx::query(
-            r#"
-            UPDATE serial_numbers SET
-                current_owner_id = $1,
-                current_owner_type = 'customer',
-                sold_at = $2
-            WHERE id = $3
-            "#,
-        )
-        .bind(customer_id)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        Self::record_history_tx(
-            &mut tx,
-            id,
-            SerialEventType::Sold,
-            order_id.map(|_| "order"),
-            order_id,
-            serial.status,
-            SerialStatus::Sold,
-            None,
-            None,
-            None,
-            Some(customer_id),
-            None,
-            None,
-        )
-        .await?;
-
+        let result = Self::mark_sold_tx(&mut tx, id, customer_id, order_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn mark_shipped_async(&self, id: Uuid, shipment_id: Uuid) -> Result<SerialNumber> {
@@ -1482,32 +1528,9 @@ impl PgSerialRepository {
 
     pub async fn quarantine_async(&self, id: Uuid, reason: &str) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let serial = Self::load_for_update(&mut tx, id).await?;
-
-        Self::write_transition(&mut tx, &serial, SerialStatus::Quarantined, now).await?;
-
-        Self::record_history_tx(
-            &mut tx,
-            id,
-            SerialEventType::Quarantined,
-            None,
-            None,
-            serial.status,
-            SerialStatus::Quarantined,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(reason),
-        )
-        .await?;
-
+        let result = Self::quarantine_tx(&mut tx, id, reason).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn release_quarantine_async(&self, id: Uuid) -> Result<SerialNumber> {

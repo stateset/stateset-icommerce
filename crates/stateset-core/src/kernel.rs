@@ -624,6 +624,8 @@ impl<T> CommandEnvelope<T> {
 pub enum ExecutionStatus {
     /// Guards passed and predicted effects were returned without mutation.
     Previewed,
+    /// A host worker owns the sole dispatch claim. The external outcome is outstanding.
+    Pending,
     /// Mutation committed.
     Succeeded,
     /// Policy, approval, validation, or concurrency guard rejected execution.

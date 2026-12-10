@@ -19,6 +19,63 @@ pub struct SqliteZoneShippingMethodRepository {
 }
 
 impl SqliteZoneShippingMethodRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateZoneShippingMethod,
+    ) -> rusqlite::Result<ZoneShippingMethod> {
+        let id = ShippingMethodId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        let conditions_json = serde_json::to_string(&input.conditions)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+
+        tx.execute(
+            "INSERT INTO zone_shipping_methods (id, zone_id, name, carrier, method_type, base_rate, currency, min_delivery_days, max_delivery_days, conditions, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                input.zone_id.to_string(),
+                &input.name,
+                &input.carrier,
+                input.method_type.to_string(),
+                input.base_rate.to_string(),
+                input.currency.to_string(),
+                input.min_delivery_days,
+                input.max_delivery_days,
+                &conditions_json,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let method = tx.query_row(
+            "SELECT * FROM zone_shipping_methods WHERE id = ?",
+            [&id_str],
+            Self::row_to_method,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "zone_shipping_method.created",
+                aggregate_type: "zone_shipping_method",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "method_id": &id_str,
+                    "zone_id": method.zone_id.to_string(),
+                    "method_type": method.method_type.to_string(),
+                    "base_rate": method.base_rate.to_string(),
+                    "currency": method.currency.as_str(),
+                    "is_active": method.is_active,
+                }),
+            },
+        )?;
+
+        Ok(method)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -78,59 +135,7 @@ impl SqliteZoneShippingMethodRepository {
 
 impl ZoneShippingMethodRepository for SqliteZoneShippingMethodRepository {
     fn create(&self, input: CreateZoneShippingMethod) -> Result<ZoneShippingMethod> {
-        let id = ShippingMethodId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        let conditions_json = serde_json::to_string(&input.conditions)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO zone_shipping_methods (id, zone_id, name, carrier, method_type, base_rate, currency, min_delivery_days, max_delivery_days, conditions, is_active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.zone_id.to_string(),
-                    &input.name,
-                    &input.carrier,
-                    input.method_type.to_string(),
-                    input.base_rate.to_string(),
-                    input.currency.to_string(),
-                    input.min_delivery_days,
-                    input.max_delivery_days,
-                    &conditions_json,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let method = tx.query_row(
-                "SELECT * FROM zone_shipping_methods WHERE id = ?",
-                [&id_str],
-                Self::row_to_method,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "zone_shipping_method.created",
-                    aggregate_type: "zone_shipping_method",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "method_id": &id_str,
-                        "zone_id": method.zone_id.to_string(),
-                        "method_type": method.method_type.to_string(),
-                        "base_rate": method.base_rate.to_string(),
-                        "currency": method.currency.as_str(),
-                        "is_active": method.is_active,
-                    }),
-                },
-            )?;
-
-            Ok(method)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: ShippingMethodId) -> Result<Option<ZoneShippingMethod>> {

@@ -24,6 +24,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import {
+  addDecimals,
+  compareDecimals,
+  subtractDecimals,
+  clampAtZero,
+} from '../utils/exact-decimal.js';
 
 // ---------------------------------------------------------------------------
 // Default configuration
@@ -90,8 +96,37 @@ export function createCircuitBreaker(store, configOverrides = {}) {
   const db = store.db;
   const config = { ...DEFAULT_CONFIG, ...configOverrides };
 
-  // Create tables
-  db.exec(CB_SCHEMA);
+  // Old stores have only the REAL column. The optional exact column preserves all
+  // newly recorded quantities, while existing approximate ledger rows remain readable.
+  db.transaction(() => {
+    db.exec(CB_SCHEMA);
+    if (
+      !db
+        .prepare('PRAGMA table_info(a2a_spending_ledger)')
+        .all()
+        .some((row) => row.name === 'amount_exact')
+    )
+      db.exec('ALTER TABLE a2a_spending_ledger ADD COLUMN amount_exact TEXT');
+    db.exec(`CREATE TABLE IF NOT EXISTS a2a_breaker_controls (
+      name TEXT PRIMARY KEY, value TEXT NOT NULL
+    )`);
+  }).immediate();
+  const readControl = db.prepare('SELECT value FROM a2a_breaker_controls WHERE name=?');
+  const saveControl = db.prepare(
+    'INSERT INTO a2a_breaker_controls(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',
+  );
+  function readConfig() {
+    for (const row of db
+      .prepare("SELECT name,value FROM a2a_breaker_controls WHERE name LIKE 'config/%'")
+      .all())
+      config[row.name.slice(7)] = JSON.parse(row.value);
+  }
+  function readKnownAgents() {
+    for (const row of db
+      .prepare("SELECT name FROM a2a_breaker_controls WHERE name LIKE 'agent/%'")
+      .all())
+      _getOrCreateState(row.name.slice(6));
+  }
 
   // Per-agent state map
   const agentStates = new Map();
@@ -101,6 +136,9 @@ export function createCircuitBreaker(store, configOverrides = {}) {
   // -------------------------------------------------------------------------
 
   function _getOrCreateState(agentName) {
+    readConfig();
+    const saved = readControl.get('agent/' + agentName);
+    if (saved) agentStates.set(agentName, JSON.parse(saved.value));
     if (!agentStates.has(agentName)) {
       agentStates.set(agentName, {
         state: 'closed',
@@ -118,6 +156,8 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     eventType,
     { reason, amount, stateBefore, stateAfter, metadata } = {},
   ) {
+    if (agentStates.has(agentName))
+      saveControl.run('agent/' + agentName, JSON.stringify(agentStates.get(agentName)));
     const stmt = db.prepare(
       `INSERT INTO a2a_circuit_breaker_events (id, agent_name, event_type, reason, amount, state_before, state_after, metadata, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
@@ -134,26 +174,16 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     );
   }
 
-  function _getDailySpend(agentName) {
-    const row = db
+  function _spend(agentName, period) {
+    const rows = db
       .prepare(
-        `SELECT COALESCE(SUM(amount), 0) AS total
-       FROM a2a_spending_ledger
-       WHERE agent_name = ? AND success = 1 AND created_at >= datetime('now', '-1 day')`,
+        `SELECT COALESCE(amount_exact,CAST(amount AS TEXT)) AS amount
+      FROM a2a_spending_ledger WHERE agent_name=? AND success=1 AND created_at>=datetime('now',?)`,
       )
-      .get(agentName);
-    return row ? row.total : 0;
-  }
-
-  function _getMonthlySpend(agentName) {
-    const row = db
-      .prepare(
-        `SELECT COALESCE(SUM(amount), 0) AS total
-       FROM a2a_spending_ledger
-       WHERE agent_name = ? AND success = 1 AND created_at >= datetime('now', '-30 day')`,
-      )
-      .get(agentName);
-    return row ? row.total : 0;
+      .iterate(agentName, period);
+    let total = '0.00';
+    for (const row of rows) total = addDecimals(total, row.amount);
+    return total;
   }
 
   function _getFailureRate(agentName) {
@@ -173,10 +203,10 @@ export function createCircuitBreaker(store, configOverrides = {}) {
 
   function _recordLedger(agentName, amount, success, error) {
     const stmt = db.prepare(
-      `INSERT INTO a2a_spending_ledger (id, agent_name, amount, success, error, created_at)
-       VALUES (?, ?, ?, ?, ?, datetime('now'))`,
+      `INSERT INTO a2a_spending_ledger (id, agent_name, amount, amount_exact, success, error, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
     );
-    stmt.run(randomUUID(), agentName, amount, success ? 1 : 0, error ?? null);
+    stmt.run(randomUUID(), agentName, amount, addDecimals(amount), success ? 1 : 0, error ?? null);
   }
 
   function _shouldTransitionToHalfOpen(agentState) {
@@ -200,7 +230,12 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     if (!agentName || typeof agentName !== 'string' || agentName.trim() === '') {
       return { allowed: false, reason: 'Agent name is required', state: 'unknown' };
     }
-    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
+    if (
+      !(
+        (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) ||
+        (typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount))
+      )
+    ) {
       return { allowed: false, reason: 'Amount must be a non-negative number', state: 'unknown' };
     }
 
@@ -232,7 +267,7 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     }
 
     // Per-transaction limit
-    if (amount > config.maxSpendPerTx) {
+    if (config.maxSpendPerTx !== Infinity && compareDecimals(amount, config.maxSpendPerTx) > 0) {
       return {
         allowed: false,
         reason: `Amount ${amount} exceeds per-transaction limit of ${config.maxSpendPerTx}`,
@@ -241,21 +276,27 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     }
 
     // Daily spending limit
-    const dailySpend = _getDailySpend(agentName);
-    if (dailySpend + amount > config.dailySpendLimit) {
+    const dailySpend = _spend(agentName, '-1 day');
+    if (
+      config.dailySpendLimit !== Infinity &&
+      compareDecimals(addDecimals(dailySpend, amount), config.dailySpendLimit) > 0
+    ) {
       return {
         allowed: false,
-        reason: `Daily spend ${dailySpend + amount} would exceed limit of ${config.dailySpendLimit}`,
+        reason: `Daily spend ${addDecimals(dailySpend, amount)} would exceed limit of ${config.dailySpendLimit}`,
         state: agentState.state,
       };
     }
 
     // Monthly spending limit
-    const monthlySpend = _getMonthlySpend(agentName);
-    if (monthlySpend + amount > config.monthlySpendLimit) {
+    const monthlySpend = _spend(agentName, '-30 day');
+    if (
+      config.monthlySpendLimit !== Infinity &&
+      compareDecimals(addDecimals(monthlySpend, amount), config.monthlySpendLimit) > 0
+    ) {
       return {
         allowed: false,
-        reason: `Monthly spend ${monthlySpend + amount} would exceed limit of ${config.monthlySpendLimit}`,
+        reason: `Monthly spend ${addDecimals(monthlySpend, amount)} would exceed limit of ${config.monthlySpendLimit}`,
         state: agentState.state,
       };
     }
@@ -294,6 +335,7 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     // Half-open: count test transactions and close if threshold met
     if (agentState.state === 'half_open') {
       agentState.halfOpenCount += 1;
+      saveControl.run('agent/' + agentName, JSON.stringify(agentState));
       if (agentState.halfOpenCount >= config.halfOpenMaxTxns) {
         const before = agentState.state;
         agentState.state = 'closed';
@@ -383,7 +425,9 @@ export function createCircuitBreaker(store, configOverrides = {}) {
    * @param {string} reason - Reason for global trip
    */
   function tripAll(reason) {
+    readKnownAgents();
     config.globalKillSwitch = true;
+    saveControl.run('config/globalKillSwitch', 'true');
 
     for (const [name, agentState] of agentStates.entries()) {
       const before = agentState.state;
@@ -433,7 +477,9 @@ export function createCircuitBreaker(store, configOverrides = {}) {
    * Reset ALL agents and deactivate the global kill switch.
    */
   function resetAll() {
+    readKnownAgents();
     config.globalKillSwitch = false;
+    saveControl.run('config/globalKillSwitch', 'false');
 
     for (const [name, agentState] of agentStates.entries()) {
       const before = agentState.state;
@@ -462,23 +508,20 @@ export function createCircuitBreaker(store, configOverrides = {}) {
    * @param {string} agentName - Agent name
    * @returns {{ state: string, trippedAt: number|null, reason: string|null, halfOpenCount: number, config: Object }}
    */
-  function getState(agentName) {
+  function getState(agentName, { readOnly = false } = {}) {
     const agentState = _getOrCreateState(agentName);
 
-    // Check if open state should auto-transition to half_open
-    if (agentState.state === 'open' && _shouldTransitionToHalfOpen(agentState)) {
-      const before = agentState.state;
+    if (!readOnly && _shouldTransitionToHalfOpen(agentState)) {
       agentState.state = 'half_open';
       agentState.halfOpenCount = 0;
       _logEvent(agentName, 'state_change', {
         reason: 'Cooldown elapsed, entering half-open',
-        stateBefore: before,
+        stateBefore: 'open',
         stateAfter: 'half_open',
       });
     }
-
     return {
-      state: agentState.state,
+      state: _shouldTransitionToHalfOpen(agentState) ? 'half_open' : agentState.state,
       trippedAt: agentState.trippedAt,
       reason: agentState.reason,
       halfOpenCount: agentState.halfOpenCount,
@@ -492,6 +535,7 @@ export function createCircuitBreaker(store, configOverrides = {}) {
    * @returns {Array<{ agentName: string, state: string, trippedAt: number|null, reason: string|null, halfOpenCount: number }>}
    */
   function getAllStates() {
+    readKnownAgents();
     const results = [];
     for (const [name, agentState] of agentStates.entries()) {
       results.push({
@@ -512,13 +556,18 @@ export function createCircuitBreaker(store, configOverrides = {}) {
    * @returns {{ today: number, thisMonth: number, remainingDaily: number, remainingMonthly: number }}
    */
   function getSpendingSummary(agentName) {
-    const today = _getDailySpend(agentName);
-    const thisMonth = _getMonthlySpend(agentName);
+    readConfig();
+    const today = _spend(agentName, '-1 day'),
+      thisMonth = _spend(agentName, '-30 day');
+    const left = (limit, spend) =>
+      limit === Infinity ? Infinity : clampAtZero(subtractDecimals(limit, spend));
     return {
-      today,
-      thisMonth,
-      remainingDaily: Math.max(0, config.dailySpendLimit - today),
-      remainingMonthly: Math.max(0, config.monthlySpendLimit - thisMonth),
+      today: Number(today),
+      thisMonth: Number(thisMonth),
+      remainingDaily: Number(left(config.dailySpendLimit, today)),
+      remainingMonthly: Number(left(config.monthlySpendLimit, thisMonth)),
+      todayExact: today,
+      thisMonthExact: thisMonth,
     };
   }
 
@@ -532,6 +581,7 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     for (const [key, value] of Object.entries(overrides)) {
       if (Object.prototype.hasOwnProperty.call(DEFAULT_CONFIG, key)) {
         config[key] = value;
+        if (value !== Infinity) saveControl.run('config/' + key, JSON.stringify(value));
       }
     }
   }
@@ -540,13 +590,13 @@ export function createCircuitBreaker(store, configOverrides = {}) {
     checkTransaction,
     recordSuccess,
     recordFailure,
-    trip,
-    tripAll,
-    reset,
-    resetAll,
+    trip: db.transaction(trip).immediate,
+    tripAll: db.transaction(tripAll).immediate,
+    reset: db.transaction(reset).immediate,
+    resetAll: db.transaction(resetAll).immediate,
     getState,
     getAllStates,
     getSpendingSummary,
-    updateConfig,
+    updateConfig: db.transaction(updateConfig).immediate,
   };
 }

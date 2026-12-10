@@ -21,6 +21,197 @@ pub struct SqlitePaymentObligationRepository {
 }
 
 impl SqlitePaymentObligationRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreatePaymentObligation,
+    ) -> rusqlite::Result<PaymentObligation> {
+        if input.amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "payment obligation amount must be positive".into(),
+            )));
+        }
+        let id = PaymentObligationId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let number = format!("OBL-{}", &id_str[..8]);
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        tx.execute(
+            "INSERT INTO payment_obligations (id, number, supplier_id, purchase_order_id, amount, amount_paid, currency, due_date, status, linked_bill_ids, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, '0', ?, ?, 'pending', '[]', ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &number,
+                input.supplier_id.to_string(),
+                input.purchase_order_id.map(|p| p.to_string()),
+                input.amount.to_string(),
+                currency.to_string(),
+                input.due_date.to_string(),
+                &input.notes,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        let obligation = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "payment_obligation.created",
+                aggregate_type: "payment_obligation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": obligation.number,
+                    "supplier_id": obligation.supplier_id,
+                    "purchase_order_id": obligation.purchase_order_id,
+                    "amount": obligation.amount.to_string(),
+                    "currency": obligation.currency.to_string(),
+                    "due_date": obligation.due_date.to_string(),
+                    "status": obligation.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(obligation)
+    }
+    pub(super) fn record_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PaymentObligationId,
+        amount: Decimal,
+    ) -> rusqlite::Result<PaymentObligation> {
+        if amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "payment amount must be positive".into(),
+            )));
+        }
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let mut obligation = Self::fetch(tx, &id_str)?;
+        if obligation.status == PaymentObligationStatus::Cancelled {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict("cannot pay a cancelled obligation".into()),
+            )));
+        }
+        if amount > obligation.outstanding() {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "payment {amount} exceeds outstanding balance {}",
+                    obligation.outstanding()
+                )),
+            )));
+        }
+        obligation.amount_paid += amount;
+        let new_status = obligation.derive_status();
+        let rows = tx.execute(
+            "UPDATE payment_obligations SET amount_paid = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                obligation.amount_paid.to_string(),
+                new_status.to_string(),
+                &now,
+                &id_str
+            ],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "payment_obligation.payment_recorded",
+                aggregate_type: "payment_obligation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "amount": amount.to_string(),
+                    "amount_paid": updated.amount_paid.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+    pub(super) fn set_status_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PaymentObligationId,
+        status: PaymentObligationStatus,
+    ) -> rusqlite::Result<PaymentObligation> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let current = Self::fetch(tx, &id_str)?;
+        if !current.status.allows_manual_transition(status) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict(format!(
+                    "cannot set payment obligation status from {} to {}",
+                    current.status, status
+                )),
+            )));
+        }
+        let rows = tx.execute(
+            "UPDATE payment_obligations SET status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![status.to_string(), &now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "payment_obligation.status_changed",
+                aggregate_type: "payment_obligation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": current.status.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+    pub(super) fn link_bill_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: PaymentObligationId,
+        bill_id: uuid::Uuid,
+    ) -> rusqlite::Result<PaymentObligation> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let current: String = tx.query_row(
+            "SELECT linked_bill_ids FROM payment_obligations WHERE id = ?",
+            [&id_str],
+            |r| r.get(0),
+        )?;
+        let mut ids: Vec<uuid::Uuid> = serde_json::from_str(&current).map_err(Self::json_err)?;
+        let newly_linked = !ids.contains(&bill_id);
+        if newly_linked {
+            ids.push(bill_id);
+        }
+        let json = serde_json::to_string(&ids).map_err(Self::json_err)?;
+        let rows = tx.execute(
+            "UPDATE payment_obligations SET linked_bill_ids = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![&json, &now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = Self::fetch(tx, &id_str)?;
+        if newly_linked {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "payment_obligation.bill_linked",
+                    aggregate_type: "payment_obligation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "bill_id": bill_id,
+                        "linked_bill_count": updated.linked_bill_ids.len(),
+                    }),
+                },
+            )?;
+        }
+        Ok(updated)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -102,54 +293,7 @@ impl SqlitePaymentObligationRepository {
 
 impl PaymentObligationRepository for SqlitePaymentObligationRepository {
     fn create(&self, input: CreatePaymentObligation) -> Result<PaymentObligation> {
-        if input.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "payment obligation amount must be positive".into(),
-            ));
-        }
-        let id = PaymentObligationId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let number = format!("OBL-{}", &id_str[..8]);
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            tx.execute(
-                "INSERT INTO payment_obligations (id, number, supplier_id, purchase_order_id, amount, amount_paid, currency, due_date, status, linked_bill_ids, notes, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, '0', ?, ?, 'pending', '[]', ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &number,
-                    input.supplier_id.to_string(),
-                    input.purchase_order_id.map(|p| p.to_string()),
-                    input.amount.to_string(),
-                    currency.to_string(),
-                    input.due_date.to_string(),
-                    &input.notes,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            let obligation = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "payment_obligation.created",
-                    aggregate_type: "payment_obligation",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "number": obligation.number,
-                        "supplier_id": obligation.supplier_id,
-                        "purchase_order_id": obligation.purchase_order_id,
-                        "amount": obligation.amount.to_string(),
-                        "currency": obligation.currency.to_string(),
-                        "due_date": obligation.due_date.to_string(),
-                        "status": obligation.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(obligation)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: PaymentObligationId) -> Result<Option<PaymentObligation>> {
@@ -195,57 +339,7 @@ impl PaymentObligationRepository for SqlitePaymentObligationRepository {
         id: PaymentObligationId,
         amount: Decimal,
     ) -> Result<PaymentObligation> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError("payment amount must be positive".into()));
-        }
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut obligation = Self::fetch(tx, &id_str)?;
-            if obligation.status == PaymentObligationStatus::Cancelled {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict("cannot pay a cancelled obligation".into()),
-                )));
-            }
-            if amount > obligation.outstanding() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "payment {amount} exceeds outstanding balance {}",
-                        obligation.outstanding()
-                    )),
-                )));
-            }
-            obligation.amount_paid += amount;
-            let new_status = obligation.derive_status();
-            let rows = tx.execute(
-                "UPDATE payment_obligations SET amount_paid = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![
-                    obligation.amount_paid.to_string(),
-                    new_status.to_string(),
-                    &now,
-                    &id_str
-                ],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "payment_obligation.payment_recorded",
-                    aggregate_type: "payment_obligation",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "amount": amount.to_string(),
-                        "amount_paid": updated.amount_paid.to_string(),
-                        "status": updated.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(updated)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::record_payment_tx(tx, id, amount))
     }
 
     fn set_status(
@@ -253,84 +347,11 @@ impl PaymentObligationRepository for SqlitePaymentObligationRepository {
         id: PaymentObligationId,
         status: PaymentObligationStatus,
     ) -> Result<PaymentObligation> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let current = Self::fetch(tx, &id_str)?;
-            if !current.status.allows_manual_transition(status) {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict(format!(
-                        "cannot set payment obligation status from {} to {}",
-                        current.status, status
-                    )),
-                )));
-            }
-            let rows = tx.execute(
-                "UPDATE payment_obligations SET status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![status.to_string(), &now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "payment_obligation.status_changed",
-                    aggregate_type: "payment_obligation",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "previous_status": current.status.to_string(),
-                        "status": updated.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(updated)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::set_status_tx(tx, id, status))
     }
 
     fn link_bill(&self, id: PaymentObligationId, bill_id: uuid::Uuid) -> Result<PaymentObligation> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let current: String = tx.query_row(
-                "SELECT linked_bill_ids FROM payment_obligations WHERE id = ?",
-                [&id_str],
-                |r| r.get(0),
-            )?;
-            let mut ids: Vec<uuid::Uuid> =
-                serde_json::from_str(&current).map_err(Self::json_err)?;
-            let newly_linked = !ids.contains(&bill_id);
-            if newly_linked {
-                ids.push(bill_id);
-            }
-            let json = serde_json::to_string(&ids).map_err(Self::json_err)?;
-            let rows = tx.execute(
-                "UPDATE payment_obligations SET linked_bill_ids = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![&json, &now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::fetch(tx, &id_str)?;
-            if newly_linked {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "payment_obligation.bill_linked",
-                        aggregate_type: "payment_obligation",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "id": id_str,
-                            "bill_id": bill_id,
-                            "linked_bill_count": updated.linked_bill_ids.len(),
-                        }),
-                    },
-                )?;
-            }
-            Ok(updated)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::link_bill_tx(tx, id, bill_id))
     }
 
     fn dashboard(&self, today: NaiveDate) -> Result<PaymentObligationDashboard> {

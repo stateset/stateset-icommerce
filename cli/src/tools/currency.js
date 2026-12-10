@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod';
+import { nonnegativeDecimalString } from '../utils/decimal-schema.js';
 
 export const currencyTools = [
   {
@@ -93,7 +94,9 @@ export const currencyTools = [
     inputSchema: {
       baseCurrency: z.string().min(1).describe('Base currency code (e.g., USD)'),
       quoteCurrency: z.string().min(1).describe('Quote currency code (e.g., EUR)'),
-      rate: z.number().describe('Exchange rate (e.g., 0.92 for USD to EUR)'),
+      rate: z
+        .union([nonnegativeDecimalString, z.number()])
+        .describe('Exchange rate (e.g., 0.92 for USD to EUR)'),
       source: z
         .string()
         .optional()
@@ -118,7 +121,7 @@ export const currencyTools = [
       const result = await commerce.currency.setRate({
         baseCurrency: baseCurrency.toUpperCase(),
         quoteCurrency: quoteCurrency.toUpperCase(),
-        rate,
+        ...(typeof rate === 'string' ? { rateExact: rate } : { rate }),
         source,
       });
       return {
@@ -144,7 +147,7 @@ export const currencyTools = [
           z.object({
             baseCurrency: z.string().min(1).describe('Base currency code'),
             quoteCurrency: z.string().min(1).describe('Quote currency code'),
-            rate: z.number().describe('Exchange rate'),
+            rate: z.union([nonnegativeDecimalString, z.number()]).describe('Exchange rate'),
             source: z.string().optional().default('manual').describe('Rate source'),
           }),
         )
@@ -173,7 +176,7 @@ export const currencyTools = [
         params.rates.map((rate) => ({
           baseCurrency: rate.baseCurrency.toUpperCase(),
           quoteCurrency: rate.quoteCurrency.toUpperCase(),
-          rate: rate.rate,
+          ...(typeof rate.rate === 'string' ? { rateExact: rate.rate } : { rate: rate.rate }),
           source: rate.source || 'manual',
         })),
       );

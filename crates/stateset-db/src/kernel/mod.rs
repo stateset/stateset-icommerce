@@ -53,7 +53,10 @@
 
 pub mod audit;
 pub mod budget;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+mod dispatch;
 pub mod envelope;
+pub mod host_effect;
 pub mod plans;
 pub mod receipt;
 pub mod replay;
@@ -65,3 +68,8 @@ pub use envelope::{EnvelopeGuard, GuardRejection, VersionExpectation};
 pub use plans::PlanOutcome;
 pub use replay::{Replay, SealedAuditEntry, resolve_replay, verify_sealed_receipt};
 pub use run::CommandRun;
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) mod month_close;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) mod wishlists;

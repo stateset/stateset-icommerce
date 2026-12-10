@@ -163,7 +163,17 @@ function installToolCallContract(server, tools, servicesReady) {
         );
       }
       await servicesReady;
-      const result = await tool.handler(parsed.value, ctx);
+      const key = request.params._meta?.['stateset.com/idempotency-key'];
+      if (key !== undefined && (typeof key !== 'string' || key.length > 255 || !key.trim())) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          'Invalid StateSet idempotency key',
+        );
+      }
+      const result = await tool.handler(
+        parsed.value,
+        key === undefined ? ctx : { ...ctx, kernelIdempotencyKey: key },
+      );
       return isInputRequiredResult(result)
         ? result
         : server.server.projectCallToolResult(result, undefined);

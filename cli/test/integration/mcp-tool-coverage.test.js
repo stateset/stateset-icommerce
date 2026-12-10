@@ -16,6 +16,7 @@ import {
   AUDITED_CLASS_METHOD_TOOL_COVERAGE,
   readCommerceBindingSource,
   getBindingClassMethodNames,
+  getCommerceDomainGetterNames,
 } from '../../src/coverage/mcp-api-coverage.js';
 
 // ============================================================================
@@ -59,17 +60,7 @@ describe('MCP tool coverage', () => {
   describe('embedded API parity', () => {
     it('covers every live Commerce getter with an MCP tool module mapping', () => {
       const source = readCommerceBindingSource();
-      const getterMatches = [...source.matchAll(/get\s+([A-Za-z0-9]+)\(\):\s+[A-Za-z0-9]+/g)];
-      const getterNames = new Set(getterMatches.map((match) => match[1]));
-
-      // Skip aliases or non-MCP runtime surfaces that are intentionally handled elsewhere.
-      getterNames.delete('customStates');
-      getterNames.delete('events');
-      // A value getter (whether `close()` has run), not a sub-API.
-      getterNames.delete('isClosed');
-      // Full-store kernel receipt audit export is an operator-only API, not an
-      // automatically exposed MCP tool domain.
-      getterNames.delete('kernelAudit');
+      const getterNames = getCommerceDomainGetterNames(source);
 
       for (const getterName of getterNames) {
         assert.ok(

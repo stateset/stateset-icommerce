@@ -25,10 +25,10 @@ This workspace is the application-layer repo in a larger documented stack:
 
 ## Current posture
 
-- Current workspace release: `2.0.0`
-- Current release status: stable `v1.x`; the `v1.0.0` compatibility contract remains active
+- Current workspace release: `2.1.0`
+- Compatibility line: `v2.x`
 
-The current workspace release line is `2.0.0`.
+The current workspace release line is `2.1.0`.
 
 ### Source release 2.0.0 purchase hardening
 
@@ -91,10 +91,10 @@ Do not collapse external EVM anchoring into a "post-quantum" claim.
 
 ## Compatibility Contract
 
-The current workspace release line is `2.0.0`, so the published artifacts are
-on the first stable `v1.x` compatibility line.
+Within `v2.x`, minor releases add capabilities and patch releases carry
+compatible fixes. See the [versioning policy](versioning.md).
 
-The `v1.0.0` compatibility contract is frozen and remains active:
+The original compatibility contract continues to govern the published `v1.x` line:
 
 - patch releases in `v1.x` are non-breaking bug, security, performance, and
   documentation updates;

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
-import { KERNEL_CAPABILITY_BY_TOOL } from './kernel-tool-execution.js';
+import { HOST_CAPABILITY_BY_TOOL, hostAdapterDelivery } from './kernel-host-catalog.js';
+import { repositoryCommands } from './kernel-repository-commands.js';
+import {
+  KERNEL_CAPABILITY_BY_TOOL,
+  KERNEL_GOVERNED_COMPOSITE_TOOLS,
+} from './kernel-tool-execution.js';
 
 export const KERNEL_BOUNDARY_SCHEMA_VERSION = 1;
 
@@ -9,7 +14,7 @@ export const KERNEL_BOUNDARY_SCHEMA_VERSION = 1;
 // closed unless it has a typed kernel command mapping. Keep this allow-list
 // deliberately small and explicit so an orchestration surface cannot masquerade
 // as a read merely to remain discoverable.
-export const KERNEL_GOVERNED_COMPOSITE_TOOLS = Object.freeze(['agentic_execute_plan']);
+export { KERNEL_GOVERNED_COMPOSITE_TOOLS };
 const KERNEL_GOVERNED_COMPOSITE_TOOL_SET = new Set(KERNEL_GOVERNED_COMPOSITE_TOOLS);
 
 /**
@@ -41,7 +46,7 @@ export function classifyKernelToolBoundary(
 
     const permission = String(tool?.permission || 'unknown');
     const mutation = isMutationPermission(permission);
-    const commandType = capabilityByTool[name] || null;
+    const commandType = Object.hasOwn(capabilityByTool, name) ? capabilityByTool[name] : null;
     const governedComposite = governedCompositeTools.has(name);
     entries.push({
       name,
@@ -55,6 +60,12 @@ export function classifyKernelToolBoundary(
             : 'blocked'
         : 'read_only',
       commandType,
+      ...(commandType && Object.hasOwn(HOST_CAPABILITY_BY_TOOL, name)
+        ? { execution: 'host_effect', adapterDelivery: hostAdapterDelivery(name) }
+        : {}),
+      ...(repositoryCommands[name]?.variant && commandType === repositoryCommands[name].capability
+        ? { alternateCommandType: repositoryCommands[name].variant.capability }
+        : {}),
     });
   }
 
@@ -85,7 +96,7 @@ export function selectStrictKernelToolDefinitions(
   return (toolDefs || []).filter(
     (tool) =>
       !isMutationToolDefinition(tool) ||
-      Boolean(capabilityByTool[tool.name]) ||
+      (Object.hasOwn(capabilityByTool, tool.name) && Boolean(capabilityByTool[tool.name])) ||
       governedCompositeTools.has(tool.name),
   );
 }

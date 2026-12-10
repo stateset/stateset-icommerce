@@ -502,7 +502,7 @@ export function createAgentRuntime(params) {
   // -------------------------------------------------------------------------
   // A2A service (underlying payment/quote layer)
   // -------------------------------------------------------------------------
-  const a2a = createA2AService(commerce, {
+  const localA2a = createA2AService(commerce, {
     agentId,
     walletAddress,
     signingKey: signingKey || { privateKey: '', publicKey: '' },
@@ -512,6 +512,8 @@ export function createAgentRuntime(params) {
   });
 
   // -------------------------------------------------------------------------
+  const a2a = params.governedOperations ? { ...localA2a, ...params.governedOperations } : localA2a;
+
   // Budget state
   // -------------------------------------------------------------------------
   function budgetMoney(value) {
@@ -1089,6 +1091,7 @@ export function createAgentRuntime(params) {
     acceptQuote,
     getPayment,
     refreshPayment,
+    ...params.governedOperations,
   };
 
   // -------------------------------------------------------------------------
@@ -1348,7 +1351,7 @@ export function createAgentRuntime(params) {
       }
 
       try {
-        const payResult = await pay({
+        const payResult = await (params.governedOperations?.pay ?? pay)({
           to: sub.provider_address,
           amount,
           asset,
@@ -1484,7 +1487,7 @@ export function createAgentRuntime(params) {
     const result = await getSplitsSvc().executeSplitPayment(
       splitId,
       async (to, amount, asset, network, splitMemo, { idempotencyKey }) => {
-        const payResult = await pay({
+        const payResult = await (params.governedOperations?.pay ?? pay)({
           to,
           amount,
           asset,
@@ -1890,6 +1893,7 @@ export function createAgentRuntime(params) {
           emitter.emit('quote:provided', { quoteId: quote.id, pricing });
           processed++;
         } catch (err) {
+          if (params.governedOperations) throw err;
           logger(`[${name}] Error providing quote ${quote.id}: ${err.message}`);
           emitter.emit('loop:error', { error: err, context: 'provideQuote', quoteId: quote.id });
         }
@@ -1926,6 +1930,7 @@ export function createAgentRuntime(params) {
           }
           processed++;
         } catch (err) {
+          if (params.governedOperations) throw err;
           logger(`[${name}] Error handling counter ${quote.id}: ${err.message}`);
           emitter.emit('loop:error', { error: err, context: 'counterOffer', quoteId: quote.id });
         }
@@ -2014,6 +2019,7 @@ export function createAgentRuntime(params) {
                   continue;
                 }
               } catch (prefErr) {
+                if (params.governedOperations) throw prefErr;
                 emitter.emit('settlement:failed', {
                   quoteId: quote.id,
                   phase: 'preflight',
@@ -2024,7 +2030,7 @@ export function createAgentRuntime(params) {
               }
             }
 
-            const result = await acceptQuote(quote.id);
+            const result = await settlementAwareA2A.acceptQuote(quote.id);
             if (circuitBreakerSvc) circuitBreakerSvc.recordSuccess(name, total);
             if (result.success === false) {
               emitter.emit('payment:failed', { quote, payment: result.payment });
@@ -2053,6 +2059,7 @@ export function createAgentRuntime(params) {
           }
           // action === 'defer' → skip for now (used by BestOfN)
         } catch (err) {
+          if (params.governedOperations) throw err;
           if (circuitBreakerSvc) circuitBreakerSvc.recordFailure(name, 0, err.message);
           logger(`[${name}] Error evaluating quote ${quote.id}: ${err.message}`);
           emitter.emit('loop:error', { error: err, context: 'evaluateQuote', quoteId: quote.id });
@@ -2083,7 +2090,7 @@ export function createAgentRuntime(params) {
               try {
                 const rating = strategy.postFulfillmentRating(quote, ctx());
                 if (rating && rating.score > 0) {
-                  await rateCounterparty({
+                  await (params.governedOperations?.rateCounterparty ?? rateCounterparty)({
                     ratedAddress: quote.buyer_address,
                     score: rating.score,
                     transactionId: quote.id,
@@ -2091,12 +2098,14 @@ export function createAgentRuntime(params) {
                   });
                 }
               } catch (ratingErr) {
+                if (params.governedOperations) throw ratingErr;
                 logger(`[${name}] Auto-rating failed: ${ratingErr.message}`);
               }
             }
             processed++;
           }
         } catch (err) {
+          if (params.governedOperations) throw err;
           logger(`[${name}] Error fulfilling quote ${quote.id}: ${err.message}`);
           emitter.emit('loop:error', { error: err, context: 'fulfill', quoteId: quote.id });
         }
@@ -2118,10 +2127,12 @@ export function createAgentRuntime(params) {
               processed++;
             }
           } catch (escrowErr) {
+            if (params.governedOperations) throw escrowErr;
             logger(`[${name}] Escrow settle error ${escrow.id}: ${escrowErr.message}`);
           }
         }
       } catch (escrowListErr) {
+        if (params.governedOperations) throw escrowListErr;
         // listEscrows may not be available — silently skip
         if (!escrowListErr.message?.includes('not a function')) {
           logger(`[${name}] Escrow check error: ${escrowListErr.message}`);
@@ -2130,11 +2141,14 @@ export function createAgentRuntime(params) {
 
       // 6. Subscriptions: process billing for subscriptions where we are the subscriber
       try {
-        const billing = await processSubscriptionBilling();
+        const billing = await (
+          params.governedOperations?.processSubscriptionBilling ?? processSubscriptionBilling
+        )();
         if (billing.processed > 0) {
           processed += billing.processed;
         }
       } catch (billingErr) {
+        if (params.governedOperations) throw billingErr;
         // Subscription billing may not be available — silently skip
         if (!billingErr.message?.includes('not a function')) {
           logger(`[${name}] Billing error: ${billingErr.message}`);
@@ -2144,25 +2158,35 @@ export function createAgentRuntime(params) {
       // 7. SLA: check for breaches on registered services
       try {
         for (const svcId of registeredServiceIds) {
-          const breaches = getSLASvc().detectBreaches(svcId);
+          const breaches = params.governedOperations
+            ? await params.governedOperations.enforceSLA(svcId)
+            : getSLASvc().detectBreaches(svcId);
           if (breaches.breaches?.length > 0) {
             emitter.emit('sla:breach', { serviceId: svcId, breaches: breaches.breaches });
           }
         }
         // Also expire any open RFQs
         try {
-          getMarketplaceSvc().expireRFQs();
+          if (params.governedOperations) {
+            const due = (await commerce.a2a().listRFQs({ status: 'open' })).filter(
+              (r) => r.deadline && Date.parse(r.deadline) <= Date.now(),
+            );
+            if (due.length) await params.governedOperations.maintainMarketplace();
+          } else getMarketplaceSvc().expireRFQs();
         } catch (expireErr) {
+          if (params.governedOperations) throw expireErr;
           if (!expireErr.message?.includes('not a function')) {
             console.debug('marketplace expireRFQs failed:', expireErr.message || expireErr);
           }
         }
       } catch (slaErr) {
+        if (params.governedOperations) throw slaErr;
         if (!slaErr.message?.includes('not a function')) {
           logger(`[${name}] SLA check error: ${slaErr.message}`);
         }
       }
     } catch (err) {
+      if (params.governedOperations) throw err;
       logger(`[${name}] Service loop error: ${err.message}`);
       emitter.emit('loop:error', { error: err, context: 'tick' });
     }
@@ -2315,9 +2339,10 @@ export function createAgentRuntime(params) {
       return result;
     },
     collectRFQResponses(rfqId) {
-      return getMarketplaceSvc().collectRFQResponses(rfqId);
+      return getMarketplaceSvc().collectRFQResponses(rfqId, { persist: false });
     },
     async awardRFQ(rfqId, winnerId) {
+      getMarketplaceSvc().collectRFQResponses(rfqId);
       const result = await getMarketplaceSvc().awardRFQ(rfqId, winnerId);
       emitter.emit('rfq:awarded', {
         rfqId,

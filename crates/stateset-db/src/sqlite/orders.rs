@@ -196,6 +196,38 @@ fn ensure_deletable(id: OrderId, status: OrderStatus) -> Result<()> {
 }
 
 impl SqliteOrderRepository {
+    pub(super) fn create_order_with_coupon_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: CartId,
+        input: &CreateOrder,
+        coupon: &str,
+    ) -> rusqlite::Result<Order> {
+        use super::{carts::SqliteCartRepository, promotions::SqlitePromotionRepository};
+        let promotions = SqlitePromotionRepository::new(self.pool.clone());
+        let code = coupon.to_uppercase();
+        if let Some(existing) = Self::get_by_cart_id_in_conn(tx, id.into_uuid())? {
+            return Ok(existing);
+        }
+        let mut cart = SqliteCartRepository::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
+        if cart.customer_id.is_none() {
+            cart.customer_id = Some(input.customer_id);
+        }
+        let (_, promotion) = promotions
+            .validate_coupon_for_cart_with_conn(tx, &cart, &code, Utc::now())
+            .map_err(to_sql_err)?;
+        crate::cart_rules::validate_order_coupon_quote(&mut cart, input, &code, &promotion)
+            .map_err(to_sql_err)?;
+        let order = Self::create_from_cart_in_tx(tx, id.into_uuid(), input)?;
+        SqlitePromotionRepository::consume_cart_coupon_in_tx(
+            tx,
+            &cart,
+            Some(input.customer_id),
+            order.id,
+        )?;
+        Ok(order)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -555,7 +587,7 @@ impl SqliteOrderRepository {
         Self::get_by_cart_id_in_conn(&conn, cart_id).map_err(map_db_error)
     }
 
-    fn create_internal_in_tx(
+    pub(super) fn create_internal_in_tx(
         tx: &rusqlite::Transaction<'_>,
         cart_id: Option<Uuid>,
         idempotent_by_cart_id: bool,
@@ -1669,30 +1701,8 @@ impl OrderRepository for SqliteOrderRepository {
         input: CreateOrder,
         coupon: &str,
     ) -> Result<Order> {
-        use super::{carts::SqliteCartRepository, promotions::SqlitePromotionRepository};
-        let promotions = SqlitePromotionRepository::new(self.pool.clone());
-        let code = coupon.to_uppercase();
         with_immediate_transaction(&self.pool, |tx| {
-            if let Some(existing) = Self::get_by_cart_id_in_conn(tx, id.into_uuid())? {
-                return Ok(existing);
-            }
-            let mut cart = SqliteCartRepository::load_cart_in_tx(tx, id).map_err(to_sql_err)?;
-            if cart.customer_id.is_none() {
-                cart.customer_id = Some(input.customer_id);
-            }
-            let (_, promotion) = promotions
-                .validate_coupon_for_cart_with_conn(tx, &cart, &code, Utc::now())
-                .map_err(to_sql_err)?;
-            crate::cart_rules::validate_order_coupon_quote(&mut cart, &input, &code, &promotion)
-                .map_err(to_sql_err)?;
-            let order = Self::create_from_cart_in_tx(tx, id.into_uuid(), &input)?;
-            SqlitePromotionRepository::consume_cart_coupon_in_tx(
-                tx,
-                &cart,
-                Some(input.customer_id),
-                order.id,
-            )?;
-            Ok(order)
+            self.create_order_with_coupon_tx(tx, id, &input, coupon)
         })
     }
 

@@ -47,9 +47,10 @@ function safeFilename(agentAddress) {
  * Create a checkpoint service for persisting agent state.
  *
  * @param {string} dataDir - Directory to store checkpoint files
+ * @param {{privateStorage?: boolean}} options - Restrict new files and directories to their owner
  * @returns {Object} Checkpoint service API
  */
-export function createCheckpointService(dataDir) {
+export function createCheckpointService(dataDir, { privateStorage = false } = {}) {
   if (!dataDir) {
     throw new Error('dataDir is required');
   }
@@ -61,7 +62,7 @@ export function createCheckpointService(dataDir) {
    */
   async function ensureDir() {
     if (_dirEnsured) return;
-    await mkdir(dataDir, { recursive: true });
+    await mkdir(dataDir, { recursive: true, ...(privateStorage && { mode: 0o700 }) });
     _dirEnsured = true;
   }
 
@@ -87,7 +88,7 @@ export function createCheckpointService(dataDir) {
     await ensureDir();
     const tmpPath = `${targetPath}.tmp.${randomUUID()}`;
     const json = JSON.stringify(data, null, 2);
-    await writeFile(tmpPath, json, 'utf8');
+    await writeFile(tmpPath, json, { encoding: 'utf8', ...(privateStorage && { mode: 0o600 }) });
     await rename(tmpPath, targetPath);
   }
 

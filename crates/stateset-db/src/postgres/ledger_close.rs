@@ -14,9 +14,35 @@ pub(super) async fn close(
     period_id: Uuid,
     closed_by: &str,
 ) -> stateset_core::Result<JournalEntry> {
+    close_period(tx, repo, period_id, closed_by, false).await
+}
+
+pub(super) async fn reclose(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &super::general_ledger::PgGeneralLedgerRepository,
+    period_id: Uuid,
+    closed_by: &str,
+) -> stateset_core::Result<JournalEntry> {
+    close_period(tx, repo, period_id, closed_by, true).await
+}
+
+async fn close_period(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &super::general_ledger::PgGeneralLedgerRepository,
+    period_id: Uuid,
+    closed_by: &str,
+    replace_closing_entries: bool,
+) -> stateset_core::Result<JournalEntry> {
     let (name,status,end) = sqlx::query_as::<_, (String, String, String)>("SELECT period_name, status, CAST(end_date AS TEXT) FROM gl_periods WHERE id = $1 FOR UPDATE").bind(period_id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
     if status != "open" {
         return Err(CommerceError::Conflict("Period must be open to close".into()));
+    }
+    if replace_closing_entries {
+        let existing = sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_journal_entries WHERE source_document_type = 'period_close' AND source_document_id = $1 AND status = 'posted' ORDER BY id FOR UPDATE")
+            .bind(period_id).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+        for id in existing {
+            repo.void_entry_tx(tx, id).await?;
+        }
     }
     let existing = sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_journal_entries WHERE source_document_type = 'period_close' AND source_document_id = $1 AND status != 'voided' LIMIT 1").bind(period_id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
     if existing.is_some() {

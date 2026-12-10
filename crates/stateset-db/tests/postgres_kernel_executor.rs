@@ -2452,3 +2452,297 @@ async fn postgres_reserved_partial_shipping_serializes_competing_dispatches() {
         .bind(order.id.to_string()).fetch_one(db.pool()).await.unwrap();
     assert_eq!(movements, 3);
 }
+
+#[tokio::test]
+async fn repository_command_promotes_and_replays_one_stock_adjustment() {
+    let Some(url) = postgres_url() else { return };
+    let db = PostgresDatabase::connect(&url).await.unwrap();
+    let sku = format!("PG-ADJ-{}", Uuid::new_v4());
+    db.inventory()
+        .create_item_async(CreateInventoryItem {
+            sku: sku.clone(),
+            name: "Governed stock".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let name = "inventory.adjust";
+    let executor = db.kernel_executor(policy().allow(name, KernelCommandPolicy::requiring([name])));
+    let mut command = kernel_command(
+        name,
+        Uuid::new_v4().to_string(),
+        name,
+        stateset_core::AdjustInventory {
+            sku: sku.clone(),
+            quantity: dec!(0.125),
+            reason: "cycle count".into(),
+            location_id: None,
+            reference_type: None,
+            reference_id: None,
+        },
+    );
+    assert_eq!(
+        executor.execute_adjust_inventory_async(&command).await.unwrap().status,
+        ExecutionStatus::Previewed
+    );
+    assert_eq!(db.inventory().get_stock_async(&sku).await.unwrap().unwrap().total_on_hand, dec!(0));
+    command.mode = ExecutionMode::Apply;
+    command.command_id = Uuid::new_v4();
+    let mut retry = command.clone();
+    retry.command_id = Uuid::new_v4();
+    let (first, second) = tokio::join!(
+        executor.execute_adjust_inventory_async(&command),
+        executor.execute_adjust_inventory_async(&retry)
+    );
+    let first = first.unwrap();
+    assert_eq!(first.status, ExecutionStatus::Succeeded);
+    assert_eq!(first.receipt_id, second.unwrap().receipt_id);
+    assert_eq!(first.result.unwrap().total_on_hand, dec!(0.125));
+    assert_eq!(
+        db.inventory().get_stock_async(&sku).await.unwrap().unwrap().total_on_hand,
+        dec!(0.125)
+    );
+    command.payload.quantity = dec!(1);
+    assert_eq!(
+        executor.execute_adjust_inventory_async(&command).await.unwrap().error_code.as_deref(),
+        Some("kernel.idempotency_conflict")
+    );
+    assert!(db.kernel_outbox().verify_audit_chain_async().await.unwrap().valid);
+}
+
+#[tokio::test]
+async fn postgres_governed_invoice_payment_and_void_cannot_both_settle() {
+    let Some(url) = postgres_url() else { return };
+    let db = PostgresDatabase::connect(&url).await.unwrap();
+    let customer = db
+        .customers()
+        .create_async(CreateCustomer {
+            email: format!("pg-invoice-{}@example.invalid", Uuid::new_v4()),
+            first_name: "Invoice".into(),
+            last_name: "Customer".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let policy = ["invoices.create", "invoices.send", "invoices.payment.record", "invoices.void"]
+        .into_iter()
+        .fold(policy(), |p, name| p.allow(name, KernelCommandPolicy::requiring([name])));
+    let executor = db.kernel_executor(policy);
+    let create = kernel_command(
+        "invoices.create",
+        Uuid::new_v4().to_string(),
+        "invoices.create",
+        stateset_core::CreateInvoice {
+            customer_id: customer.id,
+            items: vec![stateset_core::CreateInvoiceItem {
+                description: "Items".into(),
+                quantity: dec!(2),
+                unit_price: dec!(5.25),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    let first = executor.execute_create_invoice_async(&pg_applied(&create)).await.unwrap();
+    assert_eq!(first.status, ExecutionStatus::Succeeded, "{:?}", first.error_message);
+    let invoice = first.result.unwrap();
+    assert_eq!(invoice.balance_due, dec!(10.50));
+    let target = stateset_core::InvoiceTarget { invoice_id: invoice.id };
+    let send = kernel_command(
+        "invoices.send",
+        Uuid::new_v4().to_string(),
+        "invoices.send",
+        target.clone(),
+    );
+    assert_eq!(
+        executor.execute_send_invoice_async(&pg_applied(&send)).await.unwrap().status,
+        ExecutionStatus::Succeeded
+    );
+    let pay = kernel_command(
+        "invoices.payment.record",
+        Uuid::new_v4().to_string(),
+        "invoices.payment.record",
+        stateset_core::RecordInvoicePaymentCommand {
+            invoice_id: invoice.id,
+            payment: stateset_core::RecordInvoicePayment {
+                amount: dec!(1.75),
+                payment_id: Some(Uuid::new_v4()),
+                ..Default::default()
+            },
+        },
+    );
+    assert_eq!(
+        executor.execute_record_invoice_payment_async(&pay).await.unwrap().status,
+        ExecutionStatus::Previewed
+    );
+    let pay = pg_applied(&pay);
+    let void = pg_applied(&kernel_command(
+        "invoices.void",
+        Uuid::new_v4().to_string(),
+        "invoices.void",
+        target,
+    ));
+    let (paid, voided) = tokio::join!(
+        executor.execute_record_invoice_payment_async(&pay),
+        executor.execute_void_invoice_async(&void)
+    );
+    let paid = paid.unwrap();
+    let voided = voided.unwrap();
+    let row = db.invoices().get_async(invoice.id.into()).await.unwrap().unwrap();
+    if paid.status == ExecutionStatus::Succeeded {
+        assert_eq!(voided.status, ExecutionStatus::Rejected);
+        assert_eq!(row.amount_paid, dec!(1.75));
+        assert_eq!(row.balance_due, dec!(8.75));
+    } else {
+        assert_eq!(paid.status, ExecutionStatus::Rejected);
+        assert_eq!(voided.status, ExecutionStatus::Succeeded);
+        assert_eq!(row.status, stateset_core::InvoiceStatus::Voided);
+    }
+    assert_eq!(
+        executor.execute_record_invoice_payment_async(&pay).await.unwrap().receipt_id,
+        paid.receipt_id
+    );
+    assert!(db.kernel_outbox().verify_audit_chain_async().await.unwrap().valid);
+}
+
+#[tokio::test]
+async fn postgres_wire_commands_apply_replay_and_reject_against_real_balances() {
+    use serde_json::{Value, json};
+    let Some(url) = postgres_url() else { return };
+    let db = PostgresDatabase::connect(&url).await.expect("connect and migrate");
+    let policy =
+        ["gift_cards.create", "gift_cards.charge", "customers.find_or_create", "orders.create"]
+            .into_iter()
+            .fold(policy(), |p, cap| p.allow(cap, KernelCommandPolicy::requiring([cap])));
+    let issue =
+        |cap: &str, payload: Value| kernel_command(cap, Uuid::new_v4().to_string(), cap, payload);
+    let code = format!("wire-{}", Uuid::new_v4());
+    let mut create = issue(
+        "gift_cards.create",
+        json!({"code":code,"initial_balance":"125.125","currency":"USD"}),
+    );
+    let before = db
+        .execute_kernel_command_async(serde_json::to_value(&create).unwrap(), policy.clone())
+        .await
+        .unwrap();
+    assert_eq!(before["status"], "previewed");
+    assert!(db.gift_cards().get_by_code_async(&code).await.unwrap().is_none());
+    create.mode = ExecutionMode::Apply;
+    let saved = db
+        .execute_kernel_command_async(serde_json::to_value(&create).unwrap(), policy.clone())
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "succeeded", "{saved}");
+    let id = &saved["result"]["id"];
+    let charge = serde_json::to_value(
+        issue("gift_cards.charge", json!({"id":id,"amount":"0.375","reference_id":"wire-order"}))
+            .into_apply(),
+    )
+    .unwrap();
+    let (a, b) = tokio::join!(
+        db.execute_kernel_command_async(charge.clone(), policy.clone()),
+        db.execute_kernel_command_async(charge, policy.clone())
+    );
+    let a = a.unwrap();
+    assert_eq!(a["status"], "succeeded", "{a}");
+    assert_eq!(a["receipt_id"], b.unwrap()["receipt_id"]);
+    let overdraft = issue("gift_cards.charge", json!({"id":id,"amount":"125.000"})).into_apply();
+    assert_eq!(
+        db.execute_kernel_command_async(serde_json::to_value(overdraft).unwrap(), policy.clone())
+            .await
+            .unwrap()["status"],
+        "rejected"
+    );
+    assert_eq!(
+        db.gift_cards().get_by_code_async(&code).await.unwrap().unwrap().current_balance,
+        dec!(124.750)
+    );
+    let email = format!("wire-{}@example.invalid", Uuid::new_v4());
+    let create_customer = issue(
+        "customers.find_or_create",
+        json!({"email":email,"first_name":"Wire","last_name":"Buyer"}),
+    )
+    .into_apply();
+    let customer = db
+        .execute_kernel_command_async(
+            serde_json::to_value(create_customer).unwrap(),
+            policy.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(customer["status"], "succeeded", "{customer}");
+    let quoted=issue("orders.create",json!({"customer_id":customer["result"]["id"],"currency":"USD","items":[{"sku":code,"name":"Service","quantity":2,"unit_price":"12.50"}]})).into_apply();
+    let order = db
+        .execute_kernel_command_async(serde_json::to_value(quoted).unwrap(), policy)
+        .await
+        .unwrap();
+    assert_eq!(order["status"], "succeeded", "{order}");
+    assert_eq!(
+        order["result"]["total_amount"].as_str().unwrap().parse::<rust_decimal::Decimal>().unwrap(),
+        dec!(25)
+    );
+    assert!(db.kernel_outbox().verify_audit_chain_async().await.unwrap().valid);
+}
+
+#[tokio::test]
+async fn postgres_catalog_pairing_returns_one_secret_and_immutable_credit_replays() {
+    use serde_json::{Value, json};
+    let Some(url) = postgres_url() else { return };
+    let db = PostgresDatabase::connect(&url).await.unwrap();
+    let policy = [
+        "print.station.pair",
+        "customers.find_or_create",
+        "credit.account.create",
+        "credit.account.adjust_limit",
+    ]
+    .into_iter()
+    .fold(policy(), |policy, cap| policy.allow(cap, KernelCommandPolicy::requiring([cap])));
+    let issue =
+        |cap: &str, payload: Value| kernel_command(cap, Uuid::new_v4().to_string(), cap, payload);
+    let run = async |cmd: &CommandEnvelope<Value>| {
+        db.execute_kernel_command_async(serde_json::to_value(cmd).unwrap(), policy.clone())
+            .await
+            .unwrap()
+    };
+    let pair = issue("print.station.pair", json!({"name":"PG receiving","printers":[]}));
+    let mut wrong_version =
+        issue("print.station.pair", json!({"name":"Versioned","printers":[]})).into_apply();
+    wrong_version.expected_version = Some(7);
+    let refused = run(&wrong_version).await;
+    assert_eq!(refused["error_code"], "kernel.expected_version_not_applicable", "{refused}");
+    assert!(refused.get("one_time_token").is_none());
+    let preview = run(&pair).await;
+    assert_eq!(preview["status"], "previewed", "{preview}");
+    assert!(preview.get("one_time_token").is_none());
+    let pair = pair.into_apply();
+    let (first, second) = tokio::join!(run(&pair), run(&pair));
+    assert_eq!(first["status"], "succeeded", "{first}");
+    assert_eq!(first["receipt_id"], second["receipt_id"]);
+    assert_eq!([&first, &second].iter().filter(|r| r["one_time_token"].is_string()).count(), 1);
+    let replay = run(&pair).await;
+    assert!(replay.get("one_time_token").is_none());
+    let customer=run(&issue("customers.find_or_create",json!({"first_name":"Credit","last_name":"Customer","email":format!("credit-{}@example.invalid",Uuid::new_v4())})).into_apply()).await;
+    let customer_id = &customer["result"]["id"];
+    let create =
+        issue("credit.account.create", json!({"customer_id":customer_id,"credit_limit":"123.125"}))
+            .into_apply();
+    let saved = run(&create).await;
+    assert_eq!(saved["status"], "succeeded", "{saved}");
+    let raised = run(&issue(
+        "credit.account.adjust_limit",
+        json!({"customer_id":customer_id,"new_limit":"156.375192","reason":"contract"}),
+    )
+    .into_apply())
+    .await;
+    assert_eq!(raised["status"], "succeeded", "{raised}");
+    assert_eq!(
+        raised["result"]["credit_limit"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        dec!(156.375192)
+    );
+    assert_eq!(run(&create).await["result"], saved["result"]);
+    assert!(db.kernel_outbox().verify_audit_chain_async().await.unwrap().valid);
+}

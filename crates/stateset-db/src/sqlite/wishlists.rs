@@ -15,6 +15,151 @@ pub struct SqliteWishlistRepository {
 }
 
 impl SqliteWishlistRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateWishlist,
+    ) -> rusqlite::Result<Wishlist> {
+        let id = WishlistId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        tx.execute(
+            "INSERT INTO wishlists (id, customer_id, name, is_public, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                input.customer_id.to_string(),
+                &input.name,
+                input.is_public as i32,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let wishlist =
+            tx.query_row("SELECT * FROM wishlists WHERE id = ?", [&id_str], Self::row_to_wishlist)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wishlist.created",
+                aggregate_type: "wishlist",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "wishlist_id": &id_str,
+                    "customer_id": wishlist.customer_id.to_string(),
+                    "is_public": wishlist.is_public,
+                }),
+            },
+        )?;
+
+        Ok(wishlist)
+    }
+    pub(super) fn add_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        wishlist_id: WishlistId,
+        item: &AddWishlistItem,
+    ) -> rusqlite::Result<WishlistItem> {
+        let wl_id_str = wishlist_id.to_string();
+        let item_id = uuid::Uuid::new_v4().to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        // Verify wishlist exists
+        tx.query_row("SELECT id FROM wishlists WHERE id = ?", [&wl_id_str], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => rusqlite::Error::QueryReturnedNoRows,
+            other => other,
+        })?;
+
+        let product_id_str = item.product_id.to_string();
+        let quantity = i64::from(item.quantity.unwrap_or(1));
+
+        tx.execute(
+            "INSERT INTO wishlist_items (id, wishlist_id, product_id, variant_id, priority, quantity, added_at, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &item_id,
+                &wl_id_str,
+                &product_id_str,
+                &item.variant_id,
+                &item.priority,
+                quantity,
+                &now_str,
+                &item.note,
+            ],
+        )?;
+
+        // Update wishlist updated_at
+        tx.execute(
+            "UPDATE wishlists SET updated_at = ? WHERE id = ?",
+            rusqlite::params![&now_str, &wl_id_str],
+        )?;
+
+        let saved = tx.query_row(
+            "SELECT * FROM wishlist_items WHERE id = ?",
+            [&item_id],
+            Self::row_to_item,
+        )?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "wishlist.item_added",
+                aggregate_type: "wishlist",
+                aggregate_id: &wl_id_str,
+                payload: serde_json::json!({
+                    "wishlist_id": &wl_id_str,
+                    "product_id": &product_id_str,
+                    "variant_id": &saved.variant_id,
+                    "quantity": saved.quantity,
+                    "priority": saved.priority,
+                }),
+            },
+        )?;
+
+        Ok(saved)
+    }
+    pub(super) fn remove_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        wishlist_id: WishlistId,
+        product_id: ProductId,
+    ) -> rusqlite::Result<()> {
+        let wl_id_str = wishlist_id.to_string();
+        let product_id_str = product_id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        let affected = tx.execute(
+            "DELETE FROM wishlist_items WHERE wishlist_id = ? AND product_id = ?",
+            rusqlite::params![&wl_id_str, &product_id_str],
+        )?;
+
+        // Update wishlist updated_at
+        tx.execute(
+            "UPDATE wishlists SET updated_at = ? WHERE id = ?",
+            rusqlite::params![&now_str, &wl_id_str],
+        )?;
+
+        if affected > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "wishlist.item_removed",
+                    aggregate_type: "wishlist",
+                    aggregate_id: &wl_id_str,
+                    payload: serde_json::json!({
+                        "wishlist_id": &wl_id_str,
+                        "product_id": &product_id_str,
+                    }),
+                },
+            )?;
+        }
+
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -110,47 +255,7 @@ impl SqliteWishlistRepository {
 
 impl WishlistRepository for SqliteWishlistRepository {
     fn create(&self, input: CreateWishlist) -> Result<Wishlist> {
-        let id = WishlistId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO wishlists (id, customer_id, name, is_public, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.customer_id.to_string(),
-                    &input.name,
-                    input.is_public as i32,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let wishlist = tx.query_row(
-                "SELECT * FROM wishlists WHERE id = ?",
-                [&id_str],
-                Self::row_to_wishlist,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "wishlist.created",
-                    aggregate_type: "wishlist",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "wishlist_id": &id_str,
-                        "customer_id": wishlist.customer_id.to_string(),
-                        "is_public": wishlist.is_public,
-                    }),
-                },
-            )?;
-
-            Ok(wishlist)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: WishlistId) -> Result<Option<Wishlist>> {
@@ -283,103 +388,12 @@ impl WishlistRepository for SqliteWishlistRepository {
     }
 
     fn add_item(&self, wishlist_id: WishlistId, item: AddWishlistItem) -> Result<WishlistItem> {
-        let wl_id_str = wishlist_id.to_string();
-        let item_id = uuid::Uuid::new_v4().to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            // Verify wishlist exists
-            tx.query_row("SELECT id FROM wishlists WHERE id = ?", [&wl_id_str], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => rusqlite::Error::QueryReturnedNoRows,
-                other => other,
-            })?;
-
-            let product_id_str = item.product_id.to_string();
-            let quantity = i64::from(item.quantity.unwrap_or(1));
-
-            tx.execute(
-                "INSERT INTO wishlist_items (id, wishlist_id, product_id, variant_id, priority, quantity, added_at, notes)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &item_id,
-                    &wl_id_str,
-                    &product_id_str,
-                    &item.variant_id,
-                    &item.priority,
-                    quantity,
-                    &now_str,
-                    &item.note,
-                ],
-            )?;
-
-            // Update wishlist updated_at
-            tx.execute(
-                "UPDATE wishlists SET updated_at = ? WHERE id = ?",
-                rusqlite::params![&now_str, &wl_id_str],
-            )?;
-
-            let saved = tx.query_row(
-                "SELECT * FROM wishlist_items WHERE id = ?",
-                [&item_id],
-                Self::row_to_item,
-            )?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "wishlist.item_added",
-                    aggregate_type: "wishlist",
-                    aggregate_id: &wl_id_str,
-                    payload: serde_json::json!({
-                        "wishlist_id": &wl_id_str,
-                        "product_id": &product_id_str,
-                        "variant_id": &saved.variant_id,
-                        "quantity": saved.quantity,
-                        "priority": saved.priority,
-                    }),
-                },
-            )?;
-
-            Ok(saved)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::add_item_tx(tx, wishlist_id, &item))
     }
 
     fn remove_item(&self, wishlist_id: WishlistId, product_id: ProductId) -> Result<()> {
-        let wl_id_str = wishlist_id.to_string();
-        let product_id_str = product_id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let affected = tx.execute(
-                "DELETE FROM wishlist_items WHERE wishlist_id = ? AND product_id = ?",
-                rusqlite::params![&wl_id_str, &product_id_str],
-            )?;
-
-            // Update wishlist updated_at
-            tx.execute(
-                "UPDATE wishlists SET updated_at = ? WHERE id = ?",
-                rusqlite::params![&now_str, &wl_id_str],
-            )?;
-
-            if affected > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "wishlist.item_removed",
-                        aggregate_type: "wishlist",
-                        aggregate_id: &wl_id_str,
-                        payload: serde_json::json!({
-                            "wishlist_id": &wl_id_str,
-                            "product_id": &product_id_str,
-                        }),
-                    },
-                )?;
-            }
-
-            Ok(())
+            Self::remove_item_tx(tx, wishlist_id, product_id)
         })
     }
 }

@@ -752,7 +752,9 @@ export interface CreateBackorderInput {
   orderId: string
   customerId: string
   sku: string
-  quantity: number
+  quantity?: number
+  /** Exact decimal quantity, preferred when present. */
+  quantityExact?: string
   priority?: BackorderPriorityInput
   notes?: string
 }
@@ -808,14 +810,18 @@ export interface BackorderAllocationOutput {
 }
 export interface AllocateBackorderInput {
   backorderId: string
-  quantity: number
+  quantity?: number
+  /** Exact decimal quantity, preferred when present. */
+  quantityExact?: string
   locationId?: number
   lotId?: string
   expiresAt?: string
 }
 export interface FulfillBackorderInput {
   backorderId: string
-  quantity: number
+  quantity?: number
+  /** Exact decimal quantity, preferred when present. */
+  quantityExact?: string
   sourceType: BackorderFulfillmentSourceInput
   sourceId?: string
   notes?: string
@@ -864,7 +870,8 @@ export interface BomOutput {
 export interface CreateBomComponentInput {
   componentSku?: string
   name: string
-  quantity: number
+  quantity?: number
+  quantityExact?: string
   unitOfMeasure?: string
 }
 export interface UpdateBomInput {
@@ -1642,7 +1649,9 @@ export interface SetExchangeRateInput {
   /** Quote currency code (e.g., "EUR") */
   quoteCurrency: string
   /** Exchange rate (e.g., 0.92 for USD to EUR) */
-  rate: number
+  rate?: number
+  /** Exact decimal rate. Takes precedence when supplied. */
+  rateExact?: string
   /** Optional source of the rate (e.g., "manual", "api") */
   source?: string
 }
@@ -3551,7 +3560,9 @@ export interface SupplierFilterInput {
 export interface CreateLotInput {
   lotNumber?: string
   sku: string
-  quantityProduced: number
+  quantityProduced?: number
+  /** Exact decimal quantity, preferred when present. */
+  quantityProducedExact?: string
   productionDate?: string
   expirationDate?: string
   bestBeforeDate?: string
@@ -4638,10 +4649,13 @@ export interface CreatePromotionInput {
   stacking?: PromotionStackingInput
   /** Percentage off (0.0-1.0, e.g., 0.20 for 20%) */
   percentageOff?: number
+  percentageOffExact?: string
   /** Fixed amount off */
   fixedAmountOff?: number
+  fixedAmountOffExact?: string
   /** Maximum discount amount (cap) */
   maxDiscountAmount?: number
+  maxDiscountAmountExact?: string
   /** Buy X quantity (for BOGO) */
   buyQuantity?: number
   /** Get Y quantity (for BOGO) */
@@ -4724,8 +4738,11 @@ export interface UpdatePromotionInput {
   internalNotes?: string
   status?: PromotionStatus
   percentageOff?: number
+  percentageOffExact?: string
   fixedAmountOff?: number
+  fixedAmountOffExact?: string
   maxDiscountAmount?: number
+  maxDiscountAmountExact?: string
   startsAt?: string
   endsAt?: string
   totalUsageLimit?: number
@@ -4936,6 +4953,7 @@ export interface CreateSupplierInput {
   supplierCode?: string
   email?: string
   phone?: string
+  address?: string
 }
 export interface SupplierOutput {
   id: string
@@ -5135,7 +5153,9 @@ export interface CreateNcrInput {
   source: NcrSourceInput
   severity: NcrSeverityInput
   sku: string
-  quantityAffected: number
+  quantityAffected?: number
+  /** Exact decimal quantity, preferred when present. */
+  quantityAffectedExact?: string
   description: string
   lotNumber?: string
   locationId?: number
@@ -5183,7 +5203,9 @@ export interface UpdateNcrInput {
 export interface CreateQualityHoldInput {
   sku: string
   lotNumber?: string
-  quantityHeld: number
+  quantityHeld?: number
+  /** Exact decimal quantity, preferred when present. */
+  quantityHeldExact?: string
   reason: string
   holdType: QualityHoldTypeInput
   placedBy?: string
@@ -6238,8 +6260,10 @@ export interface CreateSubscriptionPlanInput {
   code?: string
   billingInterval: SubscriptionBillingIntervalInput
   customIntervalDays?: number
-  price: number
+  price?: number
+  priceExact?: string
   setupFee?: number
+  setupFeeExact?: string
   currency?: string
   trialDays?: number
   trialRequiresPaymentMethod?: boolean
@@ -6515,7 +6539,9 @@ export interface CreateTaxRateInput {
   jurisdictionId: string
   taxType?: TaxType
   productCategory?: ProductTaxCategory
-  rate: number
+  rate?: number
+  /** Exact decimal rate. Takes precedence when supplied. */
+  rateExact?: string
   name: string
   description?: string
   isCompound?: boolean
@@ -7613,7 +7639,9 @@ export interface WorkOrderMaterialOutput {
 export interface X402CreateIntentInput {
   payerAddress: string
   payeeAddress: string
-  amount: number
+  amount?: number
+  /** Exact smallest-unit integer. Supply precisely one of amount or amountExact. */
+  amountExact?: string
   asset?: X402AssetInput
   network?: X402NetworkInput
   signatureScheme?: X402SignatureScheme
@@ -7681,6 +7709,7 @@ export interface X402IntentOutput {
   payerAddress: string
   payeeAddress: string
   amount: number
+  amountExact: string
   /** @deprecated Use the `amountDecimalExact` twin; float money will be removed in 2.0. */
   amountDecimal: number
   /** Exact base-10 amount decimal, straight from the engine's `Decimal`. Prefer this field for money. */
@@ -7786,7 +7815,9 @@ export interface X402CreditAdjustmentInput {
   payerAddress: string
   asset?: X402AssetInput
   network?: X402NetworkInput
-  amount: number
+  amount?: number
+  /** Exact smallest-unit integer. Supply precisely one of amount or amountExact. */
+  amountExact?: string
   reason?: string
   referenceId?: string
   metadata?: string
@@ -7816,7 +7847,9 @@ export interface X402CreditTransactionOutput {
   network: X402Network
   direction: X402CreditDirection
   amount: number
+  amountExact: string
   balanceAfter: number
+  balanceAfterExact: string
   reason?: string
   referenceId?: string
   metadata?: string
@@ -8125,6 +8158,12 @@ export declare class Commerce {
    * contracts; the JSON passes through unchanged and serde validates it.
    */
   executeKernelCommand(command: KernelCommand, policy: KernelPolicy): Promise<KernelReceipt>
+  /** Trusted-host API. A fresh apply returns a secret single-dispatch token. */
+  beginKernelHostEffect(command: KernelHostCommand, policy: KernelPolicy): Promise<KernelHostBegin>
+  /** Seal verified provider evidence for the current dispatch claim. */
+  finishKernelHostEffect(command: KernelHostCommand, policy: KernelPolicy, confirmation: KernelHostFinish): Promise<KernelHostReceipt>
+  /** Resolve a lost acknowledgement using independently verified operator evidence. */
+  reconcileKernelHostEffect(command: KernelHostReconciliation, policy: KernelPolicy): Promise<KernelHostReconciliationReceipt>
   /**
    * Provision immutable, durable monetary authority for governed commands.
    * This is an operator API and should not be exposed as a model tool.
@@ -9700,7 +9739,7 @@ export declare class Promotions {
    */
   applyToCart(cartId: string): Promise<ApplyPromotionsOutput>
   /** Record promotion usage (after order completion) */
-  recordUsage(promotionId: string, couponId: string | undefined | null, customerId: string | undefined | null, orderId: string | undefined | null, cartId: string | undefined | null, discountAmount: number, currency: string): Promise<PromotionUsageOutput>
+  recordUsage(promotionId: string, couponId: string | undefined | null, customerId: string | undefined | null, orderId: string | undefined | null, cartId: string | undefined | null, discountAmount: string | number, currency: string): Promise<PromotionUsageOutput>
   /**
    * Read the promotion usage ledger, oldest first: which promotions an
    * order (or customer, cart, coupon) redeemed, and for how much.
@@ -11958,13 +11997,20 @@ export interface KernelResolveA2ADisputePayload {
  * (`stateset_embedded::Commerce::execute_kernel_command`). Any other
  * `command_type` is rejected before a repository is reached.
  */
-export type KernelCommandType = KernelCommand['command_type']
+export type KernelCommandType = KernelNativeCommandType
 
 /**
  * A governed command: the envelope discriminated by `command_type`, each
  * variant carrying its own payload shape.
  */
-export type KernelCommand =
+export type KernelCommand = KernelTypedCommand | KernelCommandEnvelope<
+  Exclude<KernelNativeCommandType, KernelTypedCommand['command_type']>,
+  Record<string, unknown>
+>
+
+/** Commands with detailed TypeScript payload interfaces. The native dispatcher
+ * validates the corresponding Rust payload for every other command. */
+export type KernelTypedCommand =
   | KernelCommandEnvelope<'inventory.item.create', KernelCreateInventoryItemPayload>
   | KernelCommandEnvelope<'products.create', KernelCreateProductPayload>
   | KernelCommandEnvelope<'payments.create', KernelCreatePaymentPayload>
@@ -12050,7 +12096,42 @@ export interface KernelPolicy {
 // ---------------------------------------------------------------------------
 
 /** Outcome category recorded in a receipt (`ExecutionStatus`). */
-export type KernelExecutionStatus = 'previewed' | 'succeeded' | 'rejected' | 'failed'
+export interface KernelHostIntent {
+  args_digest: string
+  context_digest: string
+  effect: Record<string, unknown>
+}
+
+export interface KernelHostEvidence {
+  outcome: 'confirmed' | 'failed' | 'unknown'
+  result_digest: string
+  summary: Record<string, unknown>
+}
+
+export type KernelHostCommand = KernelCommandEnvelope<KernelHostCommandType, KernelHostIntent>
+export type KernelHostReconciliation = KernelCommandEnvelope<'kernel.host_effect.reconcile', {
+  original_idempotency_key: string
+  expected_receipt_id: string
+  evidence: KernelHostEvidence
+}>
+export type KernelHostReceipt = Omit<KernelReceipt,'command_type' | 'result'> & {
+  command_type: KernelHostCommand['command_type']
+  result: {intent: KernelHostIntent, claim_hash: string, evidence: KernelHostEvidence | null} | null
+}
+export type KernelHostReconciliationReceipt = Omit<KernelReceipt,'command_type' | 'result'> & {
+  command_type: 'kernel.host_effect.reconcile'
+  result: string | null
+}
+export interface KernelHostBegin {
+  receipt: KernelHostReceipt
+  claim_token?: string
+}
+export interface KernelHostFinish {
+  claim_token: string
+  evidence: KernelHostEvidence
+}
+
+export type KernelExecutionStatus = 'pending' | 'previewed' | 'succeeded' | 'rejected' | 'failed'
 
 /** Machine-readable retry guidance (`RetryDisposition`). */
 export type KernelRetryDisposition = 'never' | 'same_key' | 'after_conflict' | 'after_delay'
@@ -12093,7 +12174,9 @@ export interface KernelReceipt {
   idempotency_key: string
   command_type: KernelCommandType
   status: KernelExecutionStatus
-  result: Record<string, unknown> | null
+  result: Record<string, unknown> | unknown[] | string | number | boolean | null
+  /** Returned once to the authorized station-pairing caller. Omitted from the durable receipt and retries. */
+  one_time_token?: string
   /** Stable code such as `"kernel.commitment_amount_mismatch"`; never parse prose. */
   error_code: string | null
   error_message: string | null
@@ -12338,4 +12421,535 @@ export interface EconomicIntent {
   created_at: string
 }
 
+export type KernelNativeCommandType =
+  | 'a2a.dispute.evidence.submit'
+  | 'a2a.dispute.file'
+  | 'a2a.dispute.resolve'
+  | 'a2a.escrow.create'
+  | 'a2a.escrow.dispute'
+  | 'a2a.escrow.fund'
+  | 'a2a.escrow.refund'
+  | 'a2a.escrow.release'
+  | 'activity_logs.record'
+  | 'ap.bill.approve'
+  | 'ap.bill.cancel'
+  | 'ap.bill.create'
+  | 'ap.bill.dispute'
+  | 'ap.bill.dispute.resolve'
+  | 'ap.payment.create'
+  | 'ap.payment.void'
+  | 'ap.run.approve'
+  | 'ap.run.cancel'
+  | 'ap.run.create'
+  | 'ap.run.process'
+  | 'ar.credit_memo.apply'
+  | 'ar.credit_memo.create'
+  | 'ar.credit_memo.void'
+  | 'ar.payment.apply'
+  | 'ar.payment.unapply'
+  | 'ar.write_off.create'
+  | 'ar.write_off.reverse'
+  | 'assets.create'
+  | 'assets.depreciation.post'
+  | 'assets.dispose'
+  | 'assets.place_in_service'
+  | 'assets.schedule.generate'
+  | 'assets.write_off'
+  | 'backorders.allocate'
+  | 'backorders.allocate_available'
+  | 'backorders.allocation.confirm'
+  | 'backorders.allocation.expire'
+  | 'backorders.allocation.release'
+  | 'backorders.cancel'
+  | 'backorders.create'
+  | 'backorders.fulfill'
+  | 'backorders.update'
+  | 'carts.abandon'
+  | 'carts.billing_address.set'
+  | 'carts.cancel'
+  | 'carts.checkout.begin'
+  | 'carts.coupon.apply'
+  | 'carts.create'
+  | 'carts.delete'
+  | 'carts.discount.remove'
+  | 'carts.expire'
+  | 'carts.inventory.release'
+  | 'carts.inventory.reserve'
+  | 'carts.item.add'
+  | 'carts.item.remove'
+  | 'carts.item.update'
+  | 'carts.items.clear'
+  | 'carts.payment_method.set'
+  | 'carts.ready_for_payment'
+  | 'carts.recalculate'
+  | 'carts.shipping.set'
+  | 'carts.shipping_address.set'
+  | 'carts.tax.calculate'
+  | 'carts.tax.set'
+  | 'carts.update'
+  | 'carts.update_with_coupon'
+  | 'channels.create'
+  | 'channels.delete'
+  | 'channels.lock.set'
+  | 'channels.update'
+  | 'checkout.commit'
+  | 'companies.create'
+  | 'companies.create_contact'
+  | 'companies.delete'
+  | 'companies.update'
+  | 'costs.item.average'
+  | 'costs.item.set'
+  | 'credit.account.adjust_limit'
+  | 'credit.account.create'
+  | 'credit.account.reactivate'
+  | 'credit.account.suspend'
+  | 'currency.rate.delete'
+  | 'currency.rate.set'
+  | 'currency.rate.set_many'
+  | 'currency.settings.base'
+  | 'currency.settings.enable'
+  | 'currency.settings.update'
+  | 'custom_objects.record.create'
+  | 'custom_objects.record.delete'
+  | 'custom_objects.record.update'
+  | 'custom_objects.type.create'
+  | 'custom_objects.type.delete'
+  | 'custom_objects.type.update'
+  | 'customers.address.add'
+  | 'customers.address.delete'
+  | 'customers.address.set_default'
+  | 'customers.address.update'
+  | 'customers.create'
+  | 'customers.delete'
+  | 'customers.find_or_create'
+  | 'customers.update'
+  | 'customers.update_status'
+  | 'edi_documents.create'
+  | 'edi_documents.set_status'
+  | 'fraud.create_assessment'
+  | 'fraud.create_rule'
+  | 'fraud.review_assessment'
+  | 'fraud.update_rule'
+  | 'fulfillment.pick.assign'
+  | 'fulfillment.pick.cancel'
+  | 'fulfillment.pick.start'
+  | 'fulfillment.wave.cancel'
+  | 'fulfillment.wave.complete'
+  | 'fulfillment.wave.create'
+  | 'fulfillment.wave.release'
+  | 'gift_cards.charge'
+  | 'gift_cards.create'
+  | 'gift_cards.disable'
+  | 'gift_cards.refund'
+  | 'integration_field_mappings.bulk_create'
+  | 'integration_field_mappings.bulk_delete'
+  | 'integration_field_mappings.create'
+  | 'integration_field_mappings.delete'
+  | 'integration_field_mappings.update'
+  | 'integration_mappings.bulk_upsert'
+  | 'integration_mappings.create'
+  | 'integration_mappings.delete'
+  | 'integration_mappings.update'
+  | 'inventory.adjust'
+  | 'inventory.item.create'
+  | 'inventory.order.fulfill'
+  | 'inventory.reservation.confirm'
+  | 'inventory.reservation.release'
+  | 'inventory.reserve'
+  | 'invoices.create'
+  | 'invoices.payment.record'
+  | 'invoices.send'
+  | 'invoices.void'
+  | 'ledger.account.create'
+  | 'ledger.chart.initialize'
+  | 'ledger.journal.create_posted'
+  | 'ledger.journal.draft'
+  | 'ledger.month.close'
+  | 'ledger.period.close'
+  | 'ledger.period.create'
+  | 'ledger.period.lock'
+  | 'ledger.period.open'
+  | 'ledger.period.reclose'
+  | 'ledger.period.reopen'
+  | 'ledger.post'
+  | 'ledger.posting_config.set'
+  | 'ledger.revalue'
+  | 'ledger.reverse'
+  | 'ledger.void'
+  | 'lots.create'
+  | 'lots.quarantine'
+  | 'lots.release_quarantine'
+  | 'loyalty.create'
+  | 'loyalty.enroll'
+  | 'loyalty.points.earn'
+  | 'loyalty.points.redeem'
+  | 'manufacturing.bom.activate'
+  | 'manufacturing.bom.component.add'
+  | 'manufacturing.bom.create'
+  | 'manufacturing.work_order.cancel'
+  | 'manufacturing.work_order.complete'
+  | 'manufacturing.work_order.create'
+  | 'manufacturing.work_order.route'
+  | 'manufacturing.work_order.start'
+  | 'orders.create'
+  | 'orders.ship'
+  | 'orders.ship_reserved'
+  | 'orders.transition'
+  | 'payment_obligations.create'
+  | 'payment_obligations.link_bill'
+  | 'payment_obligations.record_payment'
+  | 'payment_obligations.set_status'
+  | 'payments.cancel'
+  | 'payments.complete'
+  | 'payments.complete_refund'
+  | 'payments.create'
+  | 'payments.create_refund'
+  | 'payments.fail'
+  | 'prepayments.apply'
+  | 'prepayments.create'
+  | 'prepayments.refund'
+  | 'prepayments.reverse_application'
+  | 'price_levels.create'
+  | 'price_levels.delete'
+  | 'price_levels.entry.delete'
+  | 'price_levels.entry.set'
+  | 'price_levels.update'
+  | 'price_schedules.create'
+  | 'price_schedules.delete'
+  | 'price_schedules.entry.delete'
+  | 'price_schedules.entry.set'
+  | 'price_schedules.update'
+  | 'print.job.complete'
+  | 'print.job.enqueue'
+  | 'print.job.pick_up'
+  | 'print.station.pair'
+  | 'print.station.revoke'
+  | 'procurement.approve'
+  | 'procurement.cancel'
+  | 'procurement.create'
+  | 'procurement.receive'
+  | 'procurement.send'
+  | 'procurement.submit'
+  | 'production_batches.add_work_orders'
+  | 'production_batches.create'
+  | 'production_batches.delete'
+  | 'production_batches.remove_work_order'
+  | 'production_batches.update'
+  | 'products.activate'
+  | 'products.archive'
+  | 'products.create'
+  | 'products.delete'
+  | 'products.update'
+  | 'products.update_status'
+  | 'products.variant.add'
+  | 'products.variant.delete'
+  | 'products.variant.update'
+  | 'promotions.activate'
+  | 'promotions.cart.apply'
+  | 'promotions.condition.add'
+  | 'promotions.coupon.create'
+  | 'promotions.create'
+  | 'promotions.deactivate'
+  | 'promotions.delete'
+  | 'promotions.update'
+  | 'promotions.update_status'
+  | 'promotions.usage.record'
+  | 'purgatory.delete'
+  | 'purgatory.ingest'
+  | 'purgatory.map_line'
+  | 'purgatory.post'
+  | 'quality.hold.create'
+  | 'quality.hold.release'
+  | 'quality.inspection.complete'
+  | 'quality.inspection.create'
+  | 'quality.inspection.start'
+  | 'quality.ncr.close'
+  | 'quality.ncr.create'
+  | 'receiving.items.receive'
+  | 'receiving.put_away.assign'
+  | 'receiving.put_away.cancel'
+  | 'receiving.put_away.complete'
+  | 'receiving.put_away.create'
+  | 'receiving.put_away.start'
+  | 'receiving.receipt.cancel'
+  | 'receiving.receipt.complete'
+  | 'receiving.receipt.create'
+  | 'receiving.receipt.create_from_po'
+  | 'receiving.receipt.start'
+  | 'returns.create'
+  | 'returns.tracking.add'
+  | 'returns.transition'
+  | 'revenue.contract.create'
+  | 'revenue.recognize'
+  | 'revenue.schedule.generate'
+  | 'reviews.approve'
+  | 'reviews.create'
+  | 'reviews.flag'
+  | 'reviews.reject'
+  | 'rewards.create'
+  | 'search_configs.create'
+  | 'search_configs.delete'
+  | 'search_configs.set_active'
+  | 'search_configs.update'
+  | 'search_configs.update_activation'
+  | 'segments.create'
+  | 'segments.update'
+  | 'serials.create'
+  | 'serials.quarantine'
+  | 'serials.sell'
+  | 'shipments.cancel'
+  | 'shipments.create'
+  | 'shipments.deliver'
+  | 'shipments.item.add'
+  | 'shipments.item.remove'
+  | 'shipments.ship'
+  | 'shipments.update'
+  | 'shipments.update_status'
+  | 'shipping_zones.create'
+  | 'shipping_zones.update'
+  | 'stock_snapshots.capture'
+  | 'stock_snapshots.delete'
+  | 'store_credits.adjust'
+  | 'store_credits.apply'
+  | 'store_credits.create'
+  | 'subscriptions.cancel'
+  | 'subscriptions.charge'
+  | 'subscriptions.cycle.mark_paid'
+  | 'subscriptions.cycle.skip'
+  | 'subscriptions.enroll'
+  | 'subscriptions.membership.enroll'
+  | 'subscriptions.membership.renew'
+  | 'subscriptions.pause'
+  | 'subscriptions.plan.activate'
+  | 'subscriptions.plan.archive'
+  | 'subscriptions.plan.create'
+  | 'subscriptions.plan.update'
+  | 'subscriptions.resume'
+  | 'subscriptions.update'
+  | 'subscriptions.update_status'
+  | 'supplier_skus.bulk_upsert'
+  | 'supplier_skus.create'
+  | 'supplier_skus.delete'
+  | 'supplier_skus.update'
+  | 'suppliers.create'
+  | 'tax.exemption.create'
+  | 'tax.jurisdiction.create'
+  | 'tax.rate.create'
+  | 'tax.settings.enable'
+  | 'tax.settings.update'
+  | 'topology_snapshots.capture'
+  | 'topology_snapshots.delete'
+  | 'transfers.cancel'
+  | 'transfers.complete'
+  | 'transfers.create'
+  | 'transfers.receive_line'
+  | 'transfers.ship'
+  | 'units.class.create'
+  | 'units.class.delete'
+  | 'units.rule.create'
+  | 'units.rule.delete'
+  | 'units.unit.create'
+  | 'units.unit.delete'
+  | 'units.unit.set_base'
+  | 'vendor_credits.apply'
+  | 'vendor_credits.cancel'
+  | 'vendor_credits.create'
+  | 'vendor_credits.reverse_application'
+  | 'vendor_returns.cancel'
+  | 'vendor_returns.create'
+  | 'vendor_returns.process'
+  | 'vendor_returns.submit'
+  | 'warehouse.count.cancel'
+  | 'warehouse.count.complete'
+  | 'warehouse.count.create'
+  | 'warehouse.count.record'
+  | 'warehouse.count.start'
+  | 'warehouse.create'
+  | 'warehouse.inbound.arrive'
+  | 'warehouse.inbound.cancel'
+  | 'warehouse.inbound.create'
+  | 'warehouse.inbound.in_transit'
+  | 'warehouse.inbound.receive_line'
+  | 'warehouse.location.create'
+  | 'warranties.claim.approve'
+  | 'warranties.claim.complete'
+  | 'warranties.claim.create'
+  | 'warranties.claim.deny'
+  | 'warranties.create'
+  | 'wishlists.add_item'
+  | 'wishlists.convert'
+  | 'wishlists.convert_and_clear'
+  | 'wishlists.create'
+  | 'wishlists.remove_item'
+  | 'x402.settle'
+  | 'zone_shipping_methods.create'
+
+export type KernelHostCommandType =
+  | 'host.a2a_accept_quote'
+  | 'host.a2a_add_rule'
+  | 'host.a2a_batch_pay'
+  | 'host.a2a_batch_request_quotes'
+  | 'host.a2a_billing_start'
+  | 'host.a2a_billing_stop'
+  | 'host.a2a_billing_tick'
+  | 'host.a2a_cancel_agent_subscription'
+  | 'host.a2a_cancel_scheduled'
+  | 'host.a2a_configure_webhooks'
+  | 'host.a2a_counter_quote'
+  | 'host.a2a_create_agent_subscription'
+  | 'host.a2a_create_conditional_payment'
+  | 'host.a2a_create_split_payment'
+  | 'host.a2a_decline_quote'
+  | 'host.a2a_delegate_task'
+  | 'host.a2a_dispute_resolver_start'
+  | 'host.a2a_dispute_resolver_tick'
+  | 'host.a2a_escrow_process_all'
+  | 'host.a2a_execute_split_payment'
+  | 'host.a2a_fulfill_quote'
+  | 'host.a2a_list_webhook_dlq'
+  | 'host.a2a_marketplace_auto_award'
+  | 'host.a2a_marketplace_maintenance'
+  | 'host.a2a_notification_retry_all'
+  | 'host.a2a_pause_agent_subscription'
+  | 'host.a2a_pay'
+  | 'host.a2a_pay_request'
+  | 'host.a2a_process_subscription_billing'
+  | 'host.a2a_provide_quote'
+  | 'host.a2a_purge_dlq'
+  | 'host.a2a_quarantine_failed_webhooks'
+  | 'host.a2a_rate_agent'
+  | 'host.a2a_register_service'
+  | 'host.a2a_remember_interaction'
+  | 'host.a2a_replay_dlq_entry'
+  | 'host.a2a_replay_notification'
+  | 'host.a2a_request_payment'
+  | 'host.a2a_request_quote'
+  | 'host.a2a_respond_to_feedback'
+  | 'host.a2a_respond_to_task'
+  | 'host.a2a_resume_agent_subscription'
+  | 'host.a2a_revise_quote'
+  | 'host.a2a_saga_cancel'
+  | 'host.a2a_saga_execute'
+  | 'host.a2a_save_checkpoint'
+  | 'host.a2a_scatter'
+  | 'host.a2a_schedule_action'
+  | 'host.a2a_send_message'
+  | 'host.a2a_send_notification'
+  | 'host.a2a_settle_conditional_payment'
+  | 'host.a2a_sla_enforce'
+  | 'host.a2a_sla_enforce_all'
+  | 'host.a2a_submit_response'
+  | 'host.a2a_subscribe_events'
+  | 'host.agent_attach_sla'
+  | 'host.agent_award_rfq'
+  | 'host.agent_broadcast_rfq'
+  | 'host.agent_create_escrow_deal'
+  | 'host.agent_create_runtime'
+  | 'host.agent_create_split_deal'
+  | 'host.agent_create_workflow'
+  | 'host.agent_destroy_runtime'
+  | 'host.agent_enable_settlement'
+  | 'host.agent_execute_workflow'
+  | 'host.agent_instant_checkout'
+  | 'host.agent_key_generate'
+  | 'host.agent_key_rotate'
+  | 'host.agent_rate_counterparty'
+  | 'host.agent_receipt_dispute'
+  | 'host.agent_receipt_purchase'
+  | 'host.agent_receipt_refund'
+  | 'host.agent_receipt_release'
+  | 'host.agent_receipt_request_payout'
+  | 'host.agent_receipt_resolve'
+  | 'host.agent_receipt_sweep_yield'
+  | 'host.agent_register_service'
+  | 'host.agent_reset_all_breakers'
+  | 'host.agent_reset_breaker'
+  | 'host.agent_set_dynamic_pricing'
+  | 'host.agent_set_spending_limits'
+  | 'host.agent_set_strategy'
+  | 'host.agent_start_loop'
+  | 'host.agent_stop_loop'
+  | 'host.agent_subscribe_to_service'
+  | 'host.agent_tick'
+  | 'host.agent_trip_all_breakers'
+  | 'host.agent_trip_breaker'
+  | 'host.audit_export'
+  | 'host.audit_retention'
+  | 'host.backup_database'
+  | 'host.cancel_payment_intent'
+  | 'host.capture_payment_intent'
+  | 'host.certify_wasm_connector'
+  | 'host.checkout_with_crypto'
+  | 'host.commit_tax_transaction'
+  | 'host.configure_adyen_webhooks'
+  | 'host.configure_checkout_com_webhooks'
+  | 'host.configure_stripe_webhooks'
+  | 'host.configure_woocommerce_webhooks'
+  | 'host.create_payment_intent'
+  | 'host.create_payment_link'
+  | 'host.create_payment_settlement_batch'
+  | 'host.create_shipping_label'
+  | 'host.create_stablecoin_payment'
+  | 'host.delegate_to_agent'
+  | 'host.delete_gdpr_data'
+  | 'host.erc8004_link_wallet'
+  | 'host.erc8004_register_identity'
+  | 'host.execute_wasm_connector'
+  | 'host.export_audit_trail'
+  | 'host.export_full_data'
+  | 'host.export_gdpr_data'
+  | 'host.express_checkout'
+  | 'host.generate_1099k'
+  | 'host.handle_fulfillment_exception'
+  | 'host.import_csv'
+  | 'host.import_full_data'
+  | 'host.import_json'
+  | 'host.import_shopify_data'
+  | 'host.import_shopify_shadow_data'
+  | 'host.import_woocommerce_data'
+  | 'host.ingest_payment_provider_webhook'
+  | 'host.ingest_shipping_provider_webhook'
+  | 'host.ingest_tax_provider_webhook'
+  | 'host.install_wasm_connector'
+  | 'host.load_policy_file'
+  | 'host.publish_product_catalog'
+  | 'host.publish_wasm_connector'
+  | 'host.refund_payment_intent'
+  | 'host.register_agent_card'
+  | 'host.register_policy_template'
+  | 'host.restore_database'
+  | 'host.revoke_payment_link'
+  | 'host.sign_wasm_connector_attestation'
+  | 'host.soc2_evidence'
+  | 'host.sync_full'
+  | 'host.sync_pull'
+  | 'host.sync_push'
+  | 'host.sync_rebase'
+  | 'host.sync_resolve'
+  | 'host.sync_retry_failed'
+  | 'host.treasury_buy'
+  | 'host.treasury_deposit'
+  | 'host.treasury_register_token'
+  | 'host.uninstall_wasm_connector'
+  | 'host.vector_clear'
+  | 'host.vector_clear_all'
+  | 'host.vector_index_all_customers'
+  | 'host.vector_index_all_inventory'
+  | 'host.vector_index_all_orders'
+  | 'host.vector_index_all_products'
+  | 'host.vector_index_customer'
+  | 'host.vector_index_inventory'
+  | 'host.vector_index_order'
+  | 'host.vector_index_product'
+  | 'host.vector_reindex_all'
+  | 'host.verify_agent'
+  | 'host.void_shipping_label'
+  | 'host.void_tax_transaction'
+  | 'host.x402_create_payment_intent'
+  | 'host.x402_credit_debit'
+  | 'host.x402_credit_deposit'
+  | 'host.x402_execute_agent_payment'
+  | 'host.x402_record_incoming_settlement'
+  | 'host.x402_settle_intent_onchain'
+  | 'host.x402_sign_intent'
 // ---- END hand-written additions ----

@@ -862,9 +862,7 @@ async function executeWasiCommandAction({
         STATESET_CONNECTOR_VERSION: connectorVersion,
         STATESET_CONNECTOR_ACTION: action.name,
       },
-      preopens: {
-        '/workspace': workingDirectory,
-      },
+      preopens: workingDirectory ? { '/workspace': workingDirectory } : {},
       stdin: stdinFd,
       stdout: stdoutFd,
       stderr: stderrFd,
@@ -979,6 +977,7 @@ export async function publishConnector({
   actions = [],
   tags = [],
   publisher = null,
+  signingKey = null,
   force = false,
 } = {}) {
   const resolvedHome = getConnectorHome({ connectorHome });
@@ -1038,10 +1037,10 @@ export async function publishConnector({
     },
     publishedAt: new Date().toISOString(),
   };
-  entry.attestation = buildConnectorAttestation({ entry });
+  entry.attestation = buildConnectorAttestation({ entry, signingKey });
   entry.safetyAssessment = assessConnectorEntrySafety({
     entry,
-    attestationVerification: verifyConnectorEntryAttestation({ entry }),
+    attestationVerification: verifyConnectorEntryAttestation({ entry, signingKey }),
   });
 
   if (existingIndex >= 0) {
@@ -1258,6 +1257,7 @@ export async function installConnector({
   verifyStrict = null,
   requireCertified = null,
   minSafetyScore = null,
+  signingKey = null,
 } = {}) {
   const resolvedHome = getConnectorHome({ connectorHome });
   const catalog = await loadCatalog(resolvedHome);
@@ -1265,7 +1265,7 @@ export async function installConnector({
   const strict = isStrictConnectorVerificationEnabled(verifyStrict);
   const certificationRequired = isConnectorCertificationRequired(requireCertified);
   const requiredMinSafetyScore = resolveConnectorMinSafetyScore(minSafetyScore);
-  const attestationVerification = verifyConnectorEntryAttestation({ entry: selected });
+  const attestationVerification = verifyConnectorEntryAttestation({ entry: selected, signingKey });
   const safetyAssessment = assessConnectorEntrySafety({
     entry: selected,
     attestationVerification,
@@ -1435,13 +1435,15 @@ export async function executeInstalledConnectorAction({
   verifyStrict = null,
   requireCertified = null,
   minSafetyScore = null,
+  signingKey = null,
+  isolatedWorkspace = false,
 } = {}) {
   const resolvedHome = getConnectorHome({ connectorHome });
   const manifest = await resolveInstalledManifest(resolvedHome, connectorId, version);
   const strict = isStrictConnectorVerificationEnabled(verifyStrict);
   const certificationRequired = isConnectorCertificationRequired(requireCertified);
   const requiredMinSafetyScore = resolveConnectorMinSafetyScore(minSafetyScore);
-  const attestationVerification = verifyConnectorEntryAttestation({ entry: manifest });
+  const attestationVerification = verifyConnectorEntryAttestation({ entry: manifest, signingKey });
   const safetyAssessment = assessConnectorEntrySafety({
     entry: manifest,
     attestationVerification,
@@ -1479,6 +1481,9 @@ export async function executeInstalledConnectorAction({
     throw new Error(`Installed connector module is missing: ${modulePath}`);
   }
 
+  if (strict && (await sha256File(modulePath)) !== manifest.wasmSha256)
+    throw new Error('Installed module integrity verification failed');
+
   const result =
     runtimeKind === 'wasi-command'
       ? await executeWasiCommandAction({
@@ -1489,7 +1494,7 @@ export async function executeInstalledConnectorAction({
           params: params || {},
           context: context || {},
           timeoutMs: effectiveTimeoutMs,
-          workingDirectory: path.dirname(modulePath),
+          workingDirectory: isolatedWorkspace ? null : path.dirname(modulePath),
         })
       : await executeNativeExportAction({
           modulePath,

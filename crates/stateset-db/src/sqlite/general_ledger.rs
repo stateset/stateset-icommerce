@@ -67,6 +67,784 @@ fn parse_decimal_required(value: String, column: usize) -> rusqlite::Result<Deci
 }
 
 impl SqliteGeneralLedgerRepository {
+    pub(super) fn income_statement_on(
+        conn: &rusqlite::Connection,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<IncomeStatement> {
+        super::ledger_fx::require_reconciled(conn, end_date).map_err(map_db_error)?;
+
+        let mut revenue_lines = Vec::new();
+        let mut expense_lines = Vec::new();
+        let mut total_revenue = Decimal::ZERO;
+        let mut total_expenses = Decimal::ZERO;
+
+        // Get account activity for the period from posted journal entries
+        let mut stmt = conn
+            .prepare(
+                // `debit_amount` / `credit_amount` are TEXT money columns; the
+                // built-in SQL `SUM()` coerces them to float (lossy) and returns
+                // a non-TEXT value that the `String` read below rejects. The
+                // `decimal_sum` aggregate accumulates exactly and returns TEXT
+                // ("0" for accounts with no lines).
+                "SELECT a.id, a.account_number, a.name, a.account_type, a.account_sub_type,
+                    decimal_sum(l.debit_amount) as total_debits,
+                    decimal_sum(l.credit_amount) as total_credits
+             FROM gl_accounts a
+             LEFT JOIN gl_journal_entry_lines l ON a.id = l.account_id
+             LEFT JOIN gl_journal_entries je ON l.journal_entry_id = je.id
+             WHERE a.is_posting = 1
+               AND a.account_type IN ('revenue', 'expense')
+               AND (je.status IN ('posted', 'reversed') OR je.id IS NULL)
+               AND (je.entry_type != 'closing' OR je.id IS NULL)
+               AND (je.entry_date >= ?1 AND je.entry_date <= ?2 OR je.id IS NULL)
+             GROUP BY a.id
+             ORDER BY a.account_number",
+            )
+            .map_err(map_db_error)?;
+
+        let rows = stmt
+            .query_map(params![start_date.to_string(), end_date.to_string()], |row| {
+                let total_debits = parse_decimal_required(row.get::<_, String>(5)?, 5)?;
+                let total_credits = parse_decimal_required(row.get::<_, String>(6)?, 6)?;
+                let account_type: AccountType = parse_required(row.get::<_, String>(3)?, 3)?;
+
+                // Revenue has credit normal balance, expense has debit
+                let amount = match account_type {
+                    AccountType::Revenue => total_credits - total_debits,
+                    AccountType::Expense => total_debits - total_credits,
+                    _ => Decimal::ZERO,
+                };
+
+                Ok((
+                    parse_required(row.get::<_, String>(0)?, 0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    account_type,
+                    parse_optional(row.get::<_, Option<String>>(4)?, 4)?,
+                    amount,
+                ))
+            })
+            .map_err(map_db_error)?;
+
+        for row in rows {
+            let (id, number, name, account_type, sub_type, amount): (
+                Uuid,
+                String,
+                String,
+                AccountType,
+                Option<AccountSubType>,
+                Decimal,
+            ) = row.map_err(map_db_error)?;
+
+            if amount == Decimal::ZERO {
+                continue;
+            }
+
+            let line = IncomeStatementLine {
+                account_id: id,
+                account_number: number,
+                account_name: name,
+                account_sub_type: sub_type,
+                amount,
+                indent_level: 0,
+                is_total: false,
+            };
+
+            match account_type {
+                AccountType::Revenue => {
+                    total_revenue += amount;
+                    revenue_lines.push(line);
+                }
+                AccountType::Expense => {
+                    total_expenses += amount;
+                    expense_lines.push(line);
+                }
+                _ => {}
+            }
+        }
+
+        Ok(IncomeStatement {
+            period_start: start_date,
+            period_end: end_date,
+            total_revenue,
+            total_expenses,
+            net_income: total_revenue - total_expenses,
+            revenue_lines,
+            expense_lines,
+        })
+    }
+
+    pub(super) fn set_auto_posting_config_tx(
+        conn: &rusqlite::Transaction<'_>,
+        input: &CreateAutoPostingConfig,
+    ) -> rusqlite::Result<AutoPostingConfig> {
+        let accounts = crate::ledger_posting::config_accounts(input)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        for (account, expected) in accounts {
+            let (kind, status, posting, header): (String, String, bool, bool) = conn.query_row(
+                "SELECT account_type, status, is_posting, is_header FROM gl_accounts WHERE id = ?1",
+                [account.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            crate::ledger_posting::validate_config_account(
+                &kind, &status, posting, header, expected,
+            )
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        }
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        // Deactivate existing configs
+        conn.execute("UPDATE gl_auto_posting_config SET is_active = 0", [])?;
+
+        let inserted = conn.execute(
+            "INSERT INTO gl_auto_posting_config (id, config_name, cash_account_id,
+             accounts_receivable_account_id, inventory_account_id, accounts_payable_account_id,
+             unearned_revenue_account_id, sales_revenue_account_id, shipping_revenue_account_id,
+             cogs_account_id, bad_debt_expense_account_id, fx_gain_loss_account_id,
+             auto_post_depreciation,
+             auto_post_revenue_recognition, is_active, created_at, updated_at, sales_tax_payable_account_id, goods_received_not_invoiced_account_id, inventory_adjustment_account_id, work_in_progress_account_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            params![
+                &id_str,
+                input.config_name,
+                input.cash_account_id.to_string(),
+                input.accounts_receivable_account_id.to_string(),
+                input.inventory_account_id.to_string(),
+                input.accounts_payable_account_id.to_string(),
+                input.unearned_revenue_account_id.map(|id| id.to_string()),
+                input.sales_revenue_account_id.to_string(),
+                input.shipping_revenue_account_id.map(|id| id.to_string()),
+                input.cogs_account_id.to_string(),
+                input.bad_debt_expense_account_id.map(|id| id.to_string()),
+                input.fx_gain_loss_account_id.map(|id| id.to_string()),
+                i32::from(input.auto_post_depreciation),
+                i32::from(input.auto_post_revenue_recognition),
+                1,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+                input.sales_tax_payable_account_id.map(|id| id.to_string()),
+                input.goods_received_not_invoiced_account_id.map(|id| id.to_string()),
+                input.inventory_adjustment_account_id.map(|id| id.to_string()),
+                input.work_in_progress_account_id.map(|id| id.to_string()),
+            ],
+        )?;
+        if inserted != 1 {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
+                format!("Expected 1 gl_auto_posting_config row inserted, affected {inserted}"),
+            )));
+        }
+
+        let config = Self::require_auto_posting_config_with_conn(conn)?;
+        super::kernel_outbox::record_outbox_fact(
+            conn,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.auto_posting_config_updated.v1",
+                aggregate_type: "gl_auto_posting_config",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "config_id": &id_str,
+                    "auto_post_depreciation": config.auto_post_depreciation,
+                    "auto_post_revenue_recognition": config.auto_post_revenue_recognition,
+                    "is_active": config.is_active,
+                }),
+            },
+        )?;
+        Ok(config)
+    }
+
+    pub(super) fn create_draft_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateJournalEntry,
+    ) -> Result<JournalEntry> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let entry_number = generate_journal_entry_number();
+
+        if let Some((index, _)) = input.lines.iter().enumerate().find(|(_, l)| {
+            !(input.source_document_type.as_deref() == Some("reversal")
+                && l.debit_amount.is_zero()
+                && l.credit_amount.is_zero())
+                && !((l.debit_amount > Decimal::ZERO && l.credit_amount == Decimal::ZERO)
+                    || (l.debit_amount == Decimal::ZERO && l.credit_amount > Decimal::ZERO))
+        }) {
+            return Err(stateset_core::CommerceError::JournalLineNotSingleSided {
+                entry_id: id,
+                line_number: i32::try_from(index + 1).unwrap_or(i32::MAX),
+            });
+        }
+        super::ledger_source::validate(
+            tx,
+            input.source_document_type.as_deref(),
+            input.source_document_id,
+        )
+        .map_err(map_db_error)?;
+        let period_id = Self::posting_period(tx, input.entry_date).map_err(map_db_error)?;
+        let prepared = super::ledger_fx::prepare(tx, input).map_err(map_db_error)?;
+        let input = &prepared.input;
+        let total_debits: Decimal = input.lines.iter().map(|l| l.debit_amount).sum();
+        let total_credits: Decimal = input.lines.iter().map(|l| l.credit_amount).sum();
+        let is_balanced = prepared.transaction_balanced && total_debits == total_credits;
+        // Invariant `commerce.ledger.line_not_single_sided`: a line is a pure
+        // debit or a pure credit, never both and never neither.
+
+        Self::validate_posting_accounts(
+            tx,
+            input.lines.iter().map(|line| line.account_id).collect(),
+        )?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO gl_journal_entries (id, entry_number, entry_date, period_id,
+                 entry_type, source, source_document_type, source_document_id,
+                 source_document_key, description,
+                 total_debits, total_credits, is_balanced, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                params![
+                    id.to_string(),
+                    &entry_number,
+                    input.entry_date.to_string(),
+                    &period_id,
+                    input.entry_type.unwrap_or(JournalEntryType::Standard).to_string(),
+                    JournalEntrySource::Manual.to_string(),
+                    input.source_document_type,
+                    input.source_document_id.map(|id| id.to_string()),
+                    source_document_key(
+                        input.source_document_type.as_deref(),
+                        input.source_document_id,
+                    ),
+                    input.description,
+                    total_debits.to_string(),
+                    total_credits.to_string(),
+                    i32::from(is_balanced),
+                    JournalEntryStatus::Draft.to_string(),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(stateset_core::CommerceError::DatabaseError(format!(
+                "Expected 1 gl_journal_entry row inserted, affected {inserted}"
+            )));
+        }
+
+        // Insert lines
+        for (line_num, line) in input.lines.iter().enumerate() {
+            let line_id = Uuid::new_v4();
+
+            // Get account info in the same transaction
+            let account: GlAccount = tx
+                .query_row(
+                    "SELECT id, account_number, name, description, account_type, account_sub_type,
+                            parent_account_id, is_header, is_posting, normal_balance, currency,
+                            status, current_balance, created_at, updated_at
+                     FROM gl_accounts WHERE id = ?1",
+                    params![line.account_id.to_string()],
+                    Self::map_account_row,
+                )
+                .map_err(map_db_error)?;
+
+            let line_inserted = tx
+                .execute(
+                    "INSERT INTO gl_journal_entry_lines (id, journal_entry_id, line_number,
+                     account_id, account_number, account_name, description, debit_amount,
+                     credit_amount, currency, reference_type, reference_id, created_at, transaction_currency, transaction_debit_amount, transaction_credit_amount, exchange_rate)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                    params![
+                        line_id.to_string(),
+                        id.to_string(),
+                        (line_num + 1) as i32,
+                        line.account_id.to_string(),
+                        account.account_number,
+                        account.name,
+                        line.description,
+                        line.debit_amount.to_string(),
+                        line.credit_amount.to_string(),
+                        prepared.base_currency,
+                        line.reference_type,
+                        line.reference_id.map(|id| id.to_string()),
+                        now.to_rfc3339(),
+                        prepared.transaction_currencies[line_num],
+                        prepared.amounts[line_num].transaction_debit.to_string(),
+                        prepared.amounts[line_num].transaction_credit.to_string(),
+                        prepared.rates[line_num].map(|v| v.to_string()),
+                    ],
+                )
+                .map_err(map_db_error)?;
+            if line_inserted != 1 {
+                return Err(stateset_core::CommerceError::DatabaseError(format!(
+                    "Expected 1 gl_journal_entry_line row inserted, affected {line_inserted}"
+                )));
+            }
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.journal_entry_created.v1",
+                aggregate_type: "journal_entry",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "journal_entry_id": &id_str,
+                    "entry_number": &entry_number,
+                    "period_id": &period_id,
+                    "entry_date": input.entry_date.to_string(),
+                    "total_debits": total_debits.to_string(),
+                    "total_credits": total_credits.to_string(),
+                    "is_balanced": is_balanced,
+                    "line_count": input.lines.len(),
+                    "status": JournalEntryStatus::Draft.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Self::load_journal_entry_with_conn(tx, id).map_err(map_db_error)
+    }
+
+    pub(super) fn void_entry_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<JournalEntry> {
+        // Re-read inside the write transaction so a concurrent voider
+        // cannot pass validation against stale state.
+        let entry = Self::load_journal_entry_with_conn(tx, id)?;
+
+        if !entry.can_void() {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                stateset_core::CommerceError::ValidationError(
+                    "Entry cannot be voided - must be posted".to_string(),
+                ),
+            )));
+        }
+
+        Self::ensure_period_open_with_conn(tx, entry.period_id, "void")?;
+
+        // Reverse account balances
+        for line in &entry.lines {
+            Self::update_account_balance_with_conn(
+                tx,
+                line.account_id,
+                line.credit_amount,
+                line.debit_amount,
+            )
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        }
+
+        // Guard on status so the balance reversal above can only commit
+        // together with exactly one posted -> voided transition.
+        let rows_affected = tx.execute(
+            "UPDATE gl_journal_entries SET status = 'voided', source_document_key = NULL
+             WHERE id = ?1 AND status = 'posted'",
+            params![id.to_string()],
+        )?;
+        if rows_affected == 0 {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                stateset_core::CommerceError::Conflict(
+                    "Journal entry was modified concurrently".to_string(),
+                ),
+            )));
+        }
+
+        append_kernel_event_tx(
+            tx,
+            &KernelOutboxEvent::domain(
+                "ledger.journal_entry_voided.v1",
+                "journal_entry",
+                id.to_string(),
+                serde_json::json!({
+                    "journal_entry_id": id.to_string(),
+                    "entry_number": entry.entry_number,
+                    "source": entry.source.to_string(),
+                    "total_debits": entry.total_debits.to_string(),
+                    "total_credits": entry.total_credits.to_string(),
+                    "line_count": entry.lines.len(),
+                    "status": JournalEntryStatus::Voided.to_string(),
+                }),
+                None,
+            ),
+        )?;
+        Self::load_journal_entry_with_conn(tx, id)
+    }
+
+    pub(super) fn initialize_chart_tx(
+        tx: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<Vec<GlAccount>> {
+        let mut accounts = Vec::new();
+        for input in create_default_chart_of_accounts() {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM gl_accounts WHERE account_number = ?1)",
+                [&input.account_number],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                accounts.push(Self::create_account_tx(tx, &input)?);
+            }
+        }
+        Ok(accounts)
+    }
+
+    pub(super) fn create_account_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateGlAccount,
+    ) -> rusqlite::Result<GlAccount> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let normal_balance = input.account_type.normal_balance();
+        let account_type_str = input.account_type.to_string();
+        let sub_type_str = input.account_sub_type.map(|s| s.to_string());
+        let parent_id_str = input.parent_account_id.map(|pid| pid.to_string());
+        let is_header = i32::from(input.is_header.unwrap_or(false));
+        let is_posting = i32::from(input.is_posting.unwrap_or(true));
+        let normal_balance_str = normal_balance.to_string();
+        let status_str = AccountStatus::Active.to_string();
+
+        let currency =
+            resolve_currency_with_conn(input.currency, tx).map_err(super::bins::smuggle)?;
+        let inserted = tx.execute(
+            "INSERT INTO gl_accounts (id, account_number, name, description, account_type,
+             account_sub_type, parent_account_id, is_header, is_posting, normal_balance,
+             currency, status, current_balance, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                &id_str,
+                &input.account_number,
+                &input.name,
+                &input.description,
+                &account_type_str,
+                &sub_type_str,
+                &parent_id_str,
+                is_header,
+                is_posting,
+                &normal_balance_str,
+                currency,
+                &status_str,
+                "0",
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        if inserted != 1 {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
+                format!("Expected 1 gl_account row inserted, affected {inserted}"),
+            )));
+        }
+        let account = tx.query_row(
+            "SELECT id, account_number, name, description, account_type, account_sub_type,
+                    parent_account_id, is_header, is_posting, normal_balance, currency,
+                    status, current_balance, created_at, updated_at
+             FROM gl_accounts WHERE id = ?1",
+            params![&id_str],
+            Self::map_account_row,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.account_created.v1",
+                aggregate_type: "gl_account",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "account_id": &id_str,
+                    "account_number": &account.account_number,
+                    "account_type": account.account_type.to_string(),
+                    "normal_balance": account.normal_balance.to_string(),
+                    "currency": account.currency.as_str(),
+                    "status": account.status.to_string(),
+                    "is_posting": account.is_posting,
+                }),
+            },
+        )?;
+        Ok(account)
+    }
+
+    pub(super) fn reopen_period_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<GlPeriod> {
+        let id_str = id.to_string();
+        let status = tx
+            .query_row(
+                "SELECT status FROM gl_periods WHERE id = ?1",
+                rusqlite::params![&id_str],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
+        if status != "closed" {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
+                "Cannot reopen period in {status} state; expected closed"
+            ))));
+        }
+        let updated = tx.execute(
+            "UPDATE gl_periods SET status = 'open', updated_at = CURRENT_TIMESTAMP, closed_at = NULL, closed_by = NULL WHERE id = ?1",
+            rusqlite::params![&id_str],
+        )?;
+        if updated != 1 {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
+                format!("Expected 1 gl_period row reopened, affected {updated}"),
+            )));
+        }
+        let period = tx.query_row(
+            "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
+            [&id_str],
+            Self::map_period_row,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )?;
+        Ok(period)
+    }
+
+    pub(super) fn lock_period_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        locked_by: &str,
+    ) -> rusqlite::Result<GlPeriod> {
+        let id_str = id.to_string();
+        let status = tx
+            .query_row(
+                "SELECT status FROM gl_periods WHERE id = ?1",
+                rusqlite::params![&id_str],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
+        if status != "closed" {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
+                "Cannot lock period in {status} state; expected closed"
+            ))));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let updated = tx.execute(
+            "UPDATE gl_periods SET status = 'locked', updated_at = CURRENT_TIMESTAMP, locked_at = ?2, locked_by = ?3 WHERE id = ?1",
+            rusqlite::params![&id_str, now, locked_by],
+        )?;
+        if updated != 1 {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
+                format!("Expected 1 gl_period row locked, affected {updated}"),
+            )));
+        }
+        let period = tx.query_row(
+            "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
+            [&id_str],
+            Self::map_period_row,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )?;
+        Ok(period)
+    }
+
+    pub(super) fn close_period_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        closed_by: &str,
+    ) -> rusqlite::Result<GlPeriod> {
+        let id_str = id.to_string();
+        let status = tx
+            .query_row(
+                "SELECT status FROM gl_periods WHERE id = ?1",
+                rusqlite::params![&id_str],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
+        if status != "open" {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
+                "Cannot close period in {status} state; expected open"
+            ))));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let updated = tx.execute(
+            "UPDATE gl_periods SET status = 'closed', updated_at = CURRENT_TIMESTAMP, closed_at = ?2, closed_by = ?3 WHERE id = ?1",
+            rusqlite::params![&id_str, now, closed_by],
+        )?;
+        if updated != 1 {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
+                format!("Expected 1 gl_period row closed, affected {updated}"),
+            )));
+        }
+        let period = tx.query_row(
+            "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
+            [&id_str],
+            Self::map_period_row,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )?;
+        Ok(period)
+    }
+
+    pub(super) fn open_period_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<GlPeriod> {
+        let id_str = id.to_string();
+        let status = tx
+            .query_row(
+                "SELECT status FROM gl_periods WHERE id = ?1",
+                rusqlite::params![&id_str],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
+        if status != "future" {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
+                "Cannot open period in {status} state; expected future"
+            ))));
+        }
+        let updated = tx.execute(
+            "UPDATE gl_periods SET status = 'open', updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+            rusqlite::params![&id_str],
+        )?;
+        if updated != 1 {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
+                format!("Expected 1 gl_period row opened, affected {updated}"),
+            )));
+        }
+        let period = tx.query_row(
+            "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
+            [&id_str],
+            Self::map_period_row,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_status_changed.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "previous_status": &status,
+                    "status": period.status.to_string(),
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                }),
+            },
+        )?;
+        Ok(period)
+    }
+
+    pub(super) fn create_period_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateGlPeriod,
+    ) -> Result<GlPeriod> {
+        if input.start_date > input.end_date {
+            return Err(stateset_core::CommerceError::ValidationError(
+                "Period end must not precede its start".into(),
+            ));
+        }
+        let overlaps: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM gl_periods WHERE start_date <= ?1 AND end_date >= ?2)",
+                params![input.end_date.to_string(), input.start_date.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(map_db_error)?;
+        if overlaps {
+            return Err(stateset_core::CommerceError::ValidationError(
+                "GL periods must not overlap".into(),
+            ));
+        }
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        let inserted = tx
+            .execute(
+                "INSERT INTO gl_periods (id, period_name, fiscal_year, period_number,
+                 start_date, end_date, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    &id_str,
+                    input.period_name,
+                    input.fiscal_year,
+                    input.period_number,
+                    input.start_date.to_string(),
+                    input.end_date.to_string(),
+                    PeriodStatus::Future.to_string(),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(stateset_core::CommerceError::DatabaseError(format!(
+                "Expected 1 gl_period row inserted, affected {inserted}"
+            )));
+        }
+
+        let period = tx
+            .query_row(
+                "SELECT id, period_name, fiscal_year, period_number, start_date, end_date,
+                        status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at
+                 FROM gl_periods WHERE id = ?1",
+                params![&id_str],
+                Self::map_period_row,
+            )
+            .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.period_created.v1",
+                aggregate_type: "gl_period",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "period_id": &id_str,
+                    "fiscal_year": period.fiscal_year,
+                    "period_number": period.period_number,
+                    "start_date": period.start_date.to_string(),
+                    "end_date": period.end_date.to_string(),
+                    "status": period.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(period)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -554,77 +1332,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     // ========================================================================
 
     fn create_account(&self, input: CreateGlAccount) -> Result<GlAccount> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let normal_balance = input.account_type.normal_balance();
-        let account_type_str = input.account_type.to_string();
-        let sub_type_str = input.account_sub_type.map(|s| s.to_string());
-        let parent_id_str = input.parent_account_id.map(|pid| pid.to_string());
-        let is_header = i32::from(input.is_header.unwrap_or(false));
-        let is_posting = i32::from(input.is_posting.unwrap_or(true));
-        let normal_balance_str = normal_balance.to_string();
-        let status_str = AccountStatus::Active.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency =
-                resolve_currency_with_conn(input.currency, tx).map_err(super::bins::smuggle)?;
-            let inserted = tx.execute(
-                "INSERT INTO gl_accounts (id, account_number, name, description, account_type,
-                 account_sub_type, parent_account_id, is_header, is_posting, normal_balance,
-                 currency, status, current_balance, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                params![
-                    &id_str,
-                    &input.account_number,
-                    &input.name,
-                    &input.description,
-                    &account_type_str,
-                    &sub_type_str,
-                    &parent_id_str,
-                    is_header,
-                    is_posting,
-                    &normal_balance_str,
-                    currency,
-                    &status_str,
-                    "0",
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            if inserted != 1 {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
-                    format!("Expected 1 gl_account row inserted, affected {inserted}"),
-                )));
-            }
-            let account = tx.query_row(
-                "SELECT id, account_number, name, description, account_type, account_sub_type,
-                        parent_account_id, is_header, is_posting, normal_balance, currency,
-                        status, current_balance, created_at, updated_at
-                 FROM gl_accounts WHERE id = ?1",
-                params![&id_str],
-                Self::map_account_row,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ledger.account_created.v1",
-                    aggregate_type: "gl_account",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "account_id": &id_str,
-                        "account_number": &account.account_number,
-                        "account_type": account.account_type.to_string(),
-                        "normal_balance": account.normal_balance.to_string(),
-                        "currency": account.currency.as_str(),
-                        "status": account.status.to_string(),
-                        "is_posting": account.is_posting,
-                    }),
-                },
-            )?;
-            Ok(account)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_account_tx(tx, &input))
     }
 
     fn get_account(&self, id: Uuid) -> Result<Option<GlAccount>> {
@@ -871,17 +1579,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn initialize_chart_of_accounts(&self) -> Result<Vec<GlAccount>> {
-        let defaults = create_default_chart_of_accounts();
-        let mut accounts = Vec::new();
-
-        for input in defaults {
-            // Check if account already exists
-            if self.get_account_by_number(&input.account_number)?.is_none() {
-                accounts.push(self.create_account(input)?);
-            }
-        }
-
-        Ok(accounts)
+        with_immediate_transaction(&self.pool, Self::initialize_chart_tx)
     }
 
     // ========================================================================
@@ -893,80 +1591,8 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
             .pool
             .get()
             .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
-        if input.start_date > input.end_date {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "Period end must not precede its start".into(),
-            ));
-        }
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let overlaps: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM gl_periods WHERE start_date <= ?1 AND end_date >= ?2)",
-                params![input.end_date.to_string(), input.start_date.to_string()],
-                |r| r.get(0),
-            )
-            .map_err(map_db_error)?;
-        if overlaps {
-            return Err(stateset_core::CommerceError::ValidationError(
-                "GL periods must not overlap".into(),
-            ));
-        }
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
-        let inserted = tx
-            .execute(
-                "INSERT INTO gl_periods (id, period_name, fiscal_year, period_number,
-                 start_date, end_date, status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    &id_str,
-                    input.period_name,
-                    input.fiscal_year,
-                    input.period_number,
-                    input.start_date.to_string(),
-                    input.end_date.to_string(),
-                    PeriodStatus::Future.to_string(),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if inserted != 1 {
-            return Err(stateset_core::CommerceError::DatabaseError(format!(
-                "Expected 1 gl_period row inserted, affected {inserted}"
-            )));
-        }
-
-        let period = tx
-            .query_row(
-                "SELECT id, period_name, fiscal_year, period_number, start_date, end_date,
-                        status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at
-                 FROM gl_periods WHERE id = ?1",
-                params![&id_str],
-                Self::map_period_row,
-            )
-            .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ledger.period_created.v1",
-                aggregate_type: "gl_period",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "period_id": &id_str,
-                    "fiscal_year": period.fiscal_year,
-                    "period_number": period.period_number,
-                    "start_date": period.start_date.to_string(),
-                    "end_date": period.end_date.to_string(),
-                    "status": period.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let period = Self::create_period_tx(&tx, &input)?;
         tx.commit().map_err(map_db_error)?;
         Ok(period)
     }
@@ -1068,201 +1694,19 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn open_period(&self, id: Uuid) -> Result<GlPeriod> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let status = tx
-                .query_row(
-                    "SELECT status FROM gl_periods WHERE id = ?1",
-                    rusqlite::params![&id_str],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
-            if status != "future" {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
-                    "Cannot open period in {status} state; expected future"
-                ))));
-            }
-            let updated = tx.execute(
-                "UPDATE gl_periods SET status = 'open', updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
-                rusqlite::params![&id_str],
-            )?;
-            if updated != 1 {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
-                    format!("Expected 1 gl_period row opened, affected {updated}"),
-                )));
-            }
-            let period = tx.query_row(
-                "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
-                [&id_str],
-                Self::map_period_row,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ledger.period_status_changed.v1",
-                    aggregate_type: "gl_period",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "period_id": &id_str,
-                        "previous_status": &status,
-                        "status": period.status.to_string(),
-                        "fiscal_year": period.fiscal_year,
-                        "period_number": period.period_number,
-                    }),
-                },
-            )?;
-            Ok(period)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::open_period_tx(tx, id))
     }
 
     fn close_period(&self, id: Uuid, closed_by: &str) -> Result<GlPeriod> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let status = tx
-                .query_row(
-                    "SELECT status FROM gl_periods WHERE id = ?1",
-                    rusqlite::params![&id_str],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
-            if status != "open" {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
-                    "Cannot close period in {status} state; expected open"
-                ))));
-            }
-            let now = chrono::Utc::now().to_rfc3339();
-            let updated = tx.execute(
-                "UPDATE gl_periods SET status = 'closed', updated_at = CURRENT_TIMESTAMP, closed_at = ?2, closed_by = ?3 WHERE id = ?1",
-                rusqlite::params![&id_str, now, closed_by],
-            )?;
-            if updated != 1 {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
-                    format!("Expected 1 gl_period row closed, affected {updated}"),
-                )));
-            }
-            let period = tx.query_row(
-                "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
-                [&id_str],
-                Self::map_period_row,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ledger.period_status_changed.v1",
-                    aggregate_type: "gl_period",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "period_id": &id_str,
-                        "previous_status": &status,
-                        "status": period.status.to_string(),
-                        "fiscal_year": period.fiscal_year,
-                        "period_number": period.period_number,
-                    }),
-                },
-            )?;
-            Ok(period)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::close_period_tx(tx, id, closed_by))
     }
 
     fn lock_period(&self, id: Uuid, locked_by: &str) -> Result<GlPeriod> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let status = tx
-                .query_row(
-                    "SELECT status FROM gl_periods WHERE id = ?1",
-                    rusqlite::params![&id_str],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
-            if status != "closed" {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
-                    "Cannot lock period in {status} state; expected closed"
-                ))));
-            }
-            let now = chrono::Utc::now().to_rfc3339();
-            let updated = tx.execute(
-                "UPDATE gl_periods SET status = 'locked', updated_at = CURRENT_TIMESTAMP, locked_at = ?2, locked_by = ?3 WHERE id = ?1",
-                rusqlite::params![&id_str, now, locked_by],
-            )?;
-            if updated != 1 {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
-                    format!("Expected 1 gl_period row locked, affected {updated}"),
-                )));
-            }
-            let period = tx.query_row(
-                "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
-                [&id_str],
-                Self::map_period_row,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ledger.period_status_changed.v1",
-                    aggregate_type: "gl_period",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "period_id": &id_str,
-                        "previous_status": &status,
-                        "status": period.status.to_string(),
-                        "fiscal_year": period.fiscal_year,
-                        "period_number": period.period_number,
-                    }),
-                },
-            )?;
-            Ok(period)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::lock_period_tx(tx, id, locked_by))
     }
 
     fn reopen_period(&self, id: Uuid) -> Result<GlPeriod> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let status = tx
-                .query_row(
-                    "SELECT status FROM gl_periods WHERE id = ?1",
-                    rusqlite::params![&id_str],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .ok_or_else(|| super::bins::smuggle(stateset_core::CommerceError::NotFound))?;
-            if status != "closed" {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
-                    "Cannot reopen period in {status} state; expected closed"
-                ))));
-            }
-            let updated = tx.execute(
-                "UPDATE gl_periods SET status = 'open', updated_at = CURRENT_TIMESTAMP, closed_at = NULL, closed_by = NULL WHERE id = ?1",
-                rusqlite::params![&id_str],
-            )?;
-            if updated != 1 {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
-                    format!("Expected 1 gl_period row reopened, affected {updated}"),
-                )));
-            }
-            let period = tx.query_row(
-                "SELECT id, period_name, fiscal_year, period_number, start_date, end_date, status, closed_at, closed_by, locked_at, locked_by, created_at, updated_at FROM gl_periods WHERE id = ?1",
-                [&id_str],
-                Self::map_period_row,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ledger.period_status_changed.v1",
-                    aggregate_type: "gl_period",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "period_id": &id_str,
-                        "previous_status": &status,
-                        "status": period.status.to_string(),
-                        "fiscal_year": period.fiscal_year,
-                        "period_number": period.period_number,
-                    }),
-                },
-            )?;
-            Ok(period)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::reopen_period_tx(tx, id))
     }
 
     // ========================================================================
@@ -1282,31 +1726,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
             .pool
             .get()
             .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let entry_number = generate_journal_entry_number();
-
-        // Get period for entry date
-        if let Some((index, _)) = input.lines.iter().enumerate().find(|(_, l)| {
-            !(input.source_document_type.as_deref() == Some("reversal")
-                && l.debit_amount.is_zero()
-                && l.credit_amount.is_zero())
-                && !((l.debit_amount > Decimal::ZERO && l.credit_amount == Decimal::ZERO)
-                    || (l.debit_amount == Decimal::ZERO && l.credit_amount > Decimal::ZERO))
-        }) {
-            return Err(stateset_core::CommerceError::JournalLineNotSingleSided {
-                entry_id: id,
-                line_number: i32::try_from(index + 1).unwrap_or(i32::MAX),
-            });
-        }
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        super::ledger_source::validate(
-            &tx,
-            input.source_document_type.as_deref(),
-            input.source_document_id,
-        )
-        .map_err(map_db_error)?;
-        let period_id = Self::posting_period(&tx, input.entry_date).map_err(map_db_error)?;
         if input.auto_post.unwrap_or(false)
             && input.lines.iter().map(|l| l.debit_amount).sum::<Decimal>()
                 == input.lines.iter().map(|l| l.credit_amount).sum::<Decimal>()
@@ -1317,134 +1737,12 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
             return Ok(entry);
         }
 
-        let prepared = super::ledger_fx::prepare(&tx, &input).map_err(map_db_error)?;
-        let input = &prepared.input;
-        let total_debits: Decimal = input.lines.iter().map(|l| l.debit_amount).sum();
-        let total_credits: Decimal = input.lines.iter().map(|l| l.credit_amount).sum();
-        let is_balanced = prepared.transaction_balanced && total_debits == total_credits;
-        // Invariant `commerce.ledger.line_not_single_sided`: a line is a pure
-        // debit or a pure credit, never both and never neither.
-
-        Self::validate_posting_accounts(
-            &tx,
-            input.lines.iter().map(|line| line.account_id).collect(),
-        )?;
-        let inserted = tx
-            .execute(
-                "INSERT INTO gl_journal_entries (id, entry_number, entry_date, period_id,
-                 entry_type, source, source_document_type, source_document_id,
-                 source_document_key, description,
-                 total_debits, total_credits, is_balanced, status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-                params![
-                    id.to_string(),
-                    &entry_number,
-                    input.entry_date.to_string(),
-                    &period_id,
-                    input.entry_type.unwrap_or(JournalEntryType::Standard).to_string(),
-                    JournalEntrySource::Manual.to_string(),
-                    input.source_document_type,
-                    input.source_document_id.map(|id| id.to_string()),
-                    source_document_key(
-                        input.source_document_type.as_deref(),
-                        input.source_document_id,
-                    ),
-                    input.description,
-                    total_debits.to_string(),
-                    total_credits.to_string(),
-                    i32::from(is_balanced),
-                    JournalEntryStatus::Draft.to_string(),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if inserted != 1 {
-            return Err(stateset_core::CommerceError::DatabaseError(format!(
-                "Expected 1 gl_journal_entry row inserted, affected {inserted}"
-            )));
-        }
-
-        // Insert lines
-        for (line_num, line) in input.lines.iter().enumerate() {
-            let line_id = Uuid::new_v4();
-
-            // Get account info in the same transaction
-            let account: GlAccount = tx
-                .query_row(
-                    "SELECT id, account_number, name, description, account_type, account_sub_type,
-                            parent_account_id, is_header, is_posting, normal_balance, currency,
-                            status, current_balance, created_at, updated_at
-                     FROM gl_accounts WHERE id = ?1",
-                    params![line.account_id.to_string()],
-                    Self::map_account_row,
-                )
-                .map_err(map_db_error)?;
-
-            let line_inserted = tx
-                .execute(
-                    "INSERT INTO gl_journal_entry_lines (id, journal_entry_id, line_number,
-                     account_id, account_number, account_name, description, debit_amount,
-                     credit_amount, currency, reference_type, reference_id, created_at, transaction_currency, transaction_debit_amount, transaction_credit_amount, exchange_rate)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-                    params![
-                        line_id.to_string(),
-                        id.to_string(),
-                        (line_num + 1) as i32,
-                        line.account_id.to_string(),
-                        account.account_number,
-                        account.name,
-                        line.description,
-                        line.debit_amount.to_string(),
-                        line.credit_amount.to_string(),
-                        prepared.base_currency,
-                        line.reference_type,
-                        line.reference_id.map(|id| id.to_string()),
-                        now.to_rfc3339(),
-                        prepared.transaction_currencies[line_num],
-                        prepared.amounts[line_num].transaction_debit.to_string(),
-                        prepared.amounts[line_num].transaction_credit.to_string(),
-                        prepared.rates[line_num].map(|v| v.to_string()),
-                    ],
-                )
-                .map_err(map_db_error)?;
-            if line_inserted != 1 {
-                return Err(stateset_core::CommerceError::DatabaseError(format!(
-                    "Expected 1 gl_journal_entry_line row inserted, affected {line_inserted}"
-                )));
-            }
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ledger.journal_entry_created.v1",
-                aggregate_type: "journal_entry",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "journal_entry_id": &id_str,
-                    "entry_number": &entry_number,
-                    "period_id": &period_id,
-                    "entry_date": input.entry_date.to_string(),
-                    "total_debits": total_debits.to_string(),
-                    "total_credits": total_credits.to_string(),
-                    "is_balanced": is_balanced,
-                    "line_count": input.lines.len(),
-                    "status": JournalEntryStatus::Draft.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let entry = Self::create_draft_tx(&tx, &input)?;
         tx.commit().map_err(map_db_error)?;
-
-        // Auto-post if requested
-        if input.auto_post.unwrap_or(false) && is_balanced {
-            return self.post_journal_entry(id, actor);
+        if input.auto_post.unwrap_or(false) && entry.is_balanced {
+            return self.post_journal_entry(entry.id, actor);
         }
-
-        self.get_journal_entry(id)?.ok_or(stateset_core::CommerceError::NotFound)
+        Ok(entry)
     }
 
     fn get_journal_entry(&self, id: Uuid) -> Result<Option<JournalEntry>> {
@@ -1661,70 +1959,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn void_journal_entry(&self, id: Uuid) -> Result<JournalEntry> {
-        with_immediate_transaction(&self.pool, |tx| {
-            // Re-read inside the write transaction so a concurrent voider
-            // cannot pass validation against stale state.
-            let entry = Self::load_journal_entry_with_conn(tx, id)?;
-
-            if !entry.can_void() {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    stateset_core::CommerceError::ValidationError(
-                        "Entry cannot be voided - must be posted".to_string(),
-                    ),
-                )));
-            }
-
-            Self::ensure_period_open_with_conn(tx, entry.period_id, "void")?;
-
-            // Reverse account balances
-            for line in &entry.lines {
-                Self::update_account_balance_with_conn(
-                    tx,
-                    line.account_id,
-                    line.credit_amount,
-                    line.debit_amount,
-                )
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            }
-
-            // Guard on status so the balance reversal above can only commit
-            // together with exactly one posted -> voided transition.
-            let rows_affected = tx.execute(
-                "UPDATE gl_journal_entries SET status = 'voided', source_document_key = NULL
-                 WHERE id = ?1 AND status = 'posted'",
-                params![id.to_string()],
-            )?;
-            if rows_affected == 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    stateset_core::CommerceError::Conflict(
-                        "Journal entry was modified concurrently".to_string(),
-                    ),
-                )));
-            }
-
-            append_kernel_event_tx(
-                tx,
-                &KernelOutboxEvent::domain(
-                    "ledger.journal_entry_voided.v1",
-                    "journal_entry",
-                    id.to_string(),
-                    serde_json::json!({
-                        "journal_entry_id": id.to_string(),
-                        "entry_number": entry.entry_number,
-                        "source": entry.source.to_string(),
-                        "total_debits": entry.total_debits.to_string(),
-                        "total_credits": entry.total_credits.to_string(),
-                        "line_count": entry.lines.len(),
-                        "status": JournalEntryStatus::Voided.to_string(),
-                    }),
-                    None,
-                ),
-            )?;
-
-            Ok(())
-        })?;
-
-        self.get_journal_entry(id)?.ok_or(stateset_core::CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| Self::void_entry_tx(tx, id))
     }
 
     fn reverse_journal_entry(&self, id: Uuid, reversal_date: NaiveDate) -> Result<JournalEntry> {
@@ -1786,80 +2021,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn set_auto_posting_config(&self, input: CreateAutoPostingConfig) -> Result<AutoPostingConfig> {
-        with_immediate_transaction(&self.pool, |conn| {
-            let accounts = crate::ledger_posting::config_accounts(&input)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            for (account, expected) in accounts {
-                let (kind, status, posting, header): (String, String, bool, bool) = conn.query_row(
-                "SELECT account_type, status, is_posting, is_header FROM gl_accounts WHERE id = ?1",
-                [account.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-                crate::ledger_posting::validate_config_account(
-                    &kind, &status, posting, header, expected,
-                )
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            }
-            let id = Uuid::new_v4();
-            let id_str = id.to_string();
-            let now = Utc::now();
-
-            // Deactivate existing configs
-            conn.execute("UPDATE gl_auto_posting_config SET is_active = 0", [])?;
-
-            let inserted = conn.execute(
-                "INSERT INTO gl_auto_posting_config (id, config_name, cash_account_id,
-                 accounts_receivable_account_id, inventory_account_id, accounts_payable_account_id,
-                 unearned_revenue_account_id, sales_revenue_account_id, shipping_revenue_account_id,
-                 cogs_account_id, bad_debt_expense_account_id, fx_gain_loss_account_id,
-                 auto_post_depreciation,
-                 auto_post_revenue_recognition, is_active, created_at, updated_at, sales_tax_payable_account_id, goods_received_not_invoiced_account_id, inventory_adjustment_account_id, work_in_progress_account_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
-                params![
-                    &id_str,
-                    input.config_name,
-                    input.cash_account_id.to_string(),
-                    input.accounts_receivable_account_id.to_string(),
-                    input.inventory_account_id.to_string(),
-                    input.accounts_payable_account_id.to_string(),
-                    input.unearned_revenue_account_id.map(|id| id.to_string()),
-                    input.sales_revenue_account_id.to_string(),
-                    input.shipping_revenue_account_id.map(|id| id.to_string()),
-                    input.cogs_account_id.to_string(),
-                    input.bad_debt_expense_account_id.map(|id| id.to_string()),
-                    input.fx_gain_loss_account_id.map(|id| id.to_string()),
-                    i32::from(input.auto_post_depreciation),
-                    i32::from(input.auto_post_revenue_recognition),
-                    1,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                    input.sales_tax_payable_account_id.map(|id| id.to_string()),
-                    input.goods_received_not_invoiced_account_id.map(|id| id.to_string()),
-                    input.inventory_adjustment_account_id.map(|id| id.to_string()),
-                    input.work_in_progress_account_id.map(|id| id.to_string()),
-                ],
-            )?;
-            if inserted != 1 {
-                return Err(super::bins::smuggle(stateset_core::CommerceError::DatabaseError(
-                    format!("Expected 1 gl_auto_posting_config row inserted, affected {inserted}"),
-                )));
-            }
-
-            let config = Self::require_auto_posting_config_with_conn(conn)?;
-            super::kernel_outbox::record_outbox_fact(
-                conn,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ledger.auto_posting_config_updated.v1",
-                    aggregate_type: "gl_auto_posting_config",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "config_id": &id_str,
-                        "auto_post_depreciation": config.auto_post_depreciation,
-                        "auto_post_revenue_recognition": config.auto_post_revenue_recognition,
-                        "is_active": config.is_active,
-                    }),
-                },
-            )?;
-            Ok(config)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::set_auto_posting_config_tx(tx, &input))
     }
 
     fn auto_post_invoice(&self, invoice_id: InvoiceId) -> Result<JournalEntry> {
@@ -2274,107 +2436,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
             .pool
             .get()
             .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
-        super::ledger_fx::require_reconciled(&conn, end_date).map_err(map_db_error)?;
-
-        let mut revenue_lines = Vec::new();
-        let mut expense_lines = Vec::new();
-        let mut total_revenue = Decimal::ZERO;
-        let mut total_expenses = Decimal::ZERO;
-
-        // Get account activity for the period from posted journal entries
-        let mut stmt = conn
-            .prepare(
-                // `debit_amount` / `credit_amount` are TEXT money columns; the
-                // built-in SQL `SUM()` coerces them to float (lossy) and returns
-                // a non-TEXT value that the `String` read below rejects. The
-                // `decimal_sum` aggregate accumulates exactly and returns TEXT
-                // ("0" for accounts with no lines).
-                "SELECT a.id, a.account_number, a.name, a.account_type, a.account_sub_type,
-                    decimal_sum(l.debit_amount) as total_debits,
-                    decimal_sum(l.credit_amount) as total_credits
-             FROM gl_accounts a
-             LEFT JOIN gl_journal_entry_lines l ON a.id = l.account_id
-             LEFT JOIN gl_journal_entries je ON l.journal_entry_id = je.id
-             WHERE a.is_posting = 1
-               AND a.account_type IN ('revenue', 'expense')
-               AND (je.status IN ('posted', 'reversed') OR je.id IS NULL)
-               AND (je.entry_type != 'closing' OR je.id IS NULL)
-               AND (je.entry_date >= ?1 AND je.entry_date <= ?2 OR je.id IS NULL)
-             GROUP BY a.id
-             ORDER BY a.account_number",
-            )
-            .map_err(map_db_error)?;
-
-        let rows = stmt
-            .query_map(params![start_date.to_string(), end_date.to_string()], |row| {
-                let total_debits = parse_decimal_required(row.get::<_, String>(5)?, 5)?;
-                let total_credits = parse_decimal_required(row.get::<_, String>(6)?, 6)?;
-                let account_type: AccountType = parse_required(row.get::<_, String>(3)?, 3)?;
-
-                // Revenue has credit normal balance, expense has debit
-                let amount = match account_type {
-                    AccountType::Revenue => total_credits - total_debits,
-                    AccountType::Expense => total_debits - total_credits,
-                    _ => Decimal::ZERO,
-                };
-
-                Ok((
-                    parse_required(row.get::<_, String>(0)?, 0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    account_type,
-                    parse_optional(row.get::<_, Option<String>>(4)?, 4)?,
-                    amount,
-                ))
-            })
-            .map_err(map_db_error)?;
-
-        for row in rows {
-            let (id, number, name, account_type, sub_type, amount): (
-                Uuid,
-                String,
-                String,
-                AccountType,
-                Option<AccountSubType>,
-                Decimal,
-            ) = row.map_err(map_db_error)?;
-
-            if amount == Decimal::ZERO {
-                continue;
-            }
-
-            let line = IncomeStatementLine {
-                account_id: id,
-                account_number: number,
-                account_name: name,
-                account_sub_type: sub_type,
-                amount,
-                indent_level: 0,
-                is_total: false,
-            };
-
-            match account_type {
-                AccountType::Revenue => {
-                    total_revenue += amount;
-                    revenue_lines.push(line);
-                }
-                AccountType::Expense => {
-                    total_expenses += amount;
-                    expense_lines.push(line);
-                }
-                _ => {}
-            }
-        }
-
-        Ok(IncomeStatement {
-            period_start: start_date,
-            period_end: end_date,
-            total_revenue,
-            total_expenses,
-            net_income: total_revenue - total_expenses,
-            revenue_lines,
-            expense_lines,
-        })
+        Self::income_statement_on(&conn, start_date, end_date)
     }
 
     fn get_account_balance(
@@ -2471,6 +2533,12 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     fn run_period_close(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
         with_immediate_transaction(&self.pool, |tx| {
             super::ledger_close::close(tx, period_id, closed_by)
+        })
+    }
+
+    fn reclose_period(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
+        with_immediate_transaction(&self.pool, |tx| {
+            super::ledger_close::reclose(tx, period_id, closed_by)
         })
     }
 

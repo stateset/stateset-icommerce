@@ -19,7 +19,9 @@ use super::*;
 pub struct X402CreateIntentInput {
     pub payer_address: String,
     pub payee_address: String,
-    pub amount: i64,
+    pub amount: Option<i64>,
+    /// Exact smallest-unit integer. Supply precisely one of amount or amountExact.
+    pub amount_exact: Option<String>,
     #[napi(ts_type = "X402AssetInput")]
     pub asset: Option<String>,
     #[napi(ts_type = "X402NetworkInput")]
@@ -121,6 +123,7 @@ pub struct X402IntentOutput {
     pub payer_address: String,
     pub payee_address: String,
     pub amount: i64,
+    pub amount_exact: String,
     /// @deprecated Use the `amountDecimalExact` twin; float money will be removed in 2.0.
     pub amount_decimal: f64,
     /// Exact base-10 amount decimal, straight from the engine's `Decimal`. Prefer this field for money.
@@ -176,6 +179,7 @@ impl TryFrom<stateset_core::X402PaymentIntent> for X402IntentOutput {
             payer_address: intent.payer_address,
             payee_address: intent.payee_address,
             amount: intent.amount as i64,
+            amount_exact: intent.amount.to_string(),
             amount_decimal,
             amount_decimal_exact,
             asset: intent.asset.to_string().to_lowercase(),
@@ -361,7 +365,9 @@ pub struct X402CreditAdjustmentInput {
     pub asset: Option<String>,
     #[napi(ts_type = "X402NetworkInput")]
     pub network: Option<String>,
-    pub amount: i64,
+    pub amount: Option<i64>,
+    /// Exact smallest-unit integer. Supply precisely one of amount or amountExact.
+    pub amount_exact: Option<String>,
     pub reason: Option<String>,
     pub reference_id: Option<String>,
     pub metadata: Option<String>,
@@ -422,7 +428,9 @@ pub struct X402CreditTransactionOutput {
     #[napi(ts_type = "X402CreditDirection")]
     pub direction: String,
     pub amount: i64,
+    pub amount_exact: String,
     pub balance_after: i64,
+    pub balance_after_exact: String,
     pub reason: Option<String>,
     pub reference_id: Option<String>,
     pub metadata: Option<String>,
@@ -439,7 +447,9 @@ impl From<stateset_core::X402CreditTransaction> for X402CreditTransactionOutput 
             network: txn.network.to_string(),
             direction: txn.direction.to_string(),
             amount: txn.amount as i64,
+            amount_exact: txn.amount.to_string(),
             balance_after: txn.balance_after as i64,
+            balance_after_exact: txn.balance_after.to_string(),
             reason: txn.reason,
             reference_id: txn.reference_id,
             metadata: txn.metadata,
@@ -1137,6 +1147,22 @@ pub(crate) fn parse_uuid_opt(value: Option<String>) -> Result<Option<uuid::Uuid>
     }
 }
 
+fn exact_unit_amount(amount: Option<i64>, exact: Option<&str>) -> Result<u64> {
+    match (amount, exact) {
+        (Some(value), None) => parse_amount(value),
+        (None, Some(value)) if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) => {
+            let units = value.parse::<i64>().map_err(|_| {
+                coded(ErrCode::Validation, "Amount exceeds the supported integer range")
+            })?;
+            parse_amount(units)
+        }
+        _ => Err(coded(
+            ErrCode::Validation,
+            "Supply either amount or an exact smallest-unit amountExact",
+        )),
+    }
+}
+
 pub(crate) fn parse_amount(value: i64) -> Result<u64> {
     if value < 0 {
         return Err(coded(ErrCode::Validation, "Amount must be >= 0"));
@@ -1223,7 +1249,7 @@ impl X402 {
             Some(val) => parse_x402_network(&val)?,
             None => stateset_core::X402Network::SetChain,
         };
-        let amount = parse_amount(input.amount)?;
+        let amount = exact_unit_amount(input.amount, input.amount_exact.as_deref())?;
 
         let intent = commerce
             .x402()
@@ -1607,7 +1633,7 @@ impl X402 {
             Some(val) => parse_x402_network(&val)?,
             None => stateset_core::X402Network::SetChain,
         };
-        let amount = parse_amount(input.amount)?;
+        let amount = exact_unit_amount(input.amount, input.amount_exact.as_deref())?;
         let txn = commerce
             .x402()
             .credit_account(
@@ -1637,7 +1663,7 @@ impl X402 {
             Some(val) => parse_x402_network(&val)?,
             None => stateset_core::X402Network::SetChain,
         };
-        let amount = parse_amount(input.amount)?;
+        let amount = exact_unit_amount(input.amount, input.amount_exact.as_deref())?;
         let txn = commerce
             .x402()
             .debit_account(

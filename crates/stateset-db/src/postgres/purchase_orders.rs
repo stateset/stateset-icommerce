@@ -98,6 +98,355 @@ struct PurchaseOrderItemRow {
 }
 
 impl PgPurchaseOrderRepository {
+    async fn supplier_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Supplier>> {
+        let row = sqlx::query_as::<_, SupplierRow>("SELECT * FROM suppliers WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(map_db_error)?;
+
+        row.map(Self::row_to_supplier).transpose()
+    }
+    async fn items_on(
+        conn: &mut sqlx::PgConnection,
+        po_id: Uuid,
+    ) -> Result<Vec<PurchaseOrderItem>> {
+        let rows = sqlx::query_as::<_, PurchaseOrderItemRow>(
+            "SELECT * FROM purchase_order_items WHERE purchase_order_id = $1",
+        )
+        .bind(po_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        Ok(rows.into_iter().map(Self::row_to_item).collect())
+    }
+    async fn order_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<PurchaseOrder>> {
+        let row =
+            sqlx::query_as::<_, PurchaseOrderRow>("SELECT * FROM purchase_orders WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_db_error)?;
+
+        match row {
+            Some(row) => {
+                let items = Self::items_on(conn, row.id).await?;
+                Ok(Some(Self::row_to_po(row, items)?))
+            }
+            None => Ok(None),
+        }
+    }
+    pub(super) async fn create_supplier_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateSupplier,
+    ) -> Result<Supplier> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let code = input.supplier_code.unwrap_or_else(generate_supplier_code);
+
+        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
+
+        sqlx::query(
+            "INSERT INTO suppliers (id, supplier_code, name, contact_name, email, phone, website,
+             address, city, state, postal_code, country, tax_id, payment_terms, currency,
+             lead_time_days, minimum_order, is_active, notes, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"
+        )
+        .bind(id)
+        .bind(&code)
+        .bind(&input.name)
+        .bind(&input.contact_name)
+        .bind(&input.email)
+        .bind(&input.phone)
+        .bind(&input.website)
+        .bind(&input.address)
+        .bind(&input.city)
+        .bind(&input.state)
+        .bind(&input.postal_code)
+        .bind(&input.country)
+        .bind(&input.tax_id)
+        .bind(input.payment_terms.unwrap_or_default().to_string())
+        .bind(currency.as_str())
+        .bind(input.lead_time_days)
+        .bind(input.minimum_order)
+        .bind(true)
+        .bind(&input.notes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "supplier.created",
+                aggregate_type: "supplier",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "supplier_code": &code,
+                    "currency": currency.as_str(),
+                    "is_active": true,
+                }),
+            },
+        )
+        .await?;
+
+        Self::supplier_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreatePurchaseOrder,
+    ) -> Result<PurchaseOrder> {
+        let supplier = Self::supplier_on(tx.as_mut(), input.supplier_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let po_number = generate_po_number();
+        let order_date = input.order_date.unwrap_or(now);
+
+        sqlx::query(
+            "INSERT INTO purchase_orders (id, po_number, supplier_id, status, order_date,
+             expected_date, ship_to_address, ship_to_city, ship_to_state, ship_to_postal_code,
+             ship_to_country, payment_terms, currency, subtotal, tax_amount, shipping_cost,
+             discount_amount, total, amount_paid, notes, supplier_notes, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)"
+        )
+        .bind(id)
+        .bind(&po_number)
+        .bind(input.supplier_id)
+        .bind(PurchaseOrderStatus::Draft.to_string())
+        .bind(order_date)
+        .bind(input.expected_date)
+        .bind(&input.ship_to_address)
+        .bind(&input.ship_to_city)
+        .bind(&input.ship_to_state)
+        .bind(&input.ship_to_postal_code)
+        .bind(&input.ship_to_country)
+        .bind(input.payment_terms.unwrap_or(supplier.payment_terms).to_string())
+        .bind(input.currency.unwrap_or(supplier.currency).as_str())
+        .bind(Decimal::ZERO)
+        .bind(input.tax_amount.unwrap_or_default())
+        .bind(input.shipping_cost.unwrap_or_default())
+        .bind(input.discount_amount.unwrap_or_default())
+        .bind(Decimal::ZERO)
+        .bind(Decimal::ZERO)
+        .bind(&input.notes)
+        .bind(&input.supplier_notes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        for item in &input.items {
+            let item_id = Uuid::new_v4();
+            let line_total = item.quantity * item.unit_cost
+                - item.discount_amount.unwrap_or_default()
+                + item.tax_amount.unwrap_or_default();
+
+            sqlx::query(
+                "INSERT INTO purchase_order_items (id, purchase_order_id, product_id, sku, name,
+                 supplier_sku, quantity_ordered, quantity_received, unit_of_measure, unit_cost,
+                 line_total, tax_amount, discount_amount, expected_date, notes, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"
+            )
+            .bind(item_id)
+            .bind(id)
+            .bind(item.product_id)
+            .bind(&item.sku)
+            .bind(&item.name)
+            .bind(&item.supplier_sku)
+            .bind(item.quantity)
+            .bind(Decimal::ZERO)
+            .bind(&item.unit_of_measure)
+            .bind(item.unit_cost)
+            .bind(line_total)
+            .bind(item.tax_amount.unwrap_or_default())
+            .bind(item.discount_amount.unwrap_or_default())
+            .bind(item.expected_date)
+            .bind(&item.notes)
+            .bind(now)
+            .bind(now)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+
+        Self::recalculate_totals_on(tx.as_mut(), id).await?;
+        let (total,): (Decimal,) =
+            sqlx::query_as("SELECT total FROM purchase_orders WHERE id = $1")
+                .bind(id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.created",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "po_number": &po_number,
+                    "supplier_id": input.supplier_id.to_string(),
+                    "status": PurchaseOrderStatus::Draft.to_string(),
+                    "currency": input.currency.unwrap_or(supplier.currency).as_str(),
+                    "total": total.to_string(),
+                    "item_count": input.items.len(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::order_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn update_status_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        status: PurchaseOrderStatus,
+    ) -> Result<PurchaseOrder> {
+        // Status read (FOR UPDATE), state-machine guard and the status-guarded
+        // write share ONE transaction. Previously this was an unconditional
+        // UPDATE: any status could be forced to any other, so a cancelled or
+        // completed PO could be revived and an unapproved one marked sent.
+        let current = Self::locked_status(tx, id).await?;
+        if !current.can_transition_to(status) {
+            return Err(Self::transition_conflict(id, current, status));
+        }
+
+        let result = sqlx::query(
+            "UPDATE purchase_orders SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4",
+        )
+        .bind(status.to_string())
+        .bind(Utc::now())
+        .bind(id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(Self::transition_conflict(id, current, status));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::order_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn approve_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        approved_by: &str,
+    ) -> Result<PurchaseOrder> {
+        // `approved_by`/`approved_at` are stamped by the same guarded UPDATE, so
+        // a refused approval never leaves an approver on an unapproved PO.
+        let now = Utc::now();
+        let target = PurchaseOrderStatus::Approved;
+        let current = Self::locked_status(tx, id).await?;
+        if !current.can_transition_to(target) {
+            return Err(Self::transition_conflict(id, current, target));
+        }
+
+        let result = sqlx::query(
+            "UPDATE purchase_orders SET status = $1, approved_by = $2, approved_at = $3, updated_at = $4
+             WHERE id = $5 AND status = $6",
+        )
+        .bind(target.to_string())
+        .bind(approved_by)
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(Self::transition_conflict(id, current, target));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": target.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::order_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn send_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<PurchaseOrder> {
+        let now = Utc::now();
+        let target = PurchaseOrderStatus::Sent;
+        let current = Self::locked_status(tx, id).await?;
+        if !current.can_transition_to(target) {
+            return Err(Self::transition_conflict(id, current, target));
+        }
+
+        let result = sqlx::query(
+            "UPDATE purchase_orders SET status = $1, sent_at = $2, updated_at = $3
+             WHERE id = $4 AND status = $5",
+        )
+        .bind(target.to_string())
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(Self::transition_conflict(id, current, target));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "purchase_order.status_changed",
+                aggregate_type: "purchase_order",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id.to_string(),
+                    "from_status": current.to_string(),
+                    "to_status": target.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::order_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn receive_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: ReceivePurchaseOrderItems,
+    ) -> Result<PurchaseOrder> {
+        super::receiving::PgReceivingRepository::receive_po_tx(tx, id, input).await?;
+        Self::order_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -262,15 +611,8 @@ impl PgPurchaseOrderRepository {
     }
 
     async fn load_items_async(&self, po_id: Uuid) -> Result<Vec<PurchaseOrderItem>> {
-        let rows = sqlx::query_as::<_, PurchaseOrderItemRow>(
-            "SELECT * FROM purchase_order_items WHERE purchase_order_id = $1",
-        )
-        .bind(po_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        Ok(rows.into_iter().map(Self::row_to_item).collect())
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::items_on(&mut conn, po_id).await
     }
 
     async fn load_items_batch_async(
@@ -333,71 +675,15 @@ impl PgPurchaseOrderRepository {
 
     // Supplier methods
     pub async fn create_supplier_async(&self, input: CreateSupplier) -> Result<Supplier> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let code = input.supplier_code.unwrap_or_else(generate_supplier_code);
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
-
-        sqlx::query(
-            "INSERT INTO suppliers (id, supplier_code, name, contact_name, email, phone, website,
-             address, city, state, postal_code, country, tax_id, payment_terms, currency,
-             lead_time_days, minimum_order, is_active, notes, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"
-        )
-        .bind(id)
-        .bind(&code)
-        .bind(&input.name)
-        .bind(&input.contact_name)
-        .bind(&input.email)
-        .bind(&input.phone)
-        .bind(&input.website)
-        .bind(&input.address)
-        .bind(&input.city)
-        .bind(&input.state)
-        .bind(&input.postal_code)
-        .bind(&input.country)
-        .bind(&input.tax_id)
-        .bind(input.payment_terms.unwrap_or_default().to_string())
-        .bind(currency.as_str())
-        .bind(input.lead_time_days)
-        .bind(input.minimum_order)
-        .bind(true)
-        .bind(&input.notes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "supplier.created",
-                aggregate_type: "supplier",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "supplier_code": &code,
-                    "currency": currency.as_str(),
-                    "is_active": true,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::create_supplier_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_supplier_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_supplier_async(&self, id: Uuid) -> Result<Option<Supplier>> {
-        let row = sqlx::query_as::<_, SupplierRow>("SELECT * FROM suppliers WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-
-        row.map(Self::row_to_supplier).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::supplier_on(&mut conn, id).await
     }
 
     pub async fn get_supplier_by_code_async(&self, code: &str) -> Result<Option<Supplier>> {
@@ -542,130 +828,15 @@ impl PgPurchaseOrderRepository {
 
     // Purchase Order methods
     pub async fn create_async(&self, input: CreatePurchaseOrder) -> Result<PurchaseOrder> {
-        let supplier =
-            self.get_supplier_async(input.supplier_id).await?.ok_or(CommerceError::NotFound)?;
-
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let po_number = generate_po_number();
-        let order_date = input.order_date.unwrap_or(now);
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        sqlx::query(
-            "INSERT INTO purchase_orders (id, po_number, supplier_id, status, order_date,
-             expected_date, ship_to_address, ship_to_city, ship_to_state, ship_to_postal_code,
-             ship_to_country, payment_terms, currency, subtotal, tax_amount, shipping_cost,
-             discount_amount, total, amount_paid, notes, supplier_notes, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)"
-        )
-        .bind(id)
-        .bind(&po_number)
-        .bind(input.supplier_id)
-        .bind(PurchaseOrderStatus::Draft.to_string())
-        .bind(order_date)
-        .bind(input.expected_date)
-        .bind(&input.ship_to_address)
-        .bind(&input.ship_to_city)
-        .bind(&input.ship_to_state)
-        .bind(&input.ship_to_postal_code)
-        .bind(&input.ship_to_country)
-        .bind(input.payment_terms.unwrap_or(supplier.payment_terms).to_string())
-        .bind(input.currency.unwrap_or(supplier.currency).as_str())
-        .bind(Decimal::ZERO)
-        .bind(input.tax_amount.unwrap_or_default())
-        .bind(input.shipping_cost.unwrap_or_default())
-        .bind(input.discount_amount.unwrap_or_default())
-        .bind(Decimal::ZERO)
-        .bind(Decimal::ZERO)
-        .bind(&input.notes)
-        .bind(&input.supplier_notes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        for item in &input.items {
-            let item_id = Uuid::new_v4();
-            let line_total = item.quantity * item.unit_cost
-                - item.discount_amount.unwrap_or_default()
-                + item.tax_amount.unwrap_or_default();
-
-            sqlx::query(
-                "INSERT INTO purchase_order_items (id, purchase_order_id, product_id, sku, name,
-                 supplier_sku, quantity_ordered, quantity_received, unit_of_measure, unit_cost,
-                 line_total, tax_amount, discount_amount, expected_date, notes, created_at, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"
-            )
-            .bind(item_id)
-            .bind(id)
-            .bind(item.product_id)
-            .bind(&item.sku)
-            .bind(&item.name)
-            .bind(&item.supplier_sku)
-            .bind(item.quantity)
-            .bind(Decimal::ZERO)
-            .bind(&item.unit_of_measure)
-            .bind(item.unit_cost)
-            .bind(line_total)
-            .bind(item.tax_amount.unwrap_or_default())
-            .bind(item.discount_amount.unwrap_or_default())
-            .bind(item.expected_date)
-            .bind(&item.notes)
-            .bind(now)
-            .bind(now)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-
-        Self::recalculate_totals_on(tx.as_mut(), id).await?;
-        let (total,): (Decimal,) =
-            sqlx::query_as("SELECT total FROM purchase_orders WHERE id = $1")
-                .bind(id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "purchase_order.created",
-                aggregate_type: "purchase_order",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "po_number": &po_number,
-                    "supplier_id": input.supplier_id.to_string(),
-                    "status": PurchaseOrderStatus::Draft.to_string(),
-                    "currency": input.currency.unwrap_or(supplier.currency).as_str(),
-                    "total": total.to_string(),
-                    "item_count": input.items.len(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_async(&self, id: Uuid) -> Result<Option<PurchaseOrder>> {
-        let row =
-            sqlx::query_as::<_, PurchaseOrderRow>("SELECT * FROM purchase_orders WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(map_db_error)?;
-
-        match row {
-            Some(row) => {
-                let items = self.load_items_async(row.id).await?;
-                Ok(Some(Self::row_to_po(row, items)?))
-            }
-            None => Ok(None),
-        }
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::order_on(&mut conn, id).await
     }
 
     pub async fn get_by_number_async(&self, po_number: &str) -> Result<Option<PurchaseOrder>> {
@@ -967,46 +1138,10 @@ impl PgPurchaseOrderRepository {
         id: Uuid,
         status: PurchaseOrderStatus,
     ) -> Result<PurchaseOrder> {
-        // Status read (FOR UPDATE), state-machine guard and the status-guarded
-        // write share ONE transaction. Previously this was an unconditional
-        // UPDATE: any status could be forced to any other, so a cancelled or
-        // completed PO could be revived and an unapproved one marked sent.
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::locked_status(&mut tx, id).await?;
-        if !current.can_transition_to(status) {
-            return Err(Self::transition_conflict(id, current, status));
-        }
-
-        let result = sqlx::query(
-            "UPDATE purchase_orders SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4",
-        )
-        .bind(status.to_string())
-        .bind(Utc::now())
-        .bind(id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(Self::transition_conflict(id, current, status));
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "purchase_order.status_changed",
-                aggregate_type: "purchase_order",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "from_status": current.to_string(),
-                    "to_status": status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::update_status_tx(&mut tx, id, status).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn submit_for_approval_async(&self, id: Uuid) -> Result<PurchaseOrder> {
@@ -1014,92 +1149,17 @@ impl PgPurchaseOrderRepository {
     }
 
     pub async fn approve_async(&self, id: Uuid, approved_by: &str) -> Result<PurchaseOrder> {
-        // `approved_by`/`approved_at` are stamped by the same guarded UPDATE, so
-        // a refused approval never leaves an approver on an unapproved PO.
-        let now = Utc::now();
-        let target = PurchaseOrderStatus::Approved;
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::locked_status(&mut tx, id).await?;
-        if !current.can_transition_to(target) {
-            return Err(Self::transition_conflict(id, current, target));
-        }
-
-        let result = sqlx::query(
-            "UPDATE purchase_orders SET status = $1, approved_by = $2, approved_at = $3, updated_at = $4
-             WHERE id = $5 AND status = $6",
-        )
-        .bind(target.to_string())
-        .bind(approved_by)
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(Self::transition_conflict(id, current, target));
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "purchase_order.status_changed",
-                aggregate_type: "purchase_order",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "from_status": current.to_string(),
-                    "to_status": target.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::approve_tx(&mut tx, id, approved_by).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn send_async(&self, id: Uuid) -> Result<PurchaseOrder> {
-        let now = Utc::now();
-        let target = PurchaseOrderStatus::Sent;
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::locked_status(&mut tx, id).await?;
-        if !current.can_transition_to(target) {
-            return Err(Self::transition_conflict(id, current, target));
-        }
-
-        let result = sqlx::query(
-            "UPDATE purchase_orders SET status = $1, sent_at = $2, updated_at = $3
-             WHERE id = $4 AND status = $5",
-        )
-        .bind(target.to_string())
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(Self::transition_conflict(id, current, target));
-        }
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "purchase_order.status_changed",
-                aggregate_type: "purchase_order",
-                aggregate_id: &id.to_string(),
-                payload: serde_json::json!({
-                    "id": id.to_string(),
-                    "from_status": current.to_string(),
-                    "to_status": target.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::send_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn acknowledge_async(
@@ -1163,9 +1223,9 @@ impl PgPurchaseOrderRepository {
         input: ReceivePurchaseOrderItems,
     ) -> Result<PurchaseOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::receiving::PgReceivingRepository::receive_po_tx(&mut tx, id, input).await?;
+        let result = Self::receive_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub(super) async fn receive_quantities_tx(

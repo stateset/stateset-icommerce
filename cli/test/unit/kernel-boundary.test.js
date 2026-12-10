@@ -17,6 +17,7 @@ describe('kernel mutation boundary', () => {
   it('classifies every registry tool and fails closed for non-read permissions', () => {
     const report = classifyKernelToolBoundary(ALL_TOOLS);
     assert.equal(report.counts.total, ALL_TOOLS.length);
+    assert.equal(report.counts.blocked, 0);
     assert.equal(report.counts.readOnly + report.counts.mutations, report.counts.total);
     assert.equal(
       report.counts.governed + report.counts.governedComposite + report.counts.blocked,
@@ -52,10 +53,15 @@ describe('kernel mutation boundary', () => {
         tool.name,
       );
     }
-    assert.equal(exposedNames.has('delete_customer'), false);
-    assert.equal(exposedNames.has('backup_database'), false);
-    assert.equal(exposedNames.has('set_exchange_rate'), false);
+    assert.equal(exposedNames.has('delete_customer'), true);
+    assert.equal(exposedNames.has('backup_database'), true);
+    assert.equal(exposedNames.has('set_exchange_rate'), true);
     assert.equal(exposedNames.has('create_payment'), true);
+    assert.ok(exposedNames.has('agentic_replay_mutation'));
+    assert.equal(
+      ALL_TOOLS.find((tool) => tool.name === 'agentic_replay_mutation').permission,
+      'write',
+    );
     assert.equal(exposedNames.has('agentic_execute_plan'), true);
     const composite = classifyKernelToolBoundary(ALL_TOOLS).entries.find(
       (entry) => entry.name === 'agentic_execute_plan',
@@ -71,6 +77,9 @@ describe('kernel mutation boundary', () => {
     assert.equal(isMutationPermission('admin'), true);
     assert.equal(isMutationPermission('future_permission'), true);
     assert.equal(isMutationPermission(undefined), true);
+    const future = [{ name: 'new_operation', permission: 'future_permission' }];
+    assert.equal(classifyKernelToolBoundary(future).entries[0].disposition, 'blocked');
+    assert.deepEqual(selectStrictKernelToolDefinitions(future), []);
   });
 
   it('rejects unnamed or duplicate registry entries', () => {

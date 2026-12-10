@@ -45,10 +45,13 @@ pub struct CreatePromotionInput {
 
     /// Percentage off (0.0-1.0, e.g., 0.20 for 20%)
     pub percentage_off: Option<f64>,
+    pub percentage_off_exact: Option<String>,
     /// Fixed amount off
     pub fixed_amount_off: Option<f64>,
+    pub fixed_amount_off_exact: Option<String>,
     /// Maximum discount amount (cap)
     pub max_discount_amount: Option<f64>,
+    pub max_discount_amount_exact: Option<String>,
 
     /// Buy X quantity (for BOGO)
     pub buy_quantity: Option<i32>,
@@ -204,8 +207,11 @@ pub struct UpdatePromotionInput {
     #[napi(ts_type = "PromotionStatus")]
     pub status: Option<String>,
     pub percentage_off: Option<f64>,
+    pub percentage_off_exact: Option<String>,
     pub fixed_amount_off: Option<f64>,
+    pub fixed_amount_off_exact: Option<String>,
     pub max_discount_amount: Option<f64>,
+    pub max_discount_amount_exact: Option<String>,
     pub starts_at: Option<String>,
     pub ends_at: Option<String>,
     pub total_usage_limit: Option<i32>,
@@ -767,15 +773,18 @@ impl Promotions {
                 .map(|s| parse_stacking_behavior(&s))
                 .transpose()?
                 .unwrap_or_default(),
-            percentage_off: optional_decimal_from_f64(
+            percentage_off: optional_money_input(
+                input.percentage_off_exact.as_deref(),
                 input.percentage_off,
                 "promotion percentage off",
             )?,
-            fixed_amount_off: optional_decimal_from_f64(
+            fixed_amount_off: optional_money_input(
+                input.fixed_amount_off_exact.as_deref(),
                 input.fixed_amount_off,
                 "promotion fixed amount off",
             )?,
-            max_discount_amount: optional_decimal_from_f64(
+            max_discount_amount: optional_money_input(
+                input.max_discount_amount_exact.as_deref(),
                 input.max_discount_amount,
                 "promotion max discount amount",
             )?,
@@ -905,15 +914,18 @@ impl Promotions {
             description: input.description,
             internal_notes: input.internal_notes,
             status: input.status.map(|s| parse_promotion_status(&s)).transpose()?,
-            percentage_off: optional_decimal_from_f64(
+            percentage_off: optional_money_input(
+                input.percentage_off_exact.as_deref(),
                 input.percentage_off,
                 "promotion percentage off",
             )?,
-            fixed_amount_off: optional_decimal_from_f64(
+            fixed_amount_off: optional_money_input(
+                input.fixed_amount_off_exact.as_deref(),
                 input.fixed_amount_off,
                 "promotion fixed amount off",
             )?,
-            max_discount_amount: optional_decimal_from_f64(
+            max_discount_amount: optional_money_input(
+                input.max_discount_amount_exact.as_deref(),
                 input.max_discount_amount,
                 "promotion max discount amount",
             )?,
@@ -1220,7 +1232,7 @@ impl Promotions {
         customer_id: Option<String>,
         order_id: Option<String>,
         cart_id: Option<String>,
-        discount_amount: f64,
+        discount_amount: Either<String, f64>,
         currency: String,
     ) -> Result<PromotionUsageOutput> {
         let commerce = self.commerce.get()?;
@@ -1235,7 +1247,10 @@ impl Promotions {
                 parse_optional_id::<uuid::Uuid>(customer_id, "customer")?.map(CustomerId::from),
                 parse_optional_id::<uuid::Uuid>(order_id, "order")?.map(OrderId::from),
                 parse_optional_id::<uuid::Uuid>(cart_id, "cart")?.map(CartId::from),
-                decimal_from_f64(discount_amount, "promotion discount amount")?,
+                match discount_amount {
+                    Either::A(exact) => parse_decimal_str(&exact, "promotion discount amount")?,
+                    Either::B(value) => decimal_from_f64(value, "promotion discount amount")?,
+                },
                 &currency,
             )
             .map_err(|e| wrap(ErrCode::Internal, "Failed to record usage", e))?;

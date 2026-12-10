@@ -28,6 +28,868 @@ pub struct SqliteAccountsPayableRepository {
 }
 
 impl SqliteAccountsPayableRepository {
+    pub(super) fn cancel_payment_run_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PaymentRun> {
+        let id_str = id.to_string();
+        // Status-guarded UPDATE (same pattern as `clear_payment`): only a run
+        // that has not started disbursing (draft/pending/approved) can be
+        // cancelled — a processing, completed, or already-cancelled run cannot.
+        let rows = tx.execute(
+            "UPDATE ap_payment_runs SET status = ?1 WHERE id = ?2 AND status IN ('draft', 'pending', 'approved')",
+            params![PaymentRunStatus::Cancelled.to_string(), &id_str],
+        )?;
+        if rows == 0 {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Payment run not found or not in a cancellable status".into(),
+            )));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.cancelled",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentRunStatus::Cancelled.to_string(),
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM ap_payment_runs WHERE id = ?1",
+            params![&id_str],
+            Self::row_to_payment_run,
+        )
+    }
+
+    pub(super) fn process_payment_run_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PaymentRun> {
+        // One immediate (write-locked) transaction for the whole disbursement:
+        // the status claim (approved → completed), every payment + allocation
+        // row, the bill updates, and the run totals commit atomically. A
+        // failure anywhere rolls everything back, leaving the run approved
+        // (retry-safe) and no money moved.
+        let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+        let now = Utc::now();
+
+        // Claim: only an approved run may process.
+        let rows = tx.execute(
+            "UPDATE ap_payment_runs SET status = ?1, processed_at = ?2 WHERE id = ?3 AND status = ?4",
+            params![
+                PaymentRunStatus::Completed.to_string(),
+                now.to_rfc3339(),
+                id.to_string(),
+                PaymentRunStatus::Approved.to_string(),
+            ],
+        )?;
+        if rows == 0 {
+            return Err(to_rusqlite(CommerceError::Conflict(
+                "Payment run not found or not in a processable status".into(),
+            )));
+        }
+
+        let (run_method, run_date): (String, String) = tx.query_row(
+            "SELECT payment_method, payment_date FROM ap_payment_runs WHERE id = ?1",
+            params![id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        let run_currency: Option<String> = tx.query_row(
+            "SELECT currency FROM ap_payment_runs WHERE id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )?;
+        let run_currency = run_currency.ok_or_else(|| {
+            to_rusqlite(CommerceError::Conflict(
+                "Reconcile the legacy payment run currency before processing".into(),
+            ))
+        })?;
+        let bills: Vec<Bill> = {
+            let mut stmt = tx.prepare(
+                "SELECT b.* FROM ap_bills b JOIN ap_payment_run_bills rb ON b.id = rb.bill_id WHERE rb.run_id = ?1",
+            )?;
+            let mut rows = stmt.query(params![id.to_string()])?;
+            let mut values = Vec::new();
+            while let Some(row) = rows.next()? {
+                values.push(Self::row_to_bill(row)?);
+            }
+            values
+        };
+
+        let mut disbursed_total = Decimal::ZERO;
+        let mut disbursed_count: i32 = 0;
+        let mut skipped: u32 = 0;
+
+        for bill in bills {
+            if bill.currency.as_str() != run_currency {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Payment run contains mixed currencies".into(),
+                )));
+            }
+
+            // Balance/status were re-read under the write lock (the SELECT
+            // above runs inside this immediate transaction). A bill paid
+            // off or made unpayable (paid/cancelled/disputed) since run
+            // creation is skipped, not double-paid — recorded below.
+            if bill.amount_due <= Decimal::ZERO
+                || !matches!(
+                    bill.status,
+                    BillStatus::Approved | BillStatus::PartiallyPaid | BillStatus::Overdue
+                )
+            {
+                skipped += 1;
+                continue;
+            }
+
+            let amount = bill.amount_due;
+            let payment_id = Uuid::new_v4();
+            let payment_number = generate_ap_payment_number();
+            tx.execute(
+                "INSERT INTO ap_payments (id, payment_number, supplier_id, payment_date, payment_method, amount, currency, reference_number, bank_account, check_number, memo, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, NULL, ?8, ?9, ?9)",
+                params![
+                    payment_id.to_string(),
+                    payment_number,
+                    bill.supplier_id.to_string(),
+                    &run_date,
+                    &run_method,
+                    amount.to_string(),
+                    bill.currency,
+                    PaymentStatusAP::Pending.to_string(),
+                    now.to_rfc3339(),
+                ],
+            )?;
+
+            let alloc_id = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO ap_payment_allocations (id, payment_id, bill_id, amount, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    alloc_id.to_string(),
+                    payment_id.to_string(),
+                    bill.id.to_string(),
+                    amount.to_string(),
+                    now.to_rfc3339(),
+                ],
+            )?;
+
+            Self::recalculate_bill_with_conn(tx, bill.id).map_err(to_rusqlite)?;
+
+            let updated = tx.query_row(
+                "SELECT * FROM ap_bills WHERE id = ?1",
+                params![bill.id.to_string()],
+                Self::row_to_bill,
+            )?;
+            let new_status = if updated.amount_due <= Decimal::ZERO {
+                BillStatus::Paid
+            } else if updated.amount_paid > Decimal::ZERO {
+                BillStatus::PartiallyPaid
+            } else {
+                updated.status
+            };
+            tx.execute(
+                "UPDATE ap_bills SET status = ?1 WHERE id = ?2",
+                params![new_status.to_string(), bill.id.to_string()],
+            )?;
+
+            disbursed_total += amount;
+            disbursed_count += 1;
+        }
+
+        // Reflect what was actually disbursed on the run row, and record
+        // any bills skipped between run creation and processing.
+        tx.execute(
+            "UPDATE ap_payment_runs SET total_amount = ?1, payment_count = ?2 WHERE id = ?3",
+            params![disbursed_total.to_string(), disbursed_count, id.to_string()],
+        )?;
+        if skipped > 0 {
+            let note =
+                format!("{skipped} bill(s) skipped at processing: fully paid or no longer payable");
+            tx.execute(
+                "UPDATE ap_payment_runs SET notes = CASE WHEN notes IS NULL OR notes = '' THEN ?1 ELSE notes || '; ' || ?1 END WHERE id = ?2",
+                params![note, id.to_string()],
+            )?;
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.processed",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "currency": run_currency,
+                    "disbursed_total": disbursed_total.to_string(),
+                    "disbursed_count": disbursed_count,
+                    "skipped_count": skipped,
+                    "status": PaymentRunStatus::Completed.to_string(),
+                }),
+            },
+        )?;
+
+        Self::read_payment_run_on(tx, id)
+    }
+
+    pub(super) fn approve_payment_run_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        approved_by: &str,
+    ) -> rusqlite::Result<PaymentRun> {
+        let approved_by = approved_by.trim();
+        if approved_by.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Approver identity is required".into(),
+            )));
+        }
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+
+        // Status-guarded UPDATE (same pattern as `clear_payment`): only a
+        // draft/pending run can be approved — a cancelled, completed, or
+        // in-flight run cannot.
+        let rows = tx.execute(
+            "UPDATE ap_payment_runs SET status = ?1, approved_by = ?2, approved_at = ?3 WHERE id = ?4 AND status IN ('draft', 'pending') AND (created_by IS NULL OR TRIM(created_by) <> ?2)",
+            params![PaymentRunStatus::Approved.to_string(), approved_by, &now, &id_str],
+        )?;
+        if rows == 0 {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Payment run not found or not in an approvable status".into(),
+            )));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.approved",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentRunStatus::Approved.to_string(),
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM ap_payment_runs WHERE id = ?1",
+            params![&id_str],
+            Self::row_to_payment_run,
+        )
+    }
+
+    pub(super) fn create_payment_run_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreatePaymentRun,
+    ) -> rusqlite::Result<PaymentRun> {
+        if input.bill_ids.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Payment run requires at least one bill".into(),
+            )));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for bill_id in &input.bill_ids {
+            if !seen.insert(*bill_id) {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "Duplicate bill in payment run".into(),
+                )));
+            }
+        }
+
+        let now = Utc::now();
+        let id = Uuid::new_v4();
+        let run_number = generate_payment_run_number();
+
+        // Immediate (write-locked) transaction so bill validation, the run
+        // header, and the run-bill rows commit atomically, and concurrent run
+        // creation serializes: a bill cannot land in two active runs. Each bill
+        // must exist, be in a payable status with a positive balance, and not
+        // already sit in another draft/pending/approved/processing run.
+        let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        let mut run_currency = None;
+        let mut total = Decimal::ZERO;
+        for bill_id in &input.bill_ids {
+            let bill = tx
+                .query_row(
+                    "SELECT * FROM ap_bills WHERE id = ?1",
+                    params![bill_id.to_string()],
+                    Self::row_to_bill,
+                )
+                .optional()?
+                .ok_or_else(|| to_rusqlite(CommerceError::NotFound))?;
+
+            if !matches!(
+                bill.status,
+                BillStatus::Approved | BillStatus::PartiallyPaid | BillStatus::Overdue
+            ) {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Bill is not in a payable status".into(),
+                )));
+            }
+            if bill.amount_due <= Decimal::ZERO {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Bill has no amount due".into(),
+                )));
+            }
+
+            let active_runs: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM ap_payment_run_bills rb
+                 JOIN ap_payment_runs r ON r.id = rb.run_id
+                 WHERE rb.bill_id = ?1
+                   AND r.status IN ('draft', 'pending', 'approved', 'processing')",
+                params![bill_id.to_string()],
+                |row| row.get(0),
+            )?;
+            if active_runs > 0 {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Bill is already included in an active payment run".into(),
+                )));
+            }
+
+            if run_currency.is_some_and(|currency| currency != bill.currency) {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Payment runs must contain one currency; group bills into separate runs".into(),
+                )));
+            }
+            run_currency = Some(bill.currency);
+            total += bill.amount_due;
+        }
+
+        tx.execute(
+            "INSERT INTO ap_payment_runs (id, run_number, status, payment_date, payment_method, total_amount, payment_count, notes, created_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                id.to_string(),
+                run_number,
+                PaymentRunStatus::Draft.to_string(),
+                ap_date_rfc3339(input.payment_date),
+                input.payment_method.to_string(),
+                total.to_string(),
+                input.bill_ids.len() as i32,
+                &input.notes,
+                &input.created_by,
+                now.to_rfc3339(),
+            ],
+        )?;
+
+        tx.execute(
+            "UPDATE ap_payment_runs SET currency=?1 WHERE id=?2",
+            rusqlite::params![
+                run_currency.map(|code: CurrencyCode| code.to_string()),
+                (id).to_string()
+            ],
+        )?;
+        for bill_id in &input.bill_ids {
+            tx.execute(
+                "INSERT INTO ap_payment_run_bills (run_id, bill_id) VALUES (?1, ?2)",
+                params![id.to_string(), bill_id.to_string()],
+            )?;
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment_run.created",
+                aggregate_type: "ap_payment_run",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "run_number": run_number,
+                    "payment_method": input.payment_method.to_string(),
+                    "currency": run_currency.map(|c: CurrencyCode| c.to_string()),
+                    "total_amount": total.to_string(),
+                    "payment_count": input.bill_ids.len(),
+                    "status": PaymentRunStatus::Draft.to_string(),
+                }),
+            },
+        )?;
+
+        Self::read_payment_run_on(tx, id)
+    }
+
+    pub(super) fn void_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<BillPayment> {
+        // Immediate (write-locked) transaction with a status guard so a
+        // duplicate/concurrent void cannot reverse the same payment twice, and so
+        // it serializes (with BUSY retry) against create_payment on the same bill.
+        let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        // Guard: only a not-yet-voided payment can be voided.
+        let rows = tx.execute(
+            "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status != ?1",
+            params![PaymentStatusAP::Voided.to_string(), id.to_string()],
+        )?;
+        if rows == 0 {
+            return Err(to_rusqlite(CommerceError::Conflict(
+                "Payment not found or already voided".into(),
+            )));
+        }
+
+        let allocations: Vec<PaymentAllocation> = {
+            let mut stmt = tx.prepare("SELECT id, payment_id, bill_id, amount, created_at FROM ap_payment_allocations WHERE payment_id = ?1")?;
+            let mut rows = stmt.query(params![id.to_string()])?;
+            let mut values = Vec::new();
+            while let Some(row) = rows.next()? {
+                values.push(PaymentAllocation {
+                    id: parse_uuid(&row.get::<_, String>(0)?, "payment_allocation", "id")
+                        .map_err(to_rusqlite)?,
+                    payment_id: parse_uuid(
+                        &row.get::<_, String>(1)?,
+                        "payment_allocation",
+                        "payment_id",
+                    )
+                    .map_err(to_rusqlite)?,
+                    bill_id: parse_uuid(&row.get::<_, String>(2)?, "payment_allocation", "bill_id")
+                        .map_err(to_rusqlite)?,
+                    amount: parse_decimal_strict(
+                        &row.get::<_, String>(3)?,
+                        "payment_allocation",
+                        "amount",
+                    )
+                    .map_err(to_rusqlite)?,
+                    created_at: parse_datetime(
+                        &row.get::<_, String>(4)?,
+                        "payment_allocation",
+                        "created_at",
+                    )
+                    .map_err(to_rusqlite)?,
+                });
+            }
+            values
+        };
+
+        let allocation_count = allocations.len();
+        tx.execute(
+            "DELETE FROM ap_payment_allocations WHERE payment_id = ?1",
+            params![id.to_string()],
+        )?;
+
+        for alloc in allocations {
+            Self::recalculate_bill_with_conn(tx, alloc.bill_id).map_err(to_rusqlite)?;
+
+            let bill = tx.query_row(
+                "SELECT * FROM ap_bills WHERE id = ?1",
+                params![alloc.bill_id.to_string()],
+                Self::row_to_bill,
+            )?;
+            let new_status = if matches!(bill.status, BillStatus::Cancelled | BillStatus::Disputed)
+            {
+                bill.status
+            } else if bill.amount_due <= Decimal::ZERO {
+                BillStatus::Paid
+            } else if bill.amount_paid > Decimal::ZERO {
+                BillStatus::PartiallyPaid
+            } else if bill.status == BillStatus::Overdue {
+                BillStatus::Overdue
+            } else {
+                BillStatus::Approved
+            };
+
+            tx.execute(
+                "UPDATE ap_bills SET status = ?1 WHERE id = ?2",
+                params![new_status.to_string(), bill.id.to_string()],
+            )?;
+        }
+
+        super::ledger_reversal::reverse_source(
+            tx,
+            "bill_payment",
+            id,
+            chrono::Utc::now().date_naive(),
+        )?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.voided",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "allocation_count": allocation_count,
+                    "status": PaymentStatusAP::Voided.to_string(),
+                }),
+            },
+        )?;
+        Self::read_payment_on(tx, id)
+    }
+
+    pub(super) fn create_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateBillPayment,
+    ) -> rusqlite::Result<BillPayment> {
+        if input.amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Payment amount must be greater than zero".into(),
+            )));
+        }
+        if input.allocations.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "At least one payment allocation is required".into(),
+            )));
+        }
+
+        let now = Utc::now();
+        let id = Uuid::new_v4();
+        let payment_number = generate_ap_payment_number();
+
+        let mut allocation_total = Decimal::ZERO;
+        let mut allocation_by_bill: HashMap<Uuid, Decimal> = HashMap::new();
+        for alloc in &input.allocations {
+            if alloc.amount <= Decimal::ZERO {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "Allocation amount must be greater than zero".into(),
+                )));
+            }
+            allocation_total += alloc.amount;
+            *allocation_by_bill.entry(alloc.bill_id).or_insert(Decimal::ZERO) += alloc.amount;
+        }
+
+        if allocation_total != input.amount {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Payment amount must equal allocation total".into(),
+            )));
+        }
+
+        // Immediate (write-locked) transaction so concurrent payments against the
+        // same bill serialize: each re-reads amount_due under the lock, so a
+        // second payment cannot over-pay a supplier past the bill balance. Was a
+        // deferred `super::begin_immediate(&mut conn)` with no BUSY retry.
+        let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        let mut payment_currency = input.currency;
+
+        for (bill_id, allocated_amount) in &allocation_by_bill {
+            let (supplier_id, status, amount_due, denomination): (String, String, String, String) =
+                tx.query_row(
+                    "SELECT supplier_id, status, amount_due, currency FROM ap_bills WHERE id = ?1",
+                    params![bill_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?;
+
+            let denomination: CurrencyCode =
+                super::parse_enum_row(&denomination, "bill", "currency")?;
+            if payment_currency.is_some_and(|code| code != denomination) {
+                return Err(to_rusqlite(CommerceError::ValidationError("Payment allocations must use the bill currency; create separate payments for different currencies".into())));
+            }
+            payment_currency = Some(denomination);
+            let parsed_supplier_id =
+                parse_uuid(&supplier_id, "bill", "supplier_id").map_err(to_rusqlite)?;
+            if parsed_supplier_id != input.supplier_id {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Allocation bill supplier does not match payment supplier".into(),
+                )));
+            }
+
+            let bill_status: BillStatus = status.parse().map_err(|e| {
+                to_rusqlite(CommerceError::DatabaseError(format!(
+                    "Invalid bill status '{status}' while creating payment: {e}"
+                )))
+            })?;
+            if !matches!(
+                bill_status,
+                BillStatus::Approved | BillStatus::PartiallyPaid | BillStatus::Overdue
+            ) {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Bill is not in a payable status".into(),
+                )));
+            }
+
+            let amount_due =
+                parse_decimal_strict(&amount_due, "bill", "amount_due").map_err(to_rusqlite)?;
+            if *allocated_amount > amount_due {
+                return Err(to_rusqlite(CommerceError::ValidationError(
+                    "Allocation amount exceeds bill amount due".into(),
+                )));
+            }
+        }
+
+        let currency = payment_currency.ok_or_else(|| {
+            to_rusqlite(CommerceError::ValidationError("Payment has no bill currency".into()))
+        })?;
+        tx.execute(
+            "INSERT INTO ap_payments (id, payment_number, supplier_id, payment_date, payment_method, amount, currency, reference_number, bank_account, check_number, memo, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+            params![
+                id.to_string(),
+                payment_number,
+                input.supplier_id.to_string(),
+                ap_date_rfc3339(input.payment_date.unwrap_or(now)),
+                input.payment_method.to_string(),
+                input.amount.to_string(),
+                currency,
+                &input.reference_number,
+                &input.bank_account,
+                &input.check_number,
+                &input.memo,
+                PaymentStatusAP::Pending.to_string(),
+                now.to_rfc3339(),
+            ],
+        )?;
+
+        for alloc in &input.allocations {
+            let alloc_id = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO ap_payment_allocations (id, payment_id, bill_id, amount, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    alloc_id.to_string(),
+                    id.to_string(),
+                    alloc.bill_id.to_string(),
+                    alloc.amount.to_string(),
+                    now.to_rfc3339()
+                ],
+            )?;
+
+            Self::recalculate_bill_with_conn(tx, alloc.bill_id).map_err(to_rusqlite)?;
+
+            let bill = tx.query_row(
+                "SELECT * FROM ap_bills WHERE id = ?1",
+                params![alloc.bill_id.to_string()],
+                Self::row_to_bill,
+            )?;
+            let new_status = if bill.amount_due <= Decimal::ZERO {
+                BillStatus::Paid
+            } else if bill.amount_paid > Decimal::ZERO {
+                BillStatus::PartiallyPaid
+            } else {
+                bill.status
+            };
+
+            tx.execute(
+                "UPDATE ap_bills SET status = ?1 WHERE id = ?2",
+                params![new_status.to_string(), alloc.bill_id.to_string()],
+            )?;
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.created",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "payment_number": payment_number,
+                    "supplier_id": input.supplier_id,
+                    "amount": input.amount.to_string(),
+                    "currency": currency,
+                    "payment_method": input.payment_method.to_string(),
+                    "allocation_count": input.allocations.len(),
+                    "status": PaymentStatusAP::Pending.to_string(),
+                }),
+            },
+        )?;
+
+        Self::read_payment_on(tx, id)
+    }
+
+    pub(super) fn dispute_bill_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<Bill> {
+        let id_str = id.to_string();
+        // Only an open (unpaid or partially paid) bill can be disputed — never a
+        // cancelled or fully paid one.
+        let rows = tx.execute(
+            "UPDATE ap_bills SET disputed_from_status = status, updated_at=CURRENT_TIMESTAMP, status = ?1 WHERE id = ?2
+             AND status IN ('draft', 'pending', 'approved', 'partially_paid', 'overdue')",
+            params![BillStatus::Disputed.to_string(), &id_str],
+        )?;
+        if rows == 0 {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Bill not found or not in a disputable status".into(),
+            )));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.disputed",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": BillStatus::Disputed.to_string(),
+                }),
+            },
+        )?;
+        tx.query_row("SELECT * FROM ap_bills WHERE id = ?1", params![&id_str], Self::row_to_bill)
+    }
+
+    pub(super) fn cancel_bill_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<Bill> {
+        Self::recalculate_bill_with_conn(tx, id).map_err(super::bins::smuggle)?;
+        let paid: String =
+            tx.query_row("SELECT amount_paid FROM ap_bills WHERE id=?1", [id.to_string()], |r| {
+                r.get(0)
+            })?;
+        if !super::parse_decimal_row(&paid, "bill", "amount_paid")?.is_zero() {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Release all bill payments and credits before cancellation".into(),
+            )));
+        }
+        // A bill with payments applied (paid/partially paid) or already
+        // cancelled cannot be cancelled; void the payments first.
+        let rows = tx.execute(
+            "UPDATE ap_bills SET status = ?1 WHERE id = ?2
+             AND status IN ('draft', 'pending', 'approved', 'overdue', 'disputed')",
+            params![BillStatus::Cancelled.to_string(), id.to_string()],
+        )?;
+        if rows == 0 {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Bill not found or not in a cancellable status".into(),
+            )));
+        }
+
+        super::ledger_reversal::reverse_source(tx, "bill", id, chrono::Utc::now().date_naive())?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.cancelled",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": BillStatus::Cancelled.to_string(),
+                }),
+            },
+        )?;
+        Self::read_bill_tx(tx, id)
+    }
+
+    pub(super) fn create_bill_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateBill,
+    ) -> rusqlite::Result<Bill> {
+        let now = Utc::now();
+        let id = Uuid::new_v4();
+        let CreateBill {
+            created_by,
+            bill_number,
+            supplier_id,
+            purchase_order_id,
+            bill_date,
+            due_date,
+            payment_terms,
+            currency,
+            reference_number,
+            memo,
+            items,
+            ..
+        } = input.clone();
+        let bill_number = bill_number.unwrap_or_else(generate_bill_number);
+
+        // Header, every line, and the recalculated totals commit together: a
+        // failing line insert must not leave a partial draft bill behind
+        // (previously each item was added in its own transaction, so a 5-line
+        // bill could persist with 3 lines and an understated total).
+        let currency = resolve_currency_in_tx(currency, tx)?;
+        tx.execute(
+            "INSERT INTO ap_bills (id, bill_number, supplier_id, purchase_order_id, status, bill_date, due_date,
+             payment_terms, currency, reference_number, memo, created_at, updated_at, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+            params![
+                id.to_string(),
+                bill_number,
+                supplier_id.to_string(),
+                purchase_order_id.map(|id| id.to_string()),
+                BillStatus::Draft.to_string(),
+                ap_date_rfc3339(bill_date.unwrap_or(now)),
+                ap_date_rfc3339(due_date),
+                payment_terms,
+                currency,
+                reference_number,
+                memo,
+                now.to_rfc3339(),
+                created_by,
+            ],
+        )?;
+
+        let now_str = now.to_rfc3339();
+        for item in &items {
+            Self::insert_bill_item_with_conn(tx, Uuid::new_v4(), id, item, &now_str)?;
+        }
+
+        Self::recalculate_bill_with_conn(tx, id)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+
+        let bill = tx.query_row(
+            "SELECT * FROM ap_bills WHERE id = ?1",
+            params![id.to_string()],
+            Self::row_to_bill,
+        )?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.created",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "bill_number": bill.bill_number,
+                    "supplier_id": bill.supplier_id,
+                    "purchase_order_id": bill.purchase_order_id,
+                    "currency": bill.currency,
+                    "total_amount": bill.total_amount.to_string(),
+                    "item_count": items.len(),
+                    "status": bill.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(bill)
+    }
+
+    fn read_payment_run_on(conn: &rusqlite::Connection, id: Uuid) -> rusqlite::Result<PaymentRun> {
+        conn.query_row(
+            "SELECT * FROM ap_payment_runs WHERE id = ?1",
+            [id.to_string()],
+            Self::row_to_payment_run,
+        )
+    }
+
+    fn read_payment_on(conn: &rusqlite::Connection, id: Uuid) -> rusqlite::Result<BillPayment> {
+        conn.query_row(
+            "SELECT * FROM ap_payments WHERE id = ?1",
+            [id.to_string()],
+            Self::row_to_payment,
+        )
+    }
+
+    pub(super) fn approve_bill_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        reason: Option<&str>,
+        actor: Option<&str>,
+    ) -> rusqlite::Result<Bill> {
+        super::ap_match::approve(tx, id, reason, actor)?;
+        Self::read_bill_tx(tx, id)
+    }
+
+    pub(super) fn resolve_dispute_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<Bill> {
+        Self::recalculate_bill_with_conn(tx, id).map_err(super::bins::smuggle)?;
+        super::ap_settlement::resolve_dispute(tx, id)?;
+        Self::read_bill_tx(tx, id)
+    }
+
+    fn read_bill_tx(tx: &rusqlite::Transaction<'_>, id: Uuid) -> rusqlite::Result<Bill> {
+        tx.query_row("SELECT * FROM ap_bills WHERE id=?1", [id.to_string()], Self::row_to_bill)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -468,85 +1330,7 @@ fn push_payment_filters(
 
 impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     fn create_bill(&self, input: CreateBill) -> Result<Bill> {
-        let now = Utc::now();
-        let id = Uuid::new_v4();
-        let CreateBill {
-            created_by,
-            bill_number,
-            supplier_id,
-            purchase_order_id,
-            bill_date,
-            due_date,
-            payment_terms,
-            currency,
-            reference_number,
-            memo,
-            items,
-            ..
-        } = input;
-        let bill_number = bill_number.unwrap_or_else(generate_bill_number);
-
-        // Header, every line, and the recalculated totals commit together: a
-        // failing line insert must not leave a partial draft bill behind
-        // (previously each item was added in its own transaction, so a 5-line
-        // bill could persist with 3 lines and an understated total).
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(currency, tx)?;
-            tx.execute(
-                "INSERT INTO ap_bills (id, bill_number, supplier_id, purchase_order_id, status, bill_date, due_date,
-                 payment_terms, currency, reference_number, memo, created_at, updated_at, created_by)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
-                params![
-                    id.to_string(),
-                    bill_number,
-                    supplier_id.to_string(),
-                    purchase_order_id.map(|id| id.to_string()),
-                    BillStatus::Draft.to_string(),
-                    ap_date_rfc3339(bill_date.unwrap_or(now)),
-                    ap_date_rfc3339(due_date),
-                    payment_terms,
-                    currency,
-                    reference_number,
-                    memo,
-                    now.to_rfc3339(),
-                    created_by,
-                ],
-            )?;
-
-            let now_str = now.to_rfc3339();
-            for item in &items {
-                Self::insert_bill_item_with_conn(tx, Uuid::new_v4(), id, item, &now_str)?;
-            }
-
-            Self::recalculate_bill_with_conn(tx, id)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-
-            let bill = tx.query_row(
-                "SELECT * FROM ap_bills WHERE id = ?1",
-                params![id.to_string()],
-                Self::row_to_bill,
-            )?;
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bill.created",
-                    aggregate_type: "bill",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "bill_number": bill.bill_number,
-                        "supplier_id": bill.supplier_id,
-                        "purchase_order_id": bill.purchase_order_id,
-                        "currency": bill.currency,
-                        "total_amount": bill.total_amount.to_string(),
-                        "item_count": items.len(),
-                        "status": bill.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(bill)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_bill_tx(tx, &input))
     }
 
     fn get_bill(&self, id: Uuid) -> Result<Option<Bill>> {
@@ -682,116 +1466,30 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
 
     fn approve_bill_as(&self, id: Uuid, actor: &str, reason: Option<&str>) -> Result<Bill> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::ap_match::approve(tx, id, reason, Some(actor))?;
-            tx.query_row("SELECT * FROM ap_bills WHERE id=?1", [id.to_string()], Self::row_to_bill)
+            Self::approve_bill_tx(tx, id, reason, Some(actor))
         })
     }
 
     fn approve_bill(&self, id: Uuid) -> Result<Bill> {
-        with_immediate_transaction(&self.pool, |tx| {
-            super::ap_match::approve(tx, id, None, None)?;
-            tx.query_row("SELECT * FROM ap_bills WHERE id=?1", [id.to_string()], Self::row_to_bill)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::approve_bill_tx(tx, id, None, None))
     }
+
     fn approve_bill_with_override(&self, id: Uuid, reason: &str) -> Result<Bill> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::ap_match::approve(tx, id, Some(reason), None)?;
-            tx.query_row("SELECT * FROM ap_bills WHERE id=?1", [id.to_string()], Self::row_to_bill)
+            Self::approve_bill_tx(tx, id, Some(reason), None)
         })
     }
 
     fn cancel_bill(&self, id: Uuid) -> Result<Bill> {
-        with_immediate_transaction(&self.pool, |tx| {
-            Self::recalculate_bill_with_conn(tx, id).map_err(super::bins::smuggle)?;
-            let paid: String = tx.query_row(
-                "SELECT amount_paid FROM ap_bills WHERE id=?1",
-                [id.to_string()],
-                |r| r.get(0),
-            )?;
-            if !super::parse_decimal_row(&paid, "bill", "amount_paid")?.is_zero() {
-                return Err(super::bins::smuggle(CommerceError::Conflict(
-                    "Release all bill payments and credits before cancellation".into(),
-                )));
-            }
-            // A bill with payments applied (paid/partially paid) or already
-            // cancelled cannot be cancelled; void the payments first.
-            let rows = tx.execute(
-                "UPDATE ap_bills SET status = ?1 WHERE id = ?2
-                 AND status IN ('draft', 'pending', 'approved', 'overdue', 'disputed')",
-                params![BillStatus::Cancelled.to_string(), id.to_string()],
-            )?;
-            if rows == 0 {
-                return Err(super::bins::smuggle(CommerceError::Conflict(
-                    "Bill not found or not in a cancellable status".into(),
-                )));
-            }
-
-            super::ledger_reversal::reverse_source(
-                tx,
-                "bill",
-                id,
-                chrono::Utc::now().date_naive(),
-            )?;
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bill.cancelled",
-                    aggregate_type: "bill",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": BillStatus::Cancelled.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-        self.get_bill(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to cancel bill".into()))
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_bill_tx(tx, id))
     }
 
     fn dispute_bill(&self, id: Uuid) -> Result<Bill> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            // Only an open (unpaid or partially paid) bill can be disputed — never a
-            // cancelled or fully paid one.
-            let rows = tx.execute(
-                "UPDATE ap_bills SET disputed_from_status = status, updated_at=CURRENT_TIMESTAMP, status = ?1 WHERE id = ?2
-                 AND status IN ('draft', 'pending', 'approved', 'partially_paid', 'overdue')",
-                params![BillStatus::Disputed.to_string(), &id_str],
-            )?;
-            if rows == 0 {
-                return Err(super::bins::smuggle(CommerceError::Conflict(
-                    "Bill not found or not in a disputable status".into(),
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bill.disputed",
-                    aggregate_type: "bill",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": BillStatus::Disputed.to_string(),
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM ap_bills WHERE id = ?1",
-                params![&id_str],
-                Self::row_to_bill,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::dispute_bill_tx(tx, id))
     }
 
     fn resolve_bill_dispute(&self, id: Uuid) -> Result<Bill> {
-        with_immediate_transaction(&self.pool, |tx| {
-            Self::recalculate_bill_with_conn(tx, id).map_err(super::bins::smuggle)?;
-            super::ap_settlement::resolve_dispute(tx, id)?;
-            tx.query_row("SELECT * FROM ap_bills WHERE id=?1", [id.to_string()], Self::row_to_bill)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::resolve_dispute_tx(tx, id))
     }
     fn get_bill_items(&self, bill_id: Uuid) -> Result<Vec<BillItem>> {
         let conn = self.conn()?;
@@ -927,194 +1625,12 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn create_payment(&self, input: CreateBillPayment) -> Result<BillPayment> {
-        if input.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Payment amount must be greater than zero".into(),
-            ));
-        }
-        if input.allocations.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "At least one payment allocation is required".into(),
-            ));
-        }
-
-        let now = Utc::now();
-        let id = Uuid::new_v4();
-        let payment_number = generate_ap_payment_number();
-
-        let mut allocation_total = Decimal::ZERO;
-        let mut allocation_by_bill: HashMap<Uuid, Decimal> = HashMap::new();
-        for alloc in &input.allocations {
-            if alloc.amount <= Decimal::ZERO {
-                return Err(CommerceError::ValidationError(
-                    "Allocation amount must be greater than zero".into(),
-                ));
-            }
-            allocation_total += alloc.amount;
-            *allocation_by_bill.entry(alloc.bill_id).or_insert(Decimal::ZERO) += alloc.amount;
-        }
-
-        if allocation_total != input.amount {
-            return Err(CommerceError::ValidationError(
-                "Payment amount must equal allocation total".into(),
-            ));
-        }
-
-        // Immediate (write-locked) transaction so concurrent payments against the
-        // same bill serialize: each re-reads amount_due under the lock, so a
-        // second payment cannot over-pay a supplier past the bill balance. Was a
-        // deferred `super::begin_immediate(&mut conn)` with no BUSY retry.
-        with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite =
-                |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-
-            let mut payment_currency = input.currency;
-
-            for (bill_id, allocated_amount) in &allocation_by_bill {
-                let (supplier_id, status, amount_due, denomination): (
-                    String,
-                    String,
-                    String,
-                    String,
-                ) = tx.query_row(
-                    "SELECT supplier_id, status, amount_due, currency FROM ap_bills WHERE id = ?1",
-                    params![bill_id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )?;
-
-                let denomination: CurrencyCode =
-                    super::parse_enum_row(&denomination, "bill", "currency")?;
-                if payment_currency.is_some_and(|code| code != denomination) {
-                    return Err(to_rusqlite(CommerceError::ValidationError("Payment allocations must use the bill currency; create separate payments for different currencies".into())));
-                }
-                payment_currency = Some(denomination);
-                let parsed_supplier_id =
-                    parse_uuid(&supplier_id, "bill", "supplier_id").map_err(to_rusqlite)?;
-                if parsed_supplier_id != input.supplier_id {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Allocation bill supplier does not match payment supplier".into(),
-                    )));
-                }
-
-                let bill_status: BillStatus = status.parse().map_err(|e| {
-                    to_rusqlite(CommerceError::DatabaseError(format!(
-                        "Invalid bill status '{status}' while creating payment: {e}"
-                    )))
-                })?;
-                if !matches!(
-                    bill_status,
-                    BillStatus::Approved | BillStatus::PartiallyPaid | BillStatus::Overdue
-                ) {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Bill is not in a payable status".into(),
-                    )));
-                }
-
-                let amount_due =
-                    parse_decimal_strict(&amount_due, "bill", "amount_due").map_err(to_rusqlite)?;
-                if *allocated_amount > amount_due {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Allocation amount exceeds bill amount due".into(),
-                    )));
-                }
-            }
-
-            let currency = payment_currency.ok_or_else(|| {
-                to_rusqlite(CommerceError::ValidationError("Payment has no bill currency".into()))
-            })?;
-            tx.execute(
-                "INSERT INTO ap_payments (id, payment_number, supplier_id, payment_date, payment_method, amount, currency, reference_number, bank_account, check_number, memo, status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
-                params![
-                    id.to_string(),
-                    payment_number,
-                    input.supplier_id.to_string(),
-                    ap_date_rfc3339(input.payment_date.unwrap_or(now)),
-                    input.payment_method.to_string(),
-                    input.amount.to_string(),
-                    currency,
-                    &input.reference_number,
-                    &input.bank_account,
-                    &input.check_number,
-                    &input.memo,
-                    PaymentStatusAP::Pending.to_string(),
-                    now.to_rfc3339(),
-                ],
-            )?;
-
-            for alloc in &input.allocations {
-                let alloc_id = Uuid::new_v4();
-                tx.execute(
-                    "INSERT INTO ap_payment_allocations (id, payment_id, bill_id, amount, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![
-                        alloc_id.to_string(),
-                        id.to_string(),
-                        alloc.bill_id.to_string(),
-                        alloc.amount.to_string(),
-                        now.to_rfc3339()
-                    ],
-                )?;
-
-                Self::recalculate_bill_with_conn(tx, alloc.bill_id).map_err(to_rusqlite)?;
-
-                let bill = tx.query_row(
-                    "SELECT * FROM ap_bills WHERE id = ?1",
-                    params![alloc.bill_id.to_string()],
-                    Self::row_to_bill,
-                )?;
-                let new_status = if bill.amount_due <= Decimal::ZERO {
-                    BillStatus::Paid
-                } else if bill.amount_paid > Decimal::ZERO {
-                    BillStatus::PartiallyPaid
-                } else {
-                    bill.status
-                };
-
-                tx.execute(
-                    "UPDATE ap_bills SET status = ?1 WHERE id = ?2",
-                    params![new_status.to_string(), alloc.bill_id.to_string()],
-                )?;
-            }
-
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ap_payment.created",
-                    aggregate_type: "ap_payment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "payment_number": payment_number,
-                        "supplier_id": input.supplier_id,
-                        "amount": input.amount.to_string(),
-                        "currency": currency,
-                        "payment_method": input.payment_method.to_string(),
-                        "allocation_count": input.allocations.len(),
-                        "status": PaymentStatusAP::Pending.to_string(),
-                    }),
-                },
-            )?;
-
-            Ok(())
-        })?;
-
-        self.get_payment(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create payment".into()))
+        with_immediate_transaction(&self.pool, |tx| Self::create_payment_tx(tx, &input))
     }
 
     fn get_payment(&self, id: Uuid) -> Result<Option<BillPayment>> {
         let conn = self.conn()?;
-        let mut stmt =
-            conn.prepare("SELECT * FROM ap_payments WHERE id = ?1").map_err(map_db_error)?;
-        let mut rows = stmt.query(params![id.to_string()]).map_err(map_db_error)?;
-
-        if let Some(row) = rows.next().map_err(map_db_error)? {
-            Ok(Some(Self::row_to_payment(row).map_err(map_db_error)?))
-        } else {
-            Ok(None)
-        }
+        Self::read_payment_on(&conn, id).optional().map_err(map_db_error)
     }
 
     fn get_payment_by_number(&self, number: &str) -> Result<Option<BillPayment>> {
@@ -1162,119 +1678,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn void_payment(&self, id: Uuid) -> Result<BillPayment> {
-        // Immediate (write-locked) transaction with a status guard so a
-        // duplicate/concurrent void cannot reverse the same payment twice, and so
-        // it serializes (with BUSY retry) against create_payment on the same bill.
-        with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite =
-                |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-
-            // Guard: only a not-yet-voided payment can be voided.
-            let rows = tx.execute(
-                "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status != ?1",
-                params![PaymentStatusAP::Voided.to_string(), id.to_string()],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(
-                    "Payment not found or already voided".into(),
-                )));
-            }
-
-            let allocations: Vec<PaymentAllocation> = {
-                let mut stmt = tx.prepare("SELECT id, payment_id, bill_id, amount, created_at FROM ap_payment_allocations WHERE payment_id = ?1")?;
-                let mut rows = stmt.query(params![id.to_string()])?;
-                let mut values = Vec::new();
-                while let Some(row) = rows.next()? {
-                    values.push(PaymentAllocation {
-                        id: parse_uuid(&row.get::<_, String>(0)?, "payment_allocation", "id")
-                            .map_err(to_rusqlite)?,
-                        payment_id: parse_uuid(
-                            &row.get::<_, String>(1)?,
-                            "payment_allocation",
-                            "payment_id",
-                        )
-                        .map_err(to_rusqlite)?,
-                        bill_id: parse_uuid(
-                            &row.get::<_, String>(2)?,
-                            "payment_allocation",
-                            "bill_id",
-                        )
-                        .map_err(to_rusqlite)?,
-                        amount: parse_decimal_strict(
-                            &row.get::<_, String>(3)?,
-                            "payment_allocation",
-                            "amount",
-                        )
-                        .map_err(to_rusqlite)?,
-                        created_at: parse_datetime(
-                            &row.get::<_, String>(4)?,
-                            "payment_allocation",
-                            "created_at",
-                        )
-                        .map_err(to_rusqlite)?,
-                    });
-                }
-                values
-            };
-
-            let allocation_count = allocations.len();
-            tx.execute(
-                "DELETE FROM ap_payment_allocations WHERE payment_id = ?1",
-                params![id.to_string()],
-            )?;
-
-            for alloc in allocations {
-                Self::recalculate_bill_with_conn(tx, alloc.bill_id).map_err(to_rusqlite)?;
-
-                let bill = tx.query_row(
-                    "SELECT * FROM ap_bills WHERE id = ?1",
-                    params![alloc.bill_id.to_string()],
-                    Self::row_to_bill,
-                )?;
-                let new_status =
-                    if matches!(bill.status, BillStatus::Cancelled | BillStatus::Disputed) {
-                        bill.status
-                    } else if bill.amount_due <= Decimal::ZERO {
-                        BillStatus::Paid
-                    } else if bill.amount_paid > Decimal::ZERO {
-                        BillStatus::PartiallyPaid
-                    } else if bill.status == BillStatus::Overdue {
-                        BillStatus::Overdue
-                    } else {
-                        BillStatus::Approved
-                    };
-
-                tx.execute(
-                    "UPDATE ap_bills SET status = ?1 WHERE id = ?2",
-                    params![new_status.to_string(), bill.id.to_string()],
-                )?;
-            }
-
-            super::ledger_reversal::reverse_source(
-                tx,
-                "bill_payment",
-                id,
-                chrono::Utc::now().date_naive(),
-            )?;
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ap_payment.voided",
-                    aggregate_type: "ap_payment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "allocation_count": allocation_count,
-                        "status": PaymentStatusAP::Voided.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_payment(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to void payment".into()))
+        with_immediate_transaction(&self.pool, |tx| Self::void_payment_tx(tx, id))
     }
 
     fn clear_payment(&self, id: Uuid) -> Result<BillPayment> {
@@ -1374,149 +1778,12 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn create_payment_run(&self, input: CreatePaymentRun) -> Result<PaymentRun> {
-        if input.bill_ids.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "Payment run requires at least one bill".into(),
-            ));
-        }
-        let mut seen = std::collections::HashSet::new();
-        for bill_id in &input.bill_ids {
-            if !seen.insert(*bill_id) {
-                return Err(CommerceError::ValidationError("Duplicate bill in payment run".into()));
-            }
-        }
-
-        let now = Utc::now();
-        let id = Uuid::new_v4();
-        let run_number = generate_payment_run_number();
-
-        // Immediate (write-locked) transaction so bill validation, the run
-        // header, and the run-bill rows commit atomically, and concurrent run
-        // creation serializes: a bill cannot land in two active runs. Each bill
-        // must exist, be in a payable status with a positive balance, and not
-        // already sit in another draft/pending/approved/processing run.
-        with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite =
-                |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-
-            let mut run_currency = None;
-            let mut total = Decimal::ZERO;
-            for bill_id in &input.bill_ids {
-                let bill = tx
-                    .query_row(
-                        "SELECT * FROM ap_bills WHERE id = ?1",
-                        params![bill_id.to_string()],
-                        Self::row_to_bill,
-                    )
-                    .optional()?
-                    .ok_or_else(|| to_rusqlite(CommerceError::NotFound))?;
-
-                if !matches!(
-                    bill.status,
-                    BillStatus::Approved | BillStatus::PartiallyPaid | BillStatus::Overdue
-                ) {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Bill is not in a payable status".into(),
-                    )));
-                }
-                if bill.amount_due <= Decimal::ZERO {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Bill has no amount due".into(),
-                    )));
-                }
-
-                let active_runs: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM ap_payment_run_bills rb
-                     JOIN ap_payment_runs r ON r.id = rb.run_id
-                     WHERE rb.bill_id = ?1
-                       AND r.status IN ('draft', 'pending', 'approved', 'processing')",
-                    params![bill_id.to_string()],
-                    |row| row.get(0),
-                )?;
-                if active_runs > 0 {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Bill is already included in an active payment run".into(),
-                    )));
-                }
-
-                if run_currency.is_some_and(|currency| currency != bill.currency) {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Payment runs must contain one currency; group bills into separate runs"
-                            .into(),
-                    )));
-                }
-                run_currency = Some(bill.currency);
-                total += bill.amount_due;
-            }
-
-            tx.execute(
-                "INSERT INTO ap_payment_runs (id, run_number, status, payment_date, payment_method, total_amount, payment_count, notes, created_by, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-                params![
-                    id.to_string(),
-                    run_number,
-                    PaymentRunStatus::Draft.to_string(),
-                    ap_date_rfc3339(input.payment_date),
-                    input.payment_method.to_string(),
-                    total.to_string(),
-                    input.bill_ids.len() as i32,
-                    &input.notes,
-                    &input.created_by,
-                    now.to_rfc3339(),
-                ],
-            )?;
-
-            tx.execute(
-                "UPDATE ap_payment_runs SET currency=?1 WHERE id=?2",
-                rusqlite::params![
-                    run_currency.map(|code: CurrencyCode| code.to_string()),
-                    (id).to_string()
-                ],
-            )?;
-            for bill_id in &input.bill_ids {
-                tx.execute(
-                    "INSERT INTO ap_payment_run_bills (run_id, bill_id) VALUES (?1, ?2)",
-                    params![id.to_string(), bill_id.to_string()],
-                )?;
-            }
-
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ap_payment_run.created",
-                    aggregate_type: "ap_payment_run",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "run_number": run_number,
-                        "payment_method": input.payment_method.to_string(),
-                        "currency": run_currency.map(|c: CurrencyCode| c.to_string()),
-                        "total_amount": total.to_string(),
-                        "payment_count": input.bill_ids.len(),
-                        "status": PaymentRunStatus::Draft.to_string(),
-                    }),
-                },
-            )?;
-
-            Ok(())
-        })?;
-
-        self.get_payment_run(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create payment run".into()))
+        with_immediate_transaction(&self.pool, |tx| Self::create_payment_run_tx(tx, &input))
     }
 
     fn get_payment_run(&self, id: Uuid) -> Result<Option<PaymentRun>> {
         let conn = self.conn()?;
-        let mut stmt =
-            conn.prepare("SELECT * FROM ap_payment_runs WHERE id = ?1").map_err(map_db_error)?;
-        let mut rows = stmt.query(params![id.to_string()]).map_err(map_db_error)?;
-
-        if let Some(row) = rows.next().map_err(map_db_error)? {
-            Ok(Some(Self::row_to_payment_run(row).map_err(map_db_error)?))
-        } else {
-            Ok(None)
-        }
+        Self::read_payment_run_on(&conn, id).optional().map_err(map_db_error)
     }
 
     fn list_payment_runs(&self, filter: PaymentRunFilter) -> Result<Vec<PaymentRun>> {
@@ -1563,255 +1830,17 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn approve_payment_run(&self, id: Uuid, approved_by: &str) -> Result<PaymentRun> {
-        let approved_by = approved_by.trim();
-        if approved_by.is_empty() {
-            return Err(CommerceError::ValidationError("Approver identity is required".into()));
-        }
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-
         with_immediate_transaction(&self.pool, |tx| {
-            // Status-guarded UPDATE (same pattern as `clear_payment`): only a
-            // draft/pending run can be approved — a cancelled, completed, or
-            // in-flight run cannot.
-            let rows = tx.execute(
-                "UPDATE ap_payment_runs SET status = ?1, approved_by = ?2, approved_at = ?3 WHERE id = ?4 AND status IN ('draft', 'pending') AND (created_by IS NULL OR TRIM(created_by) <> ?2)",
-                params![PaymentRunStatus::Approved.to_string(), approved_by, &now, &id_str],
-            )?;
-            if rows == 0 {
-                return Err(super::bins::smuggle(CommerceError::Conflict(
-                    "Payment run not found or not in an approvable status".into(),
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ap_payment_run.approved",
-                    aggregate_type: "ap_payment_run",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": PaymentRunStatus::Approved.to_string(),
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM ap_payment_runs WHERE id = ?1",
-                params![&id_str],
-                Self::row_to_payment_run,
-            )
+            Self::approve_payment_run_tx(tx, id, approved_by)
         })
     }
 
     fn process_payment_run(&self, id: Uuid) -> Result<PaymentRun> {
-        // One immediate (write-locked) transaction for the whole disbursement:
-        // the status claim (approved → completed), every payment + allocation
-        // row, the bill updates, and the run totals commit atomically. A
-        // failure anywhere rolls everything back, leaving the run approved
-        // (retry-safe) and no money moved.
-        with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite =
-                |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-            let now = Utc::now();
-
-            // Claim: only an approved run may process.
-            let rows = tx.execute(
-                "UPDATE ap_payment_runs SET status = ?1, processed_at = ?2 WHERE id = ?3 AND status = ?4",
-                params![
-                    PaymentRunStatus::Completed.to_string(),
-                    now.to_rfc3339(),
-                    id.to_string(),
-                    PaymentRunStatus::Approved.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(
-                    "Payment run not found or not in a processable status".into(),
-                )));
-            }
-
-            let (run_method, run_date): (String, String) = tx.query_row(
-                "SELECT payment_method, payment_date FROM ap_payment_runs WHERE id = ?1",
-                params![id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-
-            let run_currency: Option<String> = tx.query_row(
-                "SELECT currency FROM ap_payment_runs WHERE id=?1",
-                [id.to_string()],
-                |r| r.get(0),
-            )?;
-            let run_currency = run_currency.ok_or_else(|| {
-                to_rusqlite(CommerceError::Conflict(
-                    "Reconcile the legacy payment run currency before processing".into(),
-                ))
-            })?;
-            let bills: Vec<Bill> = {
-                let mut stmt = tx.prepare(
-                    "SELECT b.* FROM ap_bills b JOIN ap_payment_run_bills rb ON b.id = rb.bill_id WHERE rb.run_id = ?1",
-                )?;
-                let mut rows = stmt.query(params![id.to_string()])?;
-                let mut values = Vec::new();
-                while let Some(row) = rows.next()? {
-                    values.push(Self::row_to_bill(row)?);
-                }
-                values
-            };
-
-            let mut disbursed_total = Decimal::ZERO;
-            let mut disbursed_count: i32 = 0;
-            let mut skipped: u32 = 0;
-
-            for bill in bills {
-                if bill.currency.as_str() != run_currency {
-                    return Err(to_rusqlite(CommerceError::ValidationError(
-                        "Payment run contains mixed currencies".into(),
-                    )));
-                }
-
-                // Balance/status were re-read under the write lock (the SELECT
-                // above runs inside this immediate transaction). A bill paid
-                // off or made unpayable (paid/cancelled/disputed) since run
-                // creation is skipped, not double-paid — recorded below.
-                if bill.amount_due <= Decimal::ZERO
-                    || !matches!(
-                        bill.status,
-                        BillStatus::Approved | BillStatus::PartiallyPaid | BillStatus::Overdue
-                    )
-                {
-                    skipped += 1;
-                    continue;
-                }
-
-                let amount = bill.amount_due;
-                let payment_id = Uuid::new_v4();
-                let payment_number = generate_ap_payment_number();
-                tx.execute(
-                    "INSERT INTO ap_payments (id, payment_number, supplier_id, payment_date, payment_method, amount, currency, reference_number, bank_account, check_number, memo, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, NULL, ?8, ?9, ?9)",
-                    params![
-                        payment_id.to_string(),
-                        payment_number,
-                        bill.supplier_id.to_string(),
-                        &run_date,
-                        &run_method,
-                        amount.to_string(),
-                        bill.currency,
-                        PaymentStatusAP::Pending.to_string(),
-                        now.to_rfc3339(),
-                    ],
-                )?;
-
-                let alloc_id = Uuid::new_v4();
-                tx.execute(
-                    "INSERT INTO ap_payment_allocations (id, payment_id, bill_id, amount, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![
-                        alloc_id.to_string(),
-                        payment_id.to_string(),
-                        bill.id.to_string(),
-                        amount.to_string(),
-                        now.to_rfc3339(),
-                    ],
-                )?;
-
-                Self::recalculate_bill_with_conn(tx, bill.id).map_err(to_rusqlite)?;
-
-                let updated = tx.query_row(
-                    "SELECT * FROM ap_bills WHERE id = ?1",
-                    params![bill.id.to_string()],
-                    Self::row_to_bill,
-                )?;
-                let new_status = if updated.amount_due <= Decimal::ZERO {
-                    BillStatus::Paid
-                } else if updated.amount_paid > Decimal::ZERO {
-                    BillStatus::PartiallyPaid
-                } else {
-                    updated.status
-                };
-                tx.execute(
-                    "UPDATE ap_bills SET status = ?1 WHERE id = ?2",
-                    params![new_status.to_string(), bill.id.to_string()],
-                )?;
-
-                disbursed_total += amount;
-                disbursed_count += 1;
-            }
-
-            // Reflect what was actually disbursed on the run row, and record
-            // any bills skipped between run creation and processing.
-            tx.execute(
-                "UPDATE ap_payment_runs SET total_amount = ?1, payment_count = ?2 WHERE id = ?3",
-                params![disbursed_total.to_string(), disbursed_count, id.to_string()],
-            )?;
-            if skipped > 0 {
-                let note = format!(
-                    "{skipped} bill(s) skipped at processing: fully paid or no longer payable"
-                );
-                tx.execute(
-                    "UPDATE ap_payment_runs SET notes = CASE WHEN notes IS NULL OR notes = '' THEN ?1 ELSE notes || '; ' || ?1 END WHERE id = ?2",
-                    params![note, id.to_string()],
-                )?;
-            }
-
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ap_payment_run.processed",
-                    aggregate_type: "ap_payment_run",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "currency": run_currency,
-                        "disbursed_total": disbursed_total.to_string(),
-                        "disbursed_count": disbursed_count,
-                        "skipped_count": skipped,
-                        "status": PaymentRunStatus::Completed.to_string(),
-                    }),
-                },
-            )?;
-
-            Ok(())
-        })?;
-
-        self.get_payment_run(id)?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to process run".into()))
+        with_immediate_transaction(&self.pool, |tx| Self::process_payment_run_tx(tx, id))
     }
 
     fn cancel_payment_run(&self, id: Uuid) -> Result<PaymentRun> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            // Status-guarded UPDATE (same pattern as `clear_payment`): only a run
-            // that has not started disbursing (draft/pending/approved) can be
-            // cancelled — a processing, completed, or already-cancelled run cannot.
-            let rows = tx.execute(
-                "UPDATE ap_payment_runs SET status = ?1 WHERE id = ?2 AND status IN ('draft', 'pending', 'approved')",
-                params![PaymentRunStatus::Cancelled.to_string(), &id_str],
-            )?;
-            if rows == 0 {
-                return Err(super::bins::smuggle(CommerceError::Conflict(
-                    "Payment run not found or not in a cancellable status".into(),
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ap_payment_run.cancelled",
-                    aggregate_type: "ap_payment_run",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": PaymentRunStatus::Cancelled.to_string(),
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM ap_payment_runs WHERE id = ?1",
-                params![&id_str],
-                Self::row_to_payment_run,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_payment_run_tx(tx, id))
     }
 
     fn get_payment_run_bills(&self, run_id: Uuid) -> Result<Vec<Bill>> {

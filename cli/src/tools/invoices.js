@@ -22,6 +22,20 @@ const invoiceItemSchema = z
     'A decimal unit price is required',
   );
 
+export function parseInvoiceItems(encoded) {
+  let items;
+  try {
+    items = JSON.parse(encoded);
+  } catch (error) {
+    throw new Error(
+      `Invalid items JSON: ${error.message}. Expected format: [{"description":"X","quantity":"1","unitPrice":"10.00"}]`,
+    );
+  }
+  const parsed = z.array(invoiceItemSchema).safeParse(items);
+  if (!parsed.success) throw new Error(`Invalid invoice items: ${parsed.error.message}`);
+  return parsed.data;
+}
+
 /**
  * Invoice tool definitions
  */
@@ -76,20 +90,14 @@ export const invoiceTools = [
 
       let items;
       try {
-        items = JSON.parse(params.items);
-      } catch (err) {
-        return {
-          success: false,
-          error: `Invalid items JSON: ${err.message}. Expected format: [{"description":"X","quantity":"1","unitPrice":"10.00"}]`,
-        };
+        items = parseInvoiceItems(params.items);
+      } catch (error) {
+        return { success: false, error: error.message };
       }
-      const parsed = z.array(invoiceItemSchema).safeParse(items);
-      if (!parsed.success)
-        return { success: false, error: `Invalid invoice items: ${parsed.error.message}` };
       const invoice = await commerce.invoices.create({
         customerId: params.customerId,
         orderId: params.orderId,
-        items: parsed.data,
+        items,
         currency: params.currency,
         dueDate: params.dueDate,
         notes: params.notes,

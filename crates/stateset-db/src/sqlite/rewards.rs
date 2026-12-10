@@ -17,6 +17,54 @@ pub struct SqliteRewardRepository {
 }
 
 impl SqliteRewardRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateReward,
+    ) -> rusqlite::Result<Reward> {
+        let id = RewardId::new();
+        let now = Utc::now();
+        let id_str = id.to_string();
+        let now_str = now.to_rfc3339();
+
+        tx.execute(
+            "INSERT INTO rewards (id, program_id, name, description, points_cost, reward_type, value, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                input.program_id.to_string(),
+                &input.name,
+                &input.description,
+                input.points_cost as i64,
+                input.reward_type.to_string(),
+                input.value.map(|v| v.to_string()),
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let reward =
+            tx.query_row("SELECT * FROM rewards WHERE id = ?", [&id_str], Self::row_to_reward)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "reward.created",
+                aggregate_type: "reward",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "reward_id": &id_str,
+                    "program_id": reward.program_id.to_string(),
+                    "points_cost": reward.points_cost,
+                    "reward_type": reward.reward_type.to_string(),
+                    "value": reward.value.map(|v| v.to_string()),
+                    "is_active": reward.is_active,
+                }),
+            },
+        )?;
+
+        Ok(reward)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -61,50 +109,7 @@ impl SqliteRewardRepository {
 
 impl RewardRepository for SqliteRewardRepository {
     fn create(&self, input: CreateReward) -> Result<Reward> {
-        let id = RewardId::new();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        let now_str = now.to_rfc3339();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO rewards (id, program_id, name, description, points_cost, reward_type, value, is_active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.program_id.to_string(),
-                    &input.name,
-                    &input.description,
-                    input.points_cost as i64,
-                    input.reward_type.to_string(),
-                    input.value.map(|v| v.to_string()),
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-
-            let reward =
-                tx.query_row("SELECT * FROM rewards WHERE id = ?", [&id_str], Self::row_to_reward)?;
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "reward.created",
-                    aggregate_type: "reward",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "reward_id": &id_str,
-                        "program_id": reward.program_id.to_string(),
-                        "points_cost": reward.points_cost,
-                        "reward_type": reward.reward_type.to_string(),
-                        "value": reward.value.map(|v| v.to_string()),
-                        "is_active": reward.is_active,
-                    }),
-                },
-            )?;
-
-            Ok(reward)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: RewardId) -> Result<Option<Reward>> {

@@ -36,44 +36,25 @@ struct MembershipRow {
 }
 
 impl PgSegmentRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
+    async fn get_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Segment>> {
+        let row = sqlx::query_as::<_, SegmentRow>(
+            "SELECT id, name, description, segment_type, rules, member_count, created_at, updated_at
+             FROM segments WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
 
-    fn row_to_segment(row: SegmentRow) -> Result<Segment> {
-        let segment_type: SegmentType = row.segment_type.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid segment.segment_type '{}': {}",
-                row.segment_type, e
-            ))
-        })?;
-
-        let rules: Vec<SegmentRule> = serde_json::from_value(row.rules)
-            .map_err(|e| CommerceError::DatabaseError(format!("Invalid segment.rules: {e}")))?;
-
-        Ok(Segment {
-            id: SegmentId::from(row.id),
-            name: row.name,
-            description: row.description,
-            segment_type,
-            rules,
-            member_count: row.member_count as u64,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    fn row_to_membership(row: MembershipRow) -> SegmentMembership {
-        SegmentMembership {
-            segment_id: SegmentId::from(row.segment_id),
-            customer_id: CustomerId::from(row.customer_id),
-            joined_at: row.joined_at,
+        match row {
+            Some(r) => Ok(Some(Self::row_to_segment(r)?)),
+            None => Ok(None),
         }
     }
-
-    // ---- async helpers ----
-
-    async fn create_async(&self, input: CreateSegment) -> Result<Segment> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateSegment,
+    ) -> Result<Segment> {
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         let now = Utc::now();
@@ -81,7 +62,6 @@ impl PgSegmentRepository {
         let rules_json = serde_json::to_value(&input.rules)
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO segments (id, name, description, segment_type, rules, member_count, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, 0, $6, $7)",
@@ -112,27 +92,13 @@ impl PgSegmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
-
-    async fn get_async(&self, id: Uuid) -> Result<Option<Segment>> {
-        let row = sqlx::query_as::<_, SegmentRow>(
-            "SELECT id, name, description, segment_type, rules, member_count, created_at, updated_at
-             FROM segments WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(r) => Ok(Some(Self::row_to_segment(r)?)),
-            None => Ok(None),
-        }
-    }
-
-    async fn update_async(&self, id: Uuid, input: UpdateSegment) -> Result<Segment> {
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateSegment,
+    ) -> Result<Segment> {
         let now = Utc::now();
 
         let mut param_idx = 2u32;
@@ -175,7 +141,6 @@ impl PgSegmentRepository {
 
         q = q.bind(id);
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let res = q.execute(tx.as_mut()).await.map_err(map_db_error)?;
         if res.rows_affected() == 0 {
             return Err(CommerceError::NotFound);
@@ -207,8 +172,63 @@ impl PgSegmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(segment)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_segment(row: SegmentRow) -> Result<Segment> {
+        let segment_type: SegmentType = row.segment_type.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid segment.segment_type '{}': {}",
+                row.segment_type, e
+            ))
+        })?;
+
+        let rules: Vec<SegmentRule> = serde_json::from_value(row.rules)
+            .map_err(|e| CommerceError::DatabaseError(format!("Invalid segment.rules: {e}")))?;
+
+        Ok(Segment {
+            id: SegmentId::from(row.id),
+            name: row.name,
+            description: row.description,
+            segment_type,
+            rules,
+            member_count: row.member_count as u64,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    fn row_to_membership(row: MembershipRow) -> SegmentMembership {
+        SegmentMembership {
+            segment_id: SegmentId::from(row.segment_id),
+            customer_id: CustomerId::from(row.customer_id),
+            joined_at: row.joined_at,
+        }
+    }
+
+    // ---- async helpers ----
+
+    async fn create_async(&self, input: CreateSegment) -> Result<Segment> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    async fn get_async(&self, id: Uuid) -> Result<Option<Segment>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
+    }
+
+    async fn update_async(&self, id: Uuid, input: UpdateSegment) -> Result<Segment> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     async fn list_async(&self, filter: SegmentFilter) -> Result<Vec<Segment>> {

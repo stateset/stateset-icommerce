@@ -184,21 +184,14 @@ impl Subscriptions {
         })?;
         let order = self.db.orders().get(order_id)?.ok_or(CommerceError::NotFound)?;
         let id = Subscription::purchased_id(order_id, plan_id);
-        let proof = serde_json::json!({"purchase_order": order_id, "purchase_payment": payment_id});
-        let check = |subscription: Subscription| {
-            if subscription.customer_id == order.customer_id
-                && subscription.plan_id == plan_id
-                && subscription.metadata.as_ref() == Some(&proof)
-            {
-                Ok(subscription)
-            } else {
-                Err(CommerceError::Conflict(
-                    "Membership identity is bound to a different purchase".into(),
-                ))
-            }
-        };
+        let enrollment = stateset_core::EnrollPaidMembership { payment_id, plan_id };
+        let input = enrollment.enrollment(
+            order_id,
+            order.customer_id,
+            payment.paid_at.unwrap_or(payment.created_at),
+        );
         if let Some(existing) = self.get(id)? {
-            return check(existing);
+            return enrollment.existing(&input, existing);
         }
         let plan = self.get_plan(plan_id)?.ok_or(CommerceError::NotFound)?;
         if payment.status != PaymentTransactionStatus::Completed
@@ -215,21 +208,13 @@ impl Subscriptions {
                 "Membership requires a settled order for the same customer and currency".into(),
             ));
         }
-        let input = CreateSubscription {
-            customer_id: order.customer_id,
-            plan_id,
-            skip_trial: Some(true),
-            start_date: Some(payment.paid_at.unwrap_or(payment.created_at)),
-            metadata: Some(proof.clone()),
-            ..Default::default()
-        };
-        match self.db.subscriptions().insert_paid_membership(order_id, payment_id, input) {
+        match self.db.subscriptions().insert_paid_membership(order_id, payment_id, input.clone()) {
             Ok(sub) => {
                 self.metrics.record_subscription_created(&id.to_string());
                 Ok(sub)
             }
             Err(error) => match self.get(id)? {
-                Some(winner) => check(winner),
+                Some(winner) => enrollment.existing(&input, winner),
                 None => Err(error),
             },
         }

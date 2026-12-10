@@ -81,5 +81,5 @@ fn receipt_replay_matches_lean() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 64, "all 32 decisions and seal failure variants must run");
+    assert_eq!(checked, 80, "all 40 decisions and seal failure variants must run");
 }

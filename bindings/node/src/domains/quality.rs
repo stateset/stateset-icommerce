@@ -132,7 +132,9 @@ pub struct CreateNcrInput {
     #[napi(ts_type = "NcrSeverityInput")]
     pub severity: String,
     pub sku: String,
-    pub quantity_affected: f64,
+    pub quantity_affected: Option<f64>,
+    /// Exact decimal quantity, preferred when present.
+    pub quantity_affected_exact: Option<String>,
     pub description: String,
     pub lot_number: Option<String>,
     pub location_id: Option<i32>,
@@ -222,7 +224,9 @@ impl TryFrom<stateset_core::NonConformance> for NcrOutput {
 pub struct CreateQualityHoldInput {
     pub sku: String,
     pub lot_number: Option<String>,
-    pub quantity_held: f64,
+    pub quantity_held: Option<f64>,
+    /// Exact decimal quantity, preferred when present.
+    pub quantity_held_exact: Option<String>,
     pub reason: String,
     #[napi(ts_type = "QualityHoldTypeInput")]
     pub hold_type: String,
@@ -750,7 +754,8 @@ impl Quality {
                 sku: input.sku,
                 lot_number: input.lot_number,
                 serial_number: None,
-                quantity_affected: decimal_from_f64(
+                quantity_affected: money_input(
+                    input.quantity_affected_exact.as_deref(),
                     input.quantity_affected,
                     "ncr quantity affected",
                 )?,
@@ -889,7 +894,11 @@ impl Quality {
                 lot_number: input.lot_number,
                 serial_number: None,
                 location_id: input.location_id,
-                quantity: decimal_from_f64(input.quantity_held, "quality hold quantity")?,
+                quantity: money_input(
+                    input.quantity_held_exact.as_deref(),
+                    input.quantity_held,
+                    "quality hold quantity",
+                )?,
                 reason: input.reason,
                 hold_type: parse_hold_type(&input.hold_type)?,
                 ncr_id: None,

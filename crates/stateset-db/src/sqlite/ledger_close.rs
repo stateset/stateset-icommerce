@@ -13,6 +13,23 @@ pub(super) fn close(
     period_id: Uuid,
     closed_by: &str,
 ) -> rusqlite::Result<JournalEntry> {
+    close_period(tx, period_id, closed_by, false)
+}
+
+pub(super) fn reclose(
+    tx: &rusqlite::Transaction<'_>,
+    period_id: Uuid,
+    closed_by: &str,
+) -> rusqlite::Result<JournalEntry> {
+    close_period(tx, period_id, closed_by, true)
+}
+
+fn close_period(
+    tx: &rusqlite::Transaction<'_>,
+    period_id: Uuid,
+    closed_by: &str,
+    replace_closing_entries: bool,
+) -> rusqlite::Result<JournalEntry> {
     let (name, status, end) = tx.query_row(
         "SELECT period_name, status, CAST(end_date AS TEXT) FROM gl_periods WHERE id = ?1",
         rusqlite::params![(period_id).to_string()],
@@ -22,6 +39,18 @@ pub(super) fn close(
         return Err(super::bins::smuggle(CommerceError::Conflict(
             "Period must be open to close".into(),
         )));
+    }
+    if replace_closing_entries {
+        let mut query = tx.prepare("SELECT id FROM gl_journal_entries WHERE source_document_type = 'period_close' AND source_document_id = ?1 AND status = 'posted' ORDER BY id")?;
+        let entries = query
+            .query_map([period_id.to_string()], |row| {
+                super::parse_uuid_row(&row.get::<_, String>(0)?, "gl_journal_entry", "id")
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for id in entries {
+            super::SqliteGeneralLedgerRepository::void_entry_tx(tx, id)?;
+        }
     }
     let existing = tx.query_row("SELECT id FROM gl_journal_entries WHERE source_document_type = 'period_close' AND source_document_id = ?1 AND status != 'voided' LIMIT 1", rusqlite::params![(period_id).to_string()], |r| super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")).optional()?;
     if existing.is_some() {

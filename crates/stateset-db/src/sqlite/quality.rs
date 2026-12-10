@@ -25,6 +25,589 @@ pub struct SqliteQualityRepository {
 }
 
 impl SqliteQualityRepository {
+    pub(super) fn create_inspection_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateInspection,
+    ) -> Result<Inspection> {
+        let id = Uuid::new_v4();
+        let inspection_number = Self::generate_inspection_number();
+        let now = Utc::now();
+
+        tx.execute(
+            "INSERT INTO inspections (id, inspection_number, inspection_type, reference_type, reference_id,
+                                      status, inspector_id, scheduled_at, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                id.to_string(),
+                &inspection_number,
+                input.inspection_type.to_string(),
+                &input.reference_type,
+                input.reference_id.to_string(),
+                InspectionStatus::Pending.to_string(),
+                &input.inspector_id,
+                input.scheduled_at.map(|d| d.to_rfc3339()),
+                &input.notes,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        // Insert items
+        let mut items = Vec::with_capacity(input.items.len());
+        for item_input in &input.items {
+            let item_id = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO inspection_items (id, inspection_id, sku, lot_number, serial_number,
+                                               quantity_inspected, quantity_passed, quantity_failed,
+                                               defect_codes, result, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, '0', '0', '[]', ?, ?)",
+                rusqlite::params![
+                    item_id.to_string(),
+                    id.to_string(),
+                    &item_input.sku,
+                    &item_input.lot_number,
+                    &item_input.serial_number,
+                    item_input.quantity_to_inspect.to_string(),
+                    InspectionResult::Pending.to_string(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+
+            items.push(InspectionItem {
+                id: item_id,
+                inspection_id: id,
+                sku: item_input.sku.clone(),
+                lot_number: item_input.lot_number.clone(),
+                serial_number: item_input.serial_number.clone(),
+                quantity_inspected: item_input.quantity_to_inspect,
+                quantity_passed: Decimal::ZERO,
+                quantity_failed: Decimal::ZERO,
+                defect_codes: vec![],
+                measurements: None,
+                result: InspectionResult::Pending,
+                notes: None,
+                created_at: now,
+            });
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.created",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": inspection_number,
+                    "inspection_type": input.inspection_type.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "status": InspectionStatus::Pending.to_string(),
+                    "item_count": items.len(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(Inspection {
+            id,
+            inspection_number,
+            inspection_type: input.inspection_type,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            status: InspectionStatus::Pending,
+            inspector_id: input.inspector_id,
+            scheduled_at: input.scheduled_at,
+            started_at: None,
+            completed_at: None,
+            notes: input.notes,
+            items,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+    pub(super) fn start_inspection_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<Inspection> {
+        let now = Utc::now();
+
+        let inspection = Self::load_inspection_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        if !inspection.can_start() {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot start inspection {}: status is {} (must be pending or scheduled)",
+                inspection.inspection_number, inspection.status
+            )));
+        }
+
+        // Status-conditional so a concurrent start cannot re-stamp started_at.
+        let updated = tx
+            .execute(
+                "UPDATE inspections SET status = ?, started_at = ?, updated_at = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    InspectionStatus::InProgress.to_string(),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                    id.to_string(),
+                    inspection.status.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot start inspection {}: status changed concurrently",
+                inspection.inspection_number
+            )));
+        }
+
+        let started = Self::load_inspection_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.started",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": started.inspection_number,
+                    "previous_status": inspection.status.to_string(),
+                    "status": started.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(started)
+    }
+    pub(super) fn complete_inspection_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<Inspection> {
+        let now = Utc::now();
+
+        let inspection = Self::load_inspection_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        if !inspection.can_complete() {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot complete inspection {}: status is {} (must be in_progress)",
+                inspection.inspection_number, inspection.status
+            )));
+        }
+        if !inspection.all_items_inspected() {
+            let pending =
+                inspection.items.iter().filter(|i| i.result == InspectionResult::Pending).count();
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot complete inspection {}: {pending} item(s) still pending a result",
+                inspection.inspection_number
+            )));
+        }
+
+        // Every item has a result, so this is Passed / PartialPass / Failed.
+        let overall_status = inspection.calculate_overall_result();
+
+        let updated = tx
+            .execute(
+                "UPDATE inspections SET status = ?, completed_at = ?, updated_at = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    overall_status.to_string(),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                    id.to_string(),
+                    InspectionStatus::InProgress.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot complete inspection {}: status changed concurrently",
+                inspection.inspection_number
+            )));
+        }
+
+        // A failed inspection blocks the inspected stock atomically with the
+        // verdict: the lot(s) go to quarantine in this same transaction.
+        Self::quarantine_failed_lots_on(tx, &inspection, overall_status, now)?;
+
+        let completed = Self::load_inspection_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.completed",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": completed.inspection_number,
+                    "status": completed.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(completed)
+    }
+    pub(super) fn create_ncr_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateNonConformance,
+    ) -> Result<NonConformance> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let ncr_number = Self::generate_ncr_number();
+        let now = Utc::now();
+
+        tx.execute(
+            "INSERT INTO non_conformances (id, ncr_number, inspection_id, source, severity, status,
+                                           sku, lot_number, serial_number, quantity_affected,
+                                           description, assigned_to, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &ncr_number,
+                input.inspection_id.map(|i| i.to_string()),
+                input.source.to_string(),
+                input.severity.to_string(),
+                NcrStatus::Open.to_string(),
+                &input.sku,
+                &input.lot_number,
+                &input.serial_number,
+                input.quantity_affected.to_string(),
+                &input.description,
+                &input.assigned_to,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.created",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": ncr_number,
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                    "source": input.source.to_string(),
+                    "severity": input.severity.to_string(),
+                    "status": NcrStatus::Open.to_string(),
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "quantity_affected": input.quantity_affected.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(NonConformance {
+            id,
+            ncr_number,
+            inspection_id: input.inspection_id,
+            source: input.source,
+            severity: input.severity,
+            status: NcrStatus::Open,
+            sku: input.sku,
+            lot_number: input.lot_number,
+            serial_number: input.serial_number,
+            quantity_affected: input.quantity_affected,
+            description: input.description,
+            root_cause: None,
+            corrective_action: None,
+            preventive_action: None,
+            disposition: None,
+            disposition_quantity: None,
+            assigned_to: input.assigned_to,
+            created_at: now,
+            updated_at: now,
+            closed_at: None,
+        })
+    }
+    pub(super) fn update_ncr_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateNonConformance,
+    ) -> Result<NonConformance> {
+        let now = Utc::now();
+
+        let existing = Self::load_ncr_on(tx, id)?;
+        Self::ensure_ncr_open(&existing, "update")?;
+        // Judge the NCR as this update leaves it: an update that sets the
+        // disposition may also close.
+        if input.status == Some(NcrStatus::Closed) && input.disposition.is_none() {
+            existing.ensure_closable()?;
+        }
+
+        let mut updates = vec!["updated_at = ?"];
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.to_rfc3339())];
+
+        if let Some(status) = &input.status {
+            updates.push("status = ?");
+            params.push(Box::new(status.to_string()));
+            // Closing through update records the close time, as close_ncr does.
+            if *status == NcrStatus::Closed {
+                updates.push("closed_at = ?");
+                params.push(Box::new(now.to_rfc3339()));
+            }
+        }
+        if let Some(severity) = &input.severity {
+            updates.push("severity = ?");
+            params.push(Box::new(severity.to_string()));
+        }
+        if let Some(root_cause) = &input.root_cause {
+            updates.push("root_cause = ?");
+            params.push(Box::new(root_cause.clone()));
+        }
+        if let Some(corrective_action) = &input.corrective_action {
+            updates.push("corrective_action = ?");
+            params.push(Box::new(corrective_action.clone()));
+        }
+        if let Some(preventive_action) = &input.preventive_action {
+            updates.push("preventive_action = ?");
+            params.push(Box::new(preventive_action.clone()));
+        }
+        if let Some(disposition) = &input.disposition {
+            updates.push("disposition = ?");
+            params.push(Box::new(disposition.to_string()));
+        }
+        if let Some(disposition_quantity) = &input.disposition_quantity {
+            updates.push("disposition_quantity = ?");
+            params.push(Box::new(disposition_quantity.to_string()));
+        }
+        if let Some(assigned_to) = &input.assigned_to {
+            updates.push("assigned_to = ?");
+            params.push(Box::new(assigned_to.clone()));
+        }
+
+        params.push(Box::new(id.to_string()));
+        params.push(Box::new(existing.status.to_string()));
+
+        let sql = format!(
+            "UPDATE non_conformances SET {} WHERE id = ? AND status = ?",
+            updates.join(", ")
+        );
+
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(std::convert::AsRef::as_ref).collect();
+        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot update NCR {} ({}): status changed concurrently",
+                existing.ncr_number, existing.id
+            )));
+        }
+        let updated = Self::load_ncr_on(tx, id)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ncr.updated",
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": updated.ncr_number,
+                    "sku": updated.sku,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "severity": updated.severity.to_string(),
+                    "disposition": updated.disposition.map(|d| d.to_string()),
+                    "disposition_quantity": updated.disposition_quantity.map(|q| q.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
+    pub(super) fn finish_ncr_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        to: NcrStatus,
+    ) -> Result<NonConformance> {
+        let now = Utc::now();
+
+        let ncr = Self::load_ncr_on(tx, id)?;
+        if ncr.status == to {
+            return Ok(ncr); // Idempotent.
+        }
+        Self::ensure_ncr_open(&ncr, if to == NcrStatus::Closed { "close" } else { "cancel" })?;
+        if to == NcrStatus::Closed {
+            ncr.ensure_closable()?;
+        }
+
+        let closed_at = (to == NcrStatus::Closed).then(|| now.to_rfc3339());
+        let rows = tx
+            .execute(
+                "UPDATE non_conformances
+                 SET status = ?, closed_at = COALESCE(?, closed_at), updated_at = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    to.to_string(),
+                    closed_at,
+                    now.to_rfc3339(),
+                    id.to_string(),
+                    ncr.status.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot move NCR {} ({}) to {to}: status changed concurrently",
+                ncr.ncr_number, ncr.id
+            )));
+        }
+        let updated = Self::load_ncr_on(tx, id)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: if to == NcrStatus::Closed { "ncr.closed" } else { "ncr.cancelled" },
+                aggregate_type: "ncr",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ncr_id": id_str,
+                    "ncr_number": updated.ncr_number,
+                    "sku": updated.sku,
+                    "previous_status": ncr.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "disposition": updated.disposition.map(|d| d.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
+    pub(super) fn create_hold_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateQualityHold,
+    ) -> Result<QualityHold> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        tx.execute(
+            "INSERT INTO quality_holds (id, sku, lot_number, serial_number, location_id,
+                                        quantity_held, reason, hold_type, ncr_id, inspection_id,
+                                        placed_by, placed_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.sku,
+                &input.lot_number,
+                &input.serial_number,
+                input.location_id,
+                input.quantity.to_string(),
+                &input.reason,
+                input.hold_type.to_string(),
+                input.ncr_id.map(|i| i.to_string()),
+                input.inspection_id.map(|i| i.to_string()),
+                &input.placed_by,
+                now.to_rfc3339(),
+                input.expires_at.map(|d| d.to_rfc3339()),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.created",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": input.sku,
+                    "lot_number": input.lot_number,
+                    "location_id": input.location_id,
+                    "quantity_held": input.quantity.to_string(),
+                    "hold_type": input.hold_type.to_string(),
+                    "ncr_id": input.ncr_id.map(|i| i.to_string()),
+                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(QualityHold {
+            id,
+            sku: input.sku,
+            lot_number: input.lot_number,
+            serial_number: input.serial_number,
+            location_id: input.location_id,
+            quantity_held: input.quantity,
+            reason: input.reason,
+            hold_type: input.hold_type,
+            ncr_id: input.ncr_id,
+            inspection_id: input.inspection_id,
+            placed_by: input.placed_by,
+            released_by: None,
+            release_notes: None,
+            placed_at: now,
+            released_at: None,
+            expires_at: input.expires_at,
+        })
+    }
+    pub(super) fn release_hold_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: ReleaseQualityHold,
+    ) -> Result<QualityHold> {
+        let now = Utc::now();
+        let id_str = id.to_string();
+
+        // Only an unreleased hold can be released: the first release's
+        // audit trail (who / when / notes) must never be overwritten.
+        let updated = tx
+            .execute(
+                "UPDATE quality_holds SET released_by = ?, release_notes = ?, released_at = ?
+                 WHERE id = ? AND released_at IS NULL",
+                rusqlite::params![
+                    &input.released_by,
+                    &input.release_notes,
+                    now.to_rfc3339(),
+                    &id_str
+                ],
+            )
+            .map_err(map_db_error)?;
+        let hold = match tx.query_row(
+            "SELECT * FROM quality_holds WHERE id = ?",
+            [&id_str],
+            Self::row_to_hold,
+        ) {
+            Ok(h) => h,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Err(CommerceError::NotFound),
+            Err(e) => return Err(map_db_error(e)),
+        };
+        if updated != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Quality hold {id} was already released at {}",
+                hold.released_at.map(|d| d.to_rfc3339()).unwrap_or_default()
+            )));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "quality_hold.released",
+                aggregate_type: "quality_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "hold_id": id_str,
+                    "sku": hold.sku,
+                    "lot_number": hold.lot_number,
+                    "location_id": hold.location_id,
+                    "quantity_held": hold.quantity_held.to_string(),
+                    "hold_type": hold.hold_type.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(hold)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -73,59 +656,9 @@ impl SqliteQualityRepository {
     fn finish_ncr(&self, id: Uuid, to: NcrStatus) -> Result<NonConformance> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let ncr = Self::load_ncr_on(&tx, id)?;
-        if ncr.status == to {
-            return Ok(ncr); // Idempotent.
-        }
-        Self::ensure_ncr_open(&ncr, if to == NcrStatus::Closed { "close" } else { "cancel" })?;
-        if to == NcrStatus::Closed {
-            ncr.ensure_closable()?;
-        }
-
-        let closed_at = (to == NcrStatus::Closed).then(|| now.to_rfc3339());
-        let rows = tx
-            .execute(
-                "UPDATE non_conformances
-                 SET status = ?, closed_at = COALESCE(?, closed_at), updated_at = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    to.to_string(),
-                    closed_at,
-                    now.to_rfc3339(),
-                    id.to_string(),
-                    ncr.status.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot move NCR {} ({}) to {to}: status changed concurrently",
-                ncr.ncr_number, ncr.id
-            )));
-        }
-        let updated = Self::load_ncr_on(&tx, id)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: if to == NcrStatus::Closed { "ncr.closed" } else { "ncr.cancelled" },
-                aggregate_type: "ncr",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "ncr_id": id_str,
-                    "ncr_number": updated.ncr_number,
-                    "sku": updated.sku,
-                    "previous_status": ncr.status.to_string(),
-                    "status": updated.status.to_string(),
-                    "disposition": updated.disposition.map(|d| d.to_string()),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::finish_ncr_tx(&tx, id, to)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(updated)
+        Ok(result)
     }
 
     fn generate_inspection_number() -> String {
@@ -363,11 +896,7 @@ impl SqliteQualityRepository {
     }
 
     /// Load the inspection header + items on `conn` (used inside transactions).
-    fn load_inspection_on(
-        &self,
-        conn: &rusqlite::Connection,
-        id: Uuid,
-    ) -> Result<Option<Inspection>> {
+    fn load_inspection_on(conn: &rusqlite::Connection, id: Uuid) -> Result<Option<Inspection>> {
         let result = conn.query_row(
             "SELECT * FROM inspections WHERE id = ?",
             [id.to_string()],
@@ -375,7 +904,7 @@ impl SqliteQualityRepository {
         );
         match result {
             Ok(mut inspection) => {
-                inspection.items = self.load_inspection_items(conn, id)?;
+                inspection.items = Self::load_inspection_items(conn, id)?;
                 Ok(Some(inspection))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -438,7 +967,6 @@ impl SqliteQualityRepository {
     }
 
     fn load_inspection_items(
-        &self,
         conn: &rusqlite::Connection,
         inspection_id: Uuid,
     ) -> Result<Vec<InspectionItem>> {
@@ -488,125 +1016,14 @@ impl QualityRepository for SqliteQualityRepository {
     fn create_inspection(&self, input: CreateInspection) -> Result<Inspection> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        let id = Uuid::new_v4();
-        let inspection_number = Self::generate_inspection_number();
-        let now = Utc::now();
-
-        tx.execute(
-            "INSERT INTO inspections (id, inspection_number, inspection_type, reference_type, reference_id,
-                                      status, inspector_id, scheduled_at, notes, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                &inspection_number,
-                input.inspection_type.to_string(),
-                &input.reference_type,
-                input.reference_id.to_string(),
-                InspectionStatus::Pending.to_string(),
-                &input.inspector_id,
-                input.scheduled_at.map(|d| d.to_rfc3339()),
-                &input.notes,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Insert items
-        let mut items = Vec::with_capacity(input.items.len());
-        for item_input in &input.items {
-            let item_id = Uuid::new_v4();
-            tx.execute(
-                "INSERT INTO inspection_items (id, inspection_id, sku, lot_number, serial_number,
-                                               quantity_inspected, quantity_passed, quantity_failed,
-                                               defect_codes, result, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, '0', '0', '[]', ?, ?)",
-                rusqlite::params![
-                    item_id.to_string(),
-                    id.to_string(),
-                    &item_input.sku,
-                    &item_input.lot_number,
-                    &item_input.serial_number,
-                    item_input.quantity_to_inspect.to_string(),
-                    InspectionResult::Pending.to_string(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-
-            items.push(InspectionItem {
-                id: item_id,
-                inspection_id: id,
-                sku: item_input.sku.clone(),
-                lot_number: item_input.lot_number.clone(),
-                serial_number: item_input.serial_number.clone(),
-                quantity_inspected: item_input.quantity_to_inspect,
-                quantity_passed: Decimal::ZERO,
-                quantity_failed: Decimal::ZERO,
-                defect_codes: vec![],
-                measurements: None,
-                result: InspectionResult::Pending,
-                notes: None,
-                created_at: now,
-            });
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.created",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": inspection_number,
-                    "inspection_type": input.inspection_type.to_string(),
-                    "reference_type": input.reference_type,
-                    "reference_id": input.reference_id.to_string(),
-                    "status": InspectionStatus::Pending.to_string(),
-                    "item_count": items.len(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::create_inspection_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(Inspection {
-            id,
-            inspection_number,
-            inspection_type: input.inspection_type,
-            reference_type: input.reference_type,
-            reference_id: input.reference_id,
-            status: InspectionStatus::Pending,
-            inspector_id: input.inspector_id,
-            scheduled_at: input.scheduled_at,
-            started_at: None,
-            completed_at: None,
-            notes: input.notes,
-            items,
-            created_at: now,
-            updated_at: now,
-        })
+        Ok(result)
     }
 
     fn get_inspection(&self, id: Uuid) -> Result<Option<Inspection>> {
         let conn = self.conn()?;
-        let result = conn.query_row(
-            "SELECT * FROM inspections WHERE id = ?",
-            [id.to_string()],
-            Self::row_to_inspection,
-        );
-
-        match result {
-            Ok(mut inspection) => {
-                inspection.items = self.load_inspection_items(&conn, id)?;
-                Ok(Some(inspection))
-            }
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        Self::load_inspection_on(&conn, id)
     }
 
     fn get_inspection_by_number(&self, number: &str) -> Result<Option<Inspection>> {
@@ -619,7 +1036,7 @@ impl QualityRepository for SqliteQualityRepository {
 
         match result {
             Ok(mut inspection) => {
-                inspection.items = self.load_inspection_items(&conn, inspection.id)?;
+                inspection.items = Self::load_inspection_items(&conn, inspection.id)?;
                 Ok(Some(inspection))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -663,7 +1080,7 @@ impl QualityRepository for SqliteQualityRepository {
         if rows == 0 {
             return Err(CommerceError::NotFound);
         }
-        let updated = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
+        let updated = Self::load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
         super::kernel_outbox::record_outbox_fact(
             &tx,
             crate::kernel_outbox::RecordedFact {
@@ -784,124 +1201,17 @@ impl QualityRepository for SqliteQualityRepository {
     fn start_inspection(&self, id: Uuid) -> Result<Inspection> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let inspection = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        if !inspection.can_start() {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot start inspection {}: status is {} (must be pending or scheduled)",
-                inspection.inspection_number, inspection.status
-            )));
-        }
-
-        // Status-conditional so a concurrent start cannot re-stamp started_at.
-        let updated = tx
-            .execute(
-                "UPDATE inspections SET status = ?, started_at = ?, updated_at = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    InspectionStatus::InProgress.to_string(),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                    id.to_string(),
-                    inspection.status.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if updated != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot start inspection {}: status changed concurrently",
-                inspection.inspection_number
-            )));
-        }
-
-        let started = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.started",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": started.inspection_number,
-                    "previous_status": inspection.status.to_string(),
-                    "status": started.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::start_inspection_tx(&tx, id)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(started)
+        Ok(result)
     }
 
     fn complete_inspection(&self, id: Uuid) -> Result<Inspection> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let inspection = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        if !inspection.can_complete() {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot complete inspection {}: status is {} (must be in_progress)",
-                inspection.inspection_number, inspection.status
-            )));
-        }
-        if !inspection.all_items_inspected() {
-            let pending =
-                inspection.items.iter().filter(|i| i.result == InspectionResult::Pending).count();
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot complete inspection {}: {pending} item(s) still pending a result",
-                inspection.inspection_number
-            )));
-        }
-
-        // Every item has a result, so this is Passed / PartialPass / Failed.
-        let overall_status = inspection.calculate_overall_result();
-
-        let updated = tx
-            .execute(
-                "UPDATE inspections SET status = ?, completed_at = ?, updated_at = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    overall_status.to_string(),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                    id.to_string(),
-                    InspectionStatus::InProgress.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if updated != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot complete inspection {}: status changed concurrently",
-                inspection.inspection_number
-            )));
-        }
-
-        // A failed inspection blocks the inspected stock atomically with the
-        // verdict: the lot(s) go to quarantine in this same transaction.
-        Self::quarantine_failed_lots_on(&tx, &inspection, overall_status, now)?;
-
-        let completed = self.load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.completed",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": completed.inspection_number,
-                    "status": completed.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::complete_inspection_tx(&tx, id)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(completed)
+        Ok(result)
     }
 
     fn record_inspection_result(&self, input: RecordInspectionResult) -> Result<InspectionItem> {
@@ -999,7 +1309,7 @@ impl QualityRepository for SqliteQualityRepository {
 
     fn get_inspection_items(&self, inspection_id: Uuid) -> Result<Vec<InspectionItem>> {
         let conn = self.conn()?;
-        self.load_inspection_items(&conn, inspection_id)
+        Self::load_inspection_items(&conn, inspection_id)
     }
 
     fn count_inspections(&self, filter: InspectionFilter) -> Result<u64> {
@@ -1051,79 +1361,9 @@ impl QualityRepository for SqliteQualityRepository {
     fn create_ncr(&self, input: CreateNonConformance) -> Result<NonConformance> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let ncr_number = Self::generate_ncr_number();
-        let now = Utc::now();
-
-        tx.execute(
-            "INSERT INTO non_conformances (id, ncr_number, inspection_id, source, severity, status,
-                                           sku, lot_number, serial_number, quantity_affected,
-                                           description, assigned_to, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                &id_str,
-                &ncr_number,
-                input.inspection_id.map(|i| i.to_string()),
-                input.source.to_string(),
-                input.severity.to_string(),
-                NcrStatus::Open.to_string(),
-                &input.sku,
-                &input.lot_number,
-                &input.serial_number,
-                input.quantity_affected.to_string(),
-                &input.description,
-                &input.assigned_to,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ncr.created",
-                aggregate_type: "ncr",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "ncr_id": id_str,
-                    "ncr_number": ncr_number,
-                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
-                    "source": input.source.to_string(),
-                    "severity": input.severity.to_string(),
-                    "status": NcrStatus::Open.to_string(),
-                    "sku": input.sku,
-                    "lot_number": input.lot_number,
-                    "quantity_affected": input.quantity_affected.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::create_ncr_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(NonConformance {
-            id,
-            ncr_number,
-            inspection_id: input.inspection_id,
-            source: input.source,
-            severity: input.severity,
-            status: NcrStatus::Open,
-            sku: input.sku,
-            lot_number: input.lot_number,
-            serial_number: input.serial_number,
-            quantity_affected: input.quantity_affected,
-            description: input.description,
-            root_cause: None,
-            corrective_action: None,
-            preventive_action: None,
-            disposition: None,
-            disposition_quantity: None,
-            assigned_to: input.assigned_to,
-            created_at: now,
-            updated_at: now,
-            closed_at: None,
-        })
+        Ok(result)
     }
 
     fn get_ncr(&self, id: Uuid) -> Result<Option<NonConformance>> {
@@ -1164,97 +1404,9 @@ impl QualityRepository for SqliteQualityRepository {
     fn update_ncr(&self, id: Uuid, input: UpdateNonConformance) -> Result<NonConformance> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let existing = Self::load_ncr_on(&tx, id)?;
-        Self::ensure_ncr_open(&existing, "update")?;
-        // Judge the NCR as this update leaves it: an update that sets the
-        // disposition may also close.
-        if input.status == Some(NcrStatus::Closed) && input.disposition.is_none() {
-            existing.ensure_closable()?;
-        }
-
-        let mut updates = vec!["updated_at = ?"];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.to_rfc3339())];
-
-        if let Some(status) = &input.status {
-            updates.push("status = ?");
-            params.push(Box::new(status.to_string()));
-            // Closing through update records the close time, as close_ncr does.
-            if *status == NcrStatus::Closed {
-                updates.push("closed_at = ?");
-                params.push(Box::new(now.to_rfc3339()));
-            }
-        }
-        if let Some(severity) = &input.severity {
-            updates.push("severity = ?");
-            params.push(Box::new(severity.to_string()));
-        }
-        if let Some(root_cause) = &input.root_cause {
-            updates.push("root_cause = ?");
-            params.push(Box::new(root_cause.clone()));
-        }
-        if let Some(corrective_action) = &input.corrective_action {
-            updates.push("corrective_action = ?");
-            params.push(Box::new(corrective_action.clone()));
-        }
-        if let Some(preventive_action) = &input.preventive_action {
-            updates.push("preventive_action = ?");
-            params.push(Box::new(preventive_action.clone()));
-        }
-        if let Some(disposition) = &input.disposition {
-            updates.push("disposition = ?");
-            params.push(Box::new(disposition.to_string()));
-        }
-        if let Some(disposition_quantity) = &input.disposition_quantity {
-            updates.push("disposition_quantity = ?");
-            params.push(Box::new(disposition_quantity.to_string()));
-        }
-        if let Some(assigned_to) = &input.assigned_to {
-            updates.push("assigned_to = ?");
-            params.push(Box::new(assigned_to.clone()));
-        }
-
-        params.push(Box::new(id.to_string()));
-        params.push(Box::new(existing.status.to_string()));
-
-        let sql = format!(
-            "UPDATE non_conformances SET {} WHERE id = ? AND status = ?",
-            updates.join(", ")
-        );
-
-        let params_refs: Vec<&dyn rusqlite::ToSql> =
-            params.iter().map(std::convert::AsRef::as_ref).collect();
-        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot update NCR {} ({}): status changed concurrently",
-                existing.ncr_number, existing.id
-            )));
-        }
-        let updated = Self::load_ncr_on(&tx, id)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ncr.updated",
-                aggregate_type: "ncr",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "ncr_id": id_str,
-                    "ncr_number": updated.ncr_number,
-                    "sku": updated.sku,
-                    "previous_status": existing.status.to_string(),
-                    "status": updated.status.to_string(),
-                    "severity": updated.severity.to_string(),
-                    "disposition": updated.disposition.map(|d| d.to_string()),
-                    "disposition_quantity": updated.disposition_quantity.map(|q| q.to_string()),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::update_ncr_tx(&tx, id, input)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(updated)
+        Ok(result)
     }
 
     fn list_ncrs(&self, filter: NonConformanceFilter) -> Result<Vec<NonConformance>> {
@@ -1396,72 +1548,9 @@ impl QualityRepository for SqliteQualityRepository {
     fn create_hold(&self, input: CreateQualityHold) -> Result<QualityHold> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
-        tx.execute(
-            "INSERT INTO quality_holds (id, sku, lot_number, serial_number, location_id,
-                                        quantity_held, reason, hold_type, ncr_id, inspection_id,
-                                        placed_by, placed_at, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                &id_str,
-                &input.sku,
-                &input.lot_number,
-                &input.serial_number,
-                input.location_id,
-                input.quantity.to_string(),
-                &input.reason,
-                input.hold_type.to_string(),
-                input.ncr_id.map(|i| i.to_string()),
-                input.inspection_id.map(|i| i.to_string()),
-                &input.placed_by,
-                now.to_rfc3339(),
-                input.expires_at.map(|d| d.to_rfc3339()),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "quality_hold.created",
-                aggregate_type: "quality_hold",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "hold_id": id_str,
-                    "sku": input.sku,
-                    "lot_number": input.lot_number,
-                    "location_id": input.location_id,
-                    "quantity_held": input.quantity.to_string(),
-                    "hold_type": input.hold_type.to_string(),
-                    "ncr_id": input.ncr_id.map(|i| i.to_string()),
-                    "inspection_id": input.inspection_id.map(|i| i.to_string()),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::create_hold_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(QualityHold {
-            id,
-            sku: input.sku,
-            lot_number: input.lot_number,
-            serial_number: input.serial_number,
-            location_id: input.location_id,
-            quantity_held: input.quantity,
-            reason: input.reason,
-            hold_type: input.hold_type,
-            ncr_id: input.ncr_id,
-            inspection_id: input.inspection_id,
-            placed_by: input.placed_by,
-            released_by: None,
-            release_notes: None,
-            placed_at: now,
-            released_at: None,
-            expires_at: input.expires_at,
-        })
+        Ok(result)
     }
 
     fn get_hold(&self, id: Uuid) -> Result<Option<QualityHold>> {
@@ -1532,57 +1621,9 @@ impl QualityRepository for SqliteQualityRepository {
     fn release_hold(&self, id: Uuid, input: ReleaseQualityHold) -> Result<QualityHold> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-        let id_str = id.to_string();
-
-        // Only an unreleased hold can be released: the first release's
-        // audit trail (who / when / notes) must never be overwritten.
-        let updated = tx
-            .execute(
-                "UPDATE quality_holds SET released_by = ?, release_notes = ?, released_at = ?
-                 WHERE id = ? AND released_at IS NULL",
-                rusqlite::params![
-                    &input.released_by,
-                    &input.release_notes,
-                    now.to_rfc3339(),
-                    &id_str
-                ],
-            )
-            .map_err(map_db_error)?;
-        let hold = match tx.query_row(
-            "SELECT * FROM quality_holds WHERE id = ?",
-            [&id_str],
-            Self::row_to_hold,
-        ) {
-            Ok(h) => h,
-            Err(rusqlite::Error::QueryReturnedNoRows) => return Err(CommerceError::NotFound),
-            Err(e) => return Err(map_db_error(e)),
-        };
-        if updated != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Quality hold {id} was already released at {}",
-                hold.released_at.map(|d| d.to_rfc3339()).unwrap_or_default()
-            )));
-        }
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "quality_hold.released",
-                aggregate_type: "quality_hold",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "hold_id": id_str,
-                    "sku": hold.sku,
-                    "lot_number": hold.lot_number,
-                    "location_id": hold.location_id,
-                    "quantity_held": hold.quantity_held.to_string(),
-                    "hold_type": hold.hold_type.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let result = Self::release_hold_tx(&tx, id, input)?;
         tx.commit().map_err(map_db_error)?;
-        Ok(hold)
+        Ok(result)
     }
 
     fn get_active_holds_for_sku(&self, sku: &str) -> Result<Vec<QualityHold>> {

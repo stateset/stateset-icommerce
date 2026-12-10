@@ -303,6 +303,10 @@ export function createExecuteAgenticPlan({
         outcome = await executeToolStepInPlan({
           toolName: step.tool,
           params: resolvedParams,
+          extra:
+            requestId && !resolvedParams.idempotencyKey
+              ? { idempotencyKey: 'plan-' + replayEventHash([requestId, step.index]) }
+              : {},
           policyDomain: step.policyDomain,
           requestId: executionRequestId,
           sessionId: executionSessionId,

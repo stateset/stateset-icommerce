@@ -266,13 +266,13 @@ Details: [`examples/offline-agent/`](examples/offline-agent/README.md) ·
 | Channel               | Command                                  |
 | --------------------- | ---------------------------------------- |
 | **crates.io**         | `cargo add stateset-sdk --features full` |
-| **npm**               | `npm install @stateset/embedded@2.0.0`   |
-| **PyPI**              | `pip install stateset-embedded==2.0.0`   |
-| **CLI + MCP servers** | `npm install -g @stateset/cli@2.0.0`     |
+| **npm**               | `npm install @stateset/embedded@2.1.0`   |
+| **PyPI**              | `pip install stateset-embedded==2.1.0`   |
+| **CLI + MCP servers** | `npm install -g @stateset/cli@2.1.0`     |
 
 The Ruby and WASM bindings have published packages that are not kept current:
 RubyGems `stateset_embedded` is at 0.1.9 and npm `@stateset/embedded-wasm` at
-0.7.22, both far behind 2.0.0. PHP, Java, Kotlin, Swift, .NET, and Go have no
+0.7.22, both far behind 2.1.0. PHP, Java, Kotlin, Swift, .NET, and Go have no
 published package at all — build those from source, and see
 [`docs/src/api/`](docs/src/api/) for each binding's API and install snippet.
 
@@ -354,12 +354,28 @@ failure, and prove what happened?"
 
 ### Kernel-executed commerce
 
-The kernel is the boundary between a model suggesting an action and software
-being allowed to perform it:
+**In 2.1.0, the Trust Kernel covers 524/524 MCP tools that can change state.**
+An agent can post a journal entry, approve a supplier bill, apply a customer payment,
+adjust stock, renew a subscription, or receive a purchase order under an explicit
+grant. The catalog covers 355 native writes, 167 host commands, and two tools that
+execute plans or replay governed steps. [Mutation catalog](kernel/mutation-boundary.json) ·
+[2.1.0 release notes](docs/releases/2.1.0.md)
+
+On a local `stateset-mcp` endpoint or StateSet Server’s `/mcp`, the profile selects
+which tools the agent can see. Strict mode checks each write against the
+operator’s policy and the principal’s capabilities for the tenant and store.
+Writes preview by default. Add `--apply` to execute an authorized write.
+[Strict deployment and policy examples](docs/src/kernel-execution.md#deploying-the-strict-mcp-profile)
+
+Host commands cover effects such as exporting a file or issuing a payment through
+a provider. Use `--kernel-host-effects` to bind file roots, provider endpoints,
+and references to operator credentials. The endpoint implements 138 host commands, 17 use
+bundled provider implementations, and 12 require an operator-supplied provider.
+[Host configuration and provider requirements](docs/src/kernel-host-effects.md)
 
 ```text
 objective → typed intent → authenticated agent → delegated authority
-          → policy + budget → atomic domain command → economic receipt
+          → policy decision → native transaction or host effect → receipt
 ```
 
 | Primitive           | What it guarantees                                                                                                                  |
@@ -395,7 +411,7 @@ JSON-schema tools rather than stdio MCP, use the embedded toolkit:
 | `stateset_embedded.openai` / `.langchain` / `.crewai` / `.autogen` | Python equivalents                                                       |
 
 Install the Python framework extras in one step with
-`pip install "stateset-embedded[agents]==2.0.0"`.
+`pip install "stateset-embedded[agents]==2.1.0"`.
 
 The toolkit also exposes payment-aware helpers (`getPayableToolCatalog()`,
 `executePaidTool()`, `discoverRemotePaymentService()`) and contract/replay
@@ -521,7 +537,7 @@ Security: [SECURITY.md](SECURITY.md)
   payments, security, policy, adapters, operations, and the API reference.
   Build it locally with `mdbook serve docs`.
 - **[Tool catalog](cli/docs/TOOLS.md)** — generated, authoritative list of the
-  MCP/CLI tool surface (992 domain tools across 89 domains today).
+  MCP/CLI tool surface (994 domain tools across 89 domains, plus 15 agentic runtime tools).
 - **[API reference per binding](docs/src/api/)** — Rust, Node, Python, Go,
   Java, Kotlin, Swift, .NET, Ruby, PHP, WASM.
 - **[Examples](examples/README.md)** — runnable end-to-end programs.

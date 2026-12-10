@@ -3,6 +3,18 @@
  */
 
 import { z } from 'zod';
+import { nonnegativeDecimalString } from '../utils/decimal-schema.js';
+
+function exactDiscountInputs(input) {
+  const result = { ...input };
+  for (const key of ['percentageOff', 'fixedAmountOff', 'maxDiscountAmount']) {
+    if (typeof input[key] === 'string') {
+      delete result[key];
+      result[key + 'Exact'] = input[key];
+    }
+  }
+  return result;
+}
 
 /**
  * Normalise an optional ISO-8601 date/datetime to the RFC 3339 string the
@@ -224,7 +236,9 @@ export const promotionTools = [
           hint: 'Run with --apply to enable write operations.',
           wouldUpdate: { promotionId: params.promotionId, updates: params.updates },
         };
-      const promotion = await commerce.promotions().update(params.promotionId, params.updates);
+      const promotion = await commerce
+        .promotions()
+        .update(params.promotionId, exactDiscountInputs(params.updates));
       return {
         success: true,
         message: 'Promotion updated',
@@ -259,13 +273,20 @@ export const promotionTools = [
         .default('automatic')
         .describe('How the promotion is triggered'),
       percentageOff: z
-        .number()
-        .min(0)
-        .max(1)
+        .union([
+          nonnegativeDecimalString.refine((s) => /^(?:0+(?:\.\d+)?|0*1(?:\.0+)?)$/.test(s)),
+          z.number().min(0).max(1),
+        ])
         .optional()
         .describe('Percentage discount (0.20 = 20% off)'),
-      fixedAmountOff: z.number().optional().describe('Fixed amount discount in dollars'),
-      maxDiscountAmount: z.number().optional().describe('Maximum discount cap'),
+      fixedAmountOff: z
+        .union([nonnegativeDecimalString, z.number()])
+        .optional()
+        .describe('Fixed amount discount in dollars'),
+      maxDiscountAmount: z
+        .union([nonnegativeDecimalString, z.number()])
+        .optional()
+        .describe('Maximum discount cap'),
       description: z.string().optional().describe('Public description'),
       startsAt: z.string().optional().describe('Start date (ISO 8601)'),
       endsAt: z.string().optional().describe('End date (ISO 8601)'),
@@ -297,9 +318,11 @@ export const promotionTools = [
           trigger: params.trigger ?? 'automatic',
           target: 'order',
           stacking: 'stackable',
-          percentageOff: params.percentageOff,
-          fixedAmountOff: params.fixedAmountOff,
-          maxDiscountAmount: params.maxDiscountAmount,
+          ...exactDiscountInputs({
+            percentageOff: params.percentageOff,
+            fixedAmountOff: params.fixedAmountOff,
+            maxDiscountAmount: params.maxDiscountAmount,
+          }),
           startsAt: toRfc3339(params.startsAt, 'startsAt'),
           endsAt: toRfc3339(params.endsAt, 'endsAt'),
           applicableSkus: params.applicableSkus,
@@ -644,7 +667,9 @@ export const promotionTools = [
     description: 'Record promotion usage after checkout completion. Requires --apply flag.',
     inputSchema: {
       promotionId: z.string().min(1).describe('Promotion ID'),
-      discountAmount: z.number().min(0).describe('Discount amount applied'),
+      discountAmount: z
+        .union([nonnegativeDecimalString, z.number().min(0)])
+        .describe('Discount amount applied'),
       currency: z.string().min(1).describe('Currency code'),
       couponId: z.string().optional().describe('Optional coupon ID'),
       customerId: z.string().optional().describe('Optional customer ID'),

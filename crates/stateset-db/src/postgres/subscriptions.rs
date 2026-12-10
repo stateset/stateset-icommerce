@@ -155,6 +155,95 @@ struct EventRow {
 }
 
 impl PgSubscriptionRepository {
+    pub(super) async fn renew_membership_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        receipt: &stateset_core::PaidMembershipRenewal,
+    ) -> Result<BillingCycle> {
+        receipt.validate()?;
+        let id = receipt.cycle_id();
+        let payment = receipt.payment_id.into_uuid();
+        let sub = Self::get_subscription_for_update_tx(tx, receipt.subscription_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        receipt.check_membership(&sub)?;
+        let paid = sqlx::query_as::<_,(Decimal,String,DateTime<Utc>)>(
+            "SELECT amount,status,paid_at FROM payments WHERE id=$1 AND customer_id=$2 AND currency=$3
+             AND order_id IS NULL AND invoice_id IS NULL AND status IN ('completed','partially_refunded','refunded') FOR UPDATE"
+        ).bind(payment).bind(sub.customer_id.into_uuid()).bind(sub.currency.as_str()).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?
+         .ok_or_else(|| CommerceError::Conflict("Renewal needs a settled payment for the same customer and currency".into()))?;
+        let (total, payment_status, paid_at) = paid;
+        if receipt.tax > total {
+            return Err(CommerceError::ValidationError("Renewal tax exceeds the payment".into()));
+        }
+        let status = if payment_status == "refunded" { "refunded" } else { "paid" };
+        let now = Utc::now();
+        let existing = sqlx::query_as::<_,(Uuid,Uuid,Option<Uuid>,DateTime<Utc>,DateTime<Utc>,Decimal,Decimal,String)>(
+            "SELECT id,subscription_id,payment_id,period_start,period_end,tax,total,status FROM billing_cycles WHERE id=$1 OR payment_id=$2 LIMIT 1 FOR UPDATE"
+        ).bind(id).bind(payment).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
+        if let Some((
+            cycle,
+            subscription,
+            existing_payment,
+            start,
+            end,
+            tax,
+            gross,
+            current_status,
+        )) = existing
+        {
+            if cycle != id
+                || subscription != sub.id.into_uuid()
+                || existing_payment != Some(payment)
+                || !matches!(current_status.as_str(), "paid" | "refunded")
+                || start != receipt.period_start
+                || end != receipt.period_end
+                || tax != receipt.tax
+                || gross != total
+            {
+                return Err(CommerceError::Conflict(
+                    "Renewal invoice or payment was already used for different terms".into(),
+                ));
+            }
+            if status == "refunded" {
+                sqlx::query("UPDATE billing_cycles SET status='refunded', updated_at=$2 WHERE id=$1 AND status='paid'")
+                    .bind(id).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
+            }
+        } else {
+            let number = sqlx::query_scalar::<_, i32>("SELECT COALESCE(MAX(cycle_number),0)+1 FROM billing_cycles WHERE subscription_id=$1")
+                .bind(sub.id.into_uuid()).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+            sqlx::query("INSERT INTO billing_cycles
+                (id,subscription_id,cycle_number,status,period_start,period_end,billed_at,subtotal,discount,tax,total,currency,payment_id,cycle_key,created_at,updated_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,$10,$11,$14,$12,$13,$13)")
+                .bind(id).bind(sub.id.into_uuid()).bind(number).bind(status).bind(receipt.period_start).bind(receipt.period_end)
+                .bind(paid_at).bind(total-receipt.tax).bind(receipt.tax).bind(total).bind(sub.currency.as_str()).bind(Self::cycle_key(sub.id, number)).bind(now).bind(payment)
+                .execute(tx.as_mut()).await.map_err(map_db_error)?;
+            sqlx::query("UPDATE subscriptions SET current_period_start=CASE WHEN $3>current_period_end THEN $2 ELSE current_period_start END,
+                current_period_end=GREATEST(current_period_end,$3),billing_cycle_count=billing_cycle_count+1,updated_at=$4 WHERE id=$1")
+                .bind(sub.id.into_uuid()).bind(receipt.period_start).bind(receipt.period_end).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
+            self.record_event_tx(tx, sub.id, SubscriptionEventType::Renewed, "Externally paid membership renewal",
+                Some(serde_json::json!({"invoice": receipt.invoice_key, "payment": payment, "cycle_number": number})), None).await?;
+        }
+        Self::get_billing_cycle_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn enroll_paid_membership_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        enrollment: &stateset_core::EnrollPaidMembership,
+    ) -> Result<Subscription> {
+        let (order, customer, paid_at): (Uuid, Uuid, DateTime<Utc>) =
+            sqlx::query_as("SELECT o.id, o.customer_id, COALESCE(p.paid_at, p.created_at) FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.id=$1 FOR UPDATE OF o, p")
+                .bind(enrollment.payment_id.into_uuid()).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let order = OrderId::from(order);
+        let input = enrollment.enrollment(order, CustomerId::from(customer), paid_at);
+        let id = Subscription::purchased_id(order, enrollment.plan_id);
+        if let Some(existing) = Self::get_subscription_for_update_tx(tx, id).await? {
+            return enrollment.existing(&input, existing);
+        }
+        self.insert_subscription_tx(tx, &input, Some((order, enrollment.payment_id))).await
+    }
+
     const MAX_SUBSCRIPTION_NUMBER_RETRIES: usize = 8;
 
     pub const fn new(pool: PgPool) -> Self {
@@ -656,7 +745,17 @@ impl PgSubscriptionRepository {
         &self,
         input: CreateSubscriptionPlan,
     ) -> Result<SubscriptionPlan> {
-        stateset_core::Validate::validate(&input)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let plan = Self::create_plan_tx(&mut tx, &input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(plan)
+    }
+
+    pub(super) async fn create_plan_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: &CreateSubscriptionPlan,
+    ) -> Result<SubscriptionPlan> {
+        stateset_core::Validate::validate(input)?;
         let id = Uuid::new_v4();
         let code = input.code.clone().unwrap_or_else(|| generate_plan_code(&input.name));
         let now = Utc::now();
@@ -666,7 +765,6 @@ impl PgSubscriptionRepository {
         // as separate statements on the pool, so a failing item insert left a
         // live plan with a partial item set — silently mispriced for every
         // subscriber. (Mirrors the SQLite backend.)
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
 
         let inserted = sqlx::query(
@@ -744,7 +842,7 @@ impl PgSubscriptionRepository {
 
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "subscription_plan.created",
                 aggregate_type: "subscription_plan",
@@ -761,11 +859,7 @@ impl PgSubscriptionRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_plan_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to retrieve created plan".into()))
+        Self::get_plan_on_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_plan_async(&self, id: Uuid) -> Result<Option<SubscriptionPlan>> {
@@ -875,13 +969,23 @@ impl PgSubscriptionRepository {
         id: Uuid,
         input: UpdateSubscriptionPlan,
     ) -> Result<SubscriptionPlan> {
-        stateset_core::Validate::validate(&input)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let plan = Self::update_plan_tx(&mut tx, id, &input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(plan)
+    }
+
+    pub(super) async fn update_plan_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: &UpdateSubscriptionPlan,
+    ) -> Result<SubscriptionPlan> {
+        stateset_core::Validate::validate(input)?;
         let now = Utc::now();
 
         // `status = COALESCE($3, status)` let any caller un-archive a plan,
         // putting a retired price back in front of new subscribers.
         // (Mirrors the SQLite backend.)
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         if let Some(next) = input.status {
             let raw: Option<(String,)> =
@@ -920,8 +1024,8 @@ impl PgSubscriptionRepository {
             WHERE id = $14
             "#,
         )
-        .bind(input.name)
-        .bind(input.description)
+        .bind(&input.name)
+        .bind(&input.description)
         .bind(input.status.map(plan_status_str))
         .bind(input.price)
         .bind(input.setup_fee)
@@ -962,7 +1066,7 @@ impl PgSubscriptionRepository {
                 .map_err(map_db_error)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "subscription_plan.updated",
                 aggregate_type: "subscription_plan",
@@ -976,9 +1080,7 @@ impl PgSubscriptionRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_plan_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_plan_on_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn activate_plan_async(&self, id: Uuid) -> Result<SubscriptionPlan> {
@@ -1022,73 +1124,10 @@ impl PgSubscriptionRepository {
         &self,
         receipt: stateset_core::PaidMembershipRenewal,
     ) -> Result<BillingCycle> {
-        receipt.validate()?;
-        let id = receipt.cycle_id();
-        let payment = receipt.payment_id.into_uuid();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let sub = Self::get_subscription_for_update_tx(&mut tx, receipt.subscription_id)
-            .await?
-            .ok_or(CommerceError::NotFound)?;
-        receipt.check_membership(&sub)?;
-        let paid = sqlx::query_as::<_,(Decimal,String,DateTime<Utc>)>(
-            "SELECT amount,status,paid_at FROM payments WHERE id=$1 AND customer_id=$2 AND currency=$3
-             AND order_id IS NULL AND invoice_id IS NULL AND status IN ('completed','partially_refunded','refunded') FOR UPDATE"
-        ).bind(payment).bind(sub.customer_id.into_uuid()).bind(sub.currency.as_str()).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?
-         .ok_or_else(|| CommerceError::Conflict("Renewal needs a settled payment for the same customer and currency".into()))?;
-        let (total, payment_status, paid_at) = paid;
-        if receipt.tax > total {
-            return Err(CommerceError::ValidationError("Renewal tax exceeds the payment".into()));
-        }
-        let status = if payment_status == "refunded" { "refunded" } else { "paid" };
-        let now = Utc::now();
-        let existing = sqlx::query_as::<_,(Uuid,Uuid,Option<Uuid>,DateTime<Utc>,DateTime<Utc>,Decimal,Decimal,String)>(
-            "SELECT id,subscription_id,payment_id,period_start,period_end,tax,total,status FROM billing_cycles WHERE id=$1 OR payment_id=$2 LIMIT 1 FOR UPDATE"
-        ).bind(id).bind(payment).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
-        if let Some((
-            cycle,
-            subscription,
-            existing_payment,
-            start,
-            end,
-            tax,
-            gross,
-            current_status,
-        )) = existing
-        {
-            if cycle != id
-                || subscription != sub.id.into_uuid()
-                || existing_payment != Some(payment)
-                || !matches!(current_status.as_str(), "paid" | "refunded")
-                || start != receipt.period_start
-                || end != receipt.period_end
-                || tax != receipt.tax
-                || gross != total
-            {
-                return Err(CommerceError::Conflict(
-                    "Renewal invoice or payment was already used for different terms".into(),
-                ));
-            }
-            if status == "refunded" {
-                sqlx::query("UPDATE billing_cycles SET status='refunded', updated_at=$2 WHERE id=$1 AND status='paid'")
-                    .bind(id).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
-            }
-        } else {
-            let number = sqlx::query_scalar::<_, i32>("SELECT COALESCE(MAX(cycle_number),0)+1 FROM billing_cycles WHERE subscription_id=$1")
-                .bind(sub.id.into_uuid()).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
-            sqlx::query("INSERT INTO billing_cycles
-                (id,subscription_id,cycle_number,status,period_start,period_end,billed_at,subtotal,discount,tax,total,currency,payment_id,cycle_key,created_at,updated_at)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,$10,$11,$14,$12,$13,$13)")
-                .bind(id).bind(sub.id.into_uuid()).bind(number).bind(status).bind(receipt.period_start).bind(receipt.period_end)
-                .bind(paid_at).bind(total-receipt.tax).bind(receipt.tax).bind(total).bind(sub.currency.as_str()).bind(Self::cycle_key(sub.id, number)).bind(now).bind(payment)
-                .execute(tx.as_mut()).await.map_err(map_db_error)?;
-            sqlx::query("UPDATE subscriptions SET current_period_start=CASE WHEN $3>current_period_end THEN $2 ELSE current_period_start END,
-                current_period_end=GREATEST(current_period_end,$3),billing_cycle_count=billing_cycle_count+1,updated_at=$4 WHERE id=$1")
-                .bind(sub.id.into_uuid()).bind(receipt.period_start).bind(receipt.period_end).bind(now).execute(tx.as_mut()).await.map_err(map_db_error)?;
-            self.record_event_tx(&mut tx, sub.id, SubscriptionEventType::Renewed, "Externally paid membership renewal",
-                Some(serde_json::json!({"invoice": receipt.invoice_key, "payment": payment, "cycle_number": number})), None).await?;
-        }
+        let cycle = self.renew_membership_tx(&mut tx, &receipt).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_billing_cycle_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(cycle)
     }
 
     async fn get_plan_on_tx(
@@ -1129,7 +1168,19 @@ impl PgSubscriptionRepository {
         input: CreateSubscription,
         purchased: Option<(stateset_core::OrderId, stateset_core::PaymentId)>,
     ) -> Result<Subscription> {
-        stateset_core::Validate::validate(&input)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = self.insert_subscription_tx(&mut tx, &input, purchased).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(sub)
+    }
+
+    pub(super) async fn insert_subscription_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: &CreateSubscription,
+        purchased: Option<(stateset_core::OrderId, stateset_core::PaymentId)>,
+    ) -> Result<Subscription> {
+        stateset_core::Validate::validate(input)?;
         let now = input.start_date.unwrap_or_else(Utc::now);
         let skip_trial = input.skip_trial.unwrap_or(false);
 
@@ -1146,19 +1197,15 @@ impl PgSubscriptionRepository {
             .transpose()
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let mut created_subscription_id = None;
         for attempt in 0..Self::MAX_SUBSCRIPTION_NUMBER_RETRIES {
             let id = purchased.map_or_else(SubscriptionId::new, |(order, _)| {
                 Subscription::purchased_id(order, input.plan_id)
             });
             let subscription_number = generate_subscription_number();
-            let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
             // Load and lock the plan row inside the transaction before guarding
             // its active status so a concurrent archival cannot race with enrollment.
-            let plan = Self::get_plan_on_tx(&mut tx, input.plan_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
+            let plan =
+                Self::get_plan_on_tx(tx, input.plan_id).await?.ok_or(CommerceError::NotFound)?;
 
             if plan.status != PlanStatus::Active {
                 return Err(CommerceError::ValidationError("Plan is not active".into()));
@@ -1229,6 +1276,9 @@ impl PgSubscriptionRepository {
                     ));
                 }
             }
+            // A number collision aborts its statement in PostgreSQL. Roll back just
+            // this savepoint so the owning command can retry on the same transaction.
+            let mut attempt_tx = sqlx::Acquire::begin(&mut *tx).await.map_err(map_db_error)?;
             let insert_result = sqlx::query(
                 r#"
                 INSERT INTO subscriptions (
@@ -1274,24 +1324,26 @@ impl PgSubscriptionRepository {
             .bind(input.metadata.as_ref().map(serde_json::to_value).transpose().unwrap_or_default())
             .bind(now)
             .bind(now)
-            .execute(tx.as_mut())
+            .execute(attempt_tx.as_mut())
             .await;
 
             if let Err(err) = insert_result {
                 if Self::is_subscription_number_unique_violation(&err)
                     && attempt + 1 < Self::MAX_SUBSCRIPTION_NUMBER_RETRIES
                 {
+                    attempt_tx.rollback().await.map_err(map_db_error)?;
                     continue;
                 }
                 return Err(map_db_error(err));
             }
 
-            for item in items_to_create.clone() {
-                self.create_subscription_item_async(&mut tx, id, item, &plan).await?;
+            attempt_tx.commit().await.map_err(map_db_error)?;
+            for item in items_to_create {
+                self.create_subscription_item_async(tx, id, item, &plan).await?;
             }
 
             self.record_event_tx(
-                &mut tx,
+                tx,
                 id,
                 SubscriptionEventType::Created,
                 "Subscription created",
@@ -1303,7 +1355,7 @@ impl PgSubscriptionRepository {
             if let Some(trial_end) = trial_ends_at.as_ref() {
                 let desc = format!("Trial started, ends on {}", trial_end.format("%Y-%m-%d"));
                 self.record_event_tx(
-                    &mut tx,
+                    tx,
                     id,
                     SubscriptionEventType::TrialStarted,
                     &desc,
@@ -1313,7 +1365,7 @@ impl PgSubscriptionRepository {
                 .await?;
             } else {
                 self.record_event_tx(
-                    &mut tx,
+                    tx,
                     id,
                     SubscriptionEventType::Activated,
                     "Subscription activated",
@@ -1340,11 +1392,11 @@ impl PgSubscriptionRepository {
             // visible, so the guard has nothing to say here; it stays on
             // `create_billing_cycle_async`, which is the billing mutation it
             // was written to protect.
-            let seeded = Self::get_subscription_for_update_tx(&mut tx, id)
+            let seeded = Self::get_subscription_for_update_tx(tx, id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             Self::insert_billing_cycle_tx(
-                &mut tx,
+                tx,
                 &seeded,
                 1,
                 seeded.current_period_start,
@@ -1363,20 +1415,13 @@ impl PgSubscriptionRepository {
                     .map_err(map_db_error)?;
             }
 
-            tx.commit().await.map_err(map_db_error)?;
-            created_subscription_id = Some(id);
-            break;
+            return Self::get_subscription_for_update_tx(tx, id)
+                .await?
+                .ok_or(stateset_core::CommerceError::NotFound);
         }
-
-        let id = created_subscription_id.ok_or_else(|| {
-            CommerceError::Conflict(
-                "unable to allocate unique subscription number after retries".to_string(),
-            )
-        })?;
-
-        self.get_subscription_async(id).await?.ok_or_else(|| {
-            CommerceError::DatabaseError("Failed to retrieve created subscription".into())
-        })
+        Err(stateset_core::CommerceError::Conflict(
+            "unable to allocate unique subscription number after retries".into(),
+        ))
     }
 
     pub async fn get_subscription_async(&self, id: SubscriptionId) -> Result<Option<Subscription>> {
@@ -1685,6 +1730,18 @@ impl PgSubscriptionRepository {
         id: SubscriptionId,
         input: UpdateSubscription,
     ) -> Result<Subscription> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = self.update_subscription_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(sub)
+    }
+
+    pub(super) async fn update_subscription_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: SubscriptionId,
+        input: UpdateSubscription,
+    ) -> Result<Subscription> {
         stateset_core::Validate::validate(&input)?;
         let now = Utc::now();
 
@@ -1701,13 +1758,11 @@ impl PgSubscriptionRepository {
             .transpose()
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
         // A bare `status = COALESCE($1, status)` let any caller move a
         // subscription to any status — including reviving a cancelled one
         // straight back into the billing queue. (Mirrors the SQLite backend.)
         if let Some(next) = input.status {
-            let current = Self::locked_subscription_status(&mut tx, id).await?;
+            let current = Self::locked_subscription_status(tx, id).await?;
             if !current.can_transition_to(next) {
                 return Err(CommerceError::ValidationError(format!(
                     "Cannot transition subscription from {current} to {next}"
@@ -1772,7 +1827,7 @@ impl PgSubscriptionRepository {
                 .map_err(map_db_error)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "subscription.updated",
                 aggregate_type: "subscription",
@@ -1786,13 +1841,23 @@ impl PgSubscriptionRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_subscription_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn cancel_subscription_async(
         &self,
+        id: SubscriptionId,
+        input: CancelSubscription,
+    ) -> Result<Subscription> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = self.cancel_subscription_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(sub)
+    }
+
+    pub(super) async fn cancel_subscription_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: SubscriptionId,
         input: CancelSubscription,
     ) -> Result<Subscription> {
@@ -1804,9 +1869,8 @@ impl PgSubscriptionRepository {
         // read on one connection and write on another, so a concurrent
         // pause/cancel could interleave between the two. The paid-through
         // date the cancellation ends at is read under the same lock.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        let status = Self::locked_subscription_status(&mut tx, id).await?;
+        let status = Self::locked_subscription_status(tx, id).await?;
         if status.is_terminal() {
             return Err(CommerceError::ValidationError(format!(
                 "Cannot cancel subscription in {status} status"
@@ -1836,12 +1900,9 @@ impl PgSubscriptionRepository {
         .await
         .map_err(map_db_error)?;
 
-        self.record_event_tx(&mut tx, id, SubscriptionEventType::Cancelled, &reason, data, None)
-            .await?;
+        self.record_event_tx(tx, id, SubscriptionEventType::Cancelled, &reason, data, None).await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_subscription_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn pause_subscription_async(
@@ -1849,11 +1910,22 @@ impl PgSubscriptionRepository {
         id: SubscriptionId,
         input: PauseSubscription,
     ) -> Result<Subscription> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = self.pause_subscription_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(sub)
+    }
+
+    pub(super) async fn pause_subscription_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: SubscriptionId,
+        input: PauseSubscription,
+    ) -> Result<Subscription> {
         // Guard, write and audit in ONE transaction (see
         // `cancel_subscription_async`). Mirrors the SQLite backend.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        let status = Self::locked_subscription_status(&mut tx, id).await?;
+        let status = Self::locked_subscription_status(tx, id).await?;
         if !matches!(status, SubscriptionStatus::Active | SubscriptionStatus::Trial) {
             return Err(CommerceError::ValidationError(format!(
                 "Cannot pause subscription in {status} status"
@@ -1879,22 +1951,29 @@ impl PgSubscriptionRepository {
         .map_err(map_db_error)?;
 
         let reason = input.reason.unwrap_or_else(|| "Subscription paused".to_string());
-        self.record_event_tx(&mut tx, id, SubscriptionEventType::Paused, &reason, None, None)
-            .await?;
+        self.record_event_tx(tx, id, SubscriptionEventType::Paused, &reason, None, None).await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_subscription_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
     /// Resume a paused subscription, restoring the paid time that was left
     /// when it was paused (see the SQLite twin for the worked example).
     pub async fn resume_subscription_async(&self, id: SubscriptionId) -> Result<Subscription> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = self.resume_subscription_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(sub)
+    }
+
+    pub(super) async fn resume_subscription_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: SubscriptionId,
+    ) -> Result<Subscription> {
         // Guard, write and audit in ONE transaction (see
         // `cancel_subscription_async`). Mirrors the SQLite backend.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        let status = Self::locked_subscription_status(&mut tx, id).await?;
+        let status = Self::locked_subscription_status(tx, id).await?;
         if status != SubscriptionStatus::Paused {
             return Err(CommerceError::ValidationError(format!(
                 "Cannot resume subscription in {status} status"
@@ -1933,7 +2012,7 @@ impl PgSubscriptionRepository {
         .map_err(map_db_error)?;
 
         self.record_event_tx(
-            &mut tx,
+            tx,
             id,
             SubscriptionEventType::Resumed,
             "Subscription resumed",
@@ -1942,9 +2021,7 @@ impl PgSubscriptionRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_subscription_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
     /// Skip the subscription's next billing cycle.
@@ -1962,6 +2039,18 @@ impl PgSubscriptionRepository {
         id: SubscriptionId,
         input: SkipBillingCycle,
     ) -> Result<Subscription> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = self.skip_billing_cycle_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(sub)
+    }
+
+    pub(super) async fn skip_billing_cycle_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: SubscriptionId,
+        input: SkipBillingCycle,
+    ) -> Result<Subscription> {
         let reason =
             input.reason.clone().unwrap_or_else(|| "Customer skipped billing cycle".to_string());
 
@@ -1969,11 +2058,9 @@ impl PgSubscriptionRepository {
         // skips used to read the same `next_billing_date` and each push it
         // out by a full interval, silently skipping two periods for one
         // customer request. Mirrors the SQLite backend.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
-        let sub = Self::get_subscription_for_update_tx(&mut tx, id)
-            .await?
-            .ok_or(CommerceError::NotFound)?;
+        let sub =
+            Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)?;
         if sub.status != SubscriptionStatus::Active {
             return Err(CommerceError::ValidationError(
                 "Can only skip billing for active subscriptions".into(),
@@ -2038,7 +2125,7 @@ impl PgSubscriptionRepository {
         .await
         .map_err(map_db_error)?;
         Self::insert_billing_cycle_tx(
-            &mut tx,
+            tx,
             &sub,
             next_cycle_number,
             skipped_period_end,
@@ -2047,12 +2134,9 @@ impl PgSubscriptionRepository {
         )
         .await?;
 
-        self.record_event_tx(&mut tx, id, SubscriptionEventType::Skipped, &reason, None, None)
-            .await?;
+        self.record_event_tx(tx, id, SubscriptionEventType::Skipped, &reason, None, None).await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_subscription_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
     // ========================================================================
@@ -2188,6 +2272,14 @@ impl PgSubscriptionRepository {
     }
 
     pub async fn get_billing_cycle_async(&self, id: Uuid) -> Result<Option<BillingCycle>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_billing_cycle_on(&mut conn, id).await
+    }
+
+    async fn get_billing_cycle_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<Option<BillingCycle>> {
         let row = sqlx::query_as::<_, BillingCycleRow>(
             "SELECT id, subscription_id, cycle_number, status, period_start, period_end, billed_at,
                     subtotal, discount, tax, total, currency, payment_id, order_id, invoice_id,
@@ -2195,7 +2287,7 @@ impl PgSubscriptionRepository {
              FROM billing_cycles WHERE id = $1",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn)
         .await
         .map_err(map_db_error)?;
 
@@ -2297,8 +2389,23 @@ impl PgSubscriptionRepository {
         payment_id: Option<Uuid>,
         failure_reason: Option<String>,
     ) -> Result<BillingCycle> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self
+            .apply_billing_cycle_status_with_tx(&mut tx, id, status, payment_id, failure_reason)
+            .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn apply_billing_cycle_status_with_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        status: BillingCycleStatus,
+        payment_id: Option<Uuid>,
+        failure_reason: Option<String>,
+    ) -> Result<BillingCycle> {
+        let now = Utc::now();
 
         // Read the cycle under a row lock so the guard below cannot race a
         // concurrent worker (the SQLite backend serializes via its IMMEDIATE
@@ -2366,7 +2473,7 @@ impl PgSubscriptionRepository {
 
         if status.advances_subscription() {
             self.advance_subscription_after_paid_cycle_tx(
-                &mut tx,
+                tx,
                 SubscriptionId::from(subscription_id),
                 cycle_number,
                 period_end,
@@ -2375,9 +2482,7 @@ impl PgSubscriptionRepository {
             .await?;
         }
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_billing_cycle_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_billing_cycle_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     /// Move a subscription's billing clock on by exactly one interval after a

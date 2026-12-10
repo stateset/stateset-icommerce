@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto';
 
+import { HOST_CAPABILITY_BY_TOOL, prepareHostEffect } from './kernel-host-catalog.js';
+import { executeHostEffect } from './kernel-host-effects.js';
+import { repositoryCommands } from './kernel-repository-commands.js';
+
 export const KERNEL_CAPABILITY_BY_TOOL = Object.freeze({
+  __proto__: null,
+  ...HOST_CAPABILITY_BY_TOOL,
+  ...Object.fromEntries(
+    Object.entries(repositoryCommands).map(([tool, spec]) => [tool, spec.capability]),
+  ),
   a2a_create_escrow: 'a2a.escrow.create',
   a2a_dispute_escrow: 'a2a.escrow.dispute',
   a2a_file_dispute: 'a2a.dispute.file',
@@ -28,8 +37,8 @@ export const KERNEL_CAPABILITY_BY_TOOL = Object.freeze({
   complete_checkout: 'checkout.commit',
   a2a_release_escrow: 'a2a.escrow.release',
   // The customer journey: account, cart, pricing, capture, fulfilment and
-  // return, so a strict endpoint can run a complete checkout. Promotion and
-  // coupon provisioning stay operator actions outside the agent surface.
+  // return, so a strict endpoint can run a complete checkout. Operators grant
+  // promotion management separately from a shopper's redemption capability.
   create_customer: 'customers.create',
   create_cart: 'carts.create',
   add_cart_item: 'carts.item.add',
@@ -56,6 +65,8 @@ export const KERNEL_CAPABILITY_BY_TOOL = Object.freeze({
  */
 export const KERNEL_OPTIONAL_TOOLS = Object.freeze(
   new Set([
+    ...Object.keys(repositoryCommands),
+    ...Object.keys(HOST_CAPABILITY_BY_TOOL),
     'create_customer',
     'create_cart',
     'add_cart_item',
@@ -134,6 +145,8 @@ function isPlainObject(value) {
 }
 
 function payloadFor(toolName, params, issuedAt = new Date(), actorAddress = null) {
+  if (Object.hasOwn(repositoryCommands, toolName))
+    return repositoryCommands[toolName].payload(params);
   switch (toolName) {
     case 'create_inventory_item':
       return {
@@ -450,18 +463,35 @@ function normalizePrincipal(principal) {
  * nested step they invoke is dispatched back through `executeGovernedTool`
  * under the exact same strict kernel configuration and policy.
  */
-const KERNEL_META_ORCHESTRATOR_TOOLS = Object.freeze(
-  new Set(['agentic_execute_plan', 'agentic_replay_mutation']),
-);
+export const KERNEL_GOVERNED_COMPOSITE_TOOLS = Object.freeze([
+  'agentic_execute_plan',
+  'agentic_replay_mutation',
+]);
+
+export function kernelCapabilityForCall(tool, params) {
+  const variant = repositoryCommands[tool]?.variant;
+  return variant?.matches(params) ? variant.capability : KERNEL_CAPABILITY_BY_TOOL[tool];
+}
 
 /** Build an executor whose policy and identity are closed over host config. */
-export function createKernelToolExecutor({ commerce, kernel, allowApply, agentConfig = null }) {
+export function createKernelToolExecutor({
+  commerce,
+  kernel,
+  allowApply,
+  agentConfig = null,
+  getToolContext,
+  getToolDefinition,
+}) {
   const kernelConfig = isPlainObject(kernel) ? kernel : null;
   return async (toolName, params = {}, executionOptions = {}) => {
     const issuedAt = new Date();
-    const commandType = KERNEL_CAPABILITY_BY_TOOL[toolName];
+    const commandType = kernelCapabilityForCall(toolName, params);
+    const replayOf = executionOptions.replayOf;
+    if (replayOf && (!kernelConfig || !commandType)) {
+      throw new Error('Replaying a kernel receipt requires the original governed command.');
+    }
     if (!commandType) {
-      if (KERNEL_META_ORCHESTRATOR_TOOLS.has(toolName)) {
+      if (KERNEL_GOVERNED_COMPOSITE_TOOLS.includes(toolName)) {
         return null;
       }
       if (
@@ -478,7 +508,8 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
       return null;
     }
     if (!kernelConfig) {
-      if (!allowApply || KERNEL_OPTIONAL_TOOLS.has(toolName)) return null;
+      if (!allowApply || executionOptions.forcePreview || KERNEL_OPTIONAL_TOOLS.has(toolName))
+        return null;
       throw new Error(
         `Tool '${toolName}' is a governed mutation and apply mode requires trusted kernel configuration.`,
       );
@@ -489,12 +520,21 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
       kernelConfig.actor_address ||
       kernelConfig.principal?.id ||
       null;
-    const payload = payloadFor(
-      toolName,
-      params,
-      issuedAt,
-      toolName === 'post_journal_entry' ? kernelConfig.principal?.id : actorAddress,
-    );
+    const prepared = Object.hasOwn(HOST_CAPABILITY_BY_TOOL, toolName)
+      ? await prepareHostEffect(toolName, params, {
+          kernel: kernelConfig,
+          toolDef: getToolDefinition(toolName),
+          toolContext: getToolContext(),
+        })
+      : null;
+    const payload = prepared
+      ? prepared.publicIntent
+      : payloadFor(
+          toolName,
+          params,
+          issuedAt,
+          toolName === 'post_journal_entry' ? kernelConfig.principal?.id : actorAddress,
+        );
     if (!payload) {
       throw new Error(`Governed tool '${toolName}' does not define a typed command payload.`);
     }
@@ -557,7 +597,7 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
         'Strict kernel split resolution requires buyerAmount and sellerAmount as exact decimal strings.',
       );
     }
-    if (typeof commerce.executeKernelCommand !== 'function') {
+    if (!prepared && typeof commerce.executeKernelCommand !== 'function') {
       throw new Error(
         'The installed @stateset/embedded build does not expose executeKernelCommand; upgrade the native binding.',
       );
@@ -568,10 +608,31 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
     const storeId = kernelConfig.storeId || kernelConfig.store_id;
     if (!storeId) throw new Error('kernel.storeId is required.');
 
+    const clientKey = executionOptions.idempotencyKey;
+    const applying =
+      allowApply && !executionOptions.forcePreview && !prepared?.previewOnly && !replayOf;
+    if (prepared && applying && !clientKey && !params.idempotencyKey) {
+      throw new Error(
+        "Provide a stable idempotency key for this host effect using MCP _meta['stateset.com/idempotency-key'] or the SDK idempotencyKey execution option",
+      );
+    }
+    if (
+      clientKey !== undefined &&
+      (typeof clientKey !== 'string' ||
+        !clientKey.trim() ||
+        clientKey.length > 255 ||
+        (params.idempotencyKey !== undefined && params.idempotencyKey !== clientKey))
+    ) {
+      throw new Error('Invalid or conflicting idempotency key');
+    }
     const command = {
       contract_version: '1.0',
       command_id: randomUUID(),
-      idempotency_key: executionOptions.idempotencyKey || params.idempotencyKey || randomUUID(),
+      idempotency_key:
+        replayOf?.idempotency_key ||
+        executionOptions.idempotencyKey ||
+        params.idempotencyKey ||
+        randomUUID(),
       command_type: commandType,
       principal: normalizePrincipal(kernelConfig.principal),
       store_id: String(storeId),
@@ -585,7 +646,7 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
       commitment: null,
       deadline: executionOptions.deadline || null,
       trace_id: executionOptions.traceId || null,
-      mode: allowApply ? 'apply' : 'preview',
+      mode: applying ? 'apply' : 'preview',
       payload,
       issued_at: issuedAt.toISOString(),
     };
@@ -606,7 +667,28 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
         ? await authoritySource(command)
         : executionOptions.authority || null;
 
-    const receipt = await commerce.executeKernelCommand(command, kernelConfig.policy);
+    if (prepared) {
+      return executeHostEffect({
+        commerce,
+        command,
+        policy: kernelConfig.policy,
+        prepared,
+        replayOf,
+      });
+    }
+    const wire = await commerce.executeKernelCommand(command, kernelConfig.policy);
+    const { one_time_token: pairingToken, ...receipt } = wire;
+
+    if (
+      replayOf &&
+      (receipt?.status !== 'succeeded' ||
+        receipt.receipt_id !== replayOf.receipt_id ||
+        receipt.audit_hash !== replayOf.audit_hash)
+    ) {
+      throw new Error(
+        'The recorded command does not match a sealed successful receipt in this store.',
+      );
+    }
     // Copies, not aliases of `receipt.result`: replay/audit compaction treats a
     // second reference to the same object as a cycle and truncates it, which
     // left callers of `executeTool` with `result: '[truncated]'`.
@@ -622,9 +704,36 @@ export function createKernelToolExecutor({ commerce, kernel, allowApply, agentCo
       receipt,
       result: copyResult(),
     };
-    const entityKey = LEGACY_ENTITY_KEY_BY_TOOL[toolName];
-    if (entityKey && receipt?.status === 'succeeded' && response.result) {
+    if (toolName === 'pair_print_station' && receipt.status === 'succeeded' && pairingToken)
+      response.token = pairingToken;
+    const entityKey = repositoryCommands[toolName]?.entity ?? LEGACY_ENTITY_KEY_BY_TOOL[toolName];
+    if (entityKey && receipt?.status === 'succeeded' && response.result !== null) {
       response[entityKey] = copyResult();
+    }
+    if (toolName === 'skip_billing_cycle' && response.subscription) {
+      response.nextBillingDate = response.subscription.next_billing_date;
+    }
+    if (toolName === 'convert_wishlist_to_cart' && response.conversion) {
+      const { cart_id, items_added, items_unavailable, removed_from_wishlist } =
+        response.conversion;
+      response.cartId = cart_id;
+      response.itemsAdded = items_added;
+      response.itemsUnavailable = items_unavailable.map(({ product_id, variant_id, reason }) => ({
+        productId: product_id,
+        variantId: variant_id,
+        reason,
+      }));
+      response.removedFromWishlist = removed_from_wishlist;
+    }
+    if (toolName === 'initialize_chart_of_accounts' && response.accounts) {
+      response.count = response.accounts.length;
+    }
+    if (toolName === 'adjust_inventory' && receipt?.status === 'succeeded') {
+      const { sku, total_on_hand: totalOnHand, total_available: totalAvailable } = receipt.result;
+      response.stock = { sku, totalOnHand, totalAvailable };
+    }
+    if (toolName === 'unapply_invoice_payment' && receipt?.status === 'succeeded') {
+      response.result = { unapplied: true };
     }
     return response;
   };

@@ -211,7 +211,7 @@ function tallyAndSort(values) {
  *
  * @returns {Object} Agent memory API
  */
-export function createAgentMemory() {
+export function createAgentMemory(interactions = []) {
   /**
    * Top-level map: agentAddress -> Map(counterpartyAddress -> interaction[])
    * @type {Map<string, Map<string, Object[]>>}
@@ -655,6 +655,9 @@ export function createAgentMemory() {
   // -------------------------------------------------------------------------
   // Public API
   // -------------------------------------------------------------------------
+
+  for (const record of interactions)
+    getInteractionList(record.agentAddress, record.counterpartyAddress).push(record);
 
   return {
     recordInteraction,

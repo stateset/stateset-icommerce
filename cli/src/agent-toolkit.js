@@ -129,7 +129,7 @@ function createRemoteHttpDescriptor(route, baseUrl, executeRoute) {
  * @param {Object} [options.kernel] Trusted kernel policy, principal, store, and optional authority signer.
  * @param {Object} [options.commerce] Reuse an existing embedded commerce instance.
  * @param {Object|null} [options.autonomousEngine=null] Enable runtime tools such as `delegate_to_agent`.
- * @param {string} [options.policyStorePath] Optional policy store root. When omitted, the MCP server derives `.stateset/` next to `dbPath`.
+ * @param {string} [options.policyStorePath] Optional policy, replay and checkpoint root. Strict MCP defaults to a directory per database.
  * @param {Object} [options.treasury] Optional treasury configuration for priced tools.
  * @param {Object} [options.mpp] Optional Machine Payments Protocol defaults.
  * @returns {Object} Toolkit helpers for tool discovery, execution, and framework adapters.
@@ -471,6 +471,11 @@ export function createEmbeddedAgentToolkit(options = {}) {
   };
 
   const close = () => {
+    if (options.kernel && options.kernel.strict !== false) {
+      void server.close().catch((error) => {
+        console.error('[agent-toolkit] Failed to close the MCP endpoint:', error.message);
+      });
+    }
     if (!ownsCommerce) return false;
     return getGlobalManager().close(dbPath);
   };

@@ -30,39 +30,25 @@ struct ShippingZoneRow {
 }
 
 impl PgShippingZoneRepository {
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    async fn get_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<ShippingZone>> {
+        let row = sqlx::query_as::<_, ShippingZoneRow>(
+            "SELECT id, name, countries, regions, postal_codes, priority, is_active, created_at, updated_at
+             FROM shipping_zones WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        match row {
+            Some(r) => Ok(Some(Self::row_to_zone(r)?)),
+            None => Ok(None),
+        }
     }
-
-    fn row_to_zone(row: ShippingZoneRow) -> Result<ShippingZone> {
-        let countries: Vec<String> = serde_json::from_value(row.countries).map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid shipping_zone.countries: {e}"))
-        })?;
-
-        let regions: Vec<String> = serde_json::from_value(row.regions).map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid shipping_zone.regions: {e}"))
-        })?;
-
-        let postal_codes: Vec<String> = serde_json::from_value(row.postal_codes).map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid shipping_zone.postal_codes: {e}"))
-        })?;
-
-        Ok(ShippingZone {
-            id: ShippingZoneId::from(row.id),
-            name: row.name,
-            countries,
-            regions,
-            postal_codes,
-            priority: row.priority,
-            is_active: row.is_active,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-    }
-
-    // ---- async helpers ----
-
-    async fn create_async(&self, input: CreateShippingZone) -> Result<ShippingZone> {
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateShippingZone,
+    ) -> Result<ShippingZone> {
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         let now = Utc::now();
@@ -75,7 +61,6 @@ impl PgShippingZoneRepository {
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
         let priority = input.priority.unwrap_or(0);
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query(
             "INSERT INTO shipping_zones (id, name, countries, regions, postal_codes, priority, is_active, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8)",
@@ -110,27 +95,13 @@ impl PgShippingZoneRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
-
-    async fn get_async(&self, id: Uuid) -> Result<Option<ShippingZone>> {
-        let row = sqlx::query_as::<_, ShippingZoneRow>(
-            "SELECT id, name, countries, regions, postal_codes, priority, is_active, created_at, updated_at
-             FROM shipping_zones WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        match row {
-            Some(r) => Ok(Some(Self::row_to_zone(r)?)),
-            None => Ok(None),
-        }
-    }
-
-    async fn update_async(&self, id: Uuid, input: UpdateShippingZone) -> Result<ShippingZone> {
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateShippingZone,
+    ) -> Result<ShippingZone> {
         let now = Utc::now();
 
         let mut param_idx = 2u32;
@@ -204,7 +175,6 @@ impl PgShippingZoneRepository {
 
         q = q.bind(id);
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let res = q.execute(tx.as_mut()).await.map_err(map_db_error)?;
         if res.rows_affected() == 0 {
             return Err(CommerceError::NotFound);
@@ -239,8 +209,58 @@ impl PgShippingZoneRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(zone)
+    }
+
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    fn row_to_zone(row: ShippingZoneRow) -> Result<ShippingZone> {
+        let countries: Vec<String> = serde_json::from_value(row.countries).map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid shipping_zone.countries: {e}"))
+        })?;
+
+        let regions: Vec<String> = serde_json::from_value(row.regions).map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid shipping_zone.regions: {e}"))
+        })?;
+
+        let postal_codes: Vec<String> = serde_json::from_value(row.postal_codes).map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid shipping_zone.postal_codes: {e}"))
+        })?;
+
+        Ok(ShippingZone {
+            id: ShippingZoneId::from(row.id),
+            name: row.name,
+            countries,
+            regions,
+            postal_codes,
+            priority: row.priority,
+            is_active: row.is_active,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    // ---- async helpers ----
+
+    async fn create_async(&self, input: CreateShippingZone) -> Result<ShippingZone> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::create_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    async fn get_async(&self, id: Uuid) -> Result<Option<ShippingZone>> {
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
+    }
+
+    async fn update_async(&self, id: Uuid, input: UpdateShippingZone) -> Result<ShippingZone> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
     }
 
     async fn list_async(&self, filter: ShippingZoneFilter) -> Result<Vec<ShippingZone>> {

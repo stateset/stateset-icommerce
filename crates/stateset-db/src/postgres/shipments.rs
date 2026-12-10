@@ -269,6 +269,105 @@ struct ShipmentEventRow {
 }
 
 impl PgShipmentRepository {
+    pub(super) async fn add_item_with_version_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        shipment_id: Uuid,
+        item: CreateShipmentItem,
+        expected_version: Option<i32>,
+    ) -> Result<ShipmentItem> {
+        crate::shipment_updates::validate_item(&item)?;
+        // Lock the order before the shipment, consistently with future combined fulfillment commands.
+        let order_id: Uuid = sqlx::query_scalar("SELECT order_id FROM shipments WHERE id = $1")
+            .bind(shipment_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        // Keep the order-before-shipment lock order, but check the caller's
+        // version before evaluating allocation against a potentially changed manifest.
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM orders WHERE id = $1 FOR UPDATE")
+            .bind(order_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::OrderNotFound(order_id))?;
+        let mut shipment = Self::lock_shipment_tx(tx, shipment_id).await?;
+        crate::shipment_updates::check_version(&shipment, expected_version)?;
+        let item = Self::normalize_items_tx(tx, order_id, &[item])
+            .await?
+            .pop()
+            .ok_or_else(|| CommerceError::Internal("Missing normalized shipment item".into()))?;
+        let id = Uuid::new_v4();
+        let now = Utc::now().trunc_subsecs(6);
+
+        sqlx::query(
+            "INSERT INTO shipment_items (id, shipment_id, order_item_id, product_id, sku, name, quantity, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+        )
+        .bind(id)
+        .bind(shipment_id)
+        .bind(item.order_item_id)
+        .bind(item.product_id.map(|pid| pid.into_uuid()))
+        .bind(&item.sku)
+        .bind(&item.name)
+        .bind(item.quantity)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let created = ShipmentItem {
+            id,
+            shipment_id: ShipmentId::from(shipment_id),
+            order_item_id: item.order_item_id,
+            product_id: item.product_id,
+            sku: item.sku,
+            name: item.name,
+            quantity: item.quantity,
+            created_at: now,
+            updated_at: now,
+        };
+        Self::record_item_change_tx(tx, &mut shipment, &created, "shipments.item_added.v1", now)
+            .await?;
+        Ok(created)
+    }
+    pub(super) async fn remove_item_with_version_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item_id: Uuid,
+        expected_version: Option<i32>,
+    ) -> Result<()> {
+        // Discover the parent without locking the item: every writer locks the parent first.
+        let parent: Uuid =
+            sqlx::query_scalar("SELECT shipment_id FROM shipment_items WHERE id = $1")
+                .bind(item_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let mut shipment = Self::lock_shipment_tx(tx, parent).await?;
+        crate::shipment_updates::check_version(&shipment, expected_version)?;
+        let row = sqlx::query_as::<_, ShipmentItemRow>(
+            "DELETE FROM shipment_items WHERE id = $1 AND shipment_id = $2 RETURNING *",
+        )
+        .bind(item_id)
+        .bind(parent)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let item = Self::row_to_item(row);
+        Self::record_item_change_tx(
+            tx,
+            &mut shipment,
+            &item,
+            "shipments.item_removed.v1",
+            Utc::now().trunc_subsecs(6),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn normalize_items_tx(
         tx: &mut sqlx::PgConnection,
         order_id: Uuid,
@@ -501,7 +600,7 @@ impl PgShipmentRepository {
         Ok(map)
     }
 
-    async fn update_tx(
+    pub(super) async fn update_tx(
         tx: &mut sqlx::PgConnection,
         id: Uuid,
         input: UpdateShipment,
@@ -974,70 +1073,11 @@ impl PgShipmentRepository {
         item: CreateShipmentItem,
         expected_version: Option<i32>,
     ) -> Result<ShipmentItem> {
-        crate::shipment_updates::validate_item(&item)?;
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        // Lock the order before the shipment, consistently with future combined fulfillment commands.
-        let order_id: Uuid = sqlx::query_scalar("SELECT order_id FROM shipments WHERE id = $1")
-            .bind(shipment_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::NotFound)?;
-        // Keep the order-before-shipment lock order, but check the caller's
-        // version before evaluating allocation against a potentially changed manifest.
-        sqlx::query_scalar::<_, Uuid>("SELECT id FROM orders WHERE id = $1 FOR UPDATE")
-            .bind(order_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::OrderNotFound(order_id))?;
-        let mut shipment = Self::lock_shipment_tx(&mut tx, shipment_id).await?;
-        crate::shipment_updates::check_version(&shipment, expected_version)?;
-        let item = Self::normalize_items_tx(&mut tx, order_id, &[item])
-            .await?
-            .pop()
-            .ok_or_else(|| CommerceError::Internal("Missing normalized shipment item".into()))?;
-        let id = Uuid::new_v4();
-        let now = Utc::now().trunc_subsecs(6);
-
-        sqlx::query(
-            "INSERT INTO shipment_items (id, shipment_id, order_item_id, product_id, sku, name, quantity, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
-        )
-        .bind(id)
-        .bind(shipment_id)
-        .bind(item.order_item_id)
-        .bind(item.product_id.map(|pid| pid.into_uuid()))
-        .bind(&item.sku)
-        .bind(&item.name)
-        .bind(item.quantity)
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_error)?;
-
-        let created = ShipmentItem {
-            id,
-            shipment_id: ShipmentId::from(shipment_id),
-            order_item_id: item.order_item_id,
-            product_id: item.product_id,
-            sku: item.sku,
-            name: item.name,
-            quantity: item.quantity,
-            created_at: now,
-            updated_at: now,
-        };
-        Self::record_item_change_tx(
-            &mut tx,
-            &mut shipment,
-            &created,
-            "shipments.item_added.v1",
-            now,
-        )
-        .await?;
+        let result =
+            Self::add_item_with_version_tx(&mut tx, shipment_id, item, expected_version).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(created)
+        Ok(result)
     }
 
     /// Remove item from shipment (async)
@@ -1052,34 +1092,7 @@ impl PgShipmentRepository {
         expected_version: Option<i32>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        // Discover the parent without locking the item: every writer locks the parent first.
-        let parent: Uuid =
-            sqlx::query_scalar("SELECT shipment_id FROM shipment_items WHERE id = $1")
-                .bind(item_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        let mut shipment = Self::lock_shipment_tx(&mut tx, parent).await?;
-        crate::shipment_updates::check_version(&shipment, expected_version)?;
-        let row = sqlx::query_as::<_, ShipmentItemRow>(
-            "DELETE FROM shipment_items WHERE id = $1 AND shipment_id = $2 RETURNING *",
-        )
-        .bind(item_id)
-        .bind(parent)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let item = Self::row_to_item(row);
-        Self::record_item_change_tx(
-            &mut tx,
-            &mut shipment,
-            &item,
-            "shipments.item_removed.v1",
-            Utc::now().trunc_subsecs(6),
-        )
-        .await?;
+        Self::remove_item_with_version_tx(&mut tx, item_id, expected_version).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

@@ -784,6 +784,20 @@ pub trait GeneralLedgerRepository: Send + Sync {
     /// Run period close (creates closing entries)
     fn run_period_close(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry>;
 
+    /// Void standing closing entries and close the reopened period again.
+    fn reclose_period(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
+        let standing = self.list_journal_entries(crate::JournalEntryFilter {
+            source_document_type: Some("period_close".into()),
+            source_document_id: Some(period_id),
+            status: Some(crate::JournalEntryStatus::Posted),
+            ..Default::default()
+        })?;
+        for entry in standing {
+            self.void_journal_entry(entry.id)?;
+        }
+        self.run_period_close(period_id, closed_by)
+    }
+
     // FX revaluation
     /// Revalue foreign-currency account balances at the as-of exchange rate,
     /// posting the net unrealized gain/loss as a balanced adjusting entry.

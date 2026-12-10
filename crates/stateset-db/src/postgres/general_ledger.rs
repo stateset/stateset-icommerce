@@ -131,6 +131,228 @@ struct AutoPostingConfigRow {
 }
 
 impl PgGeneralLedgerRepository {
+    pub(super) async fn income_statement_on(
+        conn: &mut sqlx::PgConnection,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<IncomeStatement> {
+        super::ledger_fx::require_reconciled(&mut *conn, end_date).await?;
+        let rows =
+            sqlx::query_as::<_, (Uuid, String, String, String, Option<String>, Decimal, Decimal)>(
+                "SELECT a.id, a.account_number, a.name, a.account_type, a.account_sub_type,
+                    COALESCE(SUM(l.debit_amount), 0) AS total_debits,
+                    COALESCE(SUM(l.credit_amount), 0) AS total_credits
+             FROM gl_accounts a
+             LEFT JOIN gl_journal_entry_lines l ON a.id = l.account_id
+             LEFT JOIN gl_journal_entries je ON l.journal_entry_id = je.id
+             WHERE a.is_posting = TRUE
+               AND a.account_type IN ('revenue', 'expense')
+               AND (je.status IN ('posted', 'reversed') OR je.id IS NULL)
+               AND (je.entry_type != 'closing' OR je.id IS NULL)
+               AND (je.entry_date >= $1 AND je.entry_date <= $2 OR je.id IS NULL)
+             GROUP BY a.id
+             ORDER BY a.account_number",
+            )
+            .bind(start_date)
+            .bind(end_date)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(map_db_error)?;
+
+        let mut revenue_lines = Vec::new();
+        let mut expense_lines = Vec::new();
+        let mut total_revenue = Decimal::ZERO;
+        let mut total_expenses = Decimal::ZERO;
+
+        for (id, number, name, account_type, sub_type, total_debits, total_credits) in rows {
+            let account_type: AccountType = account_type.parse().map_err(|e| {
+                CommerceError::DatabaseError(format!(
+                    "Invalid gl_account.account_type '{}': {}",
+                    account_type, e
+                ))
+            })?;
+            let amount = match account_type {
+                AccountType::Revenue => total_credits - total_debits,
+                AccountType::Expense => total_debits - total_credits,
+                _ => Decimal::ZERO,
+            };
+
+            if amount == Decimal::ZERO {
+                continue;
+            }
+
+            let line = IncomeStatementLine {
+                account_id: id,
+                account_number: number,
+                account_name: name,
+                account_sub_type: match sub_type {
+                    Some(value) if !value.trim().is_empty() => {
+                        Some(value.parse().map_err(|e| {
+                            CommerceError::DatabaseError(format!(
+                                "Invalid gl_account.account_sub_type '{}': {}",
+                                value, e
+                            ))
+                        })?)
+                    }
+                    _ => None,
+                },
+                amount,
+                indent_level: 0,
+                is_total: false,
+            };
+
+            match account_type {
+                AccountType::Revenue => {
+                    total_revenue += amount;
+                    revenue_lines.push(line);
+                }
+                AccountType::Expense => {
+                    total_expenses += amount;
+                    expense_lines.push(line);
+                }
+                _ => {}
+            }
+        }
+
+        Ok(IncomeStatement {
+            period_start: start_date,
+            period_end: end_date,
+            total_revenue,
+            total_expenses,
+            net_income: total_revenue - total_expenses,
+            revenue_lines,
+            expense_lines,
+        })
+    }
+
+    pub(super) async fn create_draft_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: &CreateJournalEntry,
+    ) -> Result<JournalEntry> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let entry_number = generate_journal_entry_number();
+
+        if let Some((index, _)) = input.lines.iter().enumerate().find(|(_, l)| {
+            !(input.source_document_type.as_deref() == Some("reversal")
+                && l.debit_amount.is_zero()
+                && l.credit_amount.is_zero())
+                && !((l.debit_amount > Decimal::ZERO && l.credit_amount == Decimal::ZERO)
+                    || (l.debit_amount == Decimal::ZERO && l.credit_amount > Decimal::ZERO))
+        }) {
+            return Err(CommerceError::JournalLineNotSingleSided {
+                entry_id: id,
+                line_number: i32::try_from(index + 1).unwrap_or(i32::MAX),
+            });
+        }
+        super::ledger_source::validate(
+            tx,
+            input.source_document_type.as_deref(),
+            input.source_document_id,
+        )
+        .await?;
+        let period_id = Self::posting_period(tx, input.entry_date).await?;
+        let prepared = super::ledger_fx::prepare(tx, input).await?;
+        let input = &prepared.input;
+        let total_debits: Decimal = input.lines.iter().map(|l| l.debit_amount).sum();
+        let total_credits: Decimal = input.lines.iter().map(|l| l.credit_amount).sum();
+        let is_balanced = prepared.transaction_balanced && total_debits == total_credits;
+        // Invariant `commerce.ledger.line_not_single_sided`: a line is a pure
+        // debit or a pure credit, never both and never neither.
+
+        Self::validate_posting_accounts(
+            tx,
+            input.lines.iter().map(|line| line.account_id).collect(),
+        )
+        .await?;
+        sqlx::query(
+            "INSERT INTO gl_journal_entries (id, entry_number, entry_date, period_id, entry_type,
+                source, source_document_type, source_document_id, source_document_key,
+                description, total_debits,
+                total_credits, is_balanced, status, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+        )
+        .bind(id)
+        .bind(&entry_number)
+        .bind(input.entry_date)
+        .bind(period_id)
+        .bind(input.entry_type.unwrap_or(JournalEntryType::Standard).to_string())
+        .bind(JournalEntrySource::Manual.to_string())
+        .bind(input.source_document_type.clone())
+        .bind(input.source_document_id)
+        .bind(source_document_key(input.source_document_type.as_deref(), input.source_document_id))
+        .bind(&input.description)
+        .bind(total_debits)
+        .bind(total_credits)
+        .bind(is_balanced)
+        .bind(JournalEntryStatus::Draft.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        for (line_num, line) in input.lines.iter().enumerate() {
+            let line_id = Uuid::new_v4();
+            let (account_number, account_name): (String, String) =
+                sqlx::query_as("SELECT account_number, name FROM gl_accounts WHERE id = $1")
+                    .bind(line.account_id)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+
+            sqlx::query(
+                "INSERT INTO gl_journal_entry_lines (id, journal_entry_id, line_number, account_id,
+                    account_number, account_name, description, debit_amount, credit_amount, currency,
+                    reference_type, reference_id, created_at, transaction_currency, transaction_debit_amount, transaction_credit_amount, exchange_rate)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+            )
+            .bind(line_id)
+            .bind(id)
+            .bind((line_num + 1) as i32)
+            .bind(line.account_id)
+            .bind(account_number)
+            .bind(account_name)
+            .bind(line.description.clone())
+            .bind(line.debit_amount)
+            .bind(line.credit_amount)
+            .bind(prepared.base_currency)
+            .bind(line.reference_type.clone())
+            .bind(line.reference_id)
+            .bind(now)
+.bind(prepared.transaction_currencies[line_num])
+.bind(prepared.amounts[line_num].transaction_debit)
+.bind(prepared.amounts[line_num].transaction_credit)
+.bind(prepared.rates[line_num])
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ledger.journal_entry_created.v1",
+                aggregate_type: "journal_entry",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "journal_entry_id": &id_str,
+                    "entry_number": &entry_number,
+                    "period_id": period_id.to_string(),
+                    "entry_date": input.entry_date.to_string(),
+                    "total_debits": total_debits.to_string(),
+                    "total_credits": total_credits.to_string(),
+                    "is_balanced": is_balanced,
+                    "line_count": input.lines.len(),
+                    "status": JournalEntryStatus::Draft.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::load_journal_entry_tx(tx, id).await
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -417,13 +639,21 @@ impl PgGeneralLedgerRepository {
     }
 
     pub async fn create_account_async(&self, input: CreateGlAccount) -> Result<GlAccount> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let account = Self::create_account_tx(&mut tx, &input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(account)
+    }
+    pub(super) async fn create_account_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: &CreateGlAccount,
+    ) -> Result<GlAccount> {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let normal_balance = input.account_type.normal_balance();
         let is_header = input.is_header.unwrap_or(false);
         let is_posting = input.is_posting.unwrap_or(true);
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
 
         sqlx::query(
@@ -435,7 +665,7 @@ impl PgGeneralLedgerRepository {
         .bind(id)
         .bind(&input.account_number)
         .bind(&input.name)
-        .bind(input.description)
+        .bind(&input.description)
         .bind(input.account_type.to_string())
         .bind(input.account_sub_type.map(|s| s.to_string()))
         .bind(input.parent_account_id)
@@ -465,7 +695,7 @@ impl PgGeneralLedgerRepository {
 
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "ledger.account_created.v1",
                 aggregate_type: "gl_account",
@@ -483,7 +713,6 @@ impl PgGeneralLedgerRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(account)
     }
 
@@ -708,25 +937,52 @@ impl PgGeneralLedgerRepository {
     }
 
     pub async fn initialize_chart_of_accounts_async(&self) -> Result<Vec<GlAccount>> {
-        let defaults = create_default_chart_of_accounts();
-        let mut accounts = Vec::new();
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let accounts = Self::initialize_chart_tx(&mut tx).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(accounts)
+    }
 
-        for input in defaults {
-            if self.get_account_by_number_async(&input.account_number).await?.is_none() {
-                accounts.push(self.create_account_async(input).await?);
+    pub(super) async fn initialize_chart_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+    ) -> Result<Vec<GlAccount>> {
+        // Serialize concurrent chart initialization, including agents using different retry keys.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('stateset.ledger.initialize_chart'))")
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        let mut accounts = Vec::new();
+        for input in create_default_chart_of_accounts() {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM gl_accounts WHERE account_number = $1)",
+            )
+            .bind(&input.account_number)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            if !exists {
+                accounts.push(Self::create_account_tx(tx, &input).await?);
             }
         }
-
         Ok(accounts)
     }
 
     pub async fn create_period_async(&self, input: CreateGlPeriod) -> Result<GlPeriod> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let period = Self::create_period_tx(&mut tx, &input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(period)
+    }
+
+    pub(super) async fn create_period_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: &CreateGlPeriod,
+    ) -> Result<GlPeriod> {
         if input.start_date > input.end_date {
             return Err(stateset_core::CommerceError::ValidationError(
                 "Period end must not precede its start".into(),
             ));
         }
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         sqlx::query("SELECT pg_advisory_xact_lock(42420019)")
             .execute(tx.as_mut())
             .await
@@ -778,7 +1034,7 @@ impl PgGeneralLedgerRepository {
 
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "ledger.period_created.v1",
                 aggregate_type: "gl_period",
@@ -795,7 +1051,6 @@ impl PgGeneralLedgerRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
 
@@ -871,6 +1126,15 @@ impl PgGeneralLedgerRepository {
 
     pub async fn open_period_async(&self, id: Uuid) -> Result<GlPeriod> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let period = Self::open_period_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(period)
+    }
+
+    pub(super) async fn open_period_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<GlPeriod> {
         let status = sqlx::query_scalar::<_, String>(
             "SELECT status FROM gl_periods WHERE id = $1 FOR UPDATE",
         )
@@ -895,7 +1159,7 @@ impl PgGeneralLedgerRepository {
         let period = Self::row_to_period(row)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "ledger.period_status_changed.v1",
                 aggregate_type: "gl_period",
@@ -910,12 +1174,21 @@ impl PgGeneralLedgerRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
 
     pub async fn close_period_async(&self, id: Uuid, closed_by: &str) -> Result<GlPeriod> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let period = Self::close_period_tx(&mut tx, id, closed_by).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(period)
+    }
+
+    pub(super) async fn close_period_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        closed_by: &str,
+    ) -> Result<GlPeriod> {
         let status = sqlx::query_scalar::<_, String>(
             "SELECT status FROM gl_periods WHERE id = $1 FOR UPDATE",
         )
@@ -935,7 +1208,7 @@ impl PgGeneralLedgerRepository {
         let period = Self::row_to_period(row)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "ledger.period_status_changed.v1",
                 aggregate_type: "gl_period",
@@ -950,12 +1223,21 @@ impl PgGeneralLedgerRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
 
     pub async fn lock_period_async(&self, id: Uuid, locked_by: &str) -> Result<GlPeriod> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let period = Self::lock_period_tx(&mut tx, id, locked_by).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(period)
+    }
+
+    pub(super) async fn lock_period_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        locked_by: &str,
+    ) -> Result<GlPeriod> {
         let status = sqlx::query_scalar::<_, String>(
             "SELECT status FROM gl_periods WHERE id = $1 FOR UPDATE",
         )
@@ -975,7 +1257,7 @@ impl PgGeneralLedgerRepository {
         let period = Self::row_to_period(row)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "ledger.period_status_changed.v1",
                 aggregate_type: "gl_period",
@@ -990,12 +1272,20 @@ impl PgGeneralLedgerRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
 
     pub async fn reopen_period_async(&self, id: Uuid) -> Result<GlPeriod> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let period = Self::reopen_period_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(period)
+    }
+
+    pub(super) async fn reopen_period_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<GlPeriod> {
         let status = sqlx::query_scalar::<_, String>(
             "SELECT status FROM gl_periods WHERE id = $1 FOR UPDATE",
         )
@@ -1014,7 +1304,7 @@ impl PgGeneralLedgerRepository {
         let period = Self::row_to_period(row)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "ledger.period_status_changed.v1",
                 aggregate_type: "gl_period",
@@ -1029,7 +1319,6 @@ impl PgGeneralLedgerRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(period)
     }
 
@@ -1045,30 +1334,7 @@ impl PgGeneralLedgerRepository {
         input: CreateJournalEntry,
         actor: &str,
     ) -> Result<JournalEntry> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let entry_number = generate_journal_entry_number();
-
-        if let Some((index, _)) = input.lines.iter().enumerate().find(|(_, l)| {
-            !(input.source_document_type.as_deref() == Some("reversal")
-                && l.debit_amount.is_zero()
-                && l.credit_amount.is_zero())
-                && !((l.debit_amount > Decimal::ZERO && l.credit_amount == Decimal::ZERO)
-                    || (l.debit_amount == Decimal::ZERO && l.credit_amount > Decimal::ZERO))
-        }) {
-            return Err(CommerceError::JournalLineNotSingleSided {
-                entry_id: id,
-                line_number: i32::try_from(index + 1).unwrap_or(i32::MAX),
-            });
-        }
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::ledger_source::validate(
-            &mut tx,
-            input.source_document_type.as_deref(),
-            input.source_document_id,
-        )
-        .await?;
-        let period_id = Self::posting_period(&mut tx, input.entry_date).await?;
         if input.auto_post.unwrap_or(false)
             && input.lines.iter().map(|l| l.debit_amount).sum::<Decimal>()
                 == input.lines.iter().map(|l| l.credit_amount).sum::<Decimal>()
@@ -1078,108 +1344,12 @@ impl PgGeneralLedgerRepository {
             return Ok(entry);
         }
 
-        let prepared = super::ledger_fx::prepare(&mut tx, &input).await?;
-        let input = &prepared.input;
-        let total_debits: Decimal = input.lines.iter().map(|l| l.debit_amount).sum();
-        let total_credits: Decimal = input.lines.iter().map(|l| l.credit_amount).sum();
-        let is_balanced = prepared.transaction_balanced && total_debits == total_credits;
-        // Invariant `commerce.ledger.line_not_single_sided`: a line is a pure
-        // debit or a pure credit, never both and never neither.
-
-        Self::validate_posting_accounts(
-            &mut tx,
-            input.lines.iter().map(|line| line.account_id).collect(),
-        )
-        .await?;
-        sqlx::query(
-            "INSERT INTO gl_journal_entries (id, entry_number, entry_date, period_id, entry_type,
-                source, source_document_type, source_document_id, source_document_key,
-                description, total_debits,
-                total_credits, is_balanced, status, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
-        )
-        .bind(id)
-        .bind(&entry_number)
-        .bind(input.entry_date)
-        .bind(period_id)
-        .bind(input.entry_type.unwrap_or(JournalEntryType::Standard).to_string())
-        .bind(JournalEntrySource::Manual.to_string())
-        .bind(input.source_document_type.clone())
-        .bind(input.source_document_id)
-        .bind(source_document_key(input.source_document_type.as_deref(), input.source_document_id))
-        .bind(&input.description)
-        .bind(total_debits)
-        .bind(total_credits)
-        .bind(is_balanced)
-        .bind(JournalEntryStatus::Draft.to_string())
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        for (line_num, line) in input.lines.iter().enumerate() {
-            let line_id = Uuid::new_v4();
-            let account =
-                self.get_account_async(line.account_id).await?.ok_or(CommerceError::NotFound)?;
-
-            sqlx::query(
-                "INSERT INTO gl_journal_entry_lines (id, journal_entry_id, line_number, account_id,
-                    account_number, account_name, description, debit_amount, credit_amount, currency,
-                    reference_type, reference_id, created_at, transaction_currency, transaction_debit_amount, transaction_credit_amount, exchange_rate)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
-            )
-            .bind(line_id)
-            .bind(id)
-            .bind((line_num + 1) as i32)
-            .bind(line.account_id)
-            .bind(account.account_number)
-            .bind(account.name)
-            .bind(line.description.clone())
-            .bind(line.debit_amount)
-            .bind(line.credit_amount)
-            .bind(prepared.base_currency)
-            .bind(line.reference_type.clone())
-            .bind(line.reference_id)
-            .bind(now)
-.bind(prepared.transaction_currencies[line_num])
-.bind(prepared.amounts[line_num].transaction_debit)
-.bind(prepared.amounts[line_num].transaction_credit)
-.bind(prepared.rates[line_num])
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "ledger.journal_entry_created.v1",
-                aggregate_type: "journal_entry",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "journal_entry_id": &id_str,
-                    "entry_number": &entry_number,
-                    "period_id": period_id.to_string(),
-                    "entry_date": input.entry_date.to_string(),
-                    "total_debits": total_debits.to_string(),
-                    "total_credits": total_credits.to_string(),
-                    "is_balanced": is_balanced,
-                    "line_count": input.lines.len(),
-                    "status": JournalEntryStatus::Draft.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let entry = Self::create_draft_tx(&mut tx, &input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        if input.auto_post.unwrap_or(false) && is_balanced {
-            return self.post_journal_entry_async(id, actor).await;
+        if input.auto_post.unwrap_or(false) && entry.is_balanced {
+            return self.post_journal_entry_async(entry.id, actor).await;
         }
-
-        self.get_journal_entry_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(entry)
     }
 
     pub async fn get_journal_entry_async(&self, id: Uuid) -> Result<Option<JournalEntry>> {
@@ -1695,7 +1865,17 @@ impl PgGeneralLedgerRepository {
     }
 
     pub async fn void_journal_entry_async(&self, id: Uuid) -> Result<JournalEntry> {
-        let entry = self.get_journal_entry_async(id).await?.ok_or(CommerceError::NotFound)?;
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let entry = self.void_entry_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(entry)
+    }
+    pub(super) async fn void_entry_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<JournalEntry> {
+        let entry = Self::load_journal_entry_tx(tx, id).await?;
 
         if !entry.can_void() {
             return Err(CommerceError::ValidationError(
@@ -1703,12 +1883,10 @@ impl PgGeneralLedgerRepository {
             ));
         }
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        Self::ensure_period_open_tx(&mut tx, entry.period_id, "void").await?;
+        Self::ensure_period_open_tx(tx, entry.period_id, "void").await?;
 
         Self::validate_posting_accounts(
-            &mut tx,
+            tx,
             entry.lines.iter().map(|line| line.account_id).collect(),
         )
         .await?;
@@ -1733,7 +1911,7 @@ impl PgGeneralLedgerRepository {
 
         for line in &entry.lines {
             self.update_account_balance_tx(
-                &mut tx,
+                tx,
                 line.account_id,
                 line.credit_amount,
                 line.debit_amount,
@@ -1761,9 +1939,7 @@ impl PgGeneralLedgerRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_journal_entry_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::load_journal_entry_tx(tx, id).await
     }
 
     pub async fn reverse_journal_entry_async(
@@ -1818,6 +1994,16 @@ impl PgGeneralLedgerRepository {
         &self,
         input: CreateAutoPostingConfig,
     ) -> Result<AutoPostingConfig> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let config = Self::set_auto_posting_config_tx(&mut tx, &input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(config)
+    }
+
+    pub(super) async fn set_auto_posting_config_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: &CreateAutoPostingConfig,
+    ) -> Result<AutoPostingConfig> {
         let id = Uuid::new_v4();
         let now = Utc::now();
 
@@ -1826,13 +2012,12 @@ impl PgGeneralLedgerRepository {
         // `is_active` rows and the un-ordered getter returned an arbitrary
         // one — so "setting" the config did not reliably change which config
         // governed auto-posting.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query("SELECT pg_advisory_xact_lock(42420018)")
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
-        let accounts = crate::ledger_posting::config_accounts(&input)?;
+        let accounts = crate::ledger_posting::config_accounts(input)?;
         for (account, expected) in accounts {
             let (kind, status, posting, header): (String, String, bool, bool) = sqlx::query_as(
                 "SELECT account_type, status, is_posting, is_header FROM gl_accounts WHERE id = $1 FOR SHARE")
@@ -1880,11 +2065,10 @@ impl PgGeneralLedgerRepository {
         .await
         .map_err(map_db_error)?;
 
-        let config =
-            Self::get_auto_posting_config_tx(&mut tx).await?.ok_or(CommerceError::NotFound)?;
+        let config = Self::get_auto_posting_config_tx(tx).await?.ok_or(CommerceError::NotFound)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "ledger.auto_posting_config_updated.v1",
                 aggregate_type: "gl_auto_posting_config",
@@ -1898,7 +2082,6 @@ impl PgGeneralLedgerRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(config)
     }
 
@@ -2319,93 +2502,8 @@ impl PgGeneralLedgerRepository {
         start_date: NaiveDate,
         end_date: NaiveDate,
     ) -> Result<IncomeStatement> {
-        super::ledger_fx::require_reconciled(&self.pool, end_date).await?;
-        let rows =
-            sqlx::query_as::<_, (Uuid, String, String, String, Option<String>, Decimal, Decimal)>(
-                "SELECT a.id, a.account_number, a.name, a.account_type, a.account_sub_type,
-                    COALESCE(SUM(l.debit_amount), 0) AS total_debits,
-                    COALESCE(SUM(l.credit_amount), 0) AS total_credits
-             FROM gl_accounts a
-             LEFT JOIN gl_journal_entry_lines l ON a.id = l.account_id
-             LEFT JOIN gl_journal_entries je ON l.journal_entry_id = je.id
-             WHERE a.is_posting = TRUE
-               AND a.account_type IN ('revenue', 'expense')
-               AND (je.status IN ('posted', 'reversed') OR je.id IS NULL)
-               AND (je.entry_type != 'closing' OR je.id IS NULL)
-               AND (je.entry_date >= $1 AND je.entry_date <= $2 OR je.id IS NULL)
-             GROUP BY a.id
-             ORDER BY a.account_number",
-            )
-            .bind(start_date)
-            .bind(end_date)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-
-        let mut revenue_lines = Vec::new();
-        let mut expense_lines = Vec::new();
-        let mut total_revenue = Decimal::ZERO;
-        let mut total_expenses = Decimal::ZERO;
-
-        for (id, number, name, account_type, sub_type, total_debits, total_credits) in rows {
-            let account_type: AccountType = account_type.parse().map_err(|e| {
-                CommerceError::DatabaseError(format!(
-                    "Invalid gl_account.account_type '{}': {}",
-                    account_type, e
-                ))
-            })?;
-            let amount = match account_type {
-                AccountType::Revenue => total_credits - total_debits,
-                AccountType::Expense => total_debits - total_credits,
-                _ => Decimal::ZERO,
-            };
-
-            if amount == Decimal::ZERO {
-                continue;
-            }
-
-            let line = IncomeStatementLine {
-                account_id: id,
-                account_number: number,
-                account_name: name,
-                account_sub_type: match sub_type {
-                    Some(value) if !value.trim().is_empty() => {
-                        Some(value.parse().map_err(|e| {
-                            CommerceError::DatabaseError(format!(
-                                "Invalid gl_account.account_sub_type '{}': {}",
-                                value, e
-                            ))
-                        })?)
-                    }
-                    _ => None,
-                },
-                amount,
-                indent_level: 0,
-                is_total: false,
-            };
-
-            match account_type {
-                AccountType::Revenue => {
-                    total_revenue += amount;
-                    revenue_lines.push(line);
-                }
-                AccountType::Expense => {
-                    total_expenses += amount;
-                    expense_lines.push(line);
-                }
-                _ => {}
-            }
-        }
-
-        Ok(IncomeStatement {
-            period_start: start_date,
-            period_end: end_date,
-            total_revenue,
-            total_expenses,
-            net_income: total_revenue - total_expenses,
-            revenue_lines,
-            expense_lines,
-        })
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::income_statement_on(&mut conn, start_date, end_date).await
     }
 
     pub async fn get_account_balance_async(
@@ -2486,6 +2584,17 @@ impl PgGeneralLedgerRepository {
     ) -> Result<JournalEntry> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let result = super::ledger_close::close(&mut tx, self, period_id, closed_by).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub async fn reclose_period_async(
+        &self,
+        period_id: Uuid,
+        closed_by: &str,
+    ) -> Result<JournalEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = super::ledger_close::reclose(&mut tx, self, period_id, closed_by).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
@@ -2721,6 +2830,10 @@ impl GeneralLedgerRepository for PgGeneralLedgerRepository {
 
     fn run_period_close(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
         block_on(self.run_period_close_async(period_id, closed_by))
+    }
+
+    fn reclose_period(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
+        block_on(self.reclose_period_async(period_id, closed_by))
     }
 
     fn preview_revaluation(

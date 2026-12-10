@@ -43,6 +43,138 @@ pub struct SqliteCostAccountingRepository {
 }
 
 impl SqliteCostAccountingRepository {
+    pub(super) fn get_item_cost_on(
+        &self,
+        conn: &rusqlite::Connection,
+        sku: &str,
+    ) -> Result<Option<ItemCost>> {
+        let result = conn.query_row(
+            "SELECT id, sku, cost_method, standard_cost, average_cost, last_cost,
+                    material_cost, labor_cost, overhead_cost, currency, effective_date,
+                    created_at, updated_at
+             FROM item_costs WHERE sku = ?",
+            [sku],
+            |row| self.row_to_item_cost(row),
+        );
+
+        match result {
+            Ok(item) => Ok(Some(item)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn set_item_cost_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: SetItemCost,
+    ) -> Result<ItemCost> {
+        let now = Utc::now();
+        let sku = input.sku.clone();
+        // The existence check and the write share one IMMEDIATE transaction:
+        // as a read-modify-write on a UNIQUE sku, doing them on separate
+        // pooled connections let two concurrent callers both observe "absent"
+        // and race on the INSERT.
+        (|| -> rusqlite::Result<_> {
+            super::stock_cost::guard_master(tx, &input, false)?;
+            Self::set_item_cost_with_conn(tx, input.clone(), now)
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_item_cost_on(tx, &sku)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn update_average_cost_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+        quantity: Decimal,
+        unit_cost: Decimal,
+    ) -> Result<ItemCost> {
+        Self::validate_sku(sku)?;
+        Self::validate_cost("unit_cost", unit_cost)?;
+        let now = Utc::now();
+
+        // Ensure item cost exists
+        let existing = self.get_item_cost_on(tx, sku)?;
+        if existing.is_none() {
+            self.set_item_cost_in_tx(
+                tx,
+                SetItemCost {
+                    sku: sku.to_string(),
+                    standard_cost: Some(unit_cost),
+                    ..Default::default()
+                },
+            )?;
+        }
+
+        // Read the current on-hand quantity and average cost, compute the new
+        // weighted average, and write it back inside ONE `IMMEDIATE` transaction,
+        // so two concurrent receipts for the same SKU serialize instead of both
+        // reading the same `average_cost` and one clobbering the other — a lost
+        // update that corrupts the weighted-average cost.
+        let sku_param = sku.to_string();
+        let now_str = now.to_rfc3339();
+        (|| -> rusqlite::Result<_> {
+            let sku_params: [&dyn rusqlite::ToSql; 1] = [&sku_param];
+            // On-hand quantity lives in `inventory_balances` (per location), keyed
+            // by `item_id`; `inventory_items` has no `quantity_on_hand` column, so
+            // the previous query errored on every call. Sum the balances for the
+            // SKU across locations.
+            let current_qty = sum_decimal_query(
+                tx,
+                "SELECT b.quantity_on_hand FROM inventory_balances b \
+                 JOIN inventory_items i ON b.item_id = i.id WHERE i.sku = ?",
+                &sku_params,
+                "inventory_balance",
+                "quantity_on_hand",
+            )
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            let avg_str: String = tx.query_row(
+                "SELECT COALESCE(average_cost, '0') FROM item_costs WHERE sku = ?",
+                [&sku_param],
+                |row| row.get(0),
+            )?;
+            let current_avg = parse_decimal_strict(&avg_str, "item_cost", "average_cost")
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+
+            let total_qty = current_qty + quantity;
+            let new_avg = if total_qty > Decimal::ZERO {
+                ((current_avg * current_qty) + (unit_cost * quantity)) / total_qty
+            } else {
+                unit_cost
+            };
+
+            tx.execute(
+                "UPDATE item_costs SET average_cost = ?, last_cost = ?, updated_at = ? WHERE sku = ?",
+                rusqlite::params![
+                    new_avg.to_string(),
+                    unit_cost.to_string(),
+                    now_str,
+                    sku_param,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "item_cost.average_updated",
+                    aggregate_type: "item_cost",
+                    aggregate_id: &sku_param,
+                    payload: serde_json::json!({
+                        "sku": &sku_param,
+                        "quantity": quantity.to_string(),
+                        "unit_cost": unit_cost.to_string(),
+                        "previous_average_cost": current_avg.to_string(),
+                        "new_average_cost": new_avg.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })().map_err(map_db_error)?;
+
+        self.get_item_cost_on(tx, sku)?.ok_or(CommerceError::NotFound)
+    }
+
     /// Reject a blank SKU (a record keyed on "" is reachable by no real item)
     /// and any negative cost component: a negative standard cost seeds
     /// average/last cost, so inventory valuation would go negative. Zero is a
@@ -531,35 +663,13 @@ impl CostAccountingRepository for SqliteCostAccountingRepository {
 
     fn get_item_cost(&self, sku: &str) -> Result<Option<ItemCost>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, sku, cost_method, standard_cost, average_cost, last_cost,
-                    material_cost, labor_cost, overhead_cost, currency, effective_date,
-                    created_at, updated_at
-             FROM item_costs WHERE sku = ?",
-            [sku],
-            |row| self.row_to_item_cost(row),
-        );
-
-        match result {
-            Ok(item) => Ok(Some(item)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_item_cost_on(&conn, sku)
     }
 
     fn set_item_cost(&self, input: SetItemCost) -> Result<ItemCost> {
-        let now = Utc::now();
-        let sku = input.sku.clone();
-        // The existence check and the write share one IMMEDIATE transaction:
-        // as a read-modify-write on a UNIQUE sku, doing them on separate
-        // pooled connections let two concurrent callers both observe "absent"
-        // and race on the INSERT.
         with_immediate_transaction(&self.pool, |tx| {
-            super::stock_cost::guard_master(tx, &input, false)?;
-            Self::set_item_cost_with_conn(tx, input.clone(), now)
-        })?;
-
-        self.get_item_cost(&sku)?.ok_or(CommerceError::NotFound)
+            self.set_item_cost_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
     fn list_item_costs(&self, filter: ItemCostFilter) -> Result<Vec<ItemCost>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
@@ -604,85 +714,10 @@ impl CostAccountingRepository for SqliteCostAccountingRepository {
         quantity: Decimal,
         unit_cost: Decimal,
     ) -> Result<ItemCost> {
-        Self::validate_sku(sku)?;
-        Self::validate_cost("unit_cost", unit_cost)?;
-        let now = Utc::now();
-
-        // Ensure item cost exists
-        let existing = self.get_item_cost(sku)?;
-        if existing.is_none() {
-            self.set_item_cost(SetItemCost {
-                sku: sku.to_string(),
-                standard_cost: Some(unit_cost),
-                ..Default::default()
-            })?;
-        }
-
-        // Read the current on-hand quantity and average cost, compute the new
-        // weighted average, and write it back inside ONE `IMMEDIATE` transaction,
-        // so two concurrent receipts for the same SKU serialize instead of both
-        // reading the same `average_cost` and one clobbering the other — a lost
-        // update that corrupts the weighted-average cost.
-        let sku_param = sku.to_string();
-        let now_str = now.to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            let sku_params: [&dyn rusqlite::ToSql; 1] = [&sku_param];
-            // On-hand quantity lives in `inventory_balances` (per location), keyed
-            // by `item_id`; `inventory_items` has no `quantity_on_hand` column, so
-            // the previous query errored on every call. Sum the balances for the
-            // SKU across locations.
-            let current_qty = sum_decimal_query(
-                tx,
-                "SELECT b.quantity_on_hand FROM inventory_balances b \
-                 JOIN inventory_items i ON b.item_id = i.id WHERE i.sku = ?",
-                &sku_params,
-                "inventory_balance",
-                "quantity_on_hand",
-            )
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            let avg_str: String = tx.query_row(
-                "SELECT COALESCE(average_cost, '0') FROM item_costs WHERE sku = ?",
-                [&sku_param],
-                |row| row.get(0),
-            )?;
-            let current_avg = parse_decimal_strict(&avg_str, "item_cost", "average_cost")
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-
-            let total_qty = current_qty + quantity;
-            let new_avg = if total_qty > Decimal::ZERO {
-                ((current_avg * current_qty) + (unit_cost * quantity)) / total_qty
-            } else {
-                unit_cost
-            };
-
-            tx.execute(
-                "UPDATE item_costs SET average_cost = ?, last_cost = ?, updated_at = ? WHERE sku = ?",
-                rusqlite::params![
-                    new_avg.to_string(),
-                    unit_cost.to_string(),
-                    now_str,
-                    sku_param,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "item_cost.average_updated",
-                    aggregate_type: "item_cost",
-                    aggregate_id: &sku_param,
-                    payload: serde_json::json!({
-                        "sku": &sku_param,
-                        "quantity": quantity.to_string(),
-                        "unit_cost": unit_cost.to_string(),
-                        "previous_average_cost": current_avg.to_string(),
-                        "new_average_cost": new_avg.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_item_cost(sku)?.ok_or(CommerceError::NotFound)
+            self.update_average_cost_in_tx(tx, sku, quantity, unit_cost)
+                .map_err(super::bins::smuggle)
+        })
     }
 
     fn update_last_cost(&self, sku: &str, unit_cost: Decimal) -> Result<ItemCost> {

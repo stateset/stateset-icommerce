@@ -75,7 +75,9 @@ pub struct CreateTaxRateInput {
     pub tax_type: Option<String>,
     #[napi(ts_type = "ProductTaxCategory")]
     pub product_category: Option<String>,
-    pub rate: f64,
+    pub rate: Option<f64>,
+    /// Exact decimal rate. Takes precedence when supplied.
+    pub rate_exact: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub is_compound: Option<bool>,
@@ -1105,7 +1107,7 @@ impl Tax {
                 .map(|s| parse_product_tax_category(&s))
                 .transpose()?
                 .unwrap_or_default(),
-            rate: decimal_from_f64(input.rate, "tax rate")?,
+            rate: money_input(input.rate_exact.as_deref(), input.rate, "tax rate")?,
             name: input.name,
             description: input.description,
             is_compound: input.is_compound.unwrap_or(false),

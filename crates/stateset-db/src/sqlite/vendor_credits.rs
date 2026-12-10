@@ -21,6 +21,243 @@ pub struct SqliteVendorCreditRepository {
 }
 
 impl SqliteVendorCreditRepository {
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateVendorCredit,
+    ) -> rusqlite::Result<VendorCredit> {
+        if input.amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "vendor credit amount must be positive".into(),
+            )));
+        }
+        let id = VendorCreditId::new();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let number = format!("VC-{}", &id_str[..8]);
+        let currency = resolve_currency_in_tx(input.currency, tx)?;
+        if let Some(return_id) = input.vendor_return_id {
+            super::vendor_return_stock::validate_credit_link(
+                tx,
+                input.supplier_id,
+                return_id,
+                input.amount,
+                currency,
+                &now_str,
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO vendor_credits (id, number, supplier_id, vendor_return_id, amount, remaining, currency, status, memo, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &number,
+                input.supplier_id.to_string(),
+                input.vendor_return_id.map(|v| v.to_string()),
+                input.amount.to_string(),
+                input.amount.to_string(),
+                currency.to_string(),
+                &input.memo,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+        let created = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.created",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "number": created.number,
+                    "supplier_id": created.supplier_id,
+                    "vendor_return_id": created.vendor_return_id,
+                    "amount": created.amount.to_string(),
+                    "currency": created.currency.to_string(),
+                    "status": created.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(created)
+    }
+    pub(super) fn apply_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: VendorCreditId,
+        input: &ApplyVendorCredit,
+    ) -> rusqlite::Result<VendorCredit> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let credit =
+            Self::fetch(tx, &id_str).optional()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if credit.status == VendorCreditStatus::Cancelled {
+            return Err(Self::conflict("cannot apply a cancelled vendor credit"));
+        }
+        if input.amount <= Decimal::ZERO {
+            return Err(Self::validation("application amount must be positive"));
+        }
+        if input.amount > credit.remaining {
+            return Err(Self::validation("application exceeds remaining balance"));
+        }
+        super::ap_settlement::apply(
+            tx,
+            &input.target_type.to_string(),
+            input.target_id,
+            credit.supplier_id,
+            credit.currency,
+            input.amount,
+        )?;
+        let new_remaining = credit.remaining - input.amount;
+        let new_status = Self::status_for(new_remaining, credit.status);
+        let app_id = VendorCreditApplicationId::new();
+        tx.execute(
+            "INSERT INTO vendor_credit_applications (id, vendor_credit_id, target_type, target_id, amount, reversed, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)",
+            rusqlite::params![
+                app_id.to_string(),
+                &id_str,
+                input.target_type.to_string(),
+                input.target_id.to_string(),
+                input.amount.to_string(),
+                &now,
+            ],
+        )?;
+        let rows = tx.execute(
+            "UPDATE vendor_credits SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.applied",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_id.to_string(),
+                    "target_type": input.target_type.to_string(),
+                    "target_id": input.target_id,
+                    "amount": input.amount.to_string(),
+                    "remaining": updated.remaining.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+    pub(super) fn reverse_application_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: VendorCreditId,
+        application_id: VendorCreditApplicationId,
+    ) -> rusqlite::Result<VendorCredit> {
+        let id_str = id.to_string();
+        let app_str = application_id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let row: Option<(String, i32)> = tx
+            .query_row(
+                "SELECT amount, reversed FROM vendor_credit_applications WHERE id = ? AND vendor_credit_id = ?",
+                rusqlite::params![&app_str, &id_str],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (amount_str, reversed) = row.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if reversed != 0 {
+            return Err(Self::conflict("application already reversed"));
+        }
+        let amount = parse_decimal_row(&amount_str, "supplier_application", "amount")?;
+        let credit = Self::fetch(tx, &id_str)?;
+        let (target_kind, target_id) = tx.query_row(
+            "SELECT target_type,target_id FROM vendor_credit_applications WHERE id = ?1",
+            rusqlite::params![(uuid::Uuid::from(application_id)).to_string()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    super::parse_uuid_row(&r.get::<_, String>(1)?, "stock", "id")?,
+                ))
+            },
+        )?;
+        super::ap_settlement::apply(
+            tx,
+            &target_kind,
+            target_id,
+            credit.supplier_id,
+            credit.currency,
+            -amount,
+        )?;
+        let new_remaining = credit.remaining + amount;
+        let new_status = Self::status_for(new_remaining, credit.status);
+        let app_rows = tx.execute(
+            "UPDATE vendor_credit_applications SET reversed = 1 WHERE id = ?",
+            [&app_str],
+        )?;
+        let credit_rows = tx.execute(
+            "UPDATE vendor_credits SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
+        )?;
+        if app_rows != 1 || credit_rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.application_reversed",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_id": app_str,
+                    "target_type": target_kind,
+                    "target_id": target_id,
+                    "amount": amount.to_string(),
+                    "remaining": updated.remaining.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+    pub(super) fn cancel_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: VendorCreditId,
+    ) -> rusqlite::Result<VendorCredit> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let active: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM vendor_credit_applications WHERE vendor_credit_id = ? AND reversed = 0",
+            [&id_str],
+            |r| r.get(0),
+        )?;
+        if active > 0 {
+            return Err(Self::conflict("cannot cancel a vendor credit with active applications"));
+        }
+        let rows = tx.execute(
+            "UPDATE vendor_credits SET status = 'cancelled', updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &id_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let cancelled = Self::fetch(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "vendor_credit.cancelled",
+                aggregate_type: "vendor_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": cancelled.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(cancelled)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -135,63 +372,7 @@ impl SqliteVendorCreditRepository {
 
 impl VendorCreditRepository for SqliteVendorCreditRepository {
     fn create(&self, input: CreateVendorCredit) -> Result<VendorCredit> {
-        if input.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "vendor credit amount must be positive".into(),
-            ));
-        }
-        let id = VendorCreditId::new();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let number = format!("VC-{}", &id_str[..8]);
-        with_immediate_transaction(&self.pool, |tx| {
-            let currency = resolve_currency_in_tx(input.currency, tx)?;
-            if let Some(return_id) = input.vendor_return_id {
-                super::vendor_return_stock::validate_credit_link(
-                    tx,
-                    input.supplier_id,
-                    return_id,
-                    input.amount,
-                    currency,
-                    &now_str,
-                )?;
-            }
-            tx.execute(
-                "INSERT INTO vendor_credits (id, number, supplier_id, vendor_return_id, amount, remaining, currency, status, memo, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &number,
-                    input.supplier_id.to_string(),
-                    input.vendor_return_id.map(|v| v.to_string()),
-                    input.amount.to_string(),
-                    input.amount.to_string(),
-                    currency.to_string(),
-                    &input.memo,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            let created = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "vendor_credit.created",
-                    aggregate_type: "vendor_credit",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "number": created.number,
-                        "supplier_id": created.supplier_id,
-                        "vendor_return_id": created.vendor_return_id,
-                        "amount": created.amount.to_string(),
-                        "currency": created.currency.to_string(),
-                        "status": created.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(created)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: VendorCreditId) -> Result<Option<VendorCredit>> {
@@ -229,70 +410,7 @@ impl VendorCreditRepository for SqliteVendorCreditRepository {
     }
 
     fn apply(&self, id: VendorCreditId, input: ApplyVendorCredit) -> Result<VendorCredit> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let credit =
-                Self::fetch(tx, &id_str).optional()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            if credit.status == VendorCreditStatus::Cancelled {
-                return Err(Self::conflict("cannot apply a cancelled vendor credit"));
-            }
-            if input.amount <= Decimal::ZERO {
-                return Err(Self::validation("application amount must be positive"));
-            }
-            if input.amount > credit.remaining {
-                return Err(Self::validation("application exceeds remaining balance"));
-            }
-            super::ap_settlement::apply(
-                tx,
-                &input.target_type.to_string(),
-                input.target_id,
-                credit.supplier_id,
-                credit.currency,
-                input.amount,
-            )?;
-            let new_remaining = credit.remaining - input.amount;
-            let new_status = Self::status_for(new_remaining, credit.status);
-            let app_id = VendorCreditApplicationId::new();
-            tx.execute(
-                "INSERT INTO vendor_credit_applications (id, vendor_credit_id, target_type, target_id, amount, reversed, created_at)
-                 VALUES (?, ?, ?, ?, ?, 0, ?)",
-                rusqlite::params![
-                    app_id.to_string(),
-                    &id_str,
-                    input.target_type.to_string(),
-                    input.target_id.to_string(),
-                    input.amount.to_string(),
-                    &now,
-                ],
-            )?;
-            let rows = tx.execute(
-                "UPDATE vendor_credits SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "vendor_credit.applied",
-                    aggregate_type: "vendor_credit",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "application_id": app_id.to_string(),
-                        "target_type": input.target_type.to_string(),
-                        "target_id": input.target_id,
-                        "amount": input.amount.to_string(),
-                        "remaining": updated.remaining.to_string(),
-                        "status": updated.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(updated)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::apply_tx(tx, id, &input))
     }
 
     fn list_applications(&self, id: VendorCreditId) -> Result<Vec<VendorCreditApplication>> {
@@ -313,112 +431,13 @@ impl VendorCreditRepository for SqliteVendorCreditRepository {
         id: VendorCreditId,
         application_id: VendorCreditApplicationId,
     ) -> Result<VendorCredit> {
-        let id_str = id.to_string();
-        let app_str = application_id.to_string();
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            let row: Option<(String, i32)> = tx
-                .query_row(
-                    "SELECT amount, reversed FROM vendor_credit_applications WHERE id = ? AND vendor_credit_id = ?",
-                    rusqlite::params![&app_str, &id_str],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let (amount_str, reversed) = row.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            if reversed != 0 {
-                return Err(Self::conflict("application already reversed"));
-            }
-            let amount = parse_decimal_row(&amount_str, "supplier_application", "amount")?;
-            let credit = Self::fetch(tx, &id_str)?;
-            let (target_kind, target_id) = tx.query_row(
-                "SELECT target_type,target_id FROM vendor_credit_applications WHERE id = ?1",
-                rusqlite::params![(uuid::Uuid::from(application_id)).to_string()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        super::parse_uuid_row(&r.get::<_, String>(1)?, "stock", "id")?,
-                    ))
-                },
-            )?;
-            super::ap_settlement::apply(
-                tx,
-                &target_kind,
-                target_id,
-                credit.supplier_id,
-                credit.currency,
-                -amount,
-            )?;
-            let new_remaining = credit.remaining + amount;
-            let new_status = Self::status_for(new_remaining, credit.status);
-            let app_rows = tx.execute(
-                "UPDATE vendor_credit_applications SET reversed = 1 WHERE id = ?",
-                [&app_str],
-            )?;
-            let credit_rows = tx.execute(
-                "UPDATE vendor_credits SET remaining = ?, status = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![new_remaining.to_string(), new_status.to_string(), &now, &id_str],
-            )?;
-            if app_rows != 1 || credit_rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "vendor_credit.application_reversed",
-                    aggregate_type: "vendor_credit",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "application_id": app_str,
-                        "target_type": target_kind,
-                        "target_id": target_id,
-                        "amount": amount.to_string(),
-                        "remaining": updated.remaining.to_string(),
-                        "status": updated.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(updated)
+            Self::reverse_application_tx(tx, id, application_id)
         })
     }
 
     fn cancel(&self, id: VendorCreditId) -> Result<VendorCredit> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let active: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM vendor_credit_applications WHERE vendor_credit_id = ? AND reversed = 0",
-                [&id_str],
-                |r| r.get(0),
-            )?;
-            if active > 0 {
-                return Err(Self::conflict(
-                    "cannot cancel a vendor credit with active applications",
-                ));
-            }
-            let rows = tx.execute(
-                "UPDATE vendor_credits SET status = 'cancelled', updated_at = ? WHERE id = ?",
-                rusqlite::params![&now, &id_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let cancelled = Self::fetch(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "vendor_credit.cancelled",
-                    aggregate_type: "vendor_credit",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": cancelled.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(cancelled)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_tx(tx, id))
     }
 }
 

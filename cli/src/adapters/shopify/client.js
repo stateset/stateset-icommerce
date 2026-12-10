@@ -168,7 +168,8 @@ export class ShopifyClient {
       seen.add(pageUrl);
 
       const { data, headers } = await this.get(url, requestParams);
-      const records = data[rootKey] || [];
+      const records = data?.[rootKey];
+      if (!Array.isArray(records)) throw new Error('Invalid Shopify collection response');
 
       if (records.length > 0) {
         yield records;

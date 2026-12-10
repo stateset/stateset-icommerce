@@ -46,6 +46,327 @@ struct StoreCreditTransactionRow {
 }
 
 impl PgStoreCreditRepository {
+    async fn get_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<StoreCredit>> {
+        let row = sqlx::query_as::<_, StoreCreditRow>(
+            "SELECT id, customer_id, original_balance, current_balance, currency, status, reason,
+                    reference_id, note, expires_at, created_at, updated_at
+             FROM store_credits WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_store_credit).transpose()
+    }
+    pub(super) async fn create_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateStoreCredit,
+    ) -> Result<StoreCredit> {
+        // Reject non-positive issuance with a clean ValidationError before hitting
+        // the DB CHECK constraint (matches the SQLite backend's guard).
+        if input.amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Store credit amount must be positive".to_string(),
+            ));
+        }
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        let inserted = sqlx::query(
+            "INSERT INTO store_credits
+                (id, customer_id, original_balance, current_balance, currency, status, reason,
+                 reference_id, note, expires_at, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(id)
+        .bind(input.customer_id.into_uuid())
+        .bind(input.amount)
+        .bind(input.amount)
+        .bind(input.currency.to_string())
+        .bind(StoreCreditStatus::Active.to_string())
+        .bind(input.reason.to_string())
+        .bind(&input.reference_id)
+        .bind(&input.note)
+        .bind(input.expires_at)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit row inserted, affected {inserted}"
+            )));
+        }
+
+        // Record the initial issue transaction
+        let txn_id = Uuid::new_v4();
+        let txn_inserted = sqlx::query(
+            "INSERT INTO store_credit_transactions
+                (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(txn_id)
+        .bind(id)
+        .bind(input.amount)
+        .bind(input.amount)
+        .bind(StoreCreditTransactionType::Issue.to_string())
+        .bind(&input.reference_id)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if txn_inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit issue transaction inserted, affected {txn_inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.created",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "customer_id": input.customer_id.to_string(),
+                    "transaction_id": txn_id.to_string(),
+                    "original_balance": input.amount.to_string(),
+                    "currency": input.currency.to_string(),
+                    "reason": input.reason.to_string(),
+                    "status": StoreCreditStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn adjust_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: AdjustStoreCredit,
+    ) -> Result<StoreCredit> {
+        let now = Utc::now();
+
+        // Fetch current balance inside transaction for consistency
+        let (current_balance, status_str): (Decimal, String) = sqlx::query_as(
+            "SELECT current_balance, status FROM store_credits WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let current_status: StoreCreditStatus = status_str.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid store_credit.status '{status_str}': {e}"))
+        })?;
+        if matches!(current_status, StoreCreditStatus::Voided | StoreCreditStatus::Expired) {
+            return Err(CommerceError::ValidationError(
+                "Cannot adjust a voided or expired store credit".to_string(),
+            ));
+        }
+
+        let new_balance = current_balance + input.amount;
+
+        if new_balance < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Adjustment would result in negative balance".to_string(),
+            ));
+        }
+
+        let status = if new_balance == Decimal::ZERO {
+            StoreCreditStatus::Depleted
+        } else {
+            StoreCreditStatus::Active
+        };
+
+        let updated = sqlx::query(
+            "UPDATE store_credits SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
+        )
+        .bind(new_balance)
+        .bind(status.to_string())
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit row updated on adjust, affected {updated}"
+            )));
+        }
+
+        let txn_id = Uuid::new_v4();
+        let txn_inserted = sqlx::query(
+            "INSERT INTO store_credit_transactions
+                (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(txn_id)
+        .bind(id)
+        .bind(input.amount)
+        .bind(new_balance)
+        .bind(StoreCreditTransactionType::Adjust.to_string())
+        .bind(&input.reference_id)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if txn_inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit adjust transaction inserted, affected {txn_inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.adjusted",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "transaction_id": txn_id.to_string(),
+                    "amount": input.amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+    pub(super) async fn apply_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        amount: Decimal,
+        reference_id: Option<String>,
+    ) -> Result<StoreCreditTransaction> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Apply amount must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+
+        // Lock the row and fetch current balance
+        let (current_balance, status_str, expires_at): (Decimal, String, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                "SELECT current_balance, status, expires_at FROM store_credits WHERE id = $1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        let current_status: StoreCreditStatus = status_str.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid store_credit.status '{status_str}': {e}"))
+        })?;
+        if current_status != StoreCreditStatus::Active {
+            return Err(CommerceError::ValidationError("Store credit is not active".to_string()));
+        }
+        if expires_at.is_some_and(|exp| exp < now) {
+            return Err(CommerceError::ValidationError("Store credit has expired".to_string()));
+        }
+
+        if current_balance < amount {
+            return Err(CommerceError::ValidationError(
+                "Insufficient store credit balance".to_string(),
+            ));
+        }
+
+        let new_balance = current_balance - amount;
+        let status = if new_balance == Decimal::ZERO {
+            StoreCreditStatus::Depleted
+        } else {
+            StoreCreditStatus::Active
+        };
+
+        let updated = sqlx::query(
+            "UPDATE store_credits SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
+        )
+        .bind(new_balance)
+        .bind(status.to_string())
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit row updated on apply, affected {updated}"
+            )));
+        }
+
+        let txn_id = Uuid::new_v4();
+        let debit_amount = -amount;
+
+        let txn_inserted = sqlx::query(
+            "INSERT INTO store_credit_transactions
+                (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(txn_id)
+        .bind(id)
+        .bind(debit_amount)
+        .bind(new_balance)
+        .bind(StoreCreditTransactionType::Apply.to_string())
+        .bind(&reference_id)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        if txn_inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 store credit apply transaction inserted, affected {txn_inserted}"
+            )));
+        }
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "store_credit.applied",
+                aggregate_type: "store_credit",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "store_credit_id": id_str,
+                    "transaction_id": txn_id.to_string(),
+                    "amount": debit_amount.to_string(),
+                    "balance_after": new_balance.to_string(),
+                    "status": status.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        // Fetch and return the transaction
+        let row = sqlx::query_as::<_, StoreCreditTransactionRow>(
+            "SELECT id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at
+             FROM store_credit_transactions WHERE id = $1",
+        )
+        .bind(txn_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        Self::row_to_transaction(row)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -128,108 +449,15 @@ impl PgStoreCreditRepository {
     // ---- async implementations ----
 
     pub async fn create_async(&self, input: CreateStoreCredit) -> Result<StoreCredit> {
-        // Reject non-positive issuance with a clean ValidationError before hitting
-        // the DB CHECK constraint (matches the SQLite backend's guard).
-        if input.amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Store credit amount must be positive".to_string(),
-            ));
-        }
-
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let inserted = sqlx::query(
-            "INSERT INTO store_credits
-                (id, customer_id, original_balance, current_balance, currency, status, reason,
-                 reference_id, note, expires_at, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-        )
-        .bind(id)
-        .bind(input.customer_id.into_uuid())
-        .bind(input.amount)
-        .bind(input.amount)
-        .bind(input.currency.to_string())
-        .bind(StoreCreditStatus::Active.to_string())
-        .bind(input.reason.to_string())
-        .bind(&input.reference_id)
-        .bind(&input.note)
-        .bind(input.expires_at)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 store credit row inserted, affected {inserted}"
-            )));
-        }
-
-        // Record the initial issue transaction
-        let txn_id = Uuid::new_v4();
-        let txn_inserted = sqlx::query(
-            "INSERT INTO store_credit_transactions
-                (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(txn_id)
-        .bind(id)
-        .bind(input.amount)
-        .bind(input.amount)
-        .bind(StoreCreditTransactionType::Issue.to_string())
-        .bind(&input.reference_id)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if txn_inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 store credit issue transaction inserted, affected {txn_inserted}"
-            )));
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "store_credit.created",
-                aggregate_type: "store_credit",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "store_credit_id": id_str,
-                    "customer_id": input.customer_id.to_string(),
-                    "transaction_id": txn_id.to_string(),
-                    "original_balance": input.amount.to_string(),
-                    "currency": input.currency.to_string(),
-                    "reason": input.reason.to_string(),
-                    "status": StoreCreditStatus::Active.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::create_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn get_async(&self, id: Uuid) -> Result<Option<StoreCredit>> {
-        let row = sqlx::query_as::<_, StoreCreditRow>(
-            "SELECT id, customer_id, original_balance, current_balance, currency, status, reason,
-                    reference_id, note, expires_at, created_at, updated_at
-             FROM store_credits WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_store_credit).transpose()
+        let mut conn = self.pool.acquire().await.map_err(map_db_error)?;
+        Self::get_on(&mut conn, id).await
     }
 
     pub async fn list_async(&self, filter: StoreCreditFilter) -> Result<Vec<StoreCredit>> {
@@ -266,103 +494,10 @@ impl PgStoreCreditRepository {
     }
 
     pub async fn adjust_async(&self, id: Uuid, input: AdjustStoreCredit) -> Result<StoreCredit> {
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // Fetch current balance inside transaction for consistency
-        let (current_balance, status_str): (Decimal, String) = sqlx::query_as(
-            "SELECT current_balance, status FROM store_credits WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let current_status: StoreCreditStatus = status_str.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid store_credit.status '{status_str}': {e}"))
-        })?;
-        if matches!(current_status, StoreCreditStatus::Voided | StoreCreditStatus::Expired) {
-            return Err(CommerceError::ValidationError(
-                "Cannot adjust a voided or expired store credit".to_string(),
-            ));
-        }
-
-        let new_balance = current_balance + input.amount;
-
-        if new_balance < Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Adjustment would result in negative balance".to_string(),
-            ));
-        }
-
-        let status = if new_balance == Decimal::ZERO {
-            StoreCreditStatus::Depleted
-        } else {
-            StoreCreditStatus::Active
-        };
-
-        let updated = sqlx::query(
-            "UPDATE store_credits SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
-        )
-        .bind(new_balance)
-        .bind(status.to_string())
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if updated != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 store credit row updated on adjust, affected {updated}"
-            )));
-        }
-
-        let txn_id = Uuid::new_v4();
-        let txn_inserted = sqlx::query(
-            "INSERT INTO store_credit_transactions
-                (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(txn_id)
-        .bind(id)
-        .bind(input.amount)
-        .bind(new_balance)
-        .bind(StoreCreditTransactionType::Adjust.to_string())
-        .bind(&input.reference_id)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if txn_inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 store credit adjust transaction inserted, affected {txn_inserted}"
-            )));
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "store_credit.adjusted",
-                aggregate_type: "store_credit",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "store_credit_id": id_str,
-                    "transaction_id": txn_id.to_string(),
-                    "amount": input.amount.to_string(),
-                    "balance_after": new_balance.to_string(),
-                    "status": status.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::adjust_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     pub async fn apply_async(
@@ -371,122 +506,10 @@ impl PgStoreCreditRepository {
         amount: Decimal,
         reference_id: Option<String>,
     ) -> Result<StoreCreditTransaction> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Apply amount must be positive".to_string(),
-            ));
-        }
-
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // Lock the row and fetch current balance
-        let (current_balance, status_str, expires_at): (Decimal, String, Option<DateTime<Utc>>) =
-            sqlx::query_as(
-                "SELECT current_balance, status, expires_at FROM store_credits WHERE id = $1 FOR UPDATE",
-            )
-            .bind(id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        let current_status: StoreCreditStatus = status_str.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid store_credit.status '{status_str}': {e}"))
-        })?;
-        if current_status != StoreCreditStatus::Active {
-            return Err(CommerceError::ValidationError("Store credit is not active".to_string()));
-        }
-        if expires_at.is_some_and(|exp| exp < now) {
-            return Err(CommerceError::ValidationError("Store credit has expired".to_string()));
-        }
-
-        if current_balance < amount {
-            return Err(CommerceError::ValidationError(
-                "Insufficient store credit balance".to_string(),
-            ));
-        }
-
-        let new_balance = current_balance - amount;
-        let status = if new_balance == Decimal::ZERO {
-            StoreCreditStatus::Depleted
-        } else {
-            StoreCreditStatus::Active
-        };
-
-        let updated = sqlx::query(
-            "UPDATE store_credits SET current_balance = $1, status = $2, updated_at = $3 WHERE id = $4",
-        )
-        .bind(new_balance)
-        .bind(status.to_string())
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if updated != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 store credit row updated on apply, affected {updated}"
-            )));
-        }
-
-        let txn_id = Uuid::new_v4();
-        let debit_amount = -amount;
-
-        let txn_inserted = sqlx::query(
-            "INSERT INTO store_credit_transactions
-                (id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(txn_id)
-        .bind(id)
-        .bind(debit_amount)
-        .bind(new_balance)
-        .bind(StoreCreditTransactionType::Apply.to_string())
-        .bind(&reference_id)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .rows_affected();
-        if txn_inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 store credit apply transaction inserted, affected {txn_inserted}"
-            )));
-        }
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &mut tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "store_credit.applied",
-                aggregate_type: "store_credit",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "store_credit_id": id_str,
-                    "transaction_id": txn_id.to_string(),
-                    "amount": debit_amount.to_string(),
-                    "balance_after": new_balance.to_string(),
-                    "status": status.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let result = Self::apply_tx(&mut tx, id, amount, reference_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        // Fetch and return the transaction
-        let row = sqlx::query_as::<_, StoreCreditTransactionRow>(
-            "SELECT id, store_credit_id, amount, balance_after, transaction_type, reference_id, created_at
-             FROM store_credit_transactions WHERE id = $1",
-        )
-        .bind(txn_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        Self::row_to_transaction(row)
+        Ok(result)
     }
 
     pub async fn get_transactions_async(

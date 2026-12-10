@@ -203,6 +203,12 @@ export const AGENTIC_RUNTIME_TOOLS = [
       'Replay a previously logged mutating tool call from the deterministic replay log, with dry-run by default.',
     inputSchema: {
       eventId: z.string().optional().describe('Replay a specific event id'),
+      originalParams: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe(
+          'Original arguments for an operation whose private payload was omitted from history',
+        ),
       requestId: z.string().optional().describe('Replay the latest mutation for this request id'),
       tool: z.string().optional().describe('Replay the latest mutation for this tool'),
       dryRun: z
@@ -217,11 +223,12 @@ export const AGENTIC_RUNTIME_TOOLS = [
         .describe('Include before/after hook execution during replay'),
       sessionId: z.string().optional().describe('Optional correlation session id'),
     },
-    permission: 'read',
+    permission: 'write',
     policyDomain: 'agentic',
     handler: async ({ params, replayMutationToolCall }) => {
       return replayMutationToolCall({
         eventId: params?.eventId || null,
+        originalParams: params?.originalParams,
         requestId: params?.requestId || null,
         tool: params?.tool || null,
         dryRun: params?.dryRun ?? true,
@@ -417,13 +424,13 @@ export const AGENTIC_RUNTIME_TOOLS = [
     },
     permission: 'write',
     policyDomain: 'agentic',
-    handler: async ({ params, executeAgenticPlan }) => {
+    handler: async ({ params, extra, executeAgenticPlan }) => {
       return executeAgenticPlan({
         steps: params?.steps || [],
         dryRun: params?.dryRun ?? true,
         stopOnFailure: params?.stopOnFailure ?? true,
         rollbackOnFailure: params?.rollbackOnFailure ?? true,
-        requestId: params?.requestId,
+        requestId: params?.requestId ?? extra?.kernelIdempotencyKey ?? extra?.idempotencyKey,
         sessionId: params?.sessionId,
         slaLevel: params?.slaLevel || null,
         costBudget: params?.costBudget,

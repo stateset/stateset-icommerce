@@ -448,13 +448,20 @@ export interface KernelResolveA2ADisputePayload {
  * (`stateset_embedded::Commerce::execute_kernel_command`). Any other
  * `command_type` is rejected before a repository is reached.
  */
-export type KernelCommandType = KernelCommand['command_type']
+export type KernelCommandType = KernelNativeCommandType
 
 /**
  * A governed command: the envelope discriminated by `command_type`, each
  * variant carrying its own payload shape.
  */
-export type KernelCommand =
+export type KernelCommand = KernelTypedCommand | KernelCommandEnvelope<
+  Exclude<KernelNativeCommandType, KernelTypedCommand['command_type']>,
+  Record<string, unknown>
+>
+
+/** Commands with detailed TypeScript payload interfaces. The native dispatcher
+ * validates the corresponding Rust payload for every other command. */
+export type KernelTypedCommand =
   | KernelCommandEnvelope<'inventory.item.create', KernelCreateInventoryItemPayload>
   | KernelCommandEnvelope<'products.create', KernelCreateProductPayload>
   | KernelCommandEnvelope<'payments.create', KernelCreatePaymentPayload>
@@ -540,7 +547,42 @@ export interface KernelPolicy {
 // ---------------------------------------------------------------------------
 
 /** Outcome category recorded in a receipt (`ExecutionStatus`). */
-export type KernelExecutionStatus = 'previewed' | 'succeeded' | 'rejected' | 'failed'
+export interface KernelHostIntent {
+  args_digest: string
+  context_digest: string
+  effect: Record<string, unknown>
+}
+
+export interface KernelHostEvidence {
+  outcome: 'confirmed' | 'failed' | 'unknown'
+  result_digest: string
+  summary: Record<string, unknown>
+}
+
+export type KernelHostCommand = KernelCommandEnvelope<KernelHostCommandType, KernelHostIntent>
+export type KernelHostReconciliation = KernelCommandEnvelope<'kernel.host_effect.reconcile', {
+  original_idempotency_key: string
+  expected_receipt_id: string
+  evidence: KernelHostEvidence
+}>
+export type KernelHostReceipt = Omit<KernelReceipt,'command_type' | 'result'> & {
+  command_type: KernelHostCommand['command_type']
+  result: {intent: KernelHostIntent, claim_hash: string, evidence: KernelHostEvidence | null} | null
+}
+export type KernelHostReconciliationReceipt = Omit<KernelReceipt,'command_type' | 'result'> & {
+  command_type: 'kernel.host_effect.reconcile'
+  result: string | null
+}
+export interface KernelHostBegin {
+  receipt: KernelHostReceipt
+  claim_token?: string
+}
+export interface KernelHostFinish {
+  claim_token: string
+  evidence: KernelHostEvidence
+}
+
+export type KernelExecutionStatus = 'pending' | 'previewed' | 'succeeded' | 'rejected' | 'failed'
 
 /** Machine-readable retry guidance (`RetryDisposition`). */
 export type KernelRetryDisposition = 'never' | 'same_key' | 'after_conflict' | 'after_delay'
@@ -583,7 +625,9 @@ export interface KernelReceipt {
   idempotency_key: string
   command_type: KernelCommandType
   status: KernelExecutionStatus
-  result: Record<string, unknown> | null
+  result: Record<string, unknown> | unknown[] | string | number | boolean | null
+  /** Returned once to the authorized station-pairing caller. Omitted from the durable receipt and retries. */
+  one_time_token?: string
   /** Stable code such as `"kernel.commitment_amount_mismatch"`; never parse prose. */
   error_code: string | null
   error_message: string | null

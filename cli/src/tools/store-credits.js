@@ -8,6 +8,7 @@
  * decimal strings.
  */
 
+import { decimalString, positiveDecimalString } from '../utils/decimal-schema.js';
 import { z } from 'zod';
 import { applyRequired } from '../utils/apply-guard.js';
 
@@ -65,7 +66,7 @@ export const storeCreditTools = [
     description: 'Issue store credit to a customer.',
     inputSchema: {
       customerId: z.string().min(1).describe('Customer ID'),
-      amount: z.number().positive().describe('Credit amount'),
+      amount: z.union([positiveDecimalString, z.number().positive()]).describe('Credit amount'),
       currency: z
         .string()
         .min(1)
@@ -158,7 +159,9 @@ export const storeCreditTools = [
     description: 'Adjust a store credit balance (add or subtract).',
     inputSchema: {
       creditId: z.string().min(1).describe('Store credit ID'),
-      amount: z.number().describe('Adjustment amount (positive to add, negative to subtract)'),
+      amount: z
+        .union([decimalString, z.number()])
+        .describe('Adjustment amount (positive to add, negative to subtract)'),
       reason: z
         .string()
         .min(1)
@@ -190,7 +193,9 @@ export const storeCreditTools = [
         .string()
         .min(1)
         .describe('Order ID to apply credit to (recorded as the transaction reference)'),
-      amount: z.number().positive().describe('Amount of credit to apply'),
+      amount: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Amount of credit to apply'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {

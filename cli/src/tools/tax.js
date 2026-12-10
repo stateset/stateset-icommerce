@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod';
+import { nonnegativeDecimalString } from '../utils/decimal-schema.js';
 
 const providerMoney = z
   .union([z.string().regex(/^\d{1,40}(?:\.\d{1,36})?$/), z.number().nonnegative().finite()])
@@ -417,7 +418,7 @@ export const taxTools = [
       jurisdictionId: z.string().min(1).describe('Jurisdiction ID'),
       taxType: z.string().min(1).describe('Tax type'),
       productCategory: z.string().optional().describe('Optional product category'),
-      rate: z.number().min(0).describe('Tax rate as decimal'),
+      rate: z.union([nonnegativeDecimalString, z.number().min(0)]).describe('Tax rate as decimal'),
       name: z.string().min(1).describe('Rate name'),
       isCompound: z.boolean().optional().describe('Whether the rate compounds'),
       effectiveFrom: z
@@ -442,6 +443,10 @@ export const taxTools = [
       });
       if (!allowApply) {
         return applyRequired('Create tax rate', input);
+      }
+      if (typeof input.rate === 'string') {
+        input.rateExact = input.rate;
+        delete input.rate;
       }
       const rate = await commerce.tax.createRate(input);
       return { success: true, message: 'Tax rate created', rate };

@@ -20,6 +20,353 @@ pub struct SqliteTransferOrderRepository {
 }
 
 impl SqliteTransferOrderRepository {
+    pub(super) fn receive_line_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: TransferOrderId,
+        item_id: TransferOrderItemId,
+        quantity: Decimal,
+    ) -> rusqlite::Result<TransferOrder> {
+        if quantity <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "receive quantity must be positive".into(),
+            )));
+        }
+        let id_str = id.to_string();
+        let item_str = item_id.to_string();
+        let now = Utc::now().to_rfc3339();
+        // Decide on the order status under the same write transaction that
+        // records the receipt: units cannot be booked in against a transfer
+        // order that a concurrent cancel has already closed.
+        let status: String =
+            tx.query_row("SELECT status FROM transfer_orders WHERE id = ?", [&id_str], |row| {
+                row.get(0)
+            })?;
+        if status != TransferOrderStatus::InTransit.to_string()
+            && status != TransferOrderStatus::PartiallyReceived.to_string()
+        {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "Cannot receive against a transfer order in status {status}"
+                )),
+            )));
+        }
+        let row: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT quantity, quantity_shipped, quantity_received FROM transfer_order_items WHERE id = ? AND transfer_order_id = ?",
+                rusqlite::params![&item_str, &id_str],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((expected, shipped, current)) = row else {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        };
+        let expected = parse_decimal_row(&expected, "transfer_order_item", "quantity")?;
+        let shipped = parse_decimal_row(&shipped, "transfer_order_item", "quantity_shipped")?;
+        let current = parse_decimal_row(&current, "transfer_order_item", "quantity_received")?;
+        let new_received = current.checked_add(quantity).ok_or_else(|| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::ValidationError(
+                "Transfer receipt quantity exceeds decimal range".into(),
+            )))
+        })?;
+        if new_received > expected {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "receiving {quantity} would exceed the {expected} expected on this line ({current} already received)"
+                )),
+            )));
+        }
+        if new_received > shipped {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "receiving {quantity} would exceed the {shipped} shipped on this line ({current} already received)"
+                )),
+            )));
+        }
+        let order = Self::load_full(tx, &id_str)?;
+        let item = order
+            .items
+            .iter()
+            .find(|item| item.id == item_id)
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        Self::post_stock(tx, &order, item, quantity, true, &now)?;
+        tx.execute(
+            "UPDATE transfer_order_items SET quantity_received = ? WHERE id = ?",
+            rusqlite::params![new_received.to_string(), &item_str],
+        )?;
+
+        // Recompute order status from line receipts.
+        let order = Self::load_full(tx, &id_str)?;
+        let derived = order.derive_receipt_status();
+        let received_at =
+            if derived == TransferOrderStatus::Received { Some(now.clone()) } else { None };
+        tx.execute(
+            "UPDATE transfer_orders SET status = ?, received_at = COALESCE(?, received_at), updated_at = ? WHERE id = ?",
+            rusqlite::params![derived.to_string(), received_at, &now, &id_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.line_received",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "item_id": &item_str,
+                    "quantity": quantity.to_string(),
+                    "new_received": new_received.to_string(),
+                    "status": derived.to_string(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+
+    pub(super) fn complete_receiving_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: TransferOrderId,
+    ) -> rusqlite::Result<TransferOrder> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let order = Self::load_full(tx, &id_str)?;
+        if !matches!(
+            order.status,
+            TransferOrderStatus::InTransit | TransferOrderStatus::PartiallyReceived
+        ) {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Only in-transit transfers can close receiving".into(),
+            )));
+        }
+        Self::stock_locations(&order)?;
+        for item in &order.items {
+            let missing = item.quantity_shipped - item.quantity_received;
+            tx.execute(
+                "UPDATE transfer_order_items SET quantity_variance = ?1 WHERE id = ?2",
+                rusqlite::params![missing.to_string(), item.id.to_string()],
+            )?;
+            if missing > Decimal::ZERO {
+                super::stock_move::post(
+                    tx,
+                    &crate::stock_move::StockMove {
+                        id: uuid::Uuid::new_v4(),
+                        sku: &item.sku,
+                        lot_id: item.lot_id,
+                        from: None,
+                        to: None,
+                        quantity: missing,
+                        release_reserved: Decimal::ZERO,
+                        reserve_received: Decimal::ZERO,
+                        movement_type: stateset_core::MovementType::Adjustment,
+                        lot_effect: crate::stock_move::LotEffect::TransitLoss,
+                        check_sellable: false,
+                        reference_type: Some("transfer_shortage"),
+                        reference_id: Some(id.into()),
+                        reference_label: None,
+                        reason: Some("transfer shortage"),
+                        performed_by: None,
+                    },
+                    &now,
+                )?;
+            }
+        }
+        tx.execute("UPDATE transfer_orders SET status = 'received', received_at = ?1, updated_at = ?1 WHERE id = ?2", rusqlite::params![now, id_str])?;
+        let shortage_lines = order
+            .items
+            .iter()
+            .filter(|item| item.quantity_shipped > item.quantity_received)
+            .count();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.receiving_completed",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "number": &order.number,
+                    "status": "received",
+                    "shortage_lines": shortage_lines,
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+
+    pub(super) fn cancel_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: TransferOrderId,
+    ) -> rusqlite::Result<TransferOrder> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let status: String =
+            tx.query_row("SELECT status FROM transfer_orders WHERE id = ?", [&id_str], |row| {
+                row.get(0)
+            })?;
+        if !matches!(status.as_str(), "draft" | "pending") {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "Cannot cancel a transfer order in status {status}"
+                )),
+            )));
+        }
+        tx.execute(
+            "UPDATE transfer_orders SET status = 'cancelled', updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &id_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.cancelled",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "previous_status": &status,
+                    "status": "cancelled",
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+
+    pub(super) fn ship_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: TransferOrderId,
+    ) -> rusqlite::Result<TransferOrder> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let status: String =
+            tx.query_row("SELECT status FROM transfer_orders WHERE id = ?", [&id_str], |row| {
+                row.get(0)
+            })?;
+        if status != TransferOrderStatus::Draft.to_string()
+            && status != TransferOrderStatus::Pending.to_string()
+        {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::Conflict(format!("Cannot ship a transfer order in status {status}")),
+            )));
+        }
+        let order = Self::load_full(tx, &id_str)?;
+        for item in &order.items {
+            Self::post_stock(tx, &order, item, item.quantity, false, &now)?;
+        }
+        // Shipping sets quantity_shipped = quantity on each line.
+        tx.execute(
+            "UPDATE transfer_order_items SET quantity_shipped = quantity WHERE transfer_order_id = ?",
+            [&id_str],
+        )?;
+        tx.execute(
+            "UPDATE transfer_orders SET status = 'in_transit', shipped_at = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &now, &id_str],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.shipped",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "number": &order.number,
+                    "status": "in_transit",
+                    "item_count": order.items.len(),
+                }),
+            },
+        )?;
+        Self::load_full(tx, &id_str)
+    }
+
+    pub(super) fn create_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateTransferOrder,
+    ) -> rusqlite::Result<TransferOrder> {
+        if input.source_warehouse_id == input.destination_warehouse_id {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "source and destination warehouses must differ".into(),
+            )));
+        }
+        if input.items.is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "a transfer order requires at least one item".into(),
+            )));
+        }
+        let id = TransferOrderId::new();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        // Human-readable number derived from the timestamp + short id fragment.
+        let number = format!("TO-{}", &id_str[..8]);
+
+        Self::validate_locations(tx, input.source_location_id, input.destination_location_id)?;
+        tx.execute(
+            "INSERT INTO transfer_orders (id, number, source_warehouse_id, destination_warehouse_id, status, expected_at, notes, created_at, updated_at, source_location_id, destination_location_id)
+             VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                &number,
+                input.source_warehouse_id.to_string(),
+                input.destination_warehouse_id.to_string(),
+                input.expected_at.map(|d| d.to_rfc3339()),
+                &input.notes,
+                &now_str,
+                &now_str,
+                input.source_location_id,
+                input.destination_location_id,
+            ],
+        )?;
+
+        for item in &input.items {
+            if item.quantity <= Decimal::ZERO || item.sku.trim().is_empty() {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "Transfer lines require a SKU and positive quantity".into(),
+                )));
+            }
+            let matches: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM product_variants WHERE product_id = ?1 AND sku = ?2)",
+                rusqlite::params![item.product_id.to_string(), item.sku],
+                |r| r.get(0),
+            )?;
+            if !matches {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "Transfer SKU must belong to its product".into(),
+                )));
+            }
+            let item_id = TransferOrderItemId::new().to_string();
+            tx.execute(
+                "INSERT INTO transfer_order_items (id, transfer_order_id, product_id, sku, quantity, quantity_shipped, quantity_received, lot_id)
+                 VALUES (?, ?, ?, ?, ?, '0', '0', ?)",
+                rusqlite::params![
+                    &item_id,
+                    &id_str,
+                    item.product_id.to_string(),
+                    item.sku,
+                    item.quantity.to_string(),
+                    item.lot_id.map(|id| id.to_string()),
+                ],
+            )?;
+        }
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "transfer_order.created",
+                aggregate_type: "transfer_order",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": &id_str,
+                    "number": &number,
+                    "source_warehouse_id": input.source_warehouse_id.to_string(),
+                    "destination_warehouse_id": input.destination_warehouse_id.to_string(),
+                    "source_location_id": input.source_location_id,
+                    "destination_location_id": input.destination_location_id,
+                    "status": "draft",
+                    "item_count": input.items.len(),
+                }),
+            },
+        )?;
+
+        Self::load_full(tx, &id_str)
+    }
+
     fn stock_locations(order: &TransferOrder) -> rusqlite::Result<(i32, i32)> {
         match (order.source_location_id, order.destination_location_id) {
             (Some(source), Some(destination)) if source > 0 && destination > 0 && source != destination => Ok((source, destination)),
@@ -234,90 +581,7 @@ impl SqliteTransferOrderRepository {
 
 impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
     fn create(&self, input: CreateTransferOrder) -> Result<TransferOrder> {
-        if input.source_warehouse_id == input.destination_warehouse_id {
-            return Err(CommerceError::ValidationError(
-                "source and destination warehouses must differ".into(),
-            ));
-        }
-        if input.items.is_empty() {
-            return Err(CommerceError::ValidationError(
-                "a transfer order requires at least one item".into(),
-            ));
-        }
-        let id = TransferOrderId::new();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        // Human-readable number derived from the timestamp + short id fragment.
-        let number = format!("TO-{}", &id_str[..8]);
-
-        with_immediate_transaction(&self.pool, |tx| {
-            Self::validate_locations(tx, input.source_location_id, input.destination_location_id)?;
-            tx.execute(
-                "INSERT INTO transfer_orders (id, number, source_warehouse_id, destination_warehouse_id, status, expected_at, notes, created_at, updated_at, source_location_id, destination_location_id)
-                 VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &number,
-                    input.source_warehouse_id.to_string(),
-                    input.destination_warehouse_id.to_string(),
-                    input.expected_at.map(|d| d.to_rfc3339()),
-                    &input.notes,
-                    &now_str,
-                    &now_str,
-                    input.source_location_id,
-                    input.destination_location_id,
-                ],
-            )?;
-
-            for item in &input.items {
-                if item.quantity <= Decimal::ZERO || item.sku.trim().is_empty() {
-                    return Err(super::bins::smuggle(CommerceError::ValidationError(
-                        "Transfer lines require a SKU and positive quantity".into(),
-                    )));
-                }
-                let matches: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM product_variants WHERE product_id = ?1 AND sku = ?2)", rusqlite::params![item.product_id.to_string(), item.sku], |r| r.get(0))?;
-                if !matches {
-                    return Err(super::bins::smuggle(CommerceError::ValidationError(
-                        "Transfer SKU must belong to its product".into(),
-                    )));
-                }
-                let item_id = TransferOrderItemId::new().to_string();
-                tx.execute(
-                    "INSERT INTO transfer_order_items (id, transfer_order_id, product_id, sku, quantity, quantity_shipped, quantity_received, lot_id)
-                     VALUES (?, ?, ?, ?, ?, '0', '0', ?)",
-                    rusqlite::params![
-                        &item_id,
-                        &id_str,
-                        item.product_id.to_string(),
-                        item.sku,
-                        item.quantity.to_string(),
-                        item.lot_id.map(|id| id.to_string()),
-                    ],
-                )?;
-            }
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "transfer_order.created",
-                    aggregate_type: "transfer_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "number": &number,
-                        "source_warehouse_id": input.source_warehouse_id.to_string(),
-                        "destination_warehouse_id": input.destination_warehouse_id.to_string(),
-                        "source_location_id": input.source_location_id,
-                        "destination_location_id": input.destination_location_id,
-                        "status": "draft",
-                        "item_count": input.items.len(),
-                    }),
-                },
-            )?;
-
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_tx(tx, &input))
     }
 
     fn get(&self, id: TransferOrderId) -> Result<Option<TransferOrder>> {
@@ -367,52 +631,7 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
     }
 
     fn ship(&self, id: TransferOrderId) -> Result<TransferOrder> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let status: String = tx.query_row(
-                "SELECT status FROM transfer_orders WHERE id = ?",
-                [&id_str],
-                |row| row.get(0),
-            )?;
-            if status != TransferOrderStatus::Draft.to_string()
-                && status != TransferOrderStatus::Pending.to_string()
-            {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::Conflict(format!(
-                        "Cannot ship a transfer order in status {status}"
-                    )),
-                )));
-            }
-            let order = Self::load_full(tx, &id_str)?;
-            for item in &order.items {
-                Self::post_stock(tx, &order, item, item.quantity, false, &now)?;
-            }
-            // Shipping sets quantity_shipped = quantity on each line.
-            tx.execute(
-                "UPDATE transfer_order_items SET quantity_shipped = quantity WHERE transfer_order_id = ?",
-                [&id_str],
-            )?;
-            tx.execute(
-                "UPDATE transfer_orders SET status = 'in_transit', shipped_at = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![&now, &now, &id_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "transfer_order.shipped",
-                    aggregate_type: "transfer_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "number": &order.number,
-                        "status": "in_transit",
-                        "item_count": order.items.len(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::ship_tx(tx, id))
     }
 
     fn receive_line(
@@ -421,169 +640,13 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
         item_id: TransferOrderItemId,
         quantity: Decimal,
     ) -> Result<TransferOrder> {
-        if quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError("receive quantity must be positive".into()));
-        }
-        let id_str = id.to_string();
-        let item_str = item_id.to_string();
-        let now = Utc::now().to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            // Decide on the order status under the same write transaction that
-            // records the receipt: units cannot be booked in against a transfer
-            // order that a concurrent cancel has already closed.
-            let status: String = tx.query_row(
-                "SELECT status FROM transfer_orders WHERE id = ?",
-                [&id_str],
-                |row| row.get(0),
-            )?;
-            if status != TransferOrderStatus::InTransit.to_string()
-                && status != TransferOrderStatus::PartiallyReceived.to_string()
-            {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "Cannot receive against a transfer order in status {status}"
-                    )),
-                )));
-            }
-            let row: Option<(String, String, String)> = tx
-                .query_row(
-                    "SELECT quantity, quantity_shipped, quantity_received FROM transfer_order_items WHERE id = ? AND transfer_order_id = ?",
-                    rusqlite::params![&item_str, &id_str],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            let Some((expected, shipped, current)) = row else {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            };
-            let expected = parse_decimal_row(&expected, "transfer_order_item", "quantity")?;
-            let shipped = parse_decimal_row(&shipped, "transfer_order_item", "quantity_shipped")?;
-            let current = parse_decimal_row(&current, "transfer_order_item", "quantity_received")?;
-            let new_received = current.checked_add(quantity).ok_or_else(|| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::ValidationError(
-                    "Transfer receipt quantity exceeds decimal range".into(),
-                )))
-            })?;
-            if new_received > expected {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "receiving {quantity} would exceed the {expected} expected on this line ({current} already received)"
-                    )),
-                )));
-            }
-            if new_received > shipped {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "receiving {quantity} would exceed the {shipped} shipped on this line ({current} already received)"
-                    )),
-                )));
-            }
-            let order = Self::load_full(tx, &id_str)?;
-            let item = order
-                .items
-                .iter()
-                .find(|item| item.id == item_id)
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            Self::post_stock(tx, &order, item, quantity, true, &now)?;
-            tx.execute(
-                "UPDATE transfer_order_items SET quantity_received = ? WHERE id = ?",
-                rusqlite::params![new_received.to_string(), &item_str],
-            )?;
-
-            // Recompute order status from line receipts.
-            let order = Self::load_full(tx, &id_str)?;
-            let derived = order.derive_receipt_status();
-            let received_at =
-                if derived == TransferOrderStatus::Received { Some(now.clone()) } else { None };
-            tx.execute(
-                "UPDATE transfer_orders SET status = ?, received_at = COALESCE(?, received_at), updated_at = ? WHERE id = ?",
-                rusqlite::params![derived.to_string(), received_at, &now, &id_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "transfer_order.line_received",
-                    aggregate_type: "transfer_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "item_id": &item_str,
-                        "quantity": quantity.to_string(),
-                        "new_received": new_received.to_string(),
-                        "status": derived.to_string(),
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
+            Self::receive_line_tx(tx, id, item_id, quantity)
         })
     }
 
     fn complete_receiving(&self, id: TransferOrderId) -> Result<TransferOrder> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let order = Self::load_full(tx, &id_str)?;
-            if !matches!(
-                order.status,
-                TransferOrderStatus::InTransit | TransferOrderStatus::PartiallyReceived
-            ) {
-                return Err(super::bins::smuggle(CommerceError::Conflict(
-                    "Only in-transit transfers can close receiving".into(),
-                )));
-            }
-            Self::stock_locations(&order)?;
-            for item in &order.items {
-                let missing = item.quantity_shipped - item.quantity_received;
-                tx.execute(
-                    "UPDATE transfer_order_items SET quantity_variance = ?1 WHERE id = ?2",
-                    rusqlite::params![missing.to_string(), item.id.to_string()],
-                )?;
-                if missing > Decimal::ZERO {
-                    super::stock_move::post(
-                        tx,
-                        &crate::stock_move::StockMove {
-                            id: uuid::Uuid::new_v4(),
-                            sku: &item.sku,
-                            lot_id: item.lot_id,
-                            from: None,
-                            to: None,
-                            quantity: missing,
-                            release_reserved: Decimal::ZERO,
-                            reserve_received: Decimal::ZERO,
-                            movement_type: stateset_core::MovementType::Adjustment,
-                            lot_effect: crate::stock_move::LotEffect::TransitLoss,
-                            check_sellable: false,
-                            reference_type: Some("transfer_shortage"),
-                            reference_id: Some(id.into()),
-                            reference_label: None,
-                            reason: Some("transfer shortage"),
-                            performed_by: None,
-                        },
-                        &now,
-                    )?;
-                }
-            }
-            tx.execute("UPDATE transfer_orders SET status = 'received', received_at = ?1, updated_at = ?1 WHERE id = ?2", rusqlite::params![now, id_str])?;
-            let shortage_lines = order
-                .items
-                .iter()
-                .filter(|item| item.quantity_shipped > item.quantity_received)
-                .count();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "transfer_order.receiving_completed",
-                    aggregate_type: "transfer_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "number": &order.number,
-                        "status": "received",
-                        "shortage_lines": shortage_lines,
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::complete_receiving_tx(tx, id))
     }
 
     /// Cancel a transfer order.
@@ -593,40 +656,7 @@ impl stateset_core::TransferOrderRepository for SqliteTransferOrderRepository {
     /// later transaction decided the guard on a status nobody held, so
     /// concurrent cancels each saw a live order and each wrote.
     fn cancel(&self, id: TransferOrderId) -> Result<TransferOrder> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        with_immediate_transaction(&self.pool, |tx| {
-            let status: String = tx.query_row(
-                "SELECT status FROM transfer_orders WHERE id = ?",
-                [&id_str],
-                |row| row.get(0),
-            )?;
-            if !matches!(status.as_str(), "draft" | "pending") {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "Cannot cancel a transfer order in status {status}"
-                    )),
-                )));
-            }
-            tx.execute(
-                "UPDATE transfer_orders SET status = 'cancelled', updated_at = ? WHERE id = ?",
-                rusqlite::params![&now, &id_str],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "transfer_order.cancelled",
-                    aggregate_type: "transfer_order",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": &id_str,
-                        "previous_status": &status,
-                        "status": "cancelled",
-                    }),
-                },
-            )?;
-            Self::load_full(tx, &id_str)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_tx(tx, id))
     }
 }
 

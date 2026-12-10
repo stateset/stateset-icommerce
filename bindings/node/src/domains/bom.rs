@@ -54,7 +54,8 @@ impl From<stateset_core::BillOfMaterials> for BomOutput {
 pub struct CreateBomComponentInput {
     pub component_sku: Option<String>,
     pub name: String,
-    pub quantity: f64,
+    pub quantity: Option<f64>,
+    pub quantity_exact: Option<String>,
     pub unit_of_measure: Option<String>,
 }
 
@@ -170,7 +171,11 @@ impl Bom {
                 stateset_core::CreateBomComponent {
                     component_sku: input.component_sku,
                     name: input.name,
-                    quantity: decimal_from_f64(input.quantity, "bom component quantity")?,
+                    quantity: money_input(
+                        input.quantity_exact.as_deref(),
+                        input.quantity,
+                        "bom component quantity",
+                    )?,
                     unit_of_measure: input.unit_of_measure,
                     ..Default::default()
                 },
@@ -274,7 +279,11 @@ impl Bom {
                 stateset_core::CreateBomComponent {
                     component_sku: input.component_sku,
                     name: input.name,
-                    quantity: decimal_from_f64(input.quantity, "bom component quantity")?,
+                    quantity: money_input(
+                        input.quantity_exact.as_deref(),
+                        input.quantity,
+                        "bom component quantity",
+                    )?,
                     unit_of_measure: input.unit_of_measure,
                     ..Default::default()
                 },

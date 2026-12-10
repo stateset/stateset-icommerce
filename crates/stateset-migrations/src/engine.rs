@@ -539,6 +539,10 @@ fn get_migrations() -> Vec<(&'static str, &'static str)> {
             "124_refunded_billing_cycles",
             include_str!("../migrations/124_refunded_billing_cycles.sql"),
         ),
+        (
+            "125_kernel_receipt_key_history",
+            include_str!("../migrations/125_kernel_receipt_key_history.sql"),
+        ),
     ]
 }
 

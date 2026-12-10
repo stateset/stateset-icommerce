@@ -8,7 +8,7 @@
   },
   "engine": {
     "domainCount": 70,
-    "methodCount": 1259,
+    "methodCount": 1262,
     "accessorAliases": [
       {
         "accessor": "custom_states",
@@ -23,6 +23,7 @@
         "methods": [
           "apply_cart_promotions",
           "backend",
+          "begin_kernel_host_effect",
           "calculate_cart_tax",
           "database",
           "economic_budget_status",
@@ -39,6 +40,7 @@
             ]
           },
           "execute_kernel_command",
+          "finish_kernel_host_effect",
           "health_check",
           "kernel_executor",
           "list_economic_budget_commitments",
@@ -52,6 +54,7 @@
           "metrics",
           "metrics_snapshot",
           "provision_economic_budget",
+          "reconcile_kernel_host_effect",
           {
             "name": "register_webhook",
             "features": [
@@ -1853,12 +1856,12 @@
       "engineBacked": true,
       "gated": true,
       "exposedCount": 1243,
-      "applicableCount": 1251,
-      "coverage": 99.4,
+      "applicableCount": 1254,
+      "coverage": 99.1,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 94.7,
+          "coverage": 81.8,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -1880,6 +1883,9 @@
             "webhook_deliveries"
           ],
           "missing": [
+            "begin_kernel_host_effect",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect",
             "transactions"
           ]
         },
@@ -3541,12 +3547,12 @@
       "engineBacked": true,
       "gated": true,
       "exposedCount": 1243,
-      "applicableCount": 1251,
-      "coverage": 99.4,
+      "applicableCount": 1254,
+      "coverage": 99.1,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 94.7,
+          "coverage": 81.8,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -3568,6 +3574,9 @@
             "webhook_deliveries"
           ],
           "missing": [
+            "begin_kernel_host_effect",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect",
             "transactions"
           ]
         },
@@ -5229,12 +5238,12 @@
       "engineBacked": true,
       "gated": true,
       "exposedCount": 1243,
-      "applicableCount": 1251,
-      "coverage": 99.4,
+      "applicableCount": 1254,
+      "coverage": 99.1,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 94.7,
+          "coverage": 81.8,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -5256,6 +5265,9 @@
             "webhook_deliveries"
           ],
           "missing": [
+            "begin_kernel_host_effect",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect",
             "transactions"
           ]
         },
@@ -6917,7 +6929,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 48,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 3.8,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
@@ -7073,8 +7085,8 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 77,
-      "applicableCount": 1251,
-      "coverage": 6.2,
+      "applicableCount": 1254,
+      "coverage": 6.1,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
         "accounts_payable": {
@@ -7263,7 +7275,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 61,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 4.9,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
@@ -7432,7 +7444,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 178,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 14.2,
       "notes": "engine linkage is behind an optional cargo feature",
       "domains": {
@@ -7773,7 +7785,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 0,
       "notes": "does not depend on stateset-embedded",
       "domains": {}
@@ -7785,7 +7797,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 51,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 4.1,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
@@ -7944,7 +7956,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 0,
       "notes": "in-memory reimplementation; does not link stateset-embedded",
       "domains": {}
@@ -8014,8 +8026,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 220,
-      "applicableCount": 1251,
-      "coverage": 17.6,
+      "applicableCount": 1254,
+      "coverage": 17.5,
       "notes": null,
       "hostMethodCount": 245,
       "mappedTypes": {
@@ -8433,7 +8445,7 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 71,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 5.7,
       "notes": null,
       "hostMethodCount": 71,
@@ -8625,7 +8637,7 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 134,
-      "applicableCount": 1251,
+      "applicableCount": 1254,
       "coverage": 10.7,
       "notes": null,
       "hostMethodCount": 148,
@@ -8926,7 +8938,7 @@
       {
         "className": "Commerce",
         "domain": "commerce",
-        "methodCount": 88
+        "methodCount": 91
       },
       {
         "className": "CommerceEventSubscription",

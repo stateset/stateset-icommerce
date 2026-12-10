@@ -162,9 +162,9 @@ const TEMPLATES = {
  *
  * @returns {Object} Rules engine API
  */
-export function createRulesEngine() {
+export function createRulesEngine(rules = []) {
   /** @type {Map<string, Object>} */
-  const _rules = new Map();
+  const _rules = new Map(rules.map((rule) => [rule.id, rule]));
 
   /** @type {Array<Object>} */
   const _auditLog = [];

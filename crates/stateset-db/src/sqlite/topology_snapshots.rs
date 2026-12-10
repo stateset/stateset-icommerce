@@ -18,6 +18,77 @@ pub struct SqliteTopologySnapshotRepository {
 }
 
 impl SqliteTopologySnapshotRepository {
+    pub(super) fn capture_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CaptureTopologySnapshot,
+    ) -> rusqlite::Result<TopologySnapshot> {
+        let id = TopologySnapshotId::new();
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let health = input.derive_health();
+        let health_str = health.to_string();
+        let signals_json = serde_json::to_string(&input.signals)
+            .map_err(|e| super::bins::smuggle(CommerceError::DatabaseError(e.to_string())))?;
+        tx.execute(
+            "INSERT INTO topology_snapshots (id, channels_total, channels_active, warehouses_total, products_total, open_orders, health, signals, captured_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                &id_str,
+                i64::try_from(input.channels_total).map_err(|_| super::bins::smuggle(CommerceError::ValidationError("channels_total exceeds the database integer range".into())))?,
+                i64::try_from(input.channels_active).map_err(|_| super::bins::smuggle(CommerceError::ValidationError("channels_active exceeds the database integer range".into())))?,
+                i64::try_from(input.warehouses_total).map_err(|_| super::bins::smuggle(CommerceError::ValidationError("warehouses_total exceeds the database integer range".into())))?,
+                i64::try_from(input.products_total).map_err(|_| super::bins::smuggle(CommerceError::ValidationError("products_total exceeds the database integer range".into())))?,
+                i64::try_from(input.open_orders).map_err(|_| super::bins::smuggle(CommerceError::ValidationError("open_orders exceeds the database integer range".into())))?,
+                &health_str,
+                &signals_json,
+                &now,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "topology_snapshot.captured",
+                aggregate_type: "topology_snapshot",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "snapshot_id": &id_str,
+                    "channels_total": input.channels_total,
+                    "channels_active": input.channels_active,
+                    "warehouses_total": input.warehouses_total,
+                    "products_total": input.products_total,
+                    "open_orders": input.open_orders,
+                    "health": &health_str,
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM topology_snapshots WHERE id = ?",
+            [&id_str],
+            Self::row_to_snapshot,
+        )
+    }
+    pub(super) fn delete_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: TopologySnapshotId,
+    ) -> rusqlite::Result<()> {
+        let id_str = id.to_string();
+        let deleted = tx.execute("DELETE FROM topology_snapshots WHERE id = ?", [&id_str])?;
+        if deleted > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "topology_snapshot.deleted",
+                    aggregate_type: "topology_snapshot",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "snapshot_id": &id_str,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -53,52 +124,7 @@ impl SqliteTopologySnapshotRepository {
 
 impl TopologySnapshotRepository for SqliteTopologySnapshotRepository {
     fn capture(&self, input: CaptureTopologySnapshot) -> Result<TopologySnapshot> {
-        let id = TopologySnapshotId::new();
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-        let health = input.derive_health();
-        let health_str = health.to_string();
-        let signals_json = serde_json::to_string(&input.signals)
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO topology_snapshots (id, channels_total, channels_active, warehouses_total, products_total, open_orders, health, signals, captured_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.channels_total as i64,
-                    input.channels_active as i64,
-                    input.warehouses_total as i64,
-                    input.products_total as i64,
-                    input.open_orders as i64,
-                    &health_str,
-                    &signals_json,
-                    &now,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "topology_snapshot.captured",
-                    aggregate_type: "topology_snapshot",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "snapshot_id": &id_str,
-                        "channels_total": input.channels_total,
-                        "channels_active": input.channels_active,
-                        "warehouses_total": input.warehouses_total,
-                        "products_total": input.products_total,
-                        "open_orders": input.open_orders,
-                        "health": &health_str,
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM topology_snapshots WHERE id = ?",
-                [&id_str],
-                Self::row_to_snapshot,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::capture_tx(tx, &input))
     }
 
     fn get(&self, id: TopologySnapshotId) -> Result<Option<TopologySnapshot>> {
@@ -149,24 +175,7 @@ impl TopologySnapshotRepository for SqliteTopologySnapshotRepository {
     }
 
     fn delete(&self, id: TopologySnapshotId) -> Result<()> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let deleted = tx.execute("DELETE FROM topology_snapshots WHERE id = ?", [&id_str])?;
-            if deleted > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "topology_snapshot.deleted",
-                        aggregate_type: "topology_snapshot",
-                        aggregate_id: &id_str,
-                        payload: serde_json::json!({
-                            "snapshot_id": &id_str,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::delete_tx(tx, id))
     }
 }
 
