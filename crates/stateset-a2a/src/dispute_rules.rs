@@ -22,6 +22,9 @@ pub enum ConditionType {
     DaysExceeded,
     /// Both parties have submitted evidence.
     BothPartiesEvidence,
+    /// The buyer submitted evidence and the seller never answered: a seller
+    /// that missed its delivery or return deadline.
+    SellerNoResponse,
 }
 
 /// Action to take when a rule matches.
@@ -101,6 +104,9 @@ fn matches_condition(rule: &DisputeRule, ctx: &DisputeContext) -> bool {
         ConditionType::BothPartiesEvidence => {
             ctx.buyer_evidence_submitted && ctx.seller_evidence_submitted
         }
+        ConditionType::SellerNoResponse => {
+            ctx.buyer_evidence_submitted && !ctx.seller_evidence_submitted
+        }
     }
 }
 
@@ -149,6 +155,33 @@ pub fn default_rules() -> Vec<DisputeRule> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn seller_no_response_refunds_only_an_unanswered_buyer() {
+        let rules = vec![DisputeRule {
+            id: Uuid::new_v4(),
+            name: "Seller missed its deadline".into(),
+            condition_type: ConditionType::SellerNoResponse,
+            condition_value: String::new(),
+            action: DisputeAction::RefundBuyer,
+            priority: 100,
+            is_active: true,
+        }];
+        let mut context = DisputeContext {
+            dispute_amount: Decimal::new(4800, 2),
+            seller_score: 4.0,
+            days_since_filed: 0,
+            buyer_evidence_submitted: true,
+            seller_evidence_submitted: false,
+        };
+        assert_eq!(evaluate_rules(&rules, &context), Some(DisputeAction::RefundBuyer));
+        context.seller_evidence_submitted = true;
+        assert_eq!(evaluate_rules(&rules, &context), None);
+        context.buyer_evidence_submitted = false;
+        context.seller_evidence_submitted = false;
+        assert_eq!(evaluate_rules(&rules, &context), None);
+    }
+
     use super::*;
     use rust_decimal_macros::dec;
 
