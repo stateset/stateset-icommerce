@@ -4204,6 +4204,28 @@ export interface StrictEncryptionResultOutput {
 }
 /** Generate an ML-DSA-65-only signing keypair for PQC-strict mode. */
 export declare function vesStrictGenerateSigningKeypair(): StrictSigningKeypairOutput
+/**
+ * Open an agent-to-agent negotiation with the buyer's first offer. `input` is
+ * JSON: { buyerAgentId, sellerAgentId, amount, currency?, maxRounds, expiresAt,
+ * autoAcceptAt?, autoRejectAt?, message? }. Returns JSON { negotiation, decision }.
+ */
+export declare function a2aNegotiationOpen(input: string): string
+/** Counter-offer on a negotiation (JSON); refused when closed, expired or past the round limit. */
+export declare function a2aNegotiationCounter(negotiation: string, fromAgentId: string, amount: string, message?: string | undefined | null): string
+/** Accept the offer on the table. Returns JSON { negotiation, decision }. */
+export declare function a2aNegotiationAccept(negotiation: string): string
+/** Reject the negotiation. Returns JSON { negotiation, decision }. */
+export declare function a2aNegotiationReject(negotiation: string, reason?: string | undefined | null): string
+/** Whether the negotiation's deadline has passed. */
+export declare function a2aNegotiationIsExpired(negotiation: string): boolean
+/** Move a dispute along filed → evidence_period → under_review → resolved | escalated. */
+export declare function a2aDisputeTransition(from: string, to: string): string
+/** Rule a dispute (context JSON, optional rules JSON). Returns JSON { action, buyerPercent, rule }. */
+export declare function a2aDisputeEvaluate(context: string, rules?: string | undefined | null): string
+/** SHA-256 of dispute evidence, lowercase hex. */
+export declare function a2aHashEvidence(content: Buffer): string
+/** Whether evidence still matches its recorded hash. */
+export declare function a2aVerifyEvidence(content: Buffer, expectedHash: string): boolean
 /** Sign a 32-byte hash with ML-DSA-65 only (PQC-strict mode). */
 export declare function vesStrictSignEventHash(hash: Buffer, mlDsa65Seed: Buffer): Buffer
 /** Verify a 32-byte hash with ML-DSA-65 only (PQC-strict mode). */

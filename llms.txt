@@ -21,6 +21,9 @@
   `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db`
 - Verify exported `KernelAudit` bundles offline (zero dependencies):
   `npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json`
+- Run your local store as a federated seller on the live iCommerce Network
+  (https://simulation.stateset.com; synthetic funds, signed receipts):
+  `npx -y -p @stateset/cli stateset-network join --db ./store.db`
 - Interactive Red-Team Playground & 3D WebGL2 Atlas:
   https://stateset.github.io/stateset-icommerce/
 
