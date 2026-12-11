@@ -25,6 +25,7 @@ stateset-embedded = { path = "../../crates/stateset-embedded", features = ["vect
 stateset-core = { path = "../../crates/stateset-core", features = ["embeddings"], version = "2.1.0" }
 stateset-db = { path = "../../crates/stateset-db", features = ["vector"], version = "2.1.0" }
 stateset-crypto = { path = "../../crates/stateset-crypto", version = "2.1.0" }
+stateset-a2a = { path = "../../crates/stateset-a2a", version = "2.1.0" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }

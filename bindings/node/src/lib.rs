@@ -1143,6 +1143,7 @@ impl Commerce {
 mod domains {
     use super::*;
 
+    mod a2a;
     mod accounts_payable;
     mod accounts_receivable;
     mod activity_logs;
@@ -1219,6 +1220,7 @@ mod domains {
     mod work_orders;
     mod x402;
 
+    pub(crate) use a2a::*;
     pub(crate) use accounts_payable::*;
     pub(crate) use accounts_receivable::*;
     pub(crate) use activity_logs::*;

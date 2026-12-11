@@ -5,6 +5,7 @@
   "type": "module",
   "bin": {
     "stateset-muse": "bin/stateset-muse.js",
+    "stateset-network": "bin/stateset-network.js",
     "ss": "bin/stateset.js",
     "stateset": "bin/stateset.js",
     "stateset-chat": "bin/stateset-chat.js",
