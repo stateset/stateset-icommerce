@@ -209,7 +209,11 @@ a successful command does not debit twice. `economic_budget_status` exposes
 exact committed and available decimal-string balances.
 
 Budget debits currently bind to `checkout.commit`, `payments.create`,
-`payments.create_refund`, and `subscriptions.charge`. A policy that configures `with_budget()`,
+`payments.create_refund`, `subscriptions.charge`, `ap.bill.create`,
+`ap.payment.create`, `ap.run.create`, `invoices.create`,
+`invoices.payment.record`, `procurement.create`, `gift_cards.create`,
+`store_credits.create`, `prepayments.create`, and `vendor_credits.create`.
+A policy that configures `with_budget()`,
 `max_amount`, or `approval_above` for another command fails closed with
 `policy.money_binding_unsupported` until that command has a domain-specific
 observed-amount binding. A signed declaration alone is not treated as proof of

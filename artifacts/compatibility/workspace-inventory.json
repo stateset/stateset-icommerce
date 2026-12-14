@@ -901,6 +901,10 @@
         "count": 1
       },
       {
+        "name": "kernel-proof-approver.js",
+        "count": 1
+      },
+      {
         "name": "kernel-repository-commands.js",
         "count": 1
       },

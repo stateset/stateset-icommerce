@@ -1,0 +1,11 @@
+{
+  "engine": "@stateset/nsr-embedded",
+  "proofs": "./proofs",
+  "ttl_seconds": 300,
+  "commands": {
+    "payments.create_refund": {
+      "policy": "./nsr-refund-policy.json",
+      "routing_thresholds": { "act": 0.8, "confirm": 0.5 }
+    }
+  }
+}

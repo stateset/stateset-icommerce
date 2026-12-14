@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, isAbsolute, resolve } from 'node:path';
 
 import { hostToolDomains } from './kernel-host/tools.js';
+import { BUILT_IN_COMMANDS } from './kernel-proof-approver.js';
 
 function readJsonFile(filePath, label) {
   const resolved = resolve(filePath);
@@ -24,6 +26,112 @@ function isPlainObject(value) {
 function rejectUnknownFields(value, allowed, label) {
   const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
   if (unknown.length > 0) throw new Error(`${label} has unknown fields: ${unknown.join(', ')}.`);
+}
+
+const isUnitInterval = (value) => typeof value === 'number' && value >= 0 && value <= 1;
+
+function resolveEngineModule(specifier, approverFile) {
+  const target =
+    specifier.startsWith('.') || isAbsolute(specifier)
+      ? resolve(dirname(approverFile), specifier)
+      : specifier;
+  // A package is looked for beside the approver file, then beside this CLI.
+  for (const from of [approverFile, import.meta.url]) {
+    try {
+      return createRequire(from).resolve(target);
+    } catch {
+      // Try the next place.
+    }
+  }
+  throw new Error(`Kernel approver engine ${specifier} cannot be found.`);
+}
+
+/**
+ * An operator's approver file: which NSR engine decides, where its proofs are
+ * kept, and the policy that decides each command. Paths are relative to the
+ * file. Every field is checked here, so a typo stops the server rather than
+ * quietly approving nothing (or something).
+ *
+ *   {
+ *     "engine": "@stateset/nsr-embedded",
+ *     "proofs": "./proofs",
+ *     "ttl_seconds": 300,
+ *     "commands": {
+ *       "payments.create_refund": {
+ *         "policy": "./refund-policy.json",
+ *         "routing_thresholds": { "act": 0.8, "confirm": 0.5 }
+ *       }
+ *     }
+ *   }
+ */
+function readApproverConfig(approverPath, kernelPolicy) {
+  const file = resolve(approverPath);
+  const config = readJsonFile(file, 'kernel approver');
+  rejectUnknownFields(config, ['engine', 'proofs', 'ttl_seconds', 'commands'], 'Kernel approver');
+  if (typeof config.engine !== 'string' || !config.engine.trim()) {
+    throw new Error('Kernel approver requires an engine module.');
+  }
+  if (typeof config.proofs !== 'string' || !config.proofs.trim()) {
+    throw new Error('Kernel approver requires a proofs directory.');
+  }
+  const ttlSeconds = config.ttl_seconds ?? 300;
+  if (typeof ttlSeconds !== 'number' || !(ttlSeconds > 0 && ttlSeconds <= 3600)) {
+    throw new Error('Kernel approver ttl_seconds must be between 1 and 3600.');
+  }
+  if (!isPlainObject(config.commands) || Object.keys(config.commands).length === 0) {
+    throw new Error('Kernel approver requires at least one command.');
+  }
+
+  const commands = {};
+  for (const [commandType, entry] of Object.entries(config.commands)) {
+    const label = `Kernel approver command ${commandType}`;
+    if (!Object.hasOwn(BUILT_IN_COMMANDS, commandType)) {
+      throw new Error(
+        `${label} has no built-in facts; supported: ${Object.keys(BUILT_IN_COMMANDS).join(', ')}.`,
+      );
+    }
+    // An approval the kernel does not ask for is never checked against.
+    if (kernelPolicy.commands?.[commandType]?.requires_approval !== true) {
+      throw new Error(
+        `${label}: the kernel policy must set requires_approval for it, or its decisions would not be enforced.`,
+      );
+    }
+    if (!isPlainObject(entry)) throw new Error(`${label} must be an object.`);
+    rejectUnknownFields(entry, ['policy', 'routing_thresholds'], label);
+    if (typeof entry.policy !== 'string' || !entry.policy.trim()) {
+      throw new Error(`${label} requires a policy file.`);
+    }
+    const policyPath = resolve(dirname(file), entry.policy);
+    const policy = readJsonFile(policyPath, `${commandType} decision policy`);
+    if (typeof policy.goal !== 'string' || !policy.goal || !Array.isArray(policy.rules)) {
+      throw new Error(`${label}: ${policyPath} is not an NSR policy; it needs a goal and rules.`);
+    }
+    const thresholds = entry.routing_thresholds;
+    if (
+      !isPlainObject(thresholds) ||
+      !isUnitInterval(thresholds.act) ||
+      !isUnitInterval(thresholds.confirm) ||
+      thresholds.confirm > thresholds.act
+    ) {
+      throw new Error(
+        `${label} requires routing_thresholds: act and confirm between 0 and 1, confirm no higher than act.`,
+      );
+    }
+    rejectUnknownFields(thresholds, ['act', 'confirm'], `${label} routing_thresholds`);
+    commands[commandType] = {
+      policy,
+      policyPath,
+      routingThresholds: { act: thresholds.act, confirm: thresholds.confirm },
+    };
+  }
+
+  return {
+    file,
+    engine: resolveEngineModule(config.engine, file),
+    proofs: resolve(dirname(file), config.proofs),
+    ttlSeconds,
+    commands,
+  };
 }
 
 function readHostEffectsConfig(path) {
@@ -193,6 +301,7 @@ export function loadKernelConfig({
   policyPath,
   principalPath,
   storeId,
+  approverPath,
   hostEffectsPath,
   allowLegacyWrites = false,
   requireForApply = false,
@@ -201,9 +310,14 @@ export function loadKernelConfig({
   const effectivePolicyPath = policyPath || env.STATESET_KERNEL_POLICY || null;
   const effectivePrincipalPath = principalPath || env.STATESET_KERNEL_PRINCIPAL || null;
   const effectiveStoreId = storeId || env.STATESET_KERNEL_STORE_ID || null;
+  const effectiveApproverPath = approverPath || env.STATESET_KERNEL_APPROVER || null;
   const effectiveHostEffectsPath = hostEffectsPath || env.STATESET_KERNEL_HOST_EFFECTS || null;
   const configured = Boolean(
-    effectivePolicyPath || effectivePrincipalPath || effectiveStoreId || effectiveHostEffectsPath,
+    effectivePolicyPath ||
+    effectivePrincipalPath ||
+    effectiveStoreId ||
+    effectiveApproverPath ||
+    effectiveHostEffectsPath,
   );
   if (!configured) {
     if (requireForApply && !allowLegacyWrites) {
@@ -246,6 +360,9 @@ export function loadKernelConfig({
     strict: !allowLegacyWrites,
     ...(effectiveHostEffectsPath
       ? { hostEffects: readHostEffectsConfig(effectiveHostEffectsPath) }
+      : {}),
+    ...(effectiveApproverPath
+      ? { approver: readApproverConfig(effectiveApproverPath, policy) }
       : {}),
   };
 }

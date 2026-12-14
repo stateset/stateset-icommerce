@@ -8,16 +8,22 @@
  * auditors, compliance pipelines, and air-gapped environments can verify
  * exported `KernelAudit` bundles independently.
  *
+ * With `--proofs <dir> --proof-verifier <module>` it also re-checks every
+ * receipt that an NSR proof approved (`approval_id: nsr-proof:sha256:…`)
+ * against the proof filed for it. The verifier is the one opt-in dependency:
+ * an NSR proof checker the auditor chooses, never this tool's own judgement.
+ *
  * Exit codes:
  *   0  Valid bundle (and valid checkpoint pin / Ed25519 signature if provided)
- *   1  Invalid / tampered bundle, mismatched checkpoint pin, or bad signature
- *   2  Usage, IO, or JSON parse error
+ *   1  Invalid / tampered bundle, mismatched checkpoint pin, bad signature,
+ *      or a proof approval that does not hold
+ *   2  Usage, IO, or JSON parse error, or an unusable proof verifier
  */
 
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 let cachedNativePqc;
@@ -747,6 +753,132 @@ export function formatCryptoInventoryMarkdown(inventory) {
   return `${lines.join('\n')}\n`;
 }
 
+// ── NSR proof approvals ─────────────────────────────────────────────────────
+
+const PROOF_APPROVAL_PREFIX = 'nsr-proof:';
+const PROOF_APPROVAL_ID = /^nsr-proof:sha256:([0-9a-f]{64})$/;
+
+/**
+ * A real NSR proof whose goal was moved from PAY-CANARY-1 to PAY-CANARY-2
+ * after the fact. Any sound checker rejects it ("goal references an unknown or
+ * foreign entity"); checkers built before that check accept it. A verifier
+ * that accepts this cannot be trusted with anything else.
+ */
+const FORGED_PROOF_CANARY = Object.freeze(
+  JSON.parse(
+    '{"aliases":[{"id":"a78cbb39-ab85-4d73-a057-eaa3adb5bcbd","name":"{\\"types\\":{\\"PAY-CANARY-1\\":\\"string\\",\\"asserted\\":\\"string\\"},\\"version\\":1}","org_id":"default_org"},{"id":"PAY-CANARY-1","name":"PAY-CANARY-1","org_id":"default_org"},{"id":"asserted","name":"asserted","org_id":"default_org"}],"as_of":"2026-12-09T19:52:02.761640312Z","facts":[],"org_id":"default_org","proof":{"confidence":1,"goal":{"negated":false,"predicate":"may_refund","terms":[{"EntityRef":"PAY-CANARY-2"}]},"steps":[{"RuleApplication":{"rule_id":"0df5fa42-0699-4cc7-83f1-9f765204916b","rule_name":"refund_captured_payment","substitution":{"bindings":{"?p_0":{"EntityRef":"PAY-CANARY-1"},"__nsr_rule_instance":{"Constant":"0"}}}}},{"RuleApplication":{"rule_id":"4d2289f8-7e0c-41f5-98d9-9862430c57a0","rule_name":"evidence_d40c7113b2164187b3ca3b71a5b8a4f4_0","substitution":{"bindings":{"__nsr_rule_instance":{"Constant":"1"}}}}}],"substitution":{"bindings":{"?p_0":{"EntityRef":"PAY-CANARY-1"}}}},"rules":[{"body":[],"confidence":1,"description":null,"effect":null,"enabled":true,"head":{"negated":false,"predicate":"payment_captured","terms":[{"EntityRef":"PAY-CANARY-1"}]},"id":"4d2289f8-7e0c-41f5-98d9-9862430c57a0","name":"evidence_d40c7113b2164187b3ca3b71a5b8a4f4_0","org_id":"default_org","priority":0,"test_cases":[]},{"body":[{"negated":false,"predicate":"payment_captured","terms":[{"Variable":"?p"}]}],"confidence":1,"description":null,"effect":null,"enabled":true,"head":{"negated":false,"predicate":"may_refund","terms":[{"Variable":"?p"}]},"id":"0df5fa42-0699-4cc7-83f1-9f765204916b","name":"refund_captured_payment","org_id":"default_org","priority":0,"test_cases":[]}]}',
+  ),
+);
+
+function proofTermValue(term) {
+  if (term === null || typeof term !== 'object' || Array.isArray(term)) return undefined;
+  if (Object.keys(term).length !== 1) return undefined;
+  if (typeof term.EntityRef === 'string') return term.EntityRef;
+  if (typeof term.Constant === 'string') return term.Constant;
+  return undefined;
+}
+
+/** Whether a proof bundle proves `goal(subject)` and nothing else. */
+function proofIsFor(bundle, goal, subject) {
+  const proven = bundle?.proof?.goal;
+  if (proven === null || typeof proven !== 'object' || proven.predicate !== goal) return false;
+  if (proven.negated !== undefined && proven.negated !== false) return false;
+  if (!Array.isArray(proven.terms) || proven.terms.length !== 1) return false;
+  const binding = bundle.goal_binding;
+  if (binding !== undefined && binding !== null) {
+    return (
+      Array.isArray(binding.args) &&
+      binding.args.length === 1 &&
+      binding.args[0] === subject &&
+      proofTermValue(proven.terms[0]) !== undefined
+    );
+  }
+  return proofTermValue(proven.terms[0]) === subject;
+}
+
+/**
+ * Load an NSR proof checker: a module exporting `verifyProof(bundle)` (the
+ * embedded engine) or `verify(bundleJson)` (the `nsr-proof-core` WASM build for
+ * Node). It must reject the forged canary before it is trusted.
+ */
+export function loadProofVerifier(specifier, cwd = process.cwd()) {
+  const target =
+    specifier.startsWith('.') || isAbsolute(specifier) ? resolve(cwd, specifier) : specifier;
+  const loaded = createRequire(join(cwd, 'stateset-verify.cjs'))(target);
+  let verifyProof;
+  if (typeof loaded?.verifyProof === 'function') {
+    verifyProof = (bundle) => loaded.verifyProof(bundle);
+  } else if (typeof loaded?.verify === 'function') {
+    verifyProof = (bundle) => JSON.parse(loaded.verify(JSON.stringify(bundle)));
+  } else {
+    throw new Error(
+      `${specifier} is not an NSR proof verifier: it exports neither verifyProof nor verify`,
+    );
+  }
+  let canary;
+  try {
+    canary = verifyProof(structuredClone(FORGED_PROOF_CANARY));
+  } catch {
+    canary = { verified: false };
+  }
+  if (canary?.verified === true) {
+    throw new Error(`${specifier} accepted a known forged proof; it is out of date or unsound`);
+  }
+  return verifyProof;
+}
+
+/**
+ * Re-check every receipt an NSR proof approved. The proof must be filed under
+ * its digest, hash to the approval ID, have been issued for that command,
+ * prove the goal it was filed under, and verify.
+ */
+export function verifyProofApprovals(bundle, { proofsDir, verifyProof }) {
+  const failures = [];
+  let checked = 0;
+  for (const { receipt } of bundle?.entries ?? []) {
+    const approvalId = receipt?.economic_context?.approval_id;
+    if (receipt?.status !== 'succeeded' || typeof approvalId !== 'string') continue;
+    if (!approvalId.startsWith(PROOF_APPROVAL_PREFIX)) continue;
+    checked += 1;
+    const fail = (reason) =>
+      failures.push({ command_id: receipt.command_id, approval_id: approvalId, reason });
+
+    const digest = PROOF_APPROVAL_ID.exec(approvalId)?.[1];
+    let record = null;
+    if (digest) {
+      try {
+        record = JSON.parse(readFileSync(join(proofsDir, `${digest}.json`), 'utf8'));
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+    }
+    if (!record) {
+      fail('no proof is on record for this approval');
+    } else if (hashHex(record.bundle) !== digest) {
+      fail('the proof on record is not the one that was approved');
+    } else if (
+      record.command?.command_id !== receipt.command_id ||
+      record.command?.idempotency_key !== receipt.idempotency_key
+    ) {
+      fail('the proof was issued for a different command');
+    } else if (!proofIsFor(record.bundle, record.goal, record.subject)) {
+      fail(`the proof is not for ${record.goal}(${record.subject})`);
+    } else {
+      const verdict = verifyProof(record.bundle);
+      if (verdict?.verified !== true) {
+        fail(`the proof did not verify${verdict?.reason ? `: ${verdict.reason}` : ''}`);
+      } else if (
+        record.bundle.goal_binding !== undefined &&
+        record.bundle.goal_binding !== null &&
+        verdict.goal_binding_verified !== true
+      ) {
+        fail('the verifier did not confirm the proof is bound to its goal');
+      }
+    }
+  }
+  return { valid: failures.length === 0, checked, verified: checked - failures.length, failures };
+}
+
 function usage() {
   return [
     'Usage: stateset-verify <bundle.json | -> [options]',
@@ -766,6 +898,8 @@ function usage() {
     '  --registry <keys.json>         Checkpoint signer key registry (with --signed-checkpoint)',
     '  --signer <signer-id>           Required signer identity (with --signed-checkpoint)',
     '  --at <iso-timestamp>           Verification timestamp (default: now)',
+    '  --proofs <dir>                 Re-check NSR proof approvals against this proof store',
+    '  --proof-verifier <module>      NSR proof checker to use (with --proofs)',
     '  -h, --help                     Show this help text',
     '',
     'Exit codes: 0 = valid, 1 = tampered/invalid, 2 = usage/IO/parse error',
@@ -788,6 +922,8 @@ export function runVerifyCli(argv) {
   let registryPath = null;
   let requiredSigner = null;
   let verifyAt = null;
+  let proofsDir = null;
+  let proofVerifierSpecifier = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -812,6 +948,10 @@ export function runVerifyCli(argv) {
       requiredSigner = argv[++i];
     } else if (arg === '--at') {
       verifyAt = argv[++i];
+    } else if (arg === '--proofs') {
+      proofsDir = argv[++i];
+    } else if (arg === '--proof-verifier') {
+      proofVerifierSpecifier = argv[++i];
     } else if (!arg.startsWith('-') || arg === '-') {
       bundlePath = arg;
     } else {
@@ -845,11 +985,23 @@ export function runVerifyCli(argv) {
     return { exitCode: 2, stdout: '', stderr: `Missing bundle file path.\n${usage()}\n` };
   }
 
+  if (Boolean(proofsDir) !== Boolean(proofVerifierSpecifier)) {
+    return {
+      exitCode: 2,
+      stdout: '',
+      stderr: '--proofs and --proof-verifier must be given together.\n',
+    };
+  }
+  if (proofsDir && !bundlePath) {
+    return { exitCode: 2, stdout: '', stderr: '--proofs requires a bundle path.\n' };
+  }
+
   const report = {
     valid: true,
     bundle: null,
     checkpointPin: null,
     signedCheckpoint: null,
+    proofApprovals: null,
   };
 
   try {
@@ -894,6 +1046,15 @@ export function runVerifyCli(argv) {
       };
       if (!report.signedCheckpoint.valid) report.valid = false;
     }
+
+    if (proofsDir) {
+      const verifyProof = loadProofVerifier(proofVerifierSpecifier);
+      report.proofApprovals = verifyProofApprovals(bundle, {
+        proofsDir: resolve(proofsDir),
+        verifyProof,
+      });
+      if (!report.proofApprovals.valid) report.valid = false;
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (jsonOut) {
@@ -915,9 +1076,12 @@ export function runVerifyCli(argv) {
   }
 
   if (report.valid) {
-    const summary = report.bundle
+    let summary = report.bundle
       ? `VALID audit bundle (${report.bundle.entries} entries, head=${report.bundle.head_hash ?? 'empty'})`
       : 'VALID signed checkpoint';
+    if (report.proofApprovals) {
+      summary += `; ${report.proofApprovals.verified} NSR proof approval(s) re-verified`;
+    }
     return { exitCode: 0, stdout: `PASS: ${summary}\n`, stderr: '' };
   }
 
@@ -936,6 +1100,9 @@ export function runVerifyCli(argv) {
         ? `signed checkpoint pin: ${report.signedCheckpoint.checkpointPin?.reason}`
         : 'invalid Ed25519 signature or untrusted/expired key',
     );
+  }
+  for (const failure of report.proofApprovals?.failures ?? []) {
+    reasons.push(`proof approval for command ${failure.command_id}: ${failure.reason}`);
   }
   return { exitCode: 1, stdout: '', stderr: `FAIL: ${reasons.join('; ')}\n` };
 }

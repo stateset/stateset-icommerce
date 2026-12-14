@@ -81,6 +81,7 @@
     "./x402-mcp-server": "./src/x402-mcp-server.js",
     "./scaffold-server": "./src/scaffold-server.js",
     "./agent-toolkit": "./src/agent-toolkit.js",
+    "./kernel-proof-approver": "./src/kernel-proof-approver.js",
     "./kernel-host-provider": "./src/kernel-host/provider-handler.js",
     "./marketplace": "./src/marketplace/index.js",
     "./package.json": "./package.json",

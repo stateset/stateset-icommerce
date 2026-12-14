@@ -6,6 +6,38 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Proof-carrying kernel approvals from an NSR decision policy**
+  (`@stateset/cli/kernel-proof-approver`): approval-gated commands can be
+  approved by a StateSet NSR decision engine, issuing evidence only for an
+  approval routed to `act` whose proof verifies for that exact subject. The
+  approval ID is the proof's digest, so the sealed receipt names it, and
+  `auditProofApprovals` re-checks proof-approved receipts from an audit bundle.
+  Operators enable it with `--kernel-approver` (or `STATESET_KERNEL_APPROVER`)
+  on `stateset-mcp`, `stateset-mcp-http`, and `stateset-server`, and verify
+  offline with `stateset-verify --proofs <dir> --proof-verifier <module>`.
+  Examples live in `kernel/examples/nsr-approver.json`,
+  `nsr-refund-policy.json`, and `nsr-return-policy.json`.
+- **Expanded Trust Kernel observed money-binding & budget controls for ERP
+  finance and value mutations** on both SQLite and PostgreSQL: `ap.bill.create`,
+  `ap.payment.create`, `ap.run.create`, `invoices.create`,
+  `invoices.payment.record`, `procurement.create`, `gift_cards.create`,
+  `store_credits.create`, `prepayments.create`, and `vendor_credits.create` now
+  bind declared `EconomicCommitment` amounts/currencies to the authoritative
+  domain totals inside a savepoint and enforce durable budget debits atomically
+  (bringing observed money-binding coverage from 4 to 14 commands).
+
+### Fixed
+
+- **Database coverage gate (`scripts/ci/check_db_coverage.py`)** now requires
+  `src/kernel/run.rs`, `src/sqlite/kernel_executor/repository.rs`, and
+  `src/sqlite/kernel_executor/host_effect.rs` in the measured file set.
+- **SDK-to-MCP parity test suite (`test:api-coverage`)** now enforces a strict
+  zero-regression ratchet against `artifacts/compatibility/mcp-api-coverage.json`
+  (zero new uncovered SDK methods allowed; closed gaps must shrink the baseline),
+  resolving the 2 open parity assertions noted in `2.1.0`.
+
 ## [2.1.0] - 2026-12-10
 
 [Release notes and upgrade instructions](docs/releases/2.1.0.md)

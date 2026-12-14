@@ -14,8 +14,16 @@ CRITICAL_FILES = {
     "src/maintenance.rs": Decimal("94"),
     "src/backup.rs": Decimal("96"),
 }
-REQUIRED_FILES = {*CRITICAL_FILES, "src/sqlite/inventory.rs", "src/sqlite/orders.rs",
-                  "src/sqlite/payments.rs", "src/sqlite/kernel_executor.rs"}
+REQUIRED_FILES = {
+    *CRITICAL_FILES,
+    "src/kernel/run.rs",
+    "src/sqlite/inventory.rs",
+    "src/sqlite/orders.rs",
+    "src/sqlite/payments.rs",
+    "src/sqlite/kernel_executor.rs",
+    "src/sqlite/kernel_executor/repository.rs",
+    "src/sqlite/kernel_executor/host_effect.rs",
+}
 
 
 def evaluate(report, root=DB_ROOT):

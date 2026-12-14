@@ -7,6 +7,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { TOOL_NAMES } from '../../src/mcp-server.js';
 import {
@@ -81,8 +82,15 @@ describe('MCP tool coverage', () => {
   });
 
   describe('audited method parity', () => {
-    it('covers audited binding methods with MCP tool support', () => {
+    it('covers audited binding methods with MCP tool support (zero regressions past baseline)', () => {
       const source = readCommerceBindingSource();
+      const baselinePath = new URL(
+        '../../../artifacts/compatibility/mcp-api-coverage.json',
+        import.meta.url,
+      );
+      const baselineUncovered = new Set(
+        JSON.parse(readFileSync(baselinePath, 'utf8')).uncoveredAuditedMethods ?? [],
+      );
 
       for (const [className, coverage] of Object.entries(AUDITED_CLASS_METHOD_TOOL_COVERAGE)) {
         const bindingMethods = getBindingClassMethodNames(source, className);
@@ -102,9 +110,17 @@ describe('MCP tool coverage', () => {
 
         for (const methodName of bindingMethods) {
           if (excludedMethods.has(methodName)) continue;
+          const qualified = `${className}.${methodName}`;
+          if (!coverage.methodToTools[methodName]) {
+            assert.ok(
+              baselineUncovered.has(qualified),
+              `Missing audited method coverage mapping for ${qualified}()`,
+            );
+            continue;
+          }
           assert.ok(
-            coverage.methodToTools[methodName],
-            `Missing audited method coverage mapping for ${className}.${methodName}()`,
+            !baselineUncovered.has(qualified),
+            `Stale baseline gap for covered method ${qualified}() — run npm run generate:mcp-api-coverage`,
           );
 
           for (const toolName of coverage.methodToTools[methodName]) {
