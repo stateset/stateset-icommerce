@@ -19,14 +19,17 @@ This project follows Keep a Changelog and Semantic Versioning.
   offline with `stateset-verify --proofs <dir> --proof-verifier <module>`.
   Examples live in `kernel/examples/nsr-approver.json`,
   `nsr-refund-policy.json`, and `nsr-return-policy.json`.
-- **Expanded Trust Kernel observed money-binding & budget controls for ERP
-  finance and value mutations** on both SQLite and PostgreSQL: `ap.bill.create`,
-  `ap.payment.create`, `ap.run.create`, `invoices.create`,
+- **Expanded Trust Kernel observed money-binding, counterparty-binding & budget
+  controls for ERP finance and value mutations** on both SQLite and PostgreSQL:
+  `ap.bill.create`, `ap.payment.create`, `ap.run.create`, `invoices.create`,
   `invoices.payment.record`, `procurement.create`, `gift_cards.create`,
   `store_credits.create`, `prepayments.create`, and `vendor_credits.create` now
   bind declared `EconomicCommitment` amounts/currencies to the authoritative
   domain totals inside a savepoint and enforce durable budget debits atomically
-  (bringing observed money-binding coverage from 4 to 14 commands).
+  (bringing observed money-binding coverage from 4 to 14 commands). Eight of
+  those commands also bind observed counterparties (`supplier:<uuid>` or
+  `customer:<uuid>`, bringing counterparty-binding coverage from 3 to 11
+  commands).
 
 ### Fixed
 

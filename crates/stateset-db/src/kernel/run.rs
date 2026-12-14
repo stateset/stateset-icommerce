@@ -264,7 +264,20 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
 /// Whether the executor maps its domain target to a canonical economic ID and
 /// checks that identity against the signed commitment before mutation.
 fn supports_observed_counterparty_binding(command_type: &str) -> bool {
-    matches!(command_type, "payments.create" | "payments.create_refund" | "subscriptions.charge")
+    matches!(
+        command_type,
+        "payments.create"
+            | "payments.create_refund"
+            | "subscriptions.charge"
+            | "ap.bill.create"
+            | "ap.payment.create"
+            | "invoices.create"
+            | "invoices.payment.record"
+            | "procurement.create"
+            | "store_credits.create"
+            | "prepayments.create"
+            | "vendor_credits.create"
+    )
 }
 
 /// Whether the executor binds a declared exact asset amount to domain state
@@ -355,6 +368,21 @@ mod tests {
             assert!(
                 supports_observed_money_binding(command_type),
                 "{command_type} must support observed money binding"
+            );
+        }
+        for command_type in [
+            "ap.bill.create",
+            "ap.payment.create",
+            "invoices.create",
+            "invoices.payment.record",
+            "procurement.create",
+            "store_credits.create",
+            "prepayments.create",
+            "vendor_credits.create",
+        ] {
+            assert!(
+                supports_observed_counterparty_binding(command_type),
+                "{command_type} must support observed counterparty binding"
             );
         }
     }

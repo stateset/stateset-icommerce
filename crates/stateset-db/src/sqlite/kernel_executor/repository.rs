@@ -62,7 +62,8 @@ impl SqliteKernelExecutor {
         event_type: &'static str,
         step: impl Fn(
             &rusqlite::Transaction<'_>,
-        ) -> Result<(String, T, Decimal, stateset_core::CurrencyCode)>,
+        )
+            -> Result<(String, T, Decimal, stateset_core::CurrencyCode, Option<String>)>,
     ) -> Result<ExecutionReceipt<T>> {
         with_immediate_transaction(&self.pool, |tx| {
             let run = CommandRun::prepare(
@@ -83,12 +84,14 @@ impl SqliteKernelExecutor {
                 return Ok(receipt);
             }
             tx.execute_batch("SAVEPOINT kernel_storefront_step")?;
-            let (id, result, observed_amount, observed_currency) = match step(tx) {
+            let (id, result, observed_amount, observed_currency, observed_counterparty) = match step(
+                tx,
+            ) {
                 Ok(values) => values,
                 Err(error) => {
                     tx.execute_batch(
-                        "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
-                    )?;
+                            "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
+                        )?;
                     let decision = seal_decision::<T>(
                         StorefrontAggregate::Repository(aggregate),
                         Err(error),
@@ -109,6 +112,17 @@ impl SqliteKernelExecutor {
                 command.commitment.as_ref(),
                 observed_amount,
                 observed_currency,
+            ) {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
+                )?;
+                let mut receipt = run.rejected_by(&rejection);
+                append_receipt(tx, &run.request_hash, &mut receipt)?;
+                return Ok(receipt);
+            }
+            if let Some(rejection) = economic_counterparty_guard(
+                command.commitment.as_ref(),
+                observed_counterparty.as_deref(),
             ) {
                 tx.execute_batch(
                     "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
@@ -1019,7 +1033,8 @@ impl SqliteKernelExecutor {
             };
             let result = ApRepo::create_bill_tx(tx, &request).map_err(db::map_db_error)?;
             let (amount, currency) = (result.total_amount, result.currency);
-            Ok((result.id.to_string(), result, amount, currency))
+            let counterparty = Some(format!("supplier:{}", result.supplier_id));
+            Ok((result.id.to_string(), result, amount, currency, counterparty))
         })
     }
 
@@ -1061,7 +1076,8 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = ApRepo::create_payment_tx(tx, p).map_err(db::map_db_error)?;
                 let (amount, currency) = (result.amount, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -1098,7 +1114,7 @@ impl SqliteKernelExecutor {
                     ApRepo::create_payment_run_tx(tx, &request).map_err(db::map_db_error)?;
                 let amount = result.total_amount;
                 let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
-                Ok((result.id.to_string(), result, amount, currency))
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
     }
@@ -1270,7 +1286,8 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteInvoiceRepository::create_tx(tx, p)?;
                 let (amount, currency) = (result.total, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -1317,7 +1334,8 @@ impl SqliteKernelExecutor {
                     db::SqliteInvoiceRepository::record_payment_tx(tx, p.invoice_id, &p.payment)
                         .map_err(db::map_db_error)?;
                 let (amount, currency) = (p.payment.amount, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -2534,7 +2552,8 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqlitePurchaseOrderRepository::create_tx(tx, p.clone())?;
                 let (amount, currency) = (result.total, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -3521,7 +3540,7 @@ impl SqliteKernelExecutor {
                 let result =
                     db::SqliteGiftCardRepository::create_tx(tx, p).map_err(db::map_db_error)?;
                 let (amount, currency) = (result.initial_balance, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
     }
@@ -3620,7 +3639,8 @@ impl SqliteKernelExecutor {
                 let result =
                     db::SqliteStoreCreditRepository::create_tx(tx, p).map_err(db::map_db_error)?;
                 let (amount, currency) = (result.original_balance, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -3886,7 +3906,8 @@ impl SqliteKernelExecutor {
                 let result =
                     db::SqlitePrepaymentRepository::create_tx(tx, p).map_err(db::map_db_error)?;
                 let (amount, currency) = (result.amount, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -3967,7 +3988,8 @@ impl SqliteKernelExecutor {
                 let result =
                     db::SqliteVendorCreditRepository::create_tx(tx, p).map_err(db::map_db_error)?;
                 let (amount, currency) = (result.amount, result.currency);
-                Ok((result.id.to_string(), result, amount, currency))
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }

@@ -329,3 +329,93 @@ fn ap_bill_and_invoice_create_bind_computed_totals_and_rollback_on_mismatch() {
     assert_eq!(inv_ok.status, ExecutionStatus::Succeeded);
     assert_eq!(db.invoices().list(Default::default()).expect("invoices").len(), 1);
 }
+
+#[test]
+fn ap_bill_create_enforces_supplier_counterparty_binding_and_rolls_back() {
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let approved_supplier = db
+        .purchase_orders()
+        .create_supplier(CreateSupplier { name: "Approved Vendor".into(), ..Default::default() })
+        .expect("approved supplier");
+    let unapproved_supplier = db
+        .purchase_orders()
+        .create_supplier(CreateSupplier { name: "Shadow Vendor".into(), ..Default::default() })
+        .expect("unapproved supplier");
+
+    let approved_id = format!("supplier:{}", approved_supplier.id);
+    let policy = KernelPolicy::new("finance-money-policy-1").allow(
+        "ap.bill.create",
+        KernelCommandPolicy::requiring(["ap.bill.create"])
+            .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+            .with_budget()
+            .for_counterparties([approved_id.as_str()]),
+    );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:vendor-1", dec!(500.00));
+
+    let bad_bill = CreateBill {
+        supplier_id: unapproved_supplier.id,
+        due_date: Utc::now() + Duration::days(30),
+        currency: Some(CurrencyCode::USD),
+        items: vec![CreateBillItem {
+            description: "Unapproved goods".into(),
+            quantity: dec!(1),
+            unit_price: dec!(50.00),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    // Declaring the approved supplier while targeting the unapproved supplier must reject and roll back.
+    let spoofed = executor
+        .execute_create_bill(&envelope(
+            "ap.bill.create",
+            "bill-counterparty-spoof",
+            ExecutionMode::Apply,
+            bad_bill,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:vendor-1".into()),
+                amount: Some(Money::new(dec!(50.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(approved_id.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("spoofed bill");
+    assert_eq!(spoofed.status, ExecutionStatus::Rejected);
+    assert_eq!(spoofed.error_code.as_deref(), Some("kernel.commitment_counterparty_mismatch"));
+    assert!(db.accounts_payable().list_bills(Default::default()).expect("bills").is_empty());
+
+    // Matching approved supplier succeeds and debits budget.
+    let good_bill = CreateBill {
+        supplier_id: approved_supplier.id,
+        due_date: Utc::now() + Duration::days(30),
+        currency: Some(CurrencyCode::USD),
+        items: vec![CreateBillItem {
+            description: "Approved goods".into(),
+            quantity: dec!(2),
+            unit_price: dec!(50.00),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let ok = executor
+        .execute_create_bill(&envelope(
+            "ap.bill.create",
+            "bill-counterparty-ok",
+            ExecutionMode::Apply,
+            good_bill,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:vendor-1".into()),
+                amount: Some(Money::new(dec!(100.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(approved_id),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("approved bill");
+    assert_eq!(ok.status, ExecutionStatus::Succeeded);
+    assert_eq!(db.accounts_payable().list_bills(Default::default()).expect("bills").len(), 1);
+}
