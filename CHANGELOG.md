@@ -27,6 +27,11 @@ This project follows Keep a Changelog and Semantic Versioning.
   `@stateset/cli/kernel-host-provider`): wraps operator-provisioned dispute,
   escrow, marketplace, notification, saga, SLA, and VES receipt/payout services
   with fail-closed partial registration and authoritative confirmation checks.
+- **In-process kernel host-effect parity in Python and Go bindings**: exposed
+  `begin_kernel_host_effect`, `finish_kernel_host_effect`, and
+  `reconcile_kernel_host_effect` on Python's `Commerce` (`stateset_embedded`)
+  and `BeginKernelHostEffect`, `FinishKernelHostEffect`, and
+  `ReconcileKernelHostEffect` on Go's `*Commerce` (`stateset`).
 - **Expanded Trust Kernel observed money-binding, counterparty-binding & budget
   controls for ERP finance and value mutations** on both SQLite and PostgreSQL:
   `ap.bill.create`, `ap.payment.create`, `ap.run.create`, `invoices.create`,

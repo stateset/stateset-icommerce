@@ -194,6 +194,84 @@ pub extern "C" fn stateset_execute_kernel_command(
     json_result(result)
 }
 
+/// Authorize and claim a typed external host effect under host-supplied policy.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_begin_kernel_host_effect(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::HostEffectBegin, String> {
+        let cmd_str = cstr_to_string(command_json).ok_or("Missing host-effect command JSON")?;
+        let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+        let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+            serde_json::from_str(&cmd_str)
+                .map_err(|e| format!("Invalid host-effect command JSON: {e}"))?;
+        let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+            .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce
+                .begin_kernel_host_effect(&command, policy)
+                .map_err(|e| format!("Host-effect begin failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
+/// Seal verified evidence obtained by the holder of the original dispatch token.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_finish_kernel_host_effect(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+    confirmation_json: *const c_char,
+) -> *mut c_char {
+    let result =
+        (|| -> Result<stateset_core::ExecutionReceipt<stateset_core::HostEffectRecord>, String> {
+            let cmd_str = cstr_to_string(command_json).ok_or("Missing host-effect command JSON")?;
+            let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+            let conf_str =
+                cstr_to_string(confirmation_json).ok_or("Missing host-effect confirmation JSON")?;
+            let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+                serde_json::from_str(&cmd_str)
+                    .map_err(|e| format!("Invalid host-effect command JSON: {e}"))?;
+            let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+                .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+            let confirmation: stateset_core::HostEffectFinish = serde_json::from_str(&conf_str)
+                .map_err(|e| format!("Invalid host-effect finish JSON: {e}"))?;
+            use_handle(handle, |commerce| {
+                commerce
+                    .finish_kernel_host_effect(&command, policy, &confirmation)
+                    .map_err(|e| format!("Host-effect finish failed: {e}"))
+            })
+        })();
+    json_result(result)
+}
+
+/// Record independently verified operator evidence after an ambiguous host outcome.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_reconcile_kernel_host_effect(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::ExecutionReceipt<uuid::Uuid>, String> {
+        let cmd_str = cstr_to_string(command_json).ok_or("Missing host-effect reconcile JSON")?;
+        let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+        let command: stateset_core::CommandEnvelope<stateset_core::ReconcileHostEffect> =
+            serde_json::from_str(&cmd_str)
+                .map_err(|e| format!("Invalid host-effect reconcile JSON: {e}"))?;
+        let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+            .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce
+                .reconcile_kernel_host_effect(&command, policy)
+                .map_err(|e| format!("Host-effect reconcile failed: {e}"))
+        })
+    })();
+    json_result(result)
+}
+
 /// Provision an immutable, durable monetary authority budget for governed commands.
 #[unsafe(no_mangle)]
 pub extern "C" fn stateset_provision_economic_budget(

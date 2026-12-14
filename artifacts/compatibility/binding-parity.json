@@ -3546,26 +3546,29 @@
       "evidence": "traced: #[pymethods] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1243,
+      "exposedCount": 1246,
       "applicableCount": 1254,
-      "coverage": 99.1,
+      "coverage": 99.4,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 81.8,
+          "coverage": 95.5,
           "exposed": [
             "apply_cart_promotions",
             "backend",
+            "begin_kernel_host_effect",
             "calculate_cart_tax",
             "economic_budget_status",
             "emit_event",
             "execute_kernel_command",
+            "finish_kernel_host_effect",
             "health_check",
             "list_economic_budget_commitments",
             "list_economic_budgets",
             "list_webhooks",
             "metrics_snapshot",
             "provision_economic_budget",
+            "reconcile_kernel_host_effect",
             "register_webhook",
             "register_webhook_strict",
             "subscribe_events",
@@ -3574,9 +3577,6 @@
             "webhook_deliveries"
           ],
           "missing": [
-            "begin_kernel_host_effect",
-            "finish_kernel_host_effect",
-            "reconcile_kernel_host_effect",
             "transactions"
           ]
         },
@@ -5237,26 +5237,29 @@
       "evidence": "traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1243,
+      "exposedCount": 1246,
       "applicableCount": 1254,
-      "coverage": 99.1,
+      "coverage": 99.4,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 81.8,
+          "coverage": 95.5,
           "exposed": [
             "apply_cart_promotions",
             "backend",
+            "begin_kernel_host_effect",
             "calculate_cart_tax",
             "economic_budget_status",
             "emit_event",
             "execute_kernel_command",
+            "finish_kernel_host_effect",
             "health_check",
             "list_economic_budget_commitments",
             "list_economic_budgets",
             "list_webhooks",
             "metrics_snapshot",
             "provision_economic_budget",
+            "reconcile_kernel_host_effect",
             "register_webhook",
             "register_webhook_strict",
             "subscribe_events",
@@ -5265,9 +5268,6 @@
             "webhook_deliveries"
           ],
           "missing": [
-            "begin_kernel_host_effect",
-            "finish_kernel_host_effect",
-            "reconcile_kernel_host_effect",
             "transactions"
           ]
         },
@@ -7967,13 +7967,21 @@
       "shared": 1243,
       "referenceExposed": 1243,
       "parity": 100,
-      "beyondReference": []
+      "beyondReference": [
+        "commerce.begin_kernel_host_effect",
+        "commerce.finish_kernel_host_effect",
+        "commerce.reconcile_kernel_host_effect"
+      ]
     },
     "go": {
       "shared": 1243,
       "referenceExposed": 1243,
       "parity": 100,
-      "beyondReference": []
+      "beyondReference": [
+        "commerce.begin_kernel_host_effect",
+        "commerce.finish_kernel_host_effect",
+        "commerce.reconcile_kernel_host_effect"
+      ]
     },
     "dotnet": {
       "shared": 48,
@@ -9355,7 +9363,7 @@
       {
         "className": "Commerce",
         "domain": "commerce",
-        "methodCount": 89
+        "methodCount": 92
       },
       {
         "className": "CommerceHealth",
@@ -10107,7 +10115,7 @@
       {
         "className": "Commerce",
         "domain": "commerce",
-        "methodCount": 82
+        "methodCount": 85
       },
       {
         "className": "CompaniesAPI",

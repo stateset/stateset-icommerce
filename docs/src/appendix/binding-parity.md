@@ -42,8 +42,8 @@ described as supported for production. A binding moves up a tier by being added 
 | Binding | Tier | Evidence | Gated | Exposed | Coverage | Parity vs Node |
 | --- | --- | --- | --- | --- | --- | --- |
 | Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1243/1254 | 99.1% | reference |
-| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1243/1254 | 99.1% | 100% |
-| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1243/1254 | 99.1% | 100% |
+| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1246/1254 | 99.4% | 100% |
+| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1246/1254 | 99.4% | 100% |
 | .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 48/1254 | 3.8% | 3.9% |
 | Java | preview | native reach: engine calls anywhere in the Rust layer | no | 77/1254 | 6.1% | 6.2% |
 | Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 61/1254 | 4.9% | 4.9% |
@@ -69,7 +69,7 @@ Cells are exposed / applicable engine methods.
 
 | Domain | Engine methods | Exempt | Node.js | Python | Go | .NET | Java | Kotlin | PHP | Ruby | Swift | WASM |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `commerce` | 26 | 4 | 18/22 | 18/22 | 18/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 |
+| `commerce` | 26 | 4 | 18/22 | 21/22 | 21/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 |
 | `accounts_payable` | 41 | 0 | 41/41 | 41/41 | 41/41 | 2/41 | 3/41 | 3/41 | 4/41 | 0/41 | 3/41 | 0/41 |
 | `accounts_receivable` | 28 | 0 | 28/28 | 28/28 | 28/28 | 2/28 | 3/28 | 2/28 | 3/28 | 0/28 | 2/28 | 0/28 |
 | `activity_logs` | 5 | 0 | 5/5 | 5/5 | 5/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
@@ -349,14 +349,14 @@ None found.
 | --- | --- | --- | --- |
 | `apply_cart_promotions` | yes | yes | yes |
 | `backend` | yes | yes | yes |
-| `begin_kernel_host_effect` | — | — | — |
+| `begin_kernel_host_effect` | — | yes | yes |
 | `calculate_cart_tax` | yes | yes | yes |
 | `database` | exempt | exempt | exempt |
 | `economic_budget_status` | yes | yes | yes |
 | `emit_event` | yes | yes | yes |
 | `events` | exempt | exempt | exempt |
 | `execute_kernel_command` | yes | yes | yes |
-| `finish_kernel_host_effect` | — | — | — |
+| `finish_kernel_host_effect` | — | yes | yes |
 | `health_check` | yes | yes | yes |
 | `kernel_executor` | exempt | exempt | exempt |
 | `list_economic_budget_commitments` | yes | yes | yes |
@@ -365,7 +365,7 @@ None found.
 | `metrics` | exempt | exempt | exempt |
 | `metrics_snapshot` | yes | yes | yes |
 | `provision_economic_budget` | yes | yes | yes |
-| `reconcile_kernel_host_effect` | — | — | — |
+| `reconcile_kernel_host_effect` | — | yes | yes |
 | `register_webhook` | yes | yes | yes |
 | `register_webhook_strict` | yes | yes | yes |
 | `subscribe_events` | yes | yes | yes |
