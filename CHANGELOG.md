@@ -17,8 +17,16 @@ This project follows Keep a Changelog and Semantic Versioning.
   Operators enable it with `--kernel-approver` (or `STATESET_KERNEL_APPROVER`)
   on `stateset-mcp`, `stateset-mcp-http`, and `stateset-server`, and verify
   offline with `stateset-verify --proofs <dir> --proof-verifier <module>`.
-  Examples live in `kernel/examples/nsr-approver.json`,
-  `nsr-refund-policy.json`, and `nsr-return-policy.json`.
+  Built-in store fact gatherers cover `payments.create_refund`,
+  `returns.transition`, and `ap.bill.approve` (PO link + maker-checker
+  separation + exact minor-unit totals). Examples live in
+  `kernel/examples/nsr-approver.json`, `nsr-refund-policy.json`,
+  `nsr-return-policy.json`, and `nsr-bill-approval-policy.json`.
+- **Bundled signed-provider factory for the 12 A2A automation & agent-receipt
+  host effects** (`a2aAutomationHostOperations` exported from
+  `@stateset/cli/kernel-host-provider`): wraps operator-provisioned dispute,
+  escrow, marketplace, notification, saga, SLA, and VES receipt/payout services
+  with fail-closed partial registration and authoritative confirmation checks.
 - **Expanded Trust Kernel observed money-binding, counterparty-binding & budget
   controls for ERP finance and value mutations** on both SQLite and PostgreSQL:
   `ap.bill.create`, `ap.payment.create`, `ap.run.create`, `invoices.create`,

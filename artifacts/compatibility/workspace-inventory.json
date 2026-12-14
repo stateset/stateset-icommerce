@@ -601,11 +601,11 @@
         "count": 29
       },
       {
-        "name": "adapters",
-        "count": 26
+        "name": "kernel-host",
+        "count": 27
       },
       {
-        "name": "kernel-host",
+        "name": "adapters",
         "count": 26
       },
       {

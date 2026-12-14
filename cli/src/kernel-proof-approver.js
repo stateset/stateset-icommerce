@@ -449,6 +449,49 @@ export function returnTransitionFacts(commerce, { now = () => new Date() } = {})
 }
 
 /**
+ * Facts about an AP bill approval request, read from the store rather than
+ * from model arguments. Amounts are whole numbers of the bill currency's minor
+ * unit (cents for USD).
+ *
+ *   bill_status(B, STATUS)         current lifecycle status, e.g. pending
+ *   bill_currency(B, CODE)         ISO 4217 code, e.g. USD
+ *   bill_total(B, AMOUNT)          authoritative total in minor units
+ *   bill_amount_due(B, AMOUNT)     remaining amount due in minor units
+ *   bill_supplier(B, SUPPLIER_ID)  supplier who issued the bill
+ *   bill_has_purchase_order(B)     present when linked to a purchase order
+ *   bill_maker_differs(B)          present when the approving principal != created_by
+ *
+ * A bill the store does not know yields no facts, so a policy refuses.
+ */
+export function apBillApprovalFacts(commerce) {
+  return async (command) => {
+    const billId = command?.payload?.bill_id;
+    if (typeof billId !== 'string' || !billId) return [];
+    const bill = await commerce.accountsPayable.getBill(billId);
+    if (!bill) return [];
+    const currency = String(bill.currency || 'USD').toUpperCase();
+    const places = commerce.currency.decimalPlaces(currency);
+    const totalRaw = bill.totalAmountExact ?? bill.totalAmount;
+    const dueRaw = bill.amountDueExact ?? bill.amountDue ?? totalRaw;
+    const facts = [
+      fact('bill_status', bill.id, String(bill.status)),
+      fact('bill_currency', bill.id, currency),
+      fact('bill_total', bill.id, minorUnits(totalRaw, places)),
+      fact('bill_amount_due', bill.id, minorUnits(dueRaw, places)),
+      fact('bill_supplier', bill.id, String(bill.supplierId)),
+    ];
+    if (bill.purchaseOrderId) {
+      facts.push(fact('bill_has_purchase_order', bill.id));
+    }
+    const actor = command?.principal?.id;
+    if (typeof actor === 'string' && actor && bill.createdBy !== actor) {
+      facts.push(fact('bill_maker_differs', bill.id));
+    }
+    return facts;
+  };
+}
+
+/**
  * Commands an operator can put to a policy from configuration alone: how to
  * name the case and where its facts come from.
  */
@@ -460,6 +503,10 @@ export const BUILT_IN_COMMANDS = Object.freeze({
   'returns.transition': Object.freeze({
     subject: (command) => command?.payload?.return_id,
     facts: returnTransitionFacts,
+  }),
+  'ap.bill.approve': Object.freeze({
+    subject: (command) => command?.payload?.bill_id,
+    facts: apBillApprovalFacts,
   }),
 });
 

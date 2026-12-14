@@ -96,8 +96,8 @@ workspace membership because they require host runtimes or headers.
 | `server` | 49 |
 | `mcp` | 39 |
 | `channels` | 29 |
+| `kernel-host` | 27 |
 | `adapters` | 26 |
-| `kernel-host` | 26 |
 | `sync` | 26 |
 | `simulation` | 22 |
 | `utils` | 17 |

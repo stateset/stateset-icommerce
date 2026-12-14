@@ -1,0 +1,18 @@
+{
+  "name": "ap-bill-auto-approval",
+  "goal": "may_approve_bill",
+  "rules": [
+    {
+      "name": "approve_po_backed_usd_bill_under_cap",
+      "head": { "predicate": "may_approve_bill", "terms": [{ "Variable": "?b" }] },
+      "body": [
+        { "predicate": "bill_status", "terms": [{ "Variable": "?b" }, { "Constant": "pending" }] },
+        { "predicate": "bill_currency", "terms": [{ "Variable": "?b" }, { "Constant": "USD" }] },
+        { "predicate": "bill_has_purchase_order", "terms": [{ "Variable": "?b" }] },
+        { "predicate": "bill_maker_differs", "terms": [{ "Variable": "?b" }] },
+        { "predicate": "bill_total", "terms": [{ "Variable": "?b" }, { "Variable": "?total" }] },
+        { "predicate": "lte", "terms": [{ "Variable": "?total" }, { "Constant": 50000 }] }
+      ]
+    }
+  ]
+}
