@@ -6,7 +6,7 @@
  * Do not include this file at runtime - the extension provides the actual classes.
  *
  * @package StateSet\Embedded
- * @version 2.4.0
+ * @version 2.5.0
  */
 
 namespace StateSet;

@@ -5,7 +5,7 @@ The Go binding provides `stateset.New` and the `Commerce` handle for building co
 ## Installation
 
 ```bash
-go get github.com/stateset/stateset-icommerce/bindings/go/stateset@v2.4.0
+go get github.com/stateset/stateset-icommerce/bindings/go/stateset@v2.5.0
 ```
 
 ## Quick Start

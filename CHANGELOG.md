@@ -6,6 +6,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-14
+
+[Release notes](docs/releases/2.5.0.md)
+
 ### Security
 
 - **Dotnet Binding `System.Text.Json` Security Patch**
