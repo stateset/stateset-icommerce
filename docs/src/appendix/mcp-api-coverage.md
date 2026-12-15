@@ -15,19 +15,19 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1004 |
+| Domain tools | 1017 |
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
 | Audited methods | 837 |
-| Mapped audited methods | 600 |
+| Mapped audited methods | 616 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
 
 | Getter | Mapped module | Tools |
 | --- | --- | --- |
-| `accountsPayable` | `accounts-payable` | 22 |
+| `accountsPayable` | `accounts-payable` | 25 |
 | `accountsReceivable` | `accounts-receivable` | 18 |
 | `activityLogs` | `activity-logs` | 5 |
 | `analytics` | `analytics` | 14 |
@@ -37,8 +37,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `carts` | `carts` | 30 |
 | `channels` | `channels` | 8 |
 | `companies` | `companies` | 9 |
-| `costAccounting` | `cost-accounting` | 5 |
-| `credit` | `credit` | 8 |
+| `costAccounting` | `cost-accounting` | 10 |
+| `credit` | `credit` | 13 |
 | `currency` | `currency` | 13 |
 | `customObjects` | `custom-objects` | 12 |
 | `customers` | `customers` | 11 |
@@ -100,14 +100,14 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 
 | Class | Methods | Mapped | Uncovered | Stale mappings | Invalid tool refs |
 | --- | --- | --- | --- | --- | --- |
-| `AccountsPayable` | 37 | 26 | 11 | 0 | 0 |
+| `AccountsPayable` | 37 | 30 | 7 | 0 | 0 |
 | `AccountsReceivable` | 27 | 23 | 4 | 0 | 0 |
 | `Analytics` | 14 | 14 | 0 | 0 | 0 |
 | `Backorders` | 21 | 21 | 0 | 0 | 0 |
 | `Bom` | 13 | 9 | 4 | 0 | 0 |
 | `Carts` | 33 | 33 | 0 | 0 | 0 |
-| `CostAccounting` | 29 | 8 | 21 | 0 | 0 |
-| `Credit` | 29 | 10 | 19 | 0 | 0 |
+| `CostAccounting` | 29 | 14 | 15 | 0 | 0 |
+| `Credit` | 29 | 16 | 13 | 0 | 0 |
 | `CurrencyOperations` | 17 | 17 | 0 | 0 | 0 |
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
@@ -145,13 +145,9 @@ None.
 
 - `AccountsPayable.addBillItem`
 - `AccountsPayable.clearPayment`
-- `AccountsPayable.countPayments`
 - `AccountsPayable.deleteBill`
 - `AccountsPayable.getPaymentAllocations`
 - `AccountsPayable.getPaymentRunBills`
-- `AccountsPayable.getPaymentsForBill`
-- `AccountsPayable.getSupplierSummary`
-- `AccountsPayable.listPayments`
 - `AccountsPayable.removeBillItem`
 - `AccountsPayable.updateBill`
 - `AccountsReceivable.generateStatement`
@@ -170,29 +166,17 @@ None.
 - `CostAccounting.createCostLayer`
 - `CostAccounting.getAdjustment`
 - `CostAccounting.getCostLayer`
-- `CostAccounting.getLayersRemaining`
 - `CostAccounting.getRollup`
-- `CostAccounting.getVarianceSummary`
 - `CostAccounting.issueFifo`
 - `CostAccounting.issueLifo`
-- `CostAccounting.listAdjustments`
-- `CostAccounting.listCostLayers`
-- `CostAccounting.listCostTransactions`
-- `CostAccounting.listVariances`
 - `CostAccounting.recordCostTransaction`
 - `CostAccounting.recordVariance`
 - `CostAccounting.rejectAdjustment`
 - `CostAccounting.transactionCogs`
 - `Credit.applyPayment`
 - `Credit.chargeCredit`
-- `Credit.getActiveHolds`
-- `Credit.getAgingReport`
 - `Credit.getApplication`
 - `Credit.getHold`
-- `Credit.getHoldsForOrder`
-- `Credit.listApplications`
-- `Credit.listHolds`
-- `Credit.listTransactions`
 - `Credit.placeHold`
 - `Credit.recordTransaction`
 - `Credit.releaseCreditReservation`

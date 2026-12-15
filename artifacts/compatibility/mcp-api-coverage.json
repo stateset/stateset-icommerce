@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1004,
+  "totalDomainTools": 1017,
   "totalCommerceGetters": 68,
   "mappedCommerceGetters": 68,
   "uncoveredCommerceGetters": [],
@@ -13,7 +13,7 @@
     {
       "getter": "accountsPayable",
       "module": "accounts-payable",
-      "toolCount": 22
+      "toolCount": 25
     },
     {
       "getter": "accountsReceivable",
@@ -63,12 +63,12 @@
     {
       "getter": "costAccounting",
       "module": "cost-accounting",
-      "toolCount": 5
+      "toolCount": 10
     },
     {
       "getter": "credit",
       "module": "credit",
-      "toolCount": 8
+      "toolCount": 13
     },
     {
       "getter": "currency",
@@ -353,17 +353,13 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 837,
-  "mappedAuditedMethods": 600,
+  "mappedAuditedMethods": 616,
   "uncoveredAuditedMethods": [
     "AccountsPayable.addBillItem",
     "AccountsPayable.clearPayment",
-    "AccountsPayable.countPayments",
     "AccountsPayable.deleteBill",
     "AccountsPayable.getPaymentAllocations",
     "AccountsPayable.getPaymentRunBills",
-    "AccountsPayable.getPaymentsForBill",
-    "AccountsPayable.getSupplierSummary",
-    "AccountsPayable.listPayments",
     "AccountsPayable.removeBillItem",
     "AccountsPayable.updateBill",
     "AccountsReceivable.generateStatement",
@@ -382,29 +378,17 @@
     "CostAccounting.createCostLayer",
     "CostAccounting.getAdjustment",
     "CostAccounting.getCostLayer",
-    "CostAccounting.getLayersRemaining",
     "CostAccounting.getRollup",
-    "CostAccounting.getVarianceSummary",
     "CostAccounting.issueFifo",
     "CostAccounting.issueLifo",
-    "CostAccounting.listAdjustments",
-    "CostAccounting.listCostLayers",
-    "CostAccounting.listCostTransactions",
-    "CostAccounting.listVariances",
     "CostAccounting.recordCostTransaction",
     "CostAccounting.recordVariance",
     "CostAccounting.rejectAdjustment",
     "CostAccounting.transactionCogs",
     "Credit.applyPayment",
     "Credit.chargeCredit",
-    "Credit.getActiveHolds",
-    "Credit.getAgingReport",
     "Credit.getApplication",
     "Credit.getHold",
-    "Credit.getHoldsForOrder",
-    "Credit.listApplications",
-    "Credit.listHolds",
-    "Credit.listTransactions",
     "Credit.placeHold",
     "Credit.recordTransaction",
     "Credit.releaseCreditReservation",
@@ -599,17 +583,13 @@
     {
       "className": "AccountsPayable",
       "methodCount": 37,
-      "mappedMethodCount": 26,
+      "mappedMethodCount": 30,
       "uncoveredMethods": [
         "addBillItem",
         "clearPayment",
-        "countPayments",
         "deleteBill",
         "getPaymentAllocations",
         "getPaymentRunBills",
-        "getPaymentsForBill",
-        "getSupplierSummary",
-        "listPayments",
         "removeBillItem",
         "updateBill"
       ],
@@ -669,7 +649,7 @@
     {
       "className": "CostAccounting",
       "methodCount": 29,
-      "mappedMethodCount": 8,
+      "mappedMethodCount": 14,
       "uncoveredMethods": [
         "applyAdjustment",
         "approveAdjustment",
@@ -679,15 +659,9 @@
         "createCostLayer",
         "getAdjustment",
         "getCostLayer",
-        "getLayersRemaining",
         "getRollup",
-        "getVarianceSummary",
         "issueFifo",
         "issueLifo",
-        "listAdjustments",
-        "listCostLayers",
-        "listCostTransactions",
-        "listVariances",
         "recordCostTransaction",
         "recordVariance",
         "rejectAdjustment",
@@ -699,18 +673,12 @@
     {
       "className": "Credit",
       "methodCount": 29,
-      "mappedMethodCount": 10,
+      "mappedMethodCount": 16,
       "uncoveredMethods": [
         "applyPayment",
         "chargeCredit",
-        "getActiveHolds",
-        "getAgingReport",
         "getApplication",
         "getHold",
-        "getHoldsForOrder",
-        "listApplications",
-        "listHolds",
-        "listTransactions",
         "placeHold",
         "recordTransaction",
         "releaseCreditReservation",

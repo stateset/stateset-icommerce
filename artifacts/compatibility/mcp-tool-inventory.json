@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1037,
+  "totalTools": 1050,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1019
+      "count": 1032
     },
     {
       "name": "stateset-scaffold",
@@ -43,7 +43,7 @@
     },
     {
       "name": "accounts_payable",
-      "count": 22
+      "count": 25
     },
     {
       "name": "accounts_receivable",
@@ -115,11 +115,11 @@
     },
     {
       "name": "cost_accounting",
-      "count": 5
+      "count": 10
     },
     {
       "name": "credit",
-      "count": 8
+      "count": 13
     },
     {
       "name": "currency",
@@ -397,7 +397,7 @@
     },
     {
       "name": "read",
-      "count": 504
+      "count": 517
     },
     {
       "name": "write",
@@ -407,7 +407,7 @@
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
-    "read": 504,
+    "read": 517,
     "write": 411
   },
   "tools": [
@@ -4948,6 +4948,15 @@
       "permission": "read"
     },
     {
+      "name": "get_active_credit_holds",
+      "description": "List active credit holds for a specific customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_active_credit_holds",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
       "name": "get_active_promotions",
       "description": "Get all currently active promotions.",
       "serverName": "stateset-commerce",
@@ -4999,6 +5008,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_agent_wallet",
       "policyDomain": "stablecoin",
+      "permission": "read"
+    },
+    {
+      "name": "get_ap_supplier_summary",
+      "description": "Get accounts payable outstanding balance, overdue total, and payment summary for a supplier.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_ap_supplier_summary",
+      "policyDomain": "accounts_payable",
       "permission": "read"
     },
     {
@@ -5119,6 +5137,15 @@
       "permission": "read"
     },
     {
+      "name": "get_cost_variance_summary",
+      "description": "Get total cost variance summary over an ISO 8601 date range.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_cost_variance_summary",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
       "name": "get_coupon",
       "description": "Get a coupon by ID or code.",
       "serverName": "stateset-commerce",
@@ -5133,6 +5160,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_credit_account",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
+      "name": "get_credit_aging_report",
+      "description": "Get credit accounts aging breakdown across aging buckets.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_credit_aging_report",
       "policyDomain": "credit",
       "permission": "read"
     },
@@ -5665,6 +5701,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_payment_obligation_dashboard",
       "policyDomain": "payment-obligations",
+      "permission": "read"
+    },
+    {
+      "name": "get_payments_for_bill",
+      "description": "List all AP payments applied to a specific supplier bill.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_payments_for_bill",
+      "policyDomain": "accounts_payable",
       "permission": "read"
     },
     {
@@ -6514,6 +6559,15 @@
       "permission": "read"
     },
     {
+      "name": "list_bill_payments",
+      "description": "List accounts payable bill payments with optional supplier, status, and date filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_bill_payments",
+      "policyDomain": "accounts_payable",
+      "permission": "read"
+    },
+    {
       "name": "list_billing_cycles",
       "description": "List billing cycles for a subscription.",
       "serverName": "stateset-commerce",
@@ -6631,6 +6685,42 @@
       "permission": "read"
     },
     {
+      "name": "list_cost_adjustments",
+      "description": "List inventory cost adjustments with optional SKU, status, and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_adjustments",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "list_cost_layers",
+      "description": "List FIFO/LIFO inventory cost layers with optional SKU and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_layers",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "list_cost_transactions",
+      "description": "List cost accounting transactions (receipts, issues, COGS, revaluations).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_transactions",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "list_cost_variances",
+      "description": "List standard vs. actual cost variances with optional SKU and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_variances",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
       "name": "list_coupons",
       "description": "List coupon codes with optional filters.",
       "serverName": "stateset-commerce",
@@ -6649,12 +6739,39 @@
       "permission": "read"
     },
     {
+      "name": "list_credit_applications",
+      "description": "List customer credit limit applications with optional customer and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_credit_applications",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
+      "name": "list_credit_holds",
+      "description": "List credit holds with optional customer, order, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_credit_holds",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
       "name": "list_credit_memos",
       "description": "List credit memos.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_credit_memos",
       "policyDomain": "accounts_receivable",
+      "permission": "read"
+    },
+    {
+      "name": "list_credit_transactions",
+      "description": "List credit account transactions (charges, payments, reservations, releases).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_credit_transactions",
+      "policyDomain": "credit",
       "permission": "read"
     },
     {

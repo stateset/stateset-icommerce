@@ -146,6 +146,74 @@ export const creditTools = withPolicyDomain('credit', [
       return { success: true, count: creditAccounts.length, creditAccounts };
     },
   },
+  {
+    name: 'get_credit_aging_report',
+    description: 'Get credit accounts aging breakdown across aging buckets.',
+    inputSchema: {},
+    permission: 'read',
+    handler: async ({ commerce }) => {
+      const entries = await commerce.credit.getAgingReport();
+      return { success: true, count: entries.length, entries };
+    },
+  },
+  {
+    name: 'list_credit_holds',
+    description: 'List credit holds with optional customer, order, and status filters.',
+    inputSchema: {
+      customerId: z.string().uuid().optional().describe('Filter by customer ID'),
+      orderId: z.string().uuid().optional().describe('Filter by order ID'),
+      status: z.string().optional().describe('Filter by hold status'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const holds = await commerce.credit.listHolds(params);
+      return { success: true, count: holds.length, holds };
+    },
+  },
+  {
+    name: 'get_active_credit_holds',
+    description: 'List active credit holds for a specific customer.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const holds = await commerce.credit.getActiveHolds(params.customerId);
+      return { success: true, customerId: params.customerId, count: holds.length, holds };
+    },
+  },
+  {
+    name: 'list_credit_applications',
+    description:
+      'List customer credit limit applications with optional customer and status filters.',
+    inputSchema: {
+      customerId: z.string().uuid().optional().describe('Filter by customer ID'),
+      status: z.string().optional().describe('Filter by application status'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const applications = await commerce.credit.listApplications(params);
+      return { success: true, count: applications.length, applications };
+    },
+  },
+  {
+    name: 'list_credit_transactions',
+    description: 'List credit account transactions (charges, payments, reservations, releases).',
+    inputSchema: {
+      customerId: z.string().uuid().optional().describe('Filter by customer ID'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const transactions = await commerce.credit.listTransactions(params);
+      return { success: true, count: transactions.length, transactions };
+    },
+  },
 ]);
 
 export default creditTools;

@@ -5,25 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1004 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1017 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 217 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 536 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 549 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1019 | every domain |
+| all | 1032 | every domain |
 | checkout | 169 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 217 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 221 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 165 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| finance | 178 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 257 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -97,10 +97,10 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [warehouse](#warehouse) | extended | 9 |
 | [receiving](#receiving) | extended | 16 |
 | [fulfillment](#fulfillment) | extended | 14 |
-| [accounts-payable](#accounts-payable) | extended | 22 |
+| [accounts-payable](#accounts-payable) | extended | 25 |
 | [accounts-receivable](#accounts-receivable) | extended | 18 |
-| [cost-accounting](#cost-accounting) | extended | 5 |
-| [credit](#credit) | extended | 8 |
+| [cost-accounting](#cost-accounting) | extended | 10 |
+| [credit](#credit) | extended | 13 |
 | [backorders](#backorders) | extended | 20 |
 | [general-ledger](#general-ledger) | extended | 26 |
 | [agent-receipt](#agent-receipt) | experimental | 11 |
@@ -1365,6 +1365,9 @@ Tier: **extended**
 | `approve_bill_payment_run` | extended | admin | Approve a supplier payment run |
 | `process_bill_payment_run` | extended | admin | Process a supplier payment run |
 | `cancel_bill_payment_run` | extended | admin | Cancel a supplier payment run |
+| `list_bill_payments` | extended | read | List accounts payable bill payments with optional supplier, status, and date filters. |
+| `get_payments_for_bill` | extended | read | List all AP payments applied to a specific supplier bill. |
+| `get_ap_supplier_summary` | extended | read | Get accounts payable outstanding balance, overdue total, and payment summary for a supplier. |
 
 ## accounts-receivable
 
@@ -1402,6 +1405,11 @@ Tier: **extended**
 | `set_item_cost` | extended | admin | Set item cost inputs for a SKU. |
 | `update_average_item_cost` | extended | admin | Update average cost for a SKU from a quantity and unit cost. |
 | `get_total_inventory_value` | extended | read | Get total inventory value. |
+| `list_cost_layers` | extended | read | List FIFO/LIFO inventory cost layers with optional SKU and pagination filters. |
+| `list_cost_transactions` | extended | read | List cost accounting transactions (receipts, issues, COGS, revaluations). |
+| `list_cost_variances` | extended | read | List standard vs. actual cost variances with optional SKU and pagination filters. |
+| `get_cost_variance_summary` | extended | read | Get total cost variance summary over an ISO 8601 date range. |
+| `list_cost_adjustments` | extended | read | List inventory cost adjustments with optional SKU, status, and pagination filters. |
 
 ## credit
 
@@ -1417,6 +1425,11 @@ Tier: **extended**
 | `suspend_credit_account` | extended | admin | Suspend a customer credit account. |
 | `reactivate_credit_account` | extended | admin | Reactivate a customer credit account. |
 | `list_over_limit_credit_accounts` | extended | read | List over-limit credit accounts. |
+| `get_credit_aging_report` | extended | read | Get credit accounts aging breakdown across aging buckets. |
+| `list_credit_holds` | extended | read | List credit holds with optional customer, order, and status filters. |
+| `get_active_credit_holds` | extended | read | List active credit holds for a specific customer. |
+| `list_credit_applications` | extended | read | List customer credit limit applications with optional customer and status filters. |
+| `list_credit_transactions` | extended | read | List credit account transactions (charges, payments, reservations, releases). |
 
 ## backorders
 

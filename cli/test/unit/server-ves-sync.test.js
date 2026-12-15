@@ -274,4 +274,81 @@ describe('server VES multi-store & offline POS sync', () => {
     assert.equal(afterConflicts.payload.count, 0);
     assert.equal(vesSync.getStatus().inbox.resolved, 1);
   });
+
+  it('reports ves_sync and cnsa2_posture checks in /api/server/doctor', async () => {
+    const db = openSqlite(':memory:');
+    const vesSync = createServerVesSync({
+      db,
+      nodeId: 'pos-doc-1',
+      storeId: 'store:doc',
+      securityProfile: 'cnsa-2.0',
+    });
+    vesSync.recordEvent({
+      eventType: 'pos.checkout',
+      aggregateType: 'order',
+      aggregateId: 'ord-doc-1',
+      payload: { total: '20.00' },
+    });
+
+    const invokeDoctor = async () => {
+      let captured = null;
+      const ctx = {
+        vesSync,
+        allowApply: false,
+        kernel: null,
+        toolProfile: 'core',
+        mcpNodeHandler: () => {},
+        meta: { serverName: 'Doctor Test', version: '2.3.0', startedAt: new Date().toISOString() },
+        store: {
+          checkIntegrity: () => ({ ok: true, detail: 'ok' }),
+          listPrincipals: () => [{ id: 'p-1' }],
+          listWebhookSources: () => [],
+          listOutboundWebhooks: () => [],
+          listSchedules: () => [],
+          listLoops: () => [],
+          listApprovals: () => [],
+          listBackups: () => [],
+          getPolicy: () => ({ maintenanceMode: false }),
+          getOperatorPolicy: () => ({ maintenanceMode: false }),
+        },
+        listHotBackups: () => [],
+        backupIntervalMs: 0,
+        backupRetainCount: 0,
+        eventBus: { listConnectedClients: () => [] },
+        pushDispatcher: { getStatus: () => ({ configured: false, stats: {} }) },
+        pushRelay: null,
+        emailService: null,
+        commerce: null,
+        requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
+        sendJson: (_res, status, payload) => {
+          captured = { status, payload };
+        },
+      };
+      await handleOpsRoutes(
+        {},
+        {},
+        '/api/server/doctor',
+        'GET',
+        new URL('http://localhost/api/server/doctor'),
+        ctx,
+      );
+      return captured;
+    };
+
+    const healthy = await invokeDoctor();
+    assert.equal(healthy.status, 200);
+    const vesCheck = healthy.payload.checks.find((c) => c.id === 'ves_sync');
+    const cnsaCheck = healthy.payload.checks.find((c) => c.id === 'cnsa2_posture');
+    assert.equal(vesCheck?.status, 'pass');
+    assert.match(vesCheck?.detail, /sha384-jcs-v1/);
+    assert.equal(cnsaCheck?.status, 'pass');
+    assert.match(cnsaCheck?.detail, /CNSA 2\.0 strict mode active/);
+
+    // Tamper with outbox row and verify /api/server/doctor flags ves_sync as fail.
+    db.prepare('UPDATE server_ves_outbox SET payload_json = ?').run('{"total":"0.00"}');
+    const tampered = await invokeDoctor();
+    const tamperedCheck = tampered.payload.checks.find((c) => c.id === 'ves_sync');
+    assert.equal(tamperedCheck?.status, 'fail');
+    assert.match(tamperedCheck?.detail, /INVALID/);
+  });
 });

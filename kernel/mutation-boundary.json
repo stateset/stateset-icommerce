@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:ada25995c412a84e053ab39c69949eb4b9097d492812bd80a1dae22f3f431c18",
+  "digest": "sha256:bc589a1230094a7359f268ad32e1b66a2bc6474e860c81997fc88c4bf5ab6311",
   "counts": {
-    "total": 1019,
-    "readOnly": 495,
+    "total": 1032,
+    "readOnly": 508,
     "mutations": 524,
     "governed": 522,
     "governedComposite": 2,
@@ -3771,6 +3771,13 @@
       "commandType": null
     },
     {
+      "name": "get_active_credit_holds",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_active_promotions",
       "permission": "read",
       "mutation": false,
@@ -3807,6 +3814,13 @@
     },
     {
       "name": "get_agent_wallet",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_ap_supplier_summary",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -3904,6 +3918,13 @@
       "commandType": null
     },
     {
+      "name": "get_cost_variance_summary",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_coupon",
       "permission": "read",
       "mutation": false,
@@ -3912,6 +3933,13 @@
     },
     {
       "name": "get_credit_account",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_credit_aging_report",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4325,6 +4353,13 @@
     },
     {
       "name": "get_payment_obligation_dashboard",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_payments_for_bill",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5011,6 +5046,13 @@
       "commandType": null
     },
     {
+      "name": "list_bill_payments",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_billing_cycles",
       "permission": "read",
       "mutation": false,
@@ -5102,6 +5144,34 @@
       "commandType": null
     },
     {
+      "name": "list_cost_adjustments",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_cost_layers",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_cost_transactions",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_cost_variances",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_coupons",
       "permission": "read",
       "mutation": false,
@@ -5116,7 +5186,28 @@
       "commandType": null
     },
     {
+      "name": "list_credit_applications",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_credit_holds",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_credit_memos",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_credit_transactions",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

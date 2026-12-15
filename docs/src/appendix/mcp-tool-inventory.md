@@ -13,10 +13,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1037 |
+| Total tools | 1050 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 504 |
+| Read tools | 517 |
 | Write tools | 411 |
 | Delete tools | 20 |
 | Admin tools | 102 |
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1019 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1032 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -39,7 +39,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | a2a_intelligence | 17 |
 | a2a_observability | 15 |
 | a2a_platform | 16 |
-| accounts_payable | 22 |
+| accounts_payable | 25 |
 | accounts_receivable | 18 |
 | activity_logs | 5 |
 | agent_cards | 5 |
@@ -57,8 +57,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | companies | 9 |
 | compliance | 6 |
 | connectors | 11 |
-| cost_accounting | 5 |
-| credit | 8 |
+| cost_accounting | 10 |
+| credit | 13 |
 | currency | 13 |
 | custom_objects | 12 |
 | customers | 11 |
@@ -132,7 +132,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | --- | --- |
 | admin | 102 |
 | delete | 20 |
-| read | 504 |
+| read | 517 |
 | write | 411 |
 
 ## Tool Registry
@@ -643,12 +643,14 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_accounts_payable_total_outstanding` | `stateset-commerce` | `accounts_payable` | `read` |
 | `get_accounts_receivable_aging_summary` | `stateset-commerce` | `accounts_receivable` | `read` |
 | `get_accounts_receivable_total_outstanding` | `stateset-commerce` | `accounts_receivable` | `read` |
+| `get_active_credit_holds` | `stateset-commerce` | `credit` | `read` |
 | `get_active_promotions` | `stateset-commerce` | `promotions` | `read` |
 | `get_active_search_config` | `stateset-commerce` | `search-config` | `read` |
 | `get_activity_history_for_subject` | `stateset-commerce` | `activity_logs` | `read` |
 | `get_activity_log` | `stateset-commerce` | `activity_logs` | `read` |
 | `get_agent_card` | `stateset-commerce` | `agent_cards` | `read` |
 | `get_agent_wallet` | `stateset-commerce` | `stablecoin` | `read` |
+| `get_ap_supplier_summary` | `stateset-commerce` | `accounts_payable` | `read` |
 | `get_backorder` | `stateset-commerce` | `backorders` | `read` |
 | `get_backorder_allocations` | `stateset-commerce` | `backorders` | `read` |
 | `get_backorder_fulfillment_history` | `stateset-commerce` | `backorders` | `read` |
@@ -662,8 +664,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_cart` | `stateset-commerce` | `carts` | `read` |
 | `get_channel` | `stateset-commerce` | `channels` | `read` |
 | `get_company` | `stateset-commerce` | `companies` | `read` |
+| `get_cost_variance_summary` | `stateset-commerce` | `cost_accounting` | `read` |
 | `get_coupon` | `stateset-commerce` | `promotions` | `read` |
 | `get_credit_account` | `stateset-commerce` | `credit` | `read` |
+| `get_credit_aging_report` | `stateset-commerce` | `credit` | `read` |
 | `get_credit_memo` | `stateset-commerce` | `accounts_receivable` | `read` |
 | `get_currency_decimal_places` | `stateset-commerce` | `currency` | `read` |
 | `get_currency_settings` | `stateset-commerce` | `currency` | `read` |
@@ -723,6 +727,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_payment_link_status` | `stateset-commerce` | `checkout` | `read` |
 | `get_payment_obligation` | `stateset-commerce` | `payment-obligations` | `read` |
 | `get_payment_obligation_dashboard` | `stateset-commerce` | `payment-obligations` | `read` |
+| `get_payments_for_bill` | `stateset-commerce` | `accounts_payable` | `read` |
 | `get_pick_task` | `stateset-commerce` | `fulfillment` | `read` |
 | `get_prepayment` | `stateset-commerce` | `prepayments` | `read` |
 | `get_price_level` | `stateset-commerce` | `price_levels` | `read` |
@@ -817,6 +822,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `list_backorders_for_order` | `stateset-commerce` | `backorders` | `read` |
 | `list_backorders_for_sku` | `stateset-commerce` | `backorders` | `read` |
 | `list_bill_payment_runs` | `stateset-commerce` | `accounts_payable` | `read` |
+| `list_bill_payments` | `stateset-commerce` | `accounts_payable` | `read` |
 | `list_billing_cycles` | `stateset-commerce` | `subscriptions` | `read` |
 | `list_bills` | `stateset-commerce` | `accounts_payable` | `read` |
 | `list_bills_due_soon` | `stateset-commerce` | `accounts_payable` | `read` |
@@ -830,9 +836,16 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `list_company_addresses` | `stateset-commerce` | `companies` | `read` |
 | `list_company_contacts` | `stateset-commerce` | `companies` | `read` |
 | `list_connector_marketplace` | `stateset-commerce` | `connectors` | `read` |
+| `list_cost_adjustments` | `stateset-commerce` | `cost_accounting` | `read` |
+| `list_cost_layers` | `stateset-commerce` | `cost_accounting` | `read` |
+| `list_cost_transactions` | `stateset-commerce` | `cost_accounting` | `read` |
+| `list_cost_variances` | `stateset-commerce` | `cost_accounting` | `read` |
 | `list_coupons` | `stateset-commerce` | `promotions` | `read` |
 | `list_credit_accounts` | `stateset-commerce` | `credit` | `read` |
+| `list_credit_applications` | `stateset-commerce` | `credit` | `read` |
+| `list_credit_holds` | `stateset-commerce` | `credit` | `read` |
 | `list_credit_memos` | `stateset-commerce` | `accounts_receivable` | `read` |
+| `list_credit_transactions` | `stateset-commerce` | `credit` | `read` |
 | `list_custom_object_types` | `stateset-commerce` | `custom_objects` | `read` |
 | `list_custom_objects` | `stateset-commerce` | `custom_objects` | `read` |
 | `list_customer_addresses` | `stateset-commerce` | `customers` | `read` |

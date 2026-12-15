@@ -235,3 +235,228 @@ async fn pg_gift_card_and_ap_bill_enforce_money_budget_and_counterparty_binding(
     assert_eq!(gc_over.error_code.as_deref(), Some("kernel.budget_exceeded"));
     assert!(db.gift_cards().get_by_code_async(&gc_code).await.expect("get").is_none());
 }
+
+#[tokio::test]
+async fn pg_payment_obligation_and_transfer_quantity_binding_parity() {
+    use stateset_core::{
+        CreateLocation, CreatePaymentObligation, CreateProduct, CreateProductVariant,
+        CreateTransferOrder, CreateTransferOrderItem, CreateWarehouse, PayObligation, WarehouseId,
+        WarehouseType,
+    };
+
+    let Some(url) = std::env::var("DATABASE_URL").ok() else {
+        return;
+    };
+    let db = PostgresDatabase::connect(&url).await.expect("connect postgres");
+
+    let suffix = Uuid::new_v4();
+    let supplier = db
+        .purchase_orders()
+        .create_supplier_async(CreateSupplier {
+            name: format!("PG Obligation Vendor {suffix}"),
+            ..Default::default()
+        })
+        .await
+        .expect("supplier");
+    let supplier_cp = format!("supplier:{}", supplier.id);
+
+    let policy = KernelPolicy::new("pg-finance-money-policy-1")
+        .allow(
+            "payment_obligations.create",
+            KernelCommandPolicy::requiring(["payment_obligations.create"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .for_counterparties([supplier_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "payment_obligations.record_payment",
+            KernelCommandPolicy::requiring(["payment_obligations.record_payment"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .for_counterparties([supplier_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "transfers.create",
+            KernelCommandPolicy::requiring(["transfers.create"]).with_max_quantity(dec!(10)),
+        );
+    let executor = db.kernel_executor(policy);
+
+    let now = Utc::now();
+    let budget_id = format!("budget:pg-obl-{suffix}");
+    let budget = EconomicBudget::new(
+        budget_id.clone(),
+        "agent:pg-finance-bot",
+        Money::new(dec!(300.00), CurrencyCode::USD),
+        now - Duration::minutes(1),
+        now + Duration::days(1),
+    )
+    .for_scope("tenant:pg-1", "store:pg-1");
+    executor.provision_economic_budget(&budget).await.expect("provision budget");
+
+    let obl_payload = CreatePaymentObligation {
+        supplier_id: supplier.id,
+        purchase_order_id: None,
+        amount: dec!(120.00),
+        currency: Some(CurrencyCode::USD),
+        due_date: (now + Duration::days(30)).date_naive(),
+        notes: None,
+    };
+
+    let mismatch = executor
+        .execute_create_payment_obligation_async(&envelope(
+            "payment_obligations.create",
+            format!("pg-obl-mismatch-{suffix}"),
+            ExecutionMode::Apply,
+            obl_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(10.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("mismatch obl");
+    assert_eq!(mismatch.status, ExecutionStatus::Rejected);
+    assert_eq!(mismatch.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+
+    let created = executor
+        .execute_create_payment_obligation_async(&envelope(
+            "payment_obligations.create",
+            format!("pg-obl-ok-{suffix}"),
+            ExecutionMode::Apply,
+            obl_payload,
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(120.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("create obl");
+    assert_eq!(created.status, ExecutionStatus::Succeeded);
+    let obl = created.result.expect("obl result");
+
+    let paid = executor
+        .execute_record_payment_obligation_payment_async(&envelope(
+            "payment_obligations.record_payment",
+            format!("pg-obl-pay-{suffix}"),
+            ExecutionMode::Apply,
+            PayObligation { id: obl.id, amount: dec!(80.00) },
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id),
+                amount: Some(Money::new(dec!(80.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("pay obl");
+    assert_eq!(paid.status, ExecutionStatus::Succeeded);
+
+    // Quantity binding parity on transfers.create.
+    let sku = format!("PG-SKU-{suffix}");
+    let product = db
+        .products()
+        .create_async(CreateProduct {
+            name: format!("PG Transfer Widget {suffix}"),
+            variants: Some(vec![CreateProductVariant {
+                sku: sku.clone(),
+                price: dec!(10.00),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        })
+        .await
+        .expect("product");
+    let wh = db
+        .warehouse()
+        .create_warehouse_async(CreateWarehouse {
+            code: format!("PG-WH-{}", &suffix.to_string()[..8]),
+            name: "PG Main Warehouse".into(),
+            warehouse_type: WarehouseType::Distribution,
+            ..Default::default()
+        })
+        .await
+        .expect("warehouse");
+    let loc_src = db
+        .warehouse()
+        .create_location_async(CreateLocation {
+            warehouse_id: wh.id,
+            code: Some(format!("SRC-{}", &suffix.to_string()[..8])),
+            ..Default::default()
+        })
+        .await
+        .expect("src loc");
+    let loc_dst = db
+        .warehouse()
+        .create_location_async(CreateLocation {
+            warehouse_id: wh.id,
+            code: Some(format!("DST-{}", &suffix.to_string()[..8])),
+            is_receivable: Some(true),
+            ..Default::default()
+        })
+        .await
+        .expect("dst loc");
+
+    let transfer_payload = CreateTransferOrder {
+        source_warehouse_id: WarehouseId::new(),
+        destination_warehouse_id: WarehouseId::new(),
+        source_location_id: loc_src.id,
+        destination_location_id: loc_dst.id,
+        items: vec![CreateTransferOrderItem {
+            sku,
+            product_id: product.id,
+            lot_id: None,
+            quantity: dec!(6),
+        }],
+        expected_at: None,
+        notes: None,
+    };
+
+    let qty_bad = executor
+        .execute_create_transfer_order_async(&envelope(
+            "transfers.create",
+            format!("pg-transfer-bad-{suffix}"),
+            ExecutionMode::Apply,
+            transfer_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("1".into()),
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("bad qty transfer");
+    assert_eq!(qty_bad.status, ExecutionStatus::Rejected);
+    assert_eq!(qty_bad.error_code.as_deref(), Some("kernel.commitment_quantity_mismatch"));
+
+    let qty_ok = executor
+        .execute_create_transfer_order_async(&envelope(
+            "transfers.create",
+            format!("pg-transfer-ok-{suffix}"),
+            ExecutionMode::Apply,
+            transfer_payload,
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("6".into()),
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok qty transfer");
+    assert_eq!(qty_ok.status, ExecutionStatus::Succeeded);
+}
