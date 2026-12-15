@@ -8,12 +8,20 @@ set -euo pipefail
 
 export RUSTC_WRAPPER=""
 
-echo "==> 1/7 Rust formatting, panic-free audit & kernel checks"
-cargo fmt -p stateset-db -p stateset-core -p stateset-sync -p stateset-icp-client -- --check
+echo "==> 1/7 Rust formatting, safety/metadata audits & kernel checks"
+cargo fmt -p stateset-db -p stateset-core -p stateset-sync -p stateset-icp-client -p stateset-saga -- --check
 python3 -c '
-import glob, re, sys
-bad = []
-for crate in ("stateset-db", "stateset-policy", "stateset-a2a", "stateset-icp-client", "stateset-sync"):
+import glob, os, re, sys
+
+# 1. Production panic-free audit across 15 core crates
+panic_crates = (
+    "stateset-a2a", "stateset-crypto", "stateset-db", "stateset-ffi",
+    "stateset-http", "stateset-icp-client", "stateset-icp-iut", "stateset-jobs",
+    "stateset-macros", "stateset-migrations", "stateset-observability",
+    "stateset-policy", "stateset-saga", "stateset-sdk", "stateset-sync",
+)
+bad_panics = []
+for crate in panic_crates:
     for path in sorted(glob.glob(f"crates/{crate}/src/**/*.rs", recursive=True)):
         if "/tests/" in path or path.endswith("_test.rs") or path.endswith("tests.rs"):
             continue
@@ -24,11 +32,53 @@ for crate in ("stateset-db", "stateset-policy", "stateset-a2a", "stateset-icp-cl
                 continue
             for pat in (r"\.unwrap\(", r"\.expect\(", r"\bpanic!\(", r"\btodo!\("):
                 if re.search(pat, s):
-                    bad.append(f"{path}:{i}: {s}")
-if bad:
-    print("Production panic-free audit failed:", *bad, sep="\n", file=sys.stderr)
+                    bad_panics.append(f"{path}:{i}: {s}")
+if bad_panics:
+    print("Production panic-free audit failed:", *bad_panics, sep="\n", file=sys.stderr)
     sys.exit(1)
-print("Production panic-free audit passed across 5 core crates (0 unwrap/expect/panic/todo)")
+
+# 2. Zero-unsafe audit across all 22 non-FFI crates
+bad_unsafe = []
+for d in sorted(glob.glob("crates/*")):
+    if not os.path.isfile(os.path.join(d, "Cargo.toml")):
+        continue
+    name = os.path.basename(d)
+    if name == "stateset-ffi":
+        continue
+    for path in sorted(glob.glob(f"{d}/src/**/*.rs", recursive=True)):
+        lines = open(path).read().split("#[cfg(test)]")[0].splitlines()
+        for i, line in enumerate(lines, 1):
+            s = line.strip()
+            if s.startswith("//") or s.startswith("*"):
+                continue
+            if re.search(r"\bunsafe\s*(\{|fn\b|impl\b|trait\b)", s):
+                bad_unsafe.append(f"{path}:{i}: {s}")
+if bad_unsafe:
+    print("Zero-unsafe audit failed:", *bad_unsafe, sep="\n", file=sys.stderr)
+    sys.exit(1)
+
+# 3. 23-crate README & Cargo.toml publish metadata audit
+bad_meta = []
+for d in sorted(glob.glob("crates/*")):
+    if not os.path.isfile(os.path.join(d, "Cargo.toml")):
+        continue
+    name = os.path.basename(d)
+    toml = open(os.path.join(d, "Cargo.toml")).read()
+    pub = not bool(re.search(r"publish\s*=\s*false", toml))
+    if not os.path.isfile(os.path.join(d, "README.md")):
+        bad_meta.append(f"{name}: missing README.md")
+    if pub:
+        if not re.search(r"^\s*readme\s*=", toml, re.M):
+            bad_meta.append(f"{name}: missing readme in Cargo.toml")
+        if not re.search(r"^\s*keywords(\.workspace)?\s*=", toml, re.M):
+            bad_meta.append(f"{name}: missing keywords in Cargo.toml")
+        if not re.search(r"^\s*categories(\.workspace)?\s*=", toml, re.M):
+            bad_meta.append(f"{name}: missing categories in Cargo.toml")
+if bad_meta:
+    print("Crate README/metadata audit failed:", *bad_meta, sep="\n", file=sys.stderr)
+    sys.exit(1)
+
+print("Rust audits passed: 15/15 panic-free, 22/22 non-FFI zero-unsafe, 23/23 README & metadata complete")
 '
 cargo check -p stateset-core -p stateset-sync --lib
 cargo check -p stateset-db --all-features --lib
