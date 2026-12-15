@@ -25,10 +25,10 @@ This workspace is the application-layer repo in a larger documented stack:
 
 ## Current posture
 
-- Current workspace release: `2.5.0`
+- Current workspace release: `2.6.0`
 - Compatibility line: `v2.x`
 
-The current workspace release line is `2.5.0`.
+The current workspace release line is `2.6.0`.
 
 ### Source release 2.0.0 purchase hardening
 

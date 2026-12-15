@@ -13,7 +13,7 @@ Machine-readable output lives at `artifacts/compatibility/workspace-inventory.js
 
 | Metric | Value |
 | --- | --- |
-| Workspace version | `2.5.0` |
+| Workspace version | `2.6.0` |
 | Workspace members | 31 |
 | Default members | 19 |
 | Rust crates in workspace | 23 |

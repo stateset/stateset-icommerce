@@ -6,6 +6,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-15
+
+[Release notes](docs/releases/2.6.0.md)
+
 ### Added
 
 - **Trust Kernel Observed Money & Counterparty Bindings for Subscription &
