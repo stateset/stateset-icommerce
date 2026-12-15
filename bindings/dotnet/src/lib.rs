@@ -1838,9 +1838,163 @@ pub unsafe extern "C" fn stateset_crypto_merkle_root(
     0
 }
 
+// =============================================================================
+// Governed Trust Kernel & Host Effects
+// =============================================================================
+
+/// Execute a versioned commerce kernel command under host-supplied policy.
+/// Returns durable receipt JSON, or null on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_execute_kernel_command(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let cmd_str = cstr_to_string(command_json).ok_or("Missing kernel command JSON")?;
+        let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+        let command: serde_json::Value = serde_json::from_str(&cmd_str)
+            .map_err(|e| format!("Invalid kernel command JSON: {e}"))?;
+        let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+            .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce
+                .execute_kernel_command(command, policy)
+                .map_err(|e| format!("Kernel execution failed: {e}"))
+        })
+    })();
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Authorize and claim a typed external host effect under host-supplied policy.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_begin_kernel_host_effect(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::HostEffectBegin, String> {
+        let cmd_str = cstr_to_string(command_json).ok_or("Missing host-effect command JSON")?;
+        let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+        let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+            serde_json::from_str(&cmd_str)
+                .map_err(|e| format!("Invalid host-effect command JSON: {e}"))?;
+        let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+            .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce
+                .begin_kernel_host_effect(&command, policy)
+                .map_err(|e| format!("Host-effect begin failed: {e}"))
+        })
+    })();
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Seal verified evidence obtained by the holder of the original dispatch token.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_finish_kernel_host_effect(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+    confirmation_json: *const c_char,
+) -> *mut c_char {
+    let result =
+        (|| -> Result<stateset_core::ExecutionReceipt<stateset_core::HostEffectRecord>, String> {
+            let cmd_str = cstr_to_string(command_json).ok_or("Missing host-effect command JSON")?;
+            let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+            let conf_str =
+                cstr_to_string(confirmation_json).ok_or("Missing host-effect confirmation JSON")?;
+            let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+                serde_json::from_str(&cmd_str)
+                    .map_err(|e| format!("Invalid host-effect command JSON: {e}"))?;
+            let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+                .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+            let confirmation: stateset_core::HostEffectFinish = serde_json::from_str(&conf_str)
+                .map_err(|e| format!("Invalid host-effect finish JSON: {e}"))?;
+            use_handle(handle, |commerce| {
+                commerce
+                    .finish_kernel_host_effect(&command, policy, &confirmation)
+                    .map_err(|e| format!("Host-effect finish failed: {e}"))
+            })
+        })();
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Record independently verified operator evidence after an ambiguous host outcome.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_reconcile_kernel_host_effect(
+    handle: *mut CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::ExecutionReceipt<uuid::Uuid>, String> {
+        let cmd_str = cstr_to_string(command_json).ok_or("Missing host-effect reconcile JSON")?;
+        let pol_str = cstr_to_string(policy_json).ok_or("Missing kernel policy JSON")?;
+        let command: stateset_core::CommandEnvelope<stateset_core::ReconcileHostEffect> =
+            serde_json::from_str(&cmd_str)
+                .map_err(|e| format!("Invalid host-effect reconcile JSON: {e}"))?;
+        let policy: stateset_core::KernelPolicy = serde_json::from_str(&pol_str)
+            .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce
+                .reconcile_kernel_host_effect(&command, policy)
+                .map_err(|e| format!("Host-effect reconcile failed: {e}"))
+        })
+    })();
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_execute_command_previews_via_ffi() {
+        let handle = create_handle(RustCommerce::new(":memory:").expect("in-memory commerce"));
+        let policy = stateset_core::KernelPolicy::new("dotnet-policy-1").allow(
+            "customers.create",
+            stateset_core::KernelCommandPolicy::requiring(["customers.create"]),
+        );
+        let mut cmd = stateset_core::CommandEnvelope::preview(
+            "customers.create",
+            "dotnet-cust-1",
+            stateset_core::KernelPrincipal {
+                id: "agent:dotnet".into(),
+                kind: stateset_core::PrincipalKind::Agent,
+                tenant_id: Some("tenant:dotnet".into()),
+                delegated_by: Some("user:op".into()),
+                capabilities: vec!["customers.create".into()],
+            },
+            serde_json::json!({
+                "email": "dotnet@example.com",
+                "first_name": "Ada",
+                "last_name": "Lovelace"
+            }),
+        );
+        cmd.store_id = Some("store:dotnet".into());
+        cmd.policy_version = Some("dotnet-policy-1".into());
+        let cmd_c = CString::new(serde_json::to_string(&cmd).unwrap()).unwrap();
+        let pol_c = CString::new(serde_json::to_string(&policy).unwrap()).unwrap();
+        let out = stateset_execute_kernel_command(handle, cmd_c.as_ptr(), pol_c.as_ptr());
+        assert!(!out.is_null());
+        let json = cstr_to_string(out).unwrap();
+        unsafe { stateset_string_free(out) };
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["status"], "previewed");
+        destroy_handle(handle);
+    }
 
     #[test]
     fn destroyed_handle_becomes_unusable_and_new_handles_do_not_alias() {

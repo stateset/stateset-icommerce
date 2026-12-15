@@ -27,14 +27,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   `@stateset/cli/kernel-host-provider`): wraps operator-provisioned dispute,
   escrow, marketplace, notification, saga, SLA, and VES receipt/payout services
   with fail-closed partial registration and authoritative confirmation checks.
-- **In-process kernel execution & host-effect parity in Python, Go, and C FFI
-  (`stateset-ffi`)**: exposed `begin_kernel_host_effect`,
-  `finish_kernel_host_effect`, and `reconcile_kernel_host_effect` on Python's
-  `Commerce` (`stateset_embedded`) and `BeginKernelHostEffect`,
-  `FinishKernelHostEffect`, and `ReconcileKernelHostEffect` on Go's `*Commerce`
-  (`stateset`), plus `stateset_kernel_execute_command`,
-  `stateset_kernel_host_effect_begin`, `stateset_kernel_host_effect_finish`,
-  and `stateset_kernel_host_effect_reconcile` in `stateset-ffi`.
+- **In-process kernel execution & host-effect parity in Python, Go, C FFI
+  (`stateset-ffi`), .NET (`stateset-dotnet`), and Swift (`stateset-swift`)**:
+  exposed `begin_kernel_host_effect`, `finish_kernel_host_effect`, and
+  `reconcile_kernel_host_effect` on Python's `Commerce` (`stateset_embedded`)
+  and `BeginKernelHostEffect`, `FinishKernelHostEffect`, and
+  `ReconcileKernelHostEffect` on Go's `*Commerce` (`stateset`), plus governed
+  kernel execution and host-effect claim/finish/reconcile entrypoints in
+  `stateset-ffi`, `stateset-dotnet`, and `stateset-swift`.
 - **Expanded Trust Kernel observed money-binding, counterparty-binding & budget
   controls for ERP finance and value mutations** on both SQLite and PostgreSQL:
   `ap.bill.create`, `ap.payment.create`, `ap.run.create`, `invoices.create`,
