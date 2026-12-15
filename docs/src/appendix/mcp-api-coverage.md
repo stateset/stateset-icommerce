@@ -15,20 +15,20 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1048 |
+| Domain tools | 1061 |
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
 | Audited methods | 837 |
-| Mapped audited methods | 654 |
+| Mapped audited methods | 668 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
 
 | Getter | Mapped module | Tools |
 | --- | --- | --- |
-| `accountsPayable` | `accounts-payable` | 25 |
-| `accountsReceivable` | `accounts-receivable` | 18 |
+| `accountsPayable` | `accounts-payable` | 27 |
+| `accountsReceivable` | `accounts-receivable` | 19 |
 | `activityLogs` | `activity-logs` | 5 |
 | `analytics` | `analytics` | 14 |
 | `backorder` | `backorders` | 20 |
@@ -37,8 +37,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `carts` | `carts` | 30 |
 | `channels` | `channels` | 8 |
 | `companies` | `companies` | 9 |
-| `costAccounting` | `cost-accounting` | 10 |
-| `credit` | `credit` | 13 |
+| `costAccounting` | `cost-accounting` | 14 |
+| `credit` | `credit` | 15 |
 | `currency` | `currency` | 13 |
 | `customObjects` | `custom-objects` | 12 |
 | `customers` | `customers` | 11 |
@@ -90,7 +90,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `unitsOfMeasure` | `units-of-measure` | 10 |
 | `vendorCredits` | `vendor-credits` | 8 |
 | `vendorReturns` | `vendor-returns` | 6 |
-| `warehouse` | `warehouse` | 16 |
+| `warehouse` | `warehouse` | 20 |
 | `warranties` | `warranties` | 10 |
 | `wishlists` | `wishlists` | 6 |
 | `workOrders` | `manufacturing` | 14 |
@@ -100,14 +100,14 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 
 | Class | Methods | Mapped | Uncovered | Stale mappings | Invalid tool refs |
 | --- | --- | --- | --- | --- | --- |
-| `AccountsPayable` | 37 | 30 | 7 | 0 | 0 |
-| `AccountsReceivable` | 27 | 23 | 4 | 0 | 0 |
+| `AccountsPayable` | 37 | 32 | 5 | 0 | 0 |
+| `AccountsReceivable` | 27 | 24 | 3 | 0 | 0 |
 | `Analytics` | 14 | 14 | 0 | 0 | 0 |
 | `Backorders` | 21 | 21 | 0 | 0 | 0 |
 | `Bom` | 13 | 9 | 4 | 0 | 0 |
 | `Carts` | 33 | 33 | 0 | 0 | 0 |
-| `CostAccounting` | 29 | 14 | 15 | 0 | 0 |
-| `Credit` | 29 | 16 | 13 | 0 | 0 |
+| `CostAccounting` | 29 | 18 | 11 | 0 | 0 |
+| `Credit` | 29 | 18 | 11 | 0 | 0 |
 | `CurrencyOperations` | 17 | 17 | 0 | 0 | 0 |
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
@@ -128,7 +128,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Shipments` | 23 | 22 | 1 | 0 | 0 |
 | `Subscriptions` | 33 | 30 | 3 | 0 | 0 |
 | `Tax` | 21 | 21 | 0 | 0 | 0 |
-| `Warehouse` | 43 | 23 | 20 | 0 | 0 |
+| `Warehouse` | 43 | 28 | 15 | 0 | 0 |
 | `Warranties` | 24 | 18 | 6 | 0 | 0 |
 | `WorkOrders` | 24 | 14 | 10 | 0 | 0 |
 | `X402` | 65 | 47 | 18 | 0 | 0 |
@@ -146,11 +146,8 @@ None.
 - `AccountsPayable.addBillItem`
 - `AccountsPayable.clearPayment`
 - `AccountsPayable.deleteBill`
-- `AccountsPayable.getPaymentAllocations`
-- `AccountsPayable.getPaymentRunBills`
 - `AccountsPayable.removeBillItem`
 - `AccountsPayable.updateBill`
-- `AccountsReceivable.generateStatement`
 - `AccountsReceivable.logCollectionActivity`
 - `AccountsReceivable.sendDunningLetter`
 - `AccountsReceivable.updateCollectionStatus`
@@ -161,12 +158,8 @@ None.
 - `CostAccounting.applyAdjustment`
 - `CostAccounting.approveAdjustment`
 - `CostAccounting.calculateRollup`
-- `CostAccounting.closeBooksCheck`
 - `CostAccounting.createAdjustment`
 - `CostAccounting.createCostLayer`
-- `CostAccounting.getAdjustment`
-- `CostAccounting.getCostLayer`
-- `CostAccounting.getRollup`
 - `CostAccounting.issueFifo`
 - `CostAccounting.issueLifo`
 - `CostAccounting.recordCostTransaction`
@@ -175,8 +168,6 @@ None.
 - `CostAccounting.transactionCogs`
 - `Credit.applyPayment`
 - `Credit.chargeCredit`
-- `Credit.getApplication`
-- `Credit.getHold`
 - `Credit.placeHold`
 - `Credit.recordTransaction`
 - `Credit.releaseCreditReservation`
@@ -280,11 +271,6 @@ None.
 - `Warehouse.deleteLocation`
 - `Warehouse.deleteWarehouse`
 - `Warehouse.deleteZone`
-- `Warehouse.getBin`
-- `Warehouse.getBinByCode`
-- `Warehouse.getLocationInventory`
-- `Warehouse.getZone`
-- `Warehouse.listLocationInventory`
 - `Warehouse.moveBetweenBins`
 - `Warehouse.moveInventory`
 - `Warehouse.reconcileBins`

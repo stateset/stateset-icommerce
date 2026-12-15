@@ -171,6 +171,59 @@ export const costAccountingTools = withPolicyDomain('cost_accounting', [
       return { success: true, count: adjustments.length, adjustments };
     },
   },
+  {
+    name: 'get_cost_layer',
+    description: 'Get details of a single FIFO/LIFO inventory cost layer by ID.',
+    inputSchema: {
+      layerId: z.string().uuid().describe('Cost layer ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const layer = await commerce.costAccounting.getCostLayer(params.layerId);
+      if (!layer) return { success: false, error: `Cost layer ${params.layerId} not found` };
+      return { success: true, layer };
+    },
+  },
+  {
+    name: 'get_cost_adjustment',
+    description: 'Get details of a single inventory cost adjustment by ID.',
+    inputSchema: {
+      adjustmentId: z.string().uuid().describe('Cost adjustment ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const adjustment = await commerce.costAccounting.getAdjustment(params.adjustmentId);
+      if (!adjustment) {
+        return { success: false, error: `Cost adjustment ${params.adjustmentId} not found` };
+      }
+      return { success: true, adjustment };
+    },
+  },
+  {
+    name: 'get_cost_rollup',
+    description:
+      'Get the latest BOM cost rollup (material, labor, overhead) for a manufactured SKU.',
+    inputSchema: {
+      sku: z.string().min(1).describe('Manufactured product SKU'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const rollup = await commerce.costAccounting.getRollup(params.sku);
+      if (!rollup) return { success: false, error: `No cost rollup found for SKU ${params.sku}` };
+      return { success: true, rollup };
+    },
+  },
+  {
+    name: 'check_cost_accounting_books_close',
+    description:
+      'Run pre-close cost accounting reconciliation checks before closing a fiscal period.',
+    inputSchema: {},
+    permission: 'read',
+    handler: async ({ commerce }) => {
+      const report = await commerce.costAccounting.closeBooksCheck();
+      return { success: true, report };
+    },
+  },
 ]);
 
 export default costAccountingTools;

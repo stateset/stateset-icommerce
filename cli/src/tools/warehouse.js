@@ -269,6 +269,68 @@ export const warehouseTools = withPolicyDomain('warehouse', [
       return { success: true, count: movements.length, movements };
     },
   },
+  {
+    name: 'get_warehouse_zone',
+    description: 'Get details of a warehouse storage zone by ID.',
+    inputSchema: {
+      zoneId: z.number().int().describe('Zone ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const zone = await commerce.warehouse.getZone(params.zoneId);
+      if (!zone) return { success: false, error: `Warehouse zone ${params.zoneId} not found` };
+      return { success: true, zone };
+    },
+  },
+  {
+    name: 'get_warehouse_bin',
+    description: 'Get details of a warehouse storage bin by ID or by warehouseId + code.',
+    inputSchema: {
+      binId: z.number().int().optional().describe('Bin ID'),
+      warehouseId: z.number().int().optional().describe('Warehouse ID (required with code)'),
+      code: z.string().min(1).optional().describe('Bin code within warehouse'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const bin =
+        params.binId !== undefined
+          ? await commerce.warehouse.getBin(params.binId)
+          : params.warehouseId !== undefined && params.code
+            ? await commerce.warehouse.getBinByCode(params.warehouseId, params.code)
+            : null;
+      if (!bin) return { success: false, error: 'Warehouse bin not found' };
+      return { success: true, bin };
+    },
+  },
+  {
+    name: 'get_location_inventory',
+    description: 'List all SKU inventory rows stored at a specific warehouse location ID.',
+    inputSchema: {
+      locationId: z.number().int().describe('Location ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const inventory = await commerce.warehouse.getLocationInventory(params.locationId);
+      return { success: true, locationId: params.locationId, count: inventory.length, inventory };
+    },
+  },
+  {
+    name: 'list_location_inventory',
+    description:
+      'List warehouse location inventory rows with optional warehouse, location, and SKU filters.',
+    inputSchema: {
+      warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
+      locationId: z.number().int().optional().describe('Filter by location ID'),
+      sku: z.string().min(1).optional().describe('Filter by SKU'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const inventory = await commerce.warehouse.listLocationInventory(params);
+      return { success: true, count: inventory.length, inventory };
+    },
+  },
 ]);
 
 export default warehouseTools;

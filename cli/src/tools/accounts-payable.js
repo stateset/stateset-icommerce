@@ -420,6 +420,31 @@ export const accountsPayableTools = withPolicyDomain('accounts_payable', [
       return { success: true, summary };
     },
   },
+  {
+    name: 'get_bill_payment_allocations',
+    description:
+      'List bill allocations showing how an AP payment was distributed across supplier bills.',
+    permission: 'read',
+    inputSchema: {
+      paymentId: z.string().uuid().describe('AP payment ID'),
+    },
+    handler: async ({ commerce, params }) => {
+      const allocations = await commerce.accountsPayable.getPaymentAllocations(params.paymentId);
+      return { success: true, paymentId: params.paymentId, count: allocations.length, allocations };
+    },
+  },
+  {
+    name: 'get_payment_run_bills',
+    description: 'List supplier bills included in an AP payment run.',
+    permission: 'read',
+    inputSchema: {
+      runId: z.string().uuid().describe('Payment run ID'),
+    },
+    handler: async ({ commerce, params }) => {
+      const bills = await commerce.accountsPayable.getPaymentRunBills(params.runId);
+      return { success: true, runId: params.runId, count: bills.length, bills };
+    },
+  },
 ]);
 
 export default accountsPayableTools;

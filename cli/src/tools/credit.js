@@ -214,6 +214,34 @@ export const creditTools = withPolicyDomain('credit', [
       return { success: true, count: transactions.length, transactions };
     },
   },
+  {
+    name: 'get_credit_hold',
+    description: 'Get details of a single credit hold by ID.',
+    inputSchema: {
+      holdId: z.string().uuid().describe('Credit hold ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const hold = await commerce.credit.getHold(params.holdId);
+      if (!hold) return { success: false, error: `Credit hold ${params.holdId} not found` };
+      return { success: true, hold };
+    },
+  },
+  {
+    name: 'get_credit_application',
+    description: 'Get details of a customer credit limit application by ID.',
+    inputSchema: {
+      applicationId: z.string().uuid().describe('Credit application ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const application = await commerce.credit.getApplication(params.applicationId);
+      if (!application) {
+        return { success: false, error: `Credit application ${params.applicationId} not found` };
+      }
+      return { success: true, application };
+    },
+  },
 ]);
 
 export default creditTools;

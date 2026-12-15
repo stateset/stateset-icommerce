@@ -278,6 +278,22 @@ export const accountsReceivableTools = withPolicyDomain('accounts_receivable', [
       return { success: true, count: activities.length, activities };
     },
   },
+  {
+    name: 'generate_ar_statement',
+    description: 'Generate a customer accounts receivable statement for an optional date range.',
+    permission: 'read',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      currency: z.string().min(3).max(3).optional().describe('ISO 4217 currency code'),
+      periodStart: z.string().datetime().optional().describe('Period start (ISO 8601)'),
+      periodEnd: z.string().datetime().optional().describe('Period end (ISO 8601)'),
+      includePaidInvoices: z.boolean().optional().describe('Include paid invoices on statement'),
+    },
+    handler: async ({ commerce, params }) => {
+      const statement = await commerce.accountsReceivable.generateStatement(params);
+      return { success: true, statement };
+    },
+  },
 ]);
 
 export default accountsReceivableTools;

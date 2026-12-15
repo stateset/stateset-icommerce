@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:5a8aad8e9d8809a88b02329182071383772d0b5c76dbb4e9d203be70793896b7",
+  "digest": "sha256:f331885cffa3cdec373dbb5dabf0eaba62f9623c4509f1c11691582921786ceb",
   "counts": {
-    "total": 1063,
-    "readOnly": 539,
+    "total": 1076,
+    "readOnly": 552,
     "mutations": 524,
     "governed": 522,
     "governedComposite": 2,
@@ -2215,6 +2215,13 @@
       "commandType": null
     },
     {
+      "name": "check_cost_accounting_books_close",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "check_currency_enabled",
       "permission": "read",
       "mutation": false,
@@ -3708,6 +3715,13 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "generate_ar_statement",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "generate_depreciation_schedule",
       "permission": "write",
       "mutation": true,
@@ -3876,6 +3890,13 @@
       "commandType": null
     },
     {
+      "name": "get_bill_payment_allocations",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_bill_payment_run",
       "permission": "read",
       "mutation": false,
@@ -3939,6 +3960,27 @@
       "commandType": null
     },
     {
+      "name": "get_cost_adjustment",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_cost_layer",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_cost_rollup",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_cost_variance_summary",
       "permission": "read",
       "mutation": false,
@@ -3961,6 +4003,20 @@
     },
     {
       "name": "get_credit_aging_report",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_credit_application",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_credit_hold",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4310,6 +4366,13 @@
       "commandType": null
     },
     {
+      "name": "get_location_inventory",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_lot",
       "permission": "read",
       "mutation": false,
@@ -4437,6 +4500,13 @@
     },
     {
       "name": "get_payment_obligation_dashboard",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_payment_run_bills",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4912,6 +4982,13 @@
       "commandType": null
     },
     {
+      "name": "get_warehouse_bin",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_warehouse_sku_available_quantity",
       "permission": "read",
       "mutation": false,
@@ -4927,6 +5004,13 @@
     },
     {
       "name": "get_warehouse_sku_on_hand",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_warehouse_zone",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5572,6 +5656,13 @@
     },
     {
       "name": "list_journal_entries",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_location_inventory",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

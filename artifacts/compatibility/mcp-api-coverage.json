@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1048,
+  "totalDomainTools": 1061,
   "totalCommerceGetters": 68,
   "mappedCommerceGetters": 68,
   "uncoveredCommerceGetters": [],
@@ -13,12 +13,12 @@
     {
       "getter": "accountsPayable",
       "module": "accounts-payable",
-      "toolCount": 25
+      "toolCount": 27
     },
     {
       "getter": "accountsReceivable",
       "module": "accounts-receivable",
-      "toolCount": 18
+      "toolCount": 19
     },
     {
       "getter": "activityLogs",
@@ -63,12 +63,12 @@
     {
       "getter": "costAccounting",
       "module": "cost-accounting",
-      "toolCount": 10
+      "toolCount": 14
     },
     {
       "getter": "credit",
       "module": "credit",
-      "toolCount": 13
+      "toolCount": 15
     },
     {
       "getter": "currency",
@@ -328,7 +328,7 @@
     {
       "getter": "warehouse",
       "module": "warehouse",
-      "toolCount": 16
+      "toolCount": 20
     },
     {
       "getter": "warranties",
@@ -353,16 +353,13 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 837,
-  "mappedAuditedMethods": 654,
+  "mappedAuditedMethods": 668,
   "uncoveredAuditedMethods": [
     "AccountsPayable.addBillItem",
     "AccountsPayable.clearPayment",
     "AccountsPayable.deleteBill",
-    "AccountsPayable.getPaymentAllocations",
-    "AccountsPayable.getPaymentRunBills",
     "AccountsPayable.removeBillItem",
     "AccountsPayable.updateBill",
-    "AccountsReceivable.generateStatement",
     "AccountsReceivable.logCollectionActivity",
     "AccountsReceivable.sendDunningLetter",
     "AccountsReceivable.updateCollectionStatus",
@@ -373,12 +370,8 @@
     "CostAccounting.applyAdjustment",
     "CostAccounting.approveAdjustment",
     "CostAccounting.calculateRollup",
-    "CostAccounting.closeBooksCheck",
     "CostAccounting.createAdjustment",
     "CostAccounting.createCostLayer",
-    "CostAccounting.getAdjustment",
-    "CostAccounting.getCostLayer",
-    "CostAccounting.getRollup",
     "CostAccounting.issueFifo",
     "CostAccounting.issueLifo",
     "CostAccounting.recordCostTransaction",
@@ -387,8 +380,6 @@
     "CostAccounting.transactionCogs",
     "Credit.applyPayment",
     "Credit.chargeCredit",
-    "Credit.getApplication",
-    "Credit.getHold",
     "Credit.placeHold",
     "Credit.recordTransaction",
     "Credit.releaseCreditReservation",
@@ -492,11 +483,6 @@
     "Warehouse.deleteLocation",
     "Warehouse.deleteWarehouse",
     "Warehouse.deleteZone",
-    "Warehouse.getBin",
-    "Warehouse.getBinByCode",
-    "Warehouse.getLocationInventory",
-    "Warehouse.getZone",
-    "Warehouse.listLocationInventory",
     "Warehouse.moveBetweenBins",
     "Warehouse.moveInventory",
     "Warehouse.reconcileBins",
@@ -545,13 +531,11 @@
     {
       "className": "AccountsPayable",
       "methodCount": 37,
-      "mappedMethodCount": 30,
+      "mappedMethodCount": 32,
       "uncoveredMethods": [
         "addBillItem",
         "clearPayment",
         "deleteBill",
-        "getPaymentAllocations",
-        "getPaymentRunBills",
         "removeBillItem",
         "updateBill"
       ],
@@ -561,9 +545,8 @@
     {
       "className": "AccountsReceivable",
       "methodCount": 27,
-      "mappedMethodCount": 23,
+      "mappedMethodCount": 24,
       "uncoveredMethods": [
-        "generateStatement",
         "logCollectionActivity",
         "sendDunningLetter",
         "updateCollectionStatus"
@@ -611,17 +594,13 @@
     {
       "className": "CostAccounting",
       "methodCount": 29,
-      "mappedMethodCount": 14,
+      "mappedMethodCount": 18,
       "uncoveredMethods": [
         "applyAdjustment",
         "approveAdjustment",
         "calculateRollup",
-        "closeBooksCheck",
         "createAdjustment",
         "createCostLayer",
-        "getAdjustment",
-        "getCostLayer",
-        "getRollup",
         "issueFifo",
         "issueLifo",
         "recordCostTransaction",
@@ -635,12 +614,10 @@
     {
       "className": "Credit",
       "methodCount": 29,
-      "mappedMethodCount": 16,
+      "mappedMethodCount": 18,
       "uncoveredMethods": [
         "applyPayment",
         "chargeCredit",
-        "getApplication",
-        "getHold",
         "placeHold",
         "recordTransaction",
         "releaseCreditReservation",
@@ -916,7 +893,7 @@
     {
       "className": "Warehouse",
       "methodCount": 43,
-      "mappedMethodCount": 23,
+      "mappedMethodCount": 28,
       "uncoveredMethods": [
         "adjustBinLevel",
         "adjustInventory",
@@ -926,11 +903,6 @@
         "deleteLocation",
         "deleteWarehouse",
         "deleteZone",
-        "getBin",
-        "getBinByCode",
-        "getLocationInventory",
-        "getZone",
-        "listLocationInventory",
         "moveBetweenBins",
         "moveInventory",
         "reconcileBins",

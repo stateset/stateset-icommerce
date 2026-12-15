@@ -93,10 +93,23 @@ describe('v2.3.0 read-only MCP tools', () => {
     'list_customer_payment_methods',
     'get_gl_account_hierarchy',
     'get_gl_account_transactions',
+    'get_bill_payment_allocations',
+    'get_payment_run_bills',
+    'generate_ar_statement',
+    'get_cost_layer',
+    'get_cost_adjustment',
+    'get_cost_rollup',
+    'check_cost_accounting_books_close',
+    'get_credit_hold',
+    'get_credit_application',
+    'get_warehouse_zone',
+    'get_warehouse_bin',
+    'get_location_inventory',
+    'list_location_inventory',
   ];
 
-  it('registers all 54 new tools with read permission and callable handlers', () => {
-    assert.equal(NEW_TOOL_NAMES.length, 54);
+  it('registers all 67 new tools with read permission and callable handlers', () => {
+    assert.equal(NEW_TOOL_NAMES.length, 67);
     for (const name of NEW_TOOL_NAMES) {
       const tool = byName.get(name);
       assert.ok(tool, `missing tool ${name}`);
