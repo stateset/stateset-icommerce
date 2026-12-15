@@ -93,3 +93,40 @@ fn rust_and_node_share_byte_identical_cnsa2_state_proof_conformance_vector() {
     );
     assert_eq!(check.actual_root, proof.merkle_root_sha384);
 }
+
+#[test]
+fn rust_and_node_share_byte_identical_ed25519_signed_state_proof_vector() {
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        public_key_hex: String,
+        signed_state_proof: stateset_db::kernel::SignedStateProof,
+    }
+
+    let vector_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bindings/test-vectors/signed-state-proof-ed25519-v1.json");
+    let raw = std::fs::read_to_string(&vector_path).expect("read signed vector");
+    let vector: Vector = serde_json::from_str(&raw).expect("parse signed vector");
+    let pk_bytes: [u8; 32] =
+        hex::decode(&vector.public_key_hex).expect("pk hex").try_into().expect("32-byte pubkey");
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk_bytes).expect("verifying key");
+
+    let check =
+        stateset_db::kernel::verify_signed_state_proof_ed25519(&vector.signed_state_proof, &vk);
+    assert!(
+        check.valid,
+        "Rust verifier must accept golden Node-signed Ed25519 state proof vector byte-for-byte; errors={:?}",
+        check.errors
+    );
+    assert_eq!(check.actual_root, vector.signed_state_proof.proof.merkle_root_sha384);
+
+    // Also verify Rust deterministic signing produces the exact same signature_hex
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x42u8; 32]);
+    let rust_signed = stateset_db::kernel::sign_state_proof_ed25519_at(
+        vector.signed_state_proof.proof.clone(),
+        vector.signed_state_proof.signer_id.clone(),
+        &sk,
+        vector.signed_state_proof.signed_at,
+    )
+    .expect("rust sign");
+    assert_eq!(rust_signed.signature_hex, vector.signed_state_proof.signature_hex);
+}

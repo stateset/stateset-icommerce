@@ -8,6 +8,7 @@ import {
   computeStateProofLeafSha384,
   computeStateProofMerkleRootSha384,
   runVerifyCli,
+  verifySignedStateProofOffline,
   verifyStateProofOffline,
 } from '../../bin/stateset-verify.js';
 import { handleOpsRoutes } from '../../src/server/routes/ops.js';
@@ -164,5 +165,56 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     assert.equal(responses[0].payload.write_mode, 'preview');
     assert.equal(responses[0].payload.b2b_federation.org_id, 'org:hq');
     assert.equal(responses[0].payload.autonomous_swarm.playbooks.length, 4);
+  });
+
+  it('verifies the shared Rust/Node Ed25519 SignedStateProof vector offline and rejects wrong key or tamper', () => {
+    const vectorPath = path.resolve(
+      process.cwd(),
+      'bindings/test-vectors/signed-state-proof-ed25519-v1.json',
+    );
+    const vector = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
+    const ok = verifySignedStateProofOffline(vector.signed_state_proof, vector.public_key_hex);
+    assert.equal(ok.valid, true, `unexpected errors: ${ok.errors.join(', ')}`);
+    assert.equal(ok.signer_id, 'operator:conformance-node-1');
+
+    // Wrong public key must fail
+    const badKey = '00'.repeat(32);
+    const badKeyRes = verifySignedStateProofOffline(vector.signed_state_proof, badKey);
+    assert.equal(badKeyRes.valid, false);
+    assert.ok(badKeyRes.errors.some((e) => e.includes('signature verification failed')));
+
+    // CLI --verify-signed-state-proof --pubkey
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-signed-proof-'));
+    try {
+      const signedFile = path.join(tmpDir, 'signed-proof.json');
+      fs.writeFileSync(signedFile, JSON.stringify(vector.signed_state_proof, null, 2));
+
+      const cliOk = runVerifyCli([
+        '--verify-signed-state-proof',
+        signedFile,
+        '--pubkey',
+        vector.public_key_hex,
+        '--json',
+      ]);
+      assert.equal(cliOk.exitCode, 0, cliOk.stderr || cliOk.stdout);
+      assert.equal(JSON.parse(cliOk.stdout).valid, true);
+
+      // Tampered signer_id must fail
+      const tampered = structuredClone(vector.signed_state_proof);
+      tampered.signer_id = 'operator:evil-node';
+      const tamperedFile = path.join(tmpDir, 'tampered-signed.json');
+      fs.writeFileSync(tamperedFile, JSON.stringify(tampered, null, 2));
+      const cliBad = runVerifyCli([
+        '--verify-signed-state-proof',
+        tamperedFile,
+        '--pubkey',
+        vector.public_key_hex,
+        '--json',
+      ]);
+      assert.equal(cliBad.exitCode, 1);
+      assert.equal(JSON.parse(cliBad.stdout).valid, false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

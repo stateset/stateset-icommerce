@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Offline Ed25519 Signed State Proof Verification & `stateset-server fleet` CLI**
+  (`cli/bin/stateset-verify.js`, `cli/bin/stateset-server.js`,
+  `bindings/test-vectors/signed-state-proof-ed25519-v1.json`,
+  `crates/stateset-db/src/kernel/state_proof.rs`): added zero-dependency
+  `stateset-verify --verify-signed-state-proof <file.json> --pubkey <hex>` with
+  a shared byte-identical Rust/Node Ed25519 golden conformance vector, added
+  `stateset-server fleet [--json]`, and fixed `resolveConnection` wiring in
+  `stateset-server swarm|federation|proof`.
 - **Signed State Proof Attestations & Unified Fleet Summary (`GET
   /api/ops/fleet/summary`)** (`crates/stateset-db/src/kernel/state_proof.rs`,
   `cli/src/server/routes/ops.js`): added Ed25519-attested `SignedStateProof`

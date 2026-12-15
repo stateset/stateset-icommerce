@@ -92,6 +92,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('swarm')} [list|run <playbook> [--apply]]              Run governed autonomous back-office swarm playbooks
   ${chalk.yellow('federation')} [verify <trade-id>]                     Verify cross-org B2B ICP/VES SHA-384 federation threads
   ${chalk.yellow('proof')} [--out <file.json>] [--verify]               Export & offline-verify CNSA 2.0 SHA-384 store state proof
+  ${chalk.yellow('fleet')} [--json]                                     Show unified CNSA 2.0, VES sync, B2B federation & swarm summary
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report|refund|refunds|labels|pickups|pickup-complete]
@@ -3281,7 +3282,7 @@ async function cmdSync(positionals, values) {
 
 async function cmdSwarm(positionals, values) {
   const sub = positionals[1] || 'list';
-  const conn = resolveServerConnection(values);
+  const conn = resolveConnection(values);
   if (sub === 'list') {
     const data = await apiRequest(conn, '/api/ops/swarm/playbooks');
     if (values.json) console.log(JSON.stringify(data, null, 2));
@@ -3305,7 +3306,7 @@ async function cmdSwarm(positionals, values) {
 
 async function cmdFederation(positionals, values) {
   const sub = positionals[1] || 'verify';
-  const conn = resolveServerConnection(values);
+  const conn = resolveConnection(values);
   if (sub === 'verify') {
     const tradeId = positionals[2];
     if (!tradeId) {
@@ -3322,7 +3323,7 @@ async function cmdFederation(positionals, values) {
 }
 
 async function cmdProof(values) {
-  const conn = resolveServerConnection(values);
+  const conn = resolveConnection(values);
   const proof = await apiRequest(conn, '/api/ops/state-proof');
   if (values.out) {
     fs.writeFileSync(path.resolve(values.out), `${JSON.stringify(proof, null, 2)}\n`, 'utf8');
@@ -3345,6 +3346,26 @@ async function cmdProof(values) {
     return;
   }
   console.log(JSON.stringify(proof, null, 2));
+}
+
+async function cmdFleet(values) {
+  const conn = resolveConnection(values);
+  const summary = await apiRequest(conn, '/api/ops/fleet/summary');
+  if (values.json) {
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+  console.log(chalk.bold(`StateSet iCommerce Fleet Summary — ${summary.server?.name || 'local'}`));
+  console.log(`  Version:         ${summary.server?.version || 'unknown'}`);
+  console.log(`  Write Mode:      ${summary.write_mode}`);
+  console.log(`  CNSA 2.0 Suite:  ${summary.cnsa2?.hash_algorithm || 'sha384-jcs-v1'} (${summary.cnsa2?.state_proof_endpoint || '/api/ops/state-proof'})`);
+  console.log(`  VES Sync:        ${summary.ves_sync?.configured ? 'configured' : 'local-only'}`);
+  console.log(
+    `  B2B Federation:  ${summary.b2b_federation?.configured ? `${summary.b2b_federation.org_id} (${summary.b2b_federation.security_profile})` : 'unconfigured'}`,
+  );
+  console.log(
+    `  Swarm Playbooks: ${(summary.autonomous_swarm?.playbooks || []).join(', ') || 'none'}`,
+  );
 }
 
 async function cmdOutbound(positionals, values) {
@@ -4450,6 +4471,9 @@ async function main() {
       return;
     case 'proof':
       await cmdProof(values);
+      return;
+    case 'fleet':
+      await cmdFleet(values);
       return;
     case 'playbooks':
     case 'playbook':

@@ -82,6 +82,7 @@ const STATE_PROOF_SCHEMA_VERSION = 'stateset.state_proof.v1';
 const STATE_PROOF_HASH_ALGORITHM = 'sha384-jcs-v1';
 const STATE_PROOF_LEAF_SEP = Buffer.from('stateset.state_proof.leaf.v1:', 'utf8');
 const STATE_PROOF_NODE_SEP = Buffer.from('stateset.state_proof.node.v1:', 'utf8');
+const STATE_PROOF_ATTEST_SEP = Buffer.from('stateset.state_proof.attest.v1:', 'utf8');
 
 export function computeStateProofLeafSha384(domain, recordCount, summary) {
   const canonical = canonicalJson({
@@ -194,6 +195,75 @@ export function verifyStateProofOffline(proof) {
     valid: errors.length === 0,
     expected_root: proof.merkle_root_sha384 || '',
     actual_root: actualRoot,
+    errors,
+  };
+}
+
+/**
+ * Compute canonical domain-separated bytes signed by an operator/node Ed25519 key
+ * for a `SignedStateProof` envelope (byte-identical to Rust `state_proof_signing_bytes`).
+ */
+export function stateProofSigningBytes(proof, signerId, signedAt) {
+  const canonical = canonicalJson({
+    schema_version: proof.schema_version,
+    hash_algorithm: proof.hash_algorithm,
+    store_id: proof.store_id ?? null,
+    merkle_root_sha384: proof.merkle_root_sha384,
+    audit_chain_head: proof.audit_chain_head ?? null,
+    audit_chain_entries: proof.audit_chain_entries,
+    signer_id: signerId,
+    signed_at: signedAt,
+  });
+  return Buffer.concat([STATE_PROOF_ATTEST_SEP, Buffer.from(canonical, 'utf8')]);
+}
+
+/**
+ * Offline verifier for an Ed25519-attested `SignedStateProof` envelope.
+ * Verifies both the underlying CNSA 2.0 SHA-384 Merkle state proof and the Ed25519 signature.
+ */
+export function verifySignedStateProofOffline(signed, publicKeyHex) {
+  if (!signed || typeof signed !== 'object' || !signed.proof) {
+    return { valid: false, expected_root: '', actual_root: '', errors: ['Invalid signed state proof object'] };
+  }
+  const report = verifyStateProofOffline(signed.proof);
+  const errors = [...report.errors];
+
+  if (signed.signature_algorithm !== 'ed25519') {
+    errors.push(`unsupported signature_algorithm: expected ed25519, got ${signed.signature_algorithm}`);
+  } else if (typeof publicKeyHex !== 'string' || !/^[0-9a-f]{64}$/i.test(publicKeyHex)) {
+    errors.push('publicKeyHex must be 64-char hex Ed25519 verifying key');
+  } else if (typeof signed.signature_hex !== 'string' || !/^[0-9a-f]{128}$/i.test(signed.signature_hex)) {
+    errors.push('signature_hex must be 128-char hex Ed25519 signature');
+  } else if (typeof signed.signer_id !== 'string' || !signed.signer_id.trim()) {
+    errors.push('signed state proof missing signer_id');
+  } else if (typeof signed.signed_at !== 'string' || !signed.signed_at.trim()) {
+    errors.push('signed state proof missing signed_at');
+  } else {
+    try {
+      const msg = stateProofSigningBytes(signed.proof, signed.signer_id, signed.signed_at);
+      const der = Buffer.concat([
+        Buffer.from('302a300506032b6570032100', 'hex'),
+        Buffer.from(publicKeyHex, 'hex'),
+      ]);
+      const ok = verify(
+        null,
+        msg,
+        createPublicKey({ key: der, format: 'der', type: 'spki' }),
+        Buffer.from(signed.signature_hex, 'hex'),
+      );
+      if (!ok) {
+        errors.push('ed25519 state proof signature verification failed');
+      }
+    } catch (err) {
+      errors.push(`ed25519 verification error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    expected_root: report.expected_root,
+    actual_root: report.actual_root,
+    signer_id: signed.signer_id || null,
     errors,
   };
 }
@@ -1021,6 +1091,9 @@ function usage() {
     '  --markdown                     Emit Markdown table (with --crypto-inventory)',
     '  --crypto-inventory             Emit NSA / CNSA 2.0 Cryptographic Inventory (CBOM)',
     '  --cnsa2-strict                 Evaluate CBOM under CNSA 2.0 strict mode (STATESET_CNSA2_STRICT=1)',
+    '  --verify-state-proof <file>    Verify a CNSA 2.0 SHA-384 store state proof bundle offline',
+    '  --verify-signed-state-proof <file> Verify an Ed25519-signed state proof envelope offline',
+    '  --pubkey <hex>                 64-char hex Ed25519 verifying key (with --verify-signed-state-proof)',
     '  --root <dir>                   Workspace root to inspect (with --crypto-inventory)',
     '  --checkpoint <file.json>       Cross-check against an externally pinned checkpoint',
     '  --signed-checkpoint <file>     Verify an Ed25519 or ML-DSA-87 signed checkpoint envelope',
@@ -1047,6 +1120,8 @@ export function runVerifyCli(argv) {
   let cryptoInventory = false;
   let cnsa2Strict = false;
   let verifyStateProofPath = null;
+  let verifySignedStateProofPath = null;
+  let pubkeyHex = null;
   let rootDir = null;
   let checkpointPath = null;
   let signedCheckpointPath = null;
@@ -1071,6 +1146,10 @@ export function runVerifyCli(argv) {
       cnsa2Strict = true;
     } else if (arg === '--verify-state-proof') {
       verifyStateProofPath = argv[++i];
+    } else if (arg === '--verify-signed-state-proof') {
+      verifySignedStateProofPath = argv[++i];
+    } else if (arg === '--pubkey') {
+      pubkeyHex = argv[++i];
     } else if (arg === '--root') {
       rootDir = argv[++i];
     } else if (arg === '--checkpoint') {
@@ -1091,6 +1170,42 @@ export function runVerifyCli(argv) {
       bundlePath = arg;
     } else {
       return { exitCode: 2, stdout: '', stderr: `Unknown option: ${arg}\n${usage()}\n` };
+    }
+  }
+
+  if (verifySignedStateProofPath) {
+    if (!pubkeyHex) {
+      return {
+        exitCode: 2,
+        stdout: '',
+        stderr: '--verify-signed-state-proof requires --pubkey <64-char-hex>.\n',
+      };
+    }
+    try {
+      const signed = readJsonFileOrStdin(verifySignedStateProofPath);
+      const result = verifySignedStateProofOffline(signed, pubkeyHex);
+      if (jsonOut) {
+        return {
+          exitCode: result.valid ? 0 : 1,
+          stdout: `${JSON.stringify(result, null, 2)}\n`,
+          stderr: '',
+        };
+      }
+      if (result.valid) {
+        return {
+          exitCode: 0,
+          stdout: `PASS: VALID signed state proof (signer=${result.signer_id}, root=${result.actual_root})\n`,
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `FAIL: ${result.errors.join('; ')}\n`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { exitCode: 2, stdout: '', stderr: `stateset-verify error: ${msg}\n` };
     }
   }
 
