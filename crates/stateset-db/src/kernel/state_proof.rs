@@ -321,6 +321,25 @@ pub fn sign_state_proof_ed25519(
     sign_state_proof_ed25519_at(proof, signer_id, signing_key, Utc::now())
 }
 
+/// Derive the lowercase hex 32-byte Ed25519 verifying key from a 32-byte signing seed.
+#[must_use]
+pub fn ed25519_public_key_hex_from_seed(signing_key_seed: &[u8; 32]) -> String {
+    let signing_key = SigningKey::from_bytes(signing_key_seed);
+    hex::encode(signing_key.verifying_key().to_bytes())
+}
+
+/// Parse a 64-character hex Ed25519 32-byte signing seed.
+pub fn parse_ed25519_seed_hex(seed_hex: &str) -> Result<[u8; 32]> {
+    let bytes = hex::decode(seed_hex.trim()).map_err(|err| {
+        CommerceError::ValidationError(format!("invalid Ed25519 signing seed hex: {err}"))
+    })?;
+    bytes.try_into().map_err(|_| {
+        CommerceError::ValidationError(
+            "Ed25519 signing seed must be exactly 32 bytes (64 hex chars)".into(),
+        )
+    })
+}
+
 /// Sign a [`VerifiableStateProof`] using a raw 32-byte Ed25519 signing key seed.
 pub fn sign_state_proof_ed25519_from_seed(
     proof: VerifiableStateProof,

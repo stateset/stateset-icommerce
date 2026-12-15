@@ -73,9 +73,10 @@ pub use state_proof::{
     STATE_PROOF_HASH_ALGORITHM, STATE_PROOF_SCHEMA_VERSION, SignedStateProof,
     StateProofVerification, StoreStateLeaf, VerifiableStateProof, assemble_state_proof,
     build_state_leaf, compute_leaf_checksum_sha384, compute_sha384_merkle_root,
-    sign_state_proof_ed25519, sign_state_proof_ed25519_at, sign_state_proof_ed25519_from_seed,
-    state_proof_signing_bytes, verify_signed_state_proof_ed25519,
-    verify_signed_state_proof_ed25519_bytes, verify_state_proof_offline,
+    ed25519_public_key_hex_from_seed, parse_ed25519_seed_hex, sign_state_proof_ed25519,
+    sign_state_proof_ed25519_at, sign_state_proof_ed25519_from_seed, state_proof_signing_bytes,
+    verify_signed_state_proof_ed25519, verify_signed_state_proof_ed25519_bytes,
+    verify_state_proof_offline,
 };
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
