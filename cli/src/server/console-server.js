@@ -64,6 +64,7 @@ import { handleB2bLocationRoutes } from './routes/b2b-locations.js';
 import { handleWebhookRoutes } from './routes/webhooks.js';
 import { handleOpsRoutes } from './routes/ops.js';
 import { createServerVesSync } from './ves-sync.js';
+import { createB2bFederationNode } from './b2b-federation.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -289,6 +290,13 @@ export async function createIcommerceServer(options = {}) {
     hubToken: options.syncHubToken || process.env.STATESET_SYNC_HUB_TOKEN || null,
   });
   vesSync.attachToEventBus(eventBus);
+  const federation = createB2bFederationNode({
+    db: store.db,
+    orgId: options.federationOrgId || process.env.STATESET_ORG_ID || kernel?.storeId || 'org:local',
+    orgName: serverName,
+    peers: options.federationPeers || {},
+    securityProfile: 'cnsa-2.0',
+  });
   const outboundWebhooks = new OutboundWebhookDispatcher({ store, eventBus });
   const resolvedMediaDir =
     mediaDir ||
@@ -1557,6 +1565,8 @@ export async function createIcommerceServer(options = {}) {
         commerce,
         eventBus,
         vesSync,
+        federation,
+        swarmPolicy: options.swarmPolicy || {},
         turnManager,
         loopRunner,
         outboundWebhooks,

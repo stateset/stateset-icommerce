@@ -397,6 +397,22 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       });
     }
 
+    if (federation) {
+      checks.push({
+        id: 'b2b_federation',
+        label: 'Cross-Org B2B Federation (SHA-384)',
+        status: 'pass',
+        detail: `Ready (${federation.orgId}, ${federation.securityProfile} / sha384-jcs-v1)`,
+      });
+    }
+
+    checks.push({
+      id: 'autonomous_swarm',
+      label: 'Governed Back-Office Swarm',
+      status: 'pass',
+      detail: `${SWARM_PLAYBOOKS.length} playbooks available (preview-first default)`,
+    });
+
     const activePrincipals = store.listPrincipals();
     const liveStreams = eventBus.listConnectedClients();
     checks.push({

@@ -245,6 +245,7 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
     matches!(
         command_type,
         "checkout.commit"
+            | "carts.tax.set"
             | "orders.create"
             | "payments.create"
             | "payments.create_refund"
@@ -283,7 +284,8 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
 fn supports_observed_counterparty_binding(command_type: &str) -> bool {
     matches!(
         command_type,
-        "orders.create"
+        "carts.tax.set"
+            | "orders.create"
             | "payments.create"
             | "payments.create_refund"
             | "subscriptions.charge"
@@ -395,6 +397,7 @@ mod tests {
     #[test]
     fn erp_finance_commands_support_observed_money_binding() {
         for command_type in [
+            "carts.tax.set",
             "orders.create",
             "subscriptions.enroll",
             "subscriptions.membership.enroll",
@@ -423,6 +426,7 @@ mod tests {
             );
         }
         for command_type in [
+            "carts.tax.set",
             "orders.create",
             "subscriptions.enroll",
             "subscriptions.membership.enroll",
