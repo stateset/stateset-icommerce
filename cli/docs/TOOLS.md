@@ -5,24 +5,24 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1017 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1038 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 217 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 549 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 570 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1032 | every domain |
+| all | 1053 | every domain |
 | checkout | 169 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 217 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 221 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| operations | 242 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 178 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 257 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
@@ -91,12 +91,12 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [a2a-platform](#a2a-platform) | experimental | 16 |
 | [a2a-intelligence](#a2a-intelligence) | experimental | 17 |
 | [quality](#quality) | extended | 15 |
-| [lots](#lots) | extended | 11 |
+| [lots](#lots) | extended | 17 |
 | [search-config](#search-config) | extended | 7 |
-| [serials](#serials) | extended | 8 |
-| [warehouse](#warehouse) | extended | 9 |
+| [serials](#serials) | extended | 10 |
+| [warehouse](#warehouse) | extended | 16 |
 | [receiving](#receiving) | extended | 16 |
-| [fulfillment](#fulfillment) | extended | 14 |
+| [fulfillment](#fulfillment) | extended | 20 |
 | [accounts-payable](#accounts-payable) | extended | 25 |
 | [accounts-receivable](#accounts-receivable) | extended | 18 |
 | [cost-accounting](#cost-accounting) | extended | 10 |
@@ -1247,6 +1247,12 @@ Tier: **extended**
 | `list_expired_lots` | extended | read | List expired lots. |
 | `list_quarantined_lots` | extended | read | List quarantined lots. |
 | `count_lots` | extended | read | Count lots. |
+| `trace_lot` | extended | read | Run full upstream and downstream traceability graph for a lot (recall and genealogy audit). |
+| `get_lot_certificates` | extended | read | List quality and compliance certificates (COA, origin, organic) attached to a lot. |
+| `get_lot_locations` | extended | read | List warehouse locations currently holding stock of a lot. |
+| `get_lot_parents` | extended | read | List upstream parent lots that fed into a split or manufactured lot. |
+| `get_lot_children` | extended | read | List downstream child lots derived from a lot. |
+| `get_lot_transactions` | extended | read | List stock movement and consumption transactions recorded against a lot. |
 
 ## search-config
 
@@ -1276,6 +1282,8 @@ Tier: **extended**
 | `quarantine_serial` | extended | write | Quarantine a serial number. |
 | `check_serial_availability` | extended | read | Check whether a serial string is available. |
 | `count_serials` | extended | read | Count serial numbers. |
+| `get_serial_history` | extended | read | List lifecycle, custody, and location history events for a serial number. |
+| `get_serial_reservation` | extended | read | Get details of a serial number reservation by reservation ID. |
 
 ## warehouse
 
@@ -1292,6 +1300,13 @@ Tier: **extended**
 | `list_pickable_locations` | extended | read | List pickable locations for a SKU in a warehouse. |
 | `get_warehouse_sku_available_quantity` | extended | read | Get total available quantity for a SKU in a warehouse. |
 | `count_warehouses` | extended | read | Count warehouses. |
+| `list_warehouse_zones` | extended | read | List storage zones configured for a warehouse. |
+| `list_warehouse_bins` | extended | read | List storage bins with optional warehouse, zone, and pagination filters. |
+| `get_bin_levels` | extended | read | List SKU stock quantities currently stored in a warehouse bin. |
+| `get_bin_levels_for_sku` | extended | read | List bin-level stock quantities for a SKU across a warehouse. |
+| `get_warehouse_sku_inventory` | extended | read | List location-by-location inventory breakdown for a SKU in a warehouse. |
+| `get_warehouse_sku_on_hand` | extended | read | Get total physical on-hand quantity for a SKU in a warehouse. |
+| `list_warehouse_movements` | extended | read | List inventory movement history across warehouse locations. |
 
 ## receiving
 
@@ -1336,6 +1351,12 @@ Tier: **extended**
 | `check_order_ready_to_pack` | extended | read | Check whether an order is ready to pack. |
 | `check_order_ready_to_ship` | extended | read | Check whether an order is ready to ship. |
 | `count_fulfillment_waves` | extended | read | Count fulfillment waves. |
+| `list_pack_tasks` | extended | read | List fulfillment pack tasks with optional warehouse, order, and status filters. |
+| `get_pack_task` | extended | read | Get details of a single fulfillment pack task by ID. |
+| `list_pack_cartons` | extended | read | List packed cartons belonging to a fulfillment pack task. |
+| `list_carton_items` | extended | read | List items packed inside a specific carton. |
+| `list_ship_tasks` | extended | read | List fulfillment ship tasks with optional warehouse, order, and status filters. |
+| `get_ship_task` | extended | read | Get details of a single fulfillment ship task by ID. |
 
 ## accounts-payable
 

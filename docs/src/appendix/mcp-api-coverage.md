@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1017 |
+| Domain tools | 1038 |
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
 | Audited methods | 837 |
-| Mapped audited methods | 616 |
+| Mapped audited methods | 642 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -47,7 +47,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `erc8004` | `erc8004` | 5 |
 | `fixedAssets` | `fixed-assets` | 9 |
 | `fraud` | `fraud` | 6 |
-| `fulfillment` | `fulfillment` | 14 |
+| `fulfillment` | `fulfillment` | 20 |
 | `generalLedger` | `general-ledger` | 26 |
 | `giftCards` | `gift-cards` | 7 |
 | `inboundShipments` | `inbound-shipments` | 8 |
@@ -55,7 +55,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `integrationMappings` | `integration-mappings` | 7 |
 | `inventory` | `inventory` | 12 |
 | `invoices` | `invoices` | 7 |
-| `lots` | `lots` | 11 |
+| `lots` | `lots` | 17 |
 | `loyalty` | `loyalty` | 8 |
 | `maintenance` | `maintenance` | 5 |
 | `orders` | `orders` | 6 |
@@ -77,7 +77,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `reviews` | `reviews` | 7 |
 | `searchConfig` | `search-config` | 7 |
 | `segments` | `segments` | 5 |
-| `serials` | `serials` | 8 |
+| `serials` | `serials` | 10 |
 | `shipments` | `shipments` | 20 |
 | `shippingZones` | `shipping-zones` | 7 |
 | `stockSnapshots` | `stock-snapshots` | 5 |
@@ -90,7 +90,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `unitsOfMeasure` | `units-of-measure` | 10 |
 | `vendorCredits` | `vendor-credits` | 8 |
 | `vendorReturns` | `vendor-returns` | 6 |
-| `warehouse` | `warehouse` | 9 |
+| `warehouse` | `warehouse` | 16 |
 | `warranties` | `warranties` | 7 |
 | `wishlists` | `wishlists` | 6 |
 | `workOrders` | `manufacturing` | 12 |
@@ -111,11 +111,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `CurrencyOperations` | 17 | 17 | 0 | 0 | 0 |
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
-| `Fulfillment` | 44 | 19 | 25 | 0 | 0 |
+| `Fulfillment` | 44 | 27 | 17 | 0 | 0 |
 | `GeneralLedger` | 37 | 33 | 4 | 0 | 0 |
 | `Inventory` | 16 | 16 | 0 | 0 | 0 |
 | `Invoices` | 22 | 14 | 8 | 0 | 0 |
-| `Lots` | 31 | 12 | 19 | 0 | 0 |
+| `Lots` | 31 | 19 | 12 | 0 | 0 |
 | `Orders` | 18 | 15 | 3 | 0 | 0 |
 | `Payments` | 27 | 21 | 6 | 0 | 0 |
 | `Products` | 17 | 17 | 0 | 0 | 0 |
@@ -124,11 +124,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Quality` | 33 | 25 | 8 | 0 | 0 |
 | `Receiving` | 22 | 20 | 2 | 0 | 0 |
 | `Returns` | 15 | 13 | 2 | 0 | 0 |
-| `Serials` | 31 | 13 | 18 | 0 | 0 |
+| `Serials` | 31 | 15 | 16 | 0 | 0 |
 | `Shipments` | 23 | 22 | 1 | 0 | 0 |
 | `Subscriptions` | 33 | 30 | 3 | 0 | 0 |
 | `Tax` | 21 | 21 | 0 | 0 | 0 |
-| `Warehouse` | 43 | 14 | 29 | 0 | 0 |
+| `Warehouse` | 43 | 23 | 20 | 0 | 0 |
 | `Warranties` | 24 | 13 | 11 | 0 | 0 |
 | `WorkOrders` | 24 | 12 | 12 | 0 | 0 |
 | `X402` | 65 | 47 | 18 | 0 | 0 |
@@ -195,18 +195,10 @@ None.
 - `Fulfillment.completePack`
 - `Fulfillment.completePick`
 - `Fulfillment.completeShip`
-- `Fulfillment.countPacks`
-- `Fulfillment.countShips`
 - `Fulfillment.createPack`
 - `Fulfillment.createPick`
 - `Fulfillment.createPicksForOrder`
 - `Fulfillment.createShip`
-- `Fulfillment.getCartonItems`
-- `Fulfillment.getCartons`
-- `Fulfillment.getPack`
-- `Fulfillment.getShip`
-- `Fulfillment.listPacks`
-- `Fulfillment.listShips`
 - `Fulfillment.markLabelPrinted`
 - `Fulfillment.printLabel`
 - `Fulfillment.reportShort`
@@ -229,17 +221,10 @@ None.
 - `Lots.consume`
 - `Lots.delete`
 - `Lots.deleteCertificate`
-- `Lots.getCertificates`
-- `Lots.getChildren`
-- `Lots.getLocations`
-- `Lots.getParents`
-- `Lots.getQuantityAtLocation`
-- `Lots.getTransactions`
 - `Lots.merge`
 - `Lots.releaseReservation`
 - `Lots.reserve`
 - `Lots.split`
-- `Lots.trace`
 - `Lots.transfer`
 - `Lots.update`
 - `Orders.addItem`
@@ -276,8 +261,6 @@ None.
 - `Serials.changeStatus`
 - `Serials.confirmReservation`
 - `Serials.delete`
-- `Serials.getHistory`
-- `Serials.getReservation`
 - `Serials.markReturned`
 - `Serials.markShipped`
 - `Serials.moveSerial`
@@ -296,8 +279,6 @@ None.
 - `Subscriptions.updateBillingCycleStatus`
 - `Warehouse.adjustBinLevel`
 - `Warehouse.adjustInventory`
-- `Warehouse.countBins`
-- `Warehouse.countMovements`
 - `Warehouse.createBin`
 - `Warehouse.createZone`
 - `Warehouse.deleteBin`
@@ -306,15 +287,8 @@ None.
 - `Warehouse.deleteZone`
 - `Warehouse.getBin`
 - `Warehouse.getBinByCode`
-- `Warehouse.getBinLevels`
-- `Warehouse.getBinLevelsForSku`
-- `Warehouse.getInventoryForSku`
 - `Warehouse.getLocationInventory`
-- `Warehouse.getMovements`
-- `Warehouse.getTotalOnHand`
 - `Warehouse.getZone`
-- `Warehouse.getZones`
-- `Warehouse.listBins`
 - `Warehouse.listLocationInventory`
 - `Warehouse.moveBetweenBins`
 - `Warehouse.moveInventory`

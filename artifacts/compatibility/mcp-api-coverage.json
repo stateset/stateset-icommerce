@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1017,
+  "totalDomainTools": 1038,
   "totalCommerceGetters": 68,
   "mappedCommerceGetters": 68,
   "uncoveredCommerceGetters": [],
@@ -113,7 +113,7 @@
     {
       "getter": "fulfillment",
       "module": "fulfillment",
-      "toolCount": 14
+      "toolCount": 20
     },
     {
       "getter": "generalLedger",
@@ -153,7 +153,7 @@
     {
       "getter": "lots",
       "module": "lots",
-      "toolCount": 11
+      "toolCount": 17
     },
     {
       "getter": "loyalty",
@@ -263,7 +263,7 @@
     {
       "getter": "serials",
       "module": "serials",
-      "toolCount": 8
+      "toolCount": 10
     },
     {
       "getter": "shipments",
@@ -328,7 +328,7 @@
     {
       "getter": "warehouse",
       "module": "warehouse",
-      "toolCount": 9
+      "toolCount": 16
     },
     {
       "getter": "warranties",
@@ -353,7 +353,7 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 837,
-  "mappedAuditedMethods": 616,
+  "mappedAuditedMethods": 642,
   "uncoveredAuditedMethods": [
     "AccountsPayable.addBillItem",
     "AccountsPayable.clearPayment",
@@ -407,18 +407,10 @@
     "Fulfillment.completePack",
     "Fulfillment.completePick",
     "Fulfillment.completeShip",
-    "Fulfillment.countPacks",
-    "Fulfillment.countShips",
     "Fulfillment.createPack",
     "Fulfillment.createPick",
     "Fulfillment.createPicksForOrder",
     "Fulfillment.createShip",
-    "Fulfillment.getCartonItems",
-    "Fulfillment.getCartons",
-    "Fulfillment.getPack",
-    "Fulfillment.getShip",
-    "Fulfillment.listPacks",
-    "Fulfillment.listShips",
     "Fulfillment.markLabelPrinted",
     "Fulfillment.printLabel",
     "Fulfillment.reportShort",
@@ -441,17 +433,10 @@
     "Lots.consume",
     "Lots.delete",
     "Lots.deleteCertificate",
-    "Lots.getCertificates",
-    "Lots.getChildren",
-    "Lots.getLocations",
-    "Lots.getParents",
-    "Lots.getQuantityAtLocation",
-    "Lots.getTransactions",
     "Lots.merge",
     "Lots.releaseReservation",
     "Lots.reserve",
     "Lots.split",
-    "Lots.trace",
     "Lots.transfer",
     "Lots.update",
     "Orders.addItem",
@@ -488,8 +473,6 @@
     "Serials.changeStatus",
     "Serials.confirmReservation",
     "Serials.delete",
-    "Serials.getHistory",
-    "Serials.getReservation",
     "Serials.markReturned",
     "Serials.markShipped",
     "Serials.moveSerial",
@@ -508,8 +491,6 @@
     "Subscriptions.updateBillingCycleStatus",
     "Warehouse.adjustBinLevel",
     "Warehouse.adjustInventory",
-    "Warehouse.countBins",
-    "Warehouse.countMovements",
     "Warehouse.createBin",
     "Warehouse.createZone",
     "Warehouse.deleteBin",
@@ -518,15 +499,8 @@
     "Warehouse.deleteZone",
     "Warehouse.getBin",
     "Warehouse.getBinByCode",
-    "Warehouse.getBinLevels",
-    "Warehouse.getBinLevelsForSku",
-    "Warehouse.getInventoryForSku",
     "Warehouse.getLocationInventory",
-    "Warehouse.getMovements",
-    "Warehouse.getTotalOnHand",
     "Warehouse.getZone",
-    "Warehouse.getZones",
-    "Warehouse.listBins",
     "Warehouse.listLocationInventory",
     "Warehouse.moveBetweenBins",
     "Warehouse.moveInventory",
@@ -719,7 +693,7 @@
     {
       "className": "Fulfillment",
       "methodCount": 44,
-      "mappedMethodCount": 19,
+      "mappedMethodCount": 27,
       "uncoveredMethods": [
         "addCarton",
         "addCartonItem",
@@ -730,18 +704,10 @@
         "completePack",
         "completePick",
         "completeShip",
-        "countPacks",
-        "countShips",
         "createPack",
         "createPick",
         "createPicksForOrder",
         "createShip",
-        "getCartonItems",
-        "getCartons",
-        "getPack",
-        "getShip",
-        "listPacks",
-        "listShips",
         "markLabelPrinted",
         "printLabel",
         "reportShort",
@@ -791,7 +757,7 @@
     {
       "className": "Lots",
       "methodCount": 31,
-      "mappedMethodCount": 12,
+      "mappedMethodCount": 19,
       "uncoveredMethods": [
         "addCertificate",
         "adjust",
@@ -799,17 +765,10 @@
         "consume",
         "delete",
         "deleteCertificate",
-        "getCertificates",
-        "getChildren",
-        "getLocations",
-        "getParents",
-        "getQuantityAtLocation",
-        "getTransactions",
         "merge",
         "releaseReservation",
         "reserve",
         "split",
-        "trace",
         "transfer",
         "update"
       ],
@@ -919,14 +878,12 @@
     {
       "className": "Serials",
       "methodCount": 31,
-      "mappedMethodCount": 13,
+      "mappedMethodCount": 15,
       "uncoveredMethods": [
         "activate",
         "changeStatus",
         "confirmReservation",
         "delete",
-        "getHistory",
-        "getReservation",
         "markReturned",
         "markShipped",
         "moveSerial",
@@ -976,12 +933,10 @@
     {
       "className": "Warehouse",
       "methodCount": 43,
-      "mappedMethodCount": 14,
+      "mappedMethodCount": 23,
       "uncoveredMethods": [
         "adjustBinLevel",
         "adjustInventory",
-        "countBins",
-        "countMovements",
         "createBin",
         "createZone",
         "deleteBin",
@@ -990,15 +945,8 @@
         "deleteZone",
         "getBin",
         "getBinByCode",
-        "getBinLevels",
-        "getBinLevelsForSku",
-        "getInventoryForSku",
         "getLocationInventory",
-        "getMovements",
-        "getTotalOnHand",
         "getZone",
-        "getZones",
-        "listBins",
         "listLocationInventory",
         "moveBetweenBins",
         "moveInventory",

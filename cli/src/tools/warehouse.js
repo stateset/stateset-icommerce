@@ -164,6 +164,111 @@ export const warehouseTools = withPolicyDomain('warehouse', [
       return { success: true, count };
     },
   },
+  {
+    name: 'list_warehouse_zones',
+    description: 'List storage zones configured for a warehouse.',
+    inputSchema: {
+      warehouseId: z.number().int().describe('Warehouse ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const zones = await commerce.warehouse.getZones(params.warehouseId);
+      return { success: true, warehouseId: params.warehouseId, count: zones.length, zones };
+    },
+  },
+  {
+    name: 'list_warehouse_bins',
+    description: 'List storage bins with optional warehouse, zone, and pagination filters.',
+    inputSchema: {
+      warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
+      zoneId: z.number().int().optional().describe('Filter by zone ID'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const bins = await commerce.warehouse.listBins(params);
+      return { success: true, count: bins.length, bins };
+    },
+  },
+  {
+    name: 'get_bin_levels',
+    description: 'List SKU stock quantities currently stored in a warehouse bin.',
+    inputSchema: {
+      binId: z.number().int().describe('Bin ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const levels = await commerce.warehouse.getBinLevels(params.binId);
+      return { success: true, binId: params.binId, count: levels.length, levels };
+    },
+  },
+  {
+    name: 'get_bin_levels_for_sku',
+    description: 'List bin-level stock quantities for a SKU across a warehouse.',
+    inputSchema: {
+      warehouseId: z.number().int().describe('Warehouse ID'),
+      sku: z.string().min(1).describe('Product SKU'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const levels = await commerce.warehouse.getBinLevelsForSku(params.warehouseId, params.sku);
+      return {
+        success: true,
+        warehouseId: params.warehouseId,
+        sku: params.sku,
+        count: levels.length,
+        levels,
+      };
+    },
+  },
+  {
+    name: 'get_warehouse_sku_inventory',
+    description: 'List location-by-location inventory breakdown for a SKU in a warehouse.',
+    inputSchema: {
+      warehouseId: z.number().int().describe('Warehouse ID'),
+      sku: z.string().min(1).describe('Product SKU'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const locations = await commerce.warehouse.getInventoryForSku(params.warehouseId, params.sku);
+      return {
+        success: true,
+        warehouseId: params.warehouseId,
+        sku: params.sku,
+        count: locations.length,
+        locations,
+      };
+    },
+  },
+  {
+    name: 'get_warehouse_sku_on_hand',
+    description: 'Get total physical on-hand quantity for a SKU in a warehouse.',
+    inputSchema: {
+      warehouseId: z.number().int().describe('Warehouse ID'),
+      sku: z.string().min(1).describe('Product SKU'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const onHand = await commerce.warehouse.getTotalOnHand(params.warehouseId, params.sku);
+      return { success: true, warehouseId: params.warehouseId, sku: params.sku, onHand };
+    },
+  },
+  {
+    name: 'list_warehouse_movements',
+    description: 'List inventory movement history across warehouse locations.',
+    inputSchema: {
+      warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
+      sku: z.string().min(1).optional().describe('Filter by SKU'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const movements = await commerce.warehouse.getMovements(params);
+      return { success: true, count: movements.length, movements };
+    },
+  },
 ]);
 
 export default warehouseTools;

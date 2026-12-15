@@ -44,18 +44,16 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Changed
 
-- **SDK-to-MCP API parity burn-down & 23 new read-only MCP tools**
-  (`cli/src/tools/inventory.js`, `cli/src/tools/shipments.js`,
-  `cli/src/tools/accounts-receivable.js`, `cli/src/tools/accounts-payable.js`,
-  `cli/src/tools/credit.js`, `cli/src/tools/cost-accounting.js`,
+- **SDK-to-MCP API parity burn-down & 44 new read-only MCP tools**
+  (`cli/src/tools/{inventory,shipments,accounts-receivable,accounts-payable,credit,cost-accounting,warehouse,fulfillment,lots,serials}.js`,
   `cli/src/coverage/mcp-api-coverage.js`,
-  `artifacts/compatibility/mcp-api-coverage.json`): added 23 read-only MCP tools
-  across Inventory, Shipments, AccountsReceivable, AccountsPayable, Credit, and
-  CostAccounting; reduced uncovered audited SDK methods from **409 → 221**
-  (616 / 837 mapped, 73.6%), bringing 10 domains to 100% coverage (`Analytics`,
-  `Backorders`, `Carts`, `CurrencyOperations`, `Customers`, `CustomObjects`,
-  `Inventory`, `Products`, `Promotions`, `Tax`) while keeping 100% kernel
-  mutation governance (524 / 524).
+  `artifacts/compatibility/mcp-api-coverage.json`): added 44 read-only MCP tools
+  across Inventory, Shipments, AccountsReceivable, AccountsPayable, Credit,
+  CostAccounting, Warehouse, Fulfillment, Lots, and Serials; reduced uncovered
+  audited SDK methods from **409 → 195** (642 / 837 mapped, 76.7%), bringing 10
+  domains to 100% coverage (`Analytics`, `Backorders`, `Carts`,
+  `CurrencyOperations`, `Customers`, `CustomObjects`, `Inventory`, `Products`,
+  `Promotions`, `Tax`) while keeping 100% kernel mutation governance (524 / 524).
 
 ## [2.2.0] - 2026-12-14
 
