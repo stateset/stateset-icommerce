@@ -397,4 +397,19 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     assert.equal(verifyShort.status, 422);
     assert.equal(verifyShort.payload.valid, false);
   });
+
+  it('verifies the shared cross-language Rust/Node 2-of-3 quorum conformance vector', () => {
+    const vectorPath = path.resolve(
+      process.cwd(),
+      'bindings/test-vectors/quorum-state-proof-ed25519-v1.json',
+    );
+    const vector = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
+    const check = verifyQuorumStateProofOffline(
+      vector.quorum_state_proof,
+      vector.trusted_keys,
+      vector.required_threshold,
+    );
+    assert.equal(check.valid, true, `unexpected errors: ${check.errors.join(', ')}`);
+    assert.deepEqual(check.valid_signers, ['cfo@stateset.example', 'auditor@stateset.example']);
+  });
 });

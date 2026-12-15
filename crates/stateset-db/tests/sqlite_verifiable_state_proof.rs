@@ -130,3 +130,31 @@ fn rust_and_node_share_byte_identical_ed25519_signed_state_proof_vector() {
     .expect("rust sign");
     assert_eq!(rust_signed.signature_hex, vector.signed_state_proof.signature_hex);
 }
+
+#[test]
+fn rust_and_node_share_byte_identical_2_of_3_quorum_state_proof_vector() {
+    #[derive(serde::Deserialize)]
+    struct QuorumVector {
+        required_threshold: usize,
+        trusted_keys: std::collections::BTreeMap<String, String>,
+        quorum_state_proof: stateset_db::kernel::QuorumSignedStateProof,
+    }
+
+    let vector_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bindings/test-vectors/quorum-state-proof-ed25519-v1.json");
+    let raw = std::fs::read_to_string(&vector_path).expect("read quorum vector");
+    let vector: QuorumVector = serde_json::from_str(&raw).expect("parse quorum vector");
+
+    let check = stateset_db::kernel::verify_quorum_signed_state_proof_ed25519_hex(
+        &vector.quorum_state_proof,
+        &vector.trusted_keys,
+        vector.required_threshold,
+    )
+    .expect("verify quorum vector");
+    assert!(
+        check.valid,
+        "Rust verifier must accept golden 2-of-3 quorum vector byte-for-byte; errors={:?}",
+        check.errors
+    );
+    assert_eq!(check.valid_signers, vec!["cfo@stateset.example", "auditor@stateset.example"]);
+}
