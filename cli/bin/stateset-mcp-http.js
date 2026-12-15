@@ -66,6 +66,15 @@ import { DEFAULT_MCP_TOOL_PROFILE } from '../src/mcp/default-tool-profile.js';
 import { listenUrl, parseListenPort, requestPath } from '../src/mcp/http-listen.js';
 import { createOriginGuard } from '../src/mcp/http-origins.js';
 import {
+  DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_RATE_LIMIT_RPM,
+  HTTP_SECURITY_HEADERS,
+  createContentLengthGuard,
+  createRateLimiter,
+  oauthTokenAllowsWrite,
+  parseNonNegativeIntOption,
+} from '../src/mcp/http-security.js';
+import {
   buildOAuthProtectedResourceMetadata,
   buildPoppyManifest,
   verifyDpopProof,
@@ -132,6 +141,8 @@ OPTIONS:
   --oauth-redirect-uri <u>
                          Allowed OAuth redirect URI (repeatable)
   --require-dpop         Require RFC 9449 DPoP proof JWT on /mcp requests
+  --max-body-bytes <n>   Maximum /mcp request body size in bytes (default: 1048576; 0 = unlimited)
+  --rate-limit-rpm <n>   Per-client /mcp rate limit in requests/minute (default: 600; 0 = off)
   --insecure-no-auth     Serve a non-loopback bind with NO authentication. Only
                          behind a proxy that authenticates every request itself.
   -h, --help             Show this help
@@ -175,6 +186,8 @@ async function main() {
       'oauth-client-id': { type: 'string', default: 'instinct-agent' },
       'oauth-redirect-uri': { type: 'string', multiple: true },
       'require-dpop': { type: 'boolean', default: false },
+      'max-body-bytes': { type: 'string' },
+      'rate-limit-rpm': { type: 'string' },
       'insecure-no-auth': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -193,6 +206,18 @@ async function main() {
   // Validate the entire argument before loading the native engine or opening
   // a store. parseInt would silently accept values such as "8090garbage".
   const port = parseListenPort(values.port);
+  const maxBodyBytes = parseNonNegativeIntOption(
+    values['max-body-bytes'],
+    DEFAULT_MAX_BODY_BYTES,
+    '--max-body-bytes',
+  );
+  const rateLimitRpm = parseNonNegativeIntOption(
+    values['rate-limit-rpm'],
+    DEFAULT_RATE_LIMIT_RPM,
+    '--rate-limit-rpm',
+  );
+  const checkContentLength = createContentLengthGuard(maxBodyBytes);
+  const rateLimiter = createRateLimiter({ maxRequestsPerMinute: rateLimitRpm });
   const host = values.host || '127.0.0.1';
   const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
   const allowedOrigins = values['allowed-origin'] ?? [];
@@ -300,31 +325,41 @@ async function main() {
     await seedDemoData(commerce, { quiet: true });
   }
 
+  const parsedDomains = values.domains
+    ? values.domains
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+    : [];
+  const actorId = values.actor || process.env.STATESET_ERP_ACTOR || null;
+
+  const makeMcpNodeHandler = (enableWrites) =>
+    toNodeHandler(
+      createMcpHandler(
+        () =>
+          createStatesetV2McpServer({
+            commerce,
+            dbPath: storageDbPath,
+            allowApply: enableWrites,
+            kernel,
+            toolProfile: values.profile,
+            toolDomains: parsedDomains,
+            createServer: createStatesetMcpServer,
+            actorId,
+          }),
+        {
+          legacy: values['strict-protocol'] ? 'reject' : 'stateless',
+          onerror: (error) => console.error(`[stateset-mcp-http] ${error.message}`),
+        },
+      ),
+    );
+
   // Per-request server factory: this is what makes the endpoint stateless. The
   // same factory backs both the 2026-07-28 path and the legacy stateless leg.
-  const handler = createMcpHandler(
-    () =>
-      createStatesetV2McpServer({
-        commerce,
-        dbPath: storageDbPath,
-        allowApply,
-        kernel,
-        toolProfile: values.profile,
-        toolDomains: values.domains
-          ? values.domains
-              .split(',')
-              .map((value) => value.trim())
-              .filter(Boolean)
-          : [],
-        createServer: createStatesetMcpServer,
-        actorId: values.actor || process.env.STATESET_ERP_ACTOR || null,
-      }),
-    {
-      legacy: values['strict-protocol'] ? 'reject' : 'stateless',
-      onerror: (error) => console.error(`[stateset-mcp-http] ${error.message}`),
-    },
-  );
-  const mcpHandler = toNodeHandler(handler);
+  // When writes are enabled, we also keep a read-only handler so read-scoped
+  // OAuth tokens (`poppy:read`) can never escalate to write mutations.
+  const mcpHandler = makeMcpNodeHandler(allowApply);
+  const readOnlyMcpHandler = allowApply ? makeMcpNodeHandler(false) : mcpHandler;
 
   // Build one server at boot so the first real request does not pay for the
   // ~940 one-time schema conversions cached inside the factory.
@@ -334,29 +369,51 @@ async function main() {
     allowApply,
     kernel,
     toolProfile: values.profile,
-    toolDomains: values.domains
-      ? values.domains
-          .split(',')
-          .map((value) => value.trim())
-          .filter(Boolean)
-      : [],
+    toolDomains: parsedDomains,
     createServer: createStatesetMcpServer,
-    actorId: values.actor || process.env.STATESET_ERP_ACTOR || null,
+    actorId,
   });
   await warmupServer.close();
 
   const startedAt = Date.now();
 
-  function sendJson(res, status, body) {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
+  function sendJson(res, status, body, extraHeaders = {}) {
+    res.writeHead(status, {
+      'Content-Type': 'application/json',
+      ...HTTP_SECURITY_HEADERS,
+      ...extraHeaders,
+    });
     res.end(JSON.stringify(body));
   }
 
   /** Throwaway response so the auth guard can be consulted without writing a 401. */
-  const nullRes = () => ({ writeHead() {}, end() {} });
+  const nullRes = () => ({ writeHead() {}, end() {}, setHeader() {} });
 
   let oauthBroker = null;
   let resolvedOrigin = values['public-url'] || null;
+
+  function ensureOAuthBroker(originUrl) {
+    if (!values['enable-oauth']) return null;
+    if (!oauthBroker) {
+      oauthBroker = createOAuthBroker({
+        issuer: values['oauth-issuer'] || originUrl,
+        audience: originUrl,
+        allowApply,
+        cnsa2Strict,
+        requirePqDpop: cnsa2Strict,
+        clients: [
+          {
+            clientId: values['oauth-client-id'],
+            redirectUris:
+              values['oauth-redirect-uri']?.length > 0
+                ? values['oauth-redirect-uri']
+                : ['https://app.instinct.com/oauth/callback', 'https://muse.ai/oauth/callback'],
+          },
+        ],
+      });
+    }
+    return oauthBroker;
+  }
 
   async function readBoundedBody(req, maxBytes = 65536) {
     let size = 0;
@@ -408,7 +465,8 @@ async function main() {
       }
 
       const origin = resolvedOrigin || listenUrl(host, server.address()?.port ?? port);
-      const effectiveOauthIssuer = values['oauth-issuer'] || oauthBroker?.issuer || null;
+      const activeOAuthBroker = ensureOAuthBroker(origin);
+      const effectiveOauthIssuer = values['oauth-issuer'] || activeOAuthBroker?.issuer || null;
 
       if (pathname === '/.well-known/poppy.json') {
         if (validateHost && !validateHost(req, res)) return;
@@ -440,26 +498,26 @@ async function main() {
         return;
       }
 
-      if (oauthBroker && pathname === '/.well-known/oauth-authorization-server') {
+      if (activeOAuthBroker && pathname === '/.well-known/oauth-authorization-server') {
         if (validateHost && !validateHost(req, res)) return;
         if (!validateOrigin(req, res)) return;
-        sendJson(res, 200, oauthBroker.getServerMetadata());
+        sendJson(res, 200, activeOAuthBroker.getServerMetadata());
         return;
       }
 
-      if (oauthBroker && pathname === '/.well-known/jwks.json') {
+      if (activeOAuthBroker && pathname === '/.well-known/jwks.json') {
         if (validateHost && !validateHost(req, res)) return;
         if (!validateOrigin(req, res)) return;
-        sendJson(res, 200, oauthBroker.getJwks());
+        sendJson(res, 200, activeOAuthBroker.getJwks());
         return;
       }
 
-      if (oauthBroker && pathname === '/oauth/authorize') {
+      if (activeOAuthBroker && pathname === '/oauth/authorize') {
         if (validateHost && !validateHost(req, res)) return;
         if (!validateOrigin(req, res)) return;
         const fullUrl = new URL(req.url, origin);
         if (req.method === 'GET') {
-          const checked = oauthBroker.validateAuthorizeRequest({
+          const checked = activeOAuthBroker.validateAuthorizeRequest({
             responseType: fullUrl.searchParams.get('response_type'),
             clientId: fullUrl.searchParams.get('client_id'),
             redirectUri: fullUrl.searchParams.get('redirect_uri'),
@@ -472,7 +530,7 @@ async function main() {
             sendJson(res, 400, { error: checked.error, error_description: checked.description });
             return;
           }
-          const csrfToken = oauthBroker.createConsentChallenge(checked);
+          const csrfToken = activeOAuthBroker.createConsentChallenge(checked);
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -496,7 +554,7 @@ async function main() {
         if (req.method === 'POST') {
           const raw = await readBoundedBody(req);
           const params = new URLSearchParams(raw);
-          const pending = oauthBroker.consumeConsentChallenge(params.get('csrf_token') || '');
+          const pending = activeOAuthBroker.consumeConsentChallenge(params.get('csrf_token') || '');
           if (!pending) {
             sendJson(res, 400, {
               error: 'invalid_request',
@@ -529,7 +587,7 @@ async function main() {
               return;
             }
           }
-          const issued = oauthBroker.issueAuthorizationCode({
+          const issued = activeOAuthBroker.issueAuthorizationCode({
             clientId: pending.clientId,
             redirectUri: pending.redirectUri,
             codeChallenge: pending.codeChallenge,
@@ -545,7 +603,7 @@ async function main() {
       }
 
       if (
-        oauthBroker &&
+        activeOAuthBroker &&
         req.method === 'POST' &&
         (pathname === '/oauth/token' || pathname === '/oauth/revoke')
       ) {
@@ -570,7 +628,7 @@ async function main() {
           return;
         }
         if (pathname === '/oauth/revoke') {
-          oauthBroker.revokeToken(bodyParams.token);
+          activeOAuthBroker.revokeToken(bodyParams.token);
           sendJson(res, 200, { revoked: true });
           return;
         }
@@ -578,7 +636,7 @@ async function main() {
           sendJson(res, 400, { error: 'unsupported_grant_type' });
           return;
         }
-        const exchanged = oauthBroker.exchangeAuthorizationCode({
+        const exchanged = activeOAuthBroker.exchangeAuthorizationCode({
           code: bodyParams.code,
           clientId: bodyParams.client_id,
           redirectUri: bodyParams.redirect_uri,
@@ -606,6 +664,7 @@ async function main() {
       // validation-free. A guard that rejects has already written the response.
       if (validateHost && !validateHost(req, res)) return;
       if (!validateOrigin(req, res)) return;
+      if (!checkContentLength(req, res)) return;
 
       let dpopVerified = null;
       if (req.headers.dpop) {
@@ -620,7 +679,9 @@ async function main() {
       }
 
       let oauthAuthed = false;
-      if (oauthBroker && typeof req.headers.authorization === 'string') {
+      let oauthScopes = null;
+      let clientRateKey = req.socket?.remoteAddress || 'unknown';
+      if (activeOAuthBroker && typeof req.headers.authorization === 'string') {
         const m = /^(Bearer|DPoP)\s+([A-Za-z0-9_.-]+)$/i.exec(req.headers.authorization.trim());
         if (m) {
           const scheme = m[1].toLowerCase();
@@ -629,34 +690,44 @@ async function main() {
             sendJson(res, 401, { error: 'DPoP proof header required for DPoP access token' });
             return;
           }
-          const check = oauthBroker.verifyAccessToken(token, {
+          const check = activeOAuthBroker.verifyAccessToken(token, {
             dpopThumbprint: dpopVerified?.jkt || null,
           });
-          if (check.valid) oauthAuthed = true;
+          if (check.valid) {
+            oauthAuthed = true;
+            oauthScopes = check.scopes;
+            clientRateKey = `oauth:${check.clientId}:${check.subject}`;
+          }
         }
       }
 
       if (!oauthAuthed) {
         if (validateAuth) {
-          if (oauthBroker) {
+          if (activeOAuthBroker) {
             const keyOk = validateAuth(req, nullRes());
             if (!keyOk) {
-              res.writeHead(401, {
-                'Content-Type': 'application/json',
-                'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
-              });
-              res.end(JSON.stringify({ error: 'Authentication required' }));
+              sendJson(
+                res,
+                401,
+                { error: 'Authentication required' },
+                {
+                  'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+                },
+              );
               return;
             }
           } else if (!validateAuth(req, res)) {
             return;
           }
-        } else if (oauthBroker) {
-          res.writeHead(401, {
-            'Content-Type': 'application/json',
-            'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
-          });
-          res.end(JSON.stringify({ error: 'OAuth access token required' }));
+        } else if (activeOAuthBroker) {
+          sendJson(
+            res,
+            401,
+            { error: 'OAuth access token required' },
+            {
+              'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+            },
+          );
           return;
         }
       }
@@ -666,7 +737,18 @@ async function main() {
         return;
       }
 
-      await mcpHandler(req, res);
+      if (rateLimiter && !rateLimiter.guard(clientRateKey, res)) return;
+
+      for (const [hdr, val] of Object.entries(HTTP_SECURITY_HEADERS)) {
+        res.setHeader(hdr, val);
+      }
+
+      // Attenuate OAuth callers whose granted scopes do not include write
+      // authority (`poppy:write`) to the read-only handler so read-only tokens
+      // can never execute mutations on an `--apply` server.
+      const effectiveHandler =
+        oauthAuthed && !oauthTokenAllowsWrite(oauthScopes) ? readOnlyMcpHandler : mcpHandler;
+      await effectiveHandler(req, res);
     })().catch((error) => {
       console.error(`[stateset-mcp-http] request error: ${error.message}`);
       if (!res.headersSent) {
@@ -677,6 +759,11 @@ async function main() {
     });
   });
 
+  // DoS hardening timeouts (slowloris / stalled body protection)
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => resolve());
@@ -686,25 +773,15 @@ async function main() {
   const boundPort = typeof address === 'object' && address ? address.port : port;
   const baseUrl = listenUrl(host, boundPort);
   resolvedOrigin = values['public-url'] || baseUrl;
+  ensureOAuthBroker(resolvedOrigin);
 
-  if (values['enable-oauth']) {
-    oauthBroker = createOAuthBroker({
-      issuer: values['oauth-issuer'] || resolvedOrigin,
-      audience: resolvedOrigin,
-      allowApply,
-      cnsa2Strict,
-      requirePqDpop: cnsa2Strict,
-      clients: [
-        {
-          clientId: values['oauth-client-id'],
-          redirectUris:
-            values['oauth-redirect-uri']?.length > 0
-              ? values['oauth-redirect-uri']
-              : ['https://app.instinct.com/oauth/callback', 'https://muse.ai/oauth/callback'],
-        },
-      ],
-    });
-  }
+  // Register graceful drain for SIGTERM / SIGINT without leaking connections.
+  const drainHttpServer = () => {
+    server.closeIdleConnections?.();
+    server.close(() => {});
+  };
+  process.once('SIGTERM', drainHttpServer);
+  process.once('SIGINT', drainHttpServer);
 
   console.error(
     `[stateset-mcp-http] stateless MCP (protocol 2026-07-28) on ${baseUrl}/mcp ` +

@@ -18,6 +18,17 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **MCP HTTP Security & DoS Hardening (`stateset-mcp-http`)**
+  (`cli/src/mcp/http-security.js`, `cli/bin/stateset-mcp-http.js`,
+  `cli/test/unit/mcp-http-security.test.js`,
+  `cli/test/integration/mcp-http-oauth-dpop.test.js`): enforced OAuth 2.0
+  `poppy:read` vs `poppy:write` scope attenuation (read-only OAuth tokens are
+  routed to a preview-only handler and cannot mutate `--apply` servers), added
+  `/mcp` body-size cap (`--max-body-bytes`, default 1 MiB, `413`), sliding-window
+  per-client rate limiting (`--rate-limit-rpm`, default 600, `429` + `Retry-After`),
+  standard HTTP security headers (`Cache-Control: no-store`, `Pragma: no-cache`,
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), DoS timeouts,
+  race-free OAuth broker init, and graceful `SIGTERM`/`SIGINT` HTTP drain.
 - **MCP Server Contract, `node:sqlite` Fallback & OAuth DPoP Fixes**
   (`cli/src/kernel-tool-execution.js`, `cli/src/a2a/store/sqlite.js`,
   `cli/bin/stateset-mcp-http.js`, `cli/test/integration/mcp-http-oauth-dpop.test.js`):
