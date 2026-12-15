@@ -6,6 +6,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-14
+
+[Release notes](docs/releases/2.3.0.md)
+
 ### Added
 
 - **Multi-Store & Offline POS Edge-to-Hub VES Sync (`stateset-server` × VES)**
