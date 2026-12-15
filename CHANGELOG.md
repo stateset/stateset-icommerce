@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **MCP Server Contract, `node:sqlite` Fallback & OAuth DPoP Fixes**
+  (`cli/src/kernel-tool-execution.js`, `cli/src/a2a/store/sqlite.js`,
+  `cli/bin/stateset-mcp-http.js`, `cli/test/integration/mcp-http-oauth-dpop.test.js`):
+  preserved camelCase `totalAmountExact` / `orderNumber` parity on governed
+  `create_order` results, added Node 22+ `node:sqlite` (`DatabaseSync`)
+  compatibility fallback to `A2AStore` when `better-sqlite3` native bindings
+  are unavailable, and fixed `--require-dpop` accidentally forcing
+  `requirePqDpop: true` outside `--cnsa2-strict` mode.
 - **Post-Quantum `ML-DSA-87` State Proofs Across HTTP, `stateset-embedded`, Node N-API, & Python PyO3**
   (`crates/stateset-http/src/routes/kernel.rs`,
   `crates/stateset-embedded/src/commerce/kernel.rs`,

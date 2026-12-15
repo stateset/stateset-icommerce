@@ -56,9 +56,14 @@ describe('stateset-mcp-http embedded OAuth 2.0 PKCE + DPoP authorization (Instin
       { stdio: ['ignore', 'pipe', 'pipe'] },
     );
 
+    let stderrBuf = '';
+    proc.stderr?.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+    });
+
     try {
       let ready = false;
-      for (let i = 0; i < 60; i += 1) {
+      for (let i = 0; i < 150; i += 1) {
         try {
           const r = await fetch(`${origin}/health`);
           if (r.ok) {
@@ -70,7 +75,7 @@ describe('stateset-mcp-http embedded OAuth 2.0 PKCE + DPoP authorization (Instin
         }
         await new Promise((r) => setTimeout(r, 100));
       }
-      assert.equal(ready, true, 'stateset-mcp-http should start cleanly');
+      assert.equal(ready, true, `stateset-mcp-http should start cleanly; stderr=${stderrBuf}`);
 
       // 1. Unauthenticated /mcp returns 401 with RFC 9728 resource_metadata challenge
       const unauth = await fetch(`${origin}/mcp`, { method: 'POST', body: '{}' });

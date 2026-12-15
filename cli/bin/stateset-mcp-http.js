@@ -693,7 +693,7 @@ async function main() {
       audience: resolvedOrigin,
       allowApply,
       cnsa2Strict,
-      requirePqDpop: cnsa2Strict || Boolean(values['require-dpop']),
+      requirePqDpop: cnsa2Strict,
       clients: [
         {
           clientId: values['oauth-client-id'],

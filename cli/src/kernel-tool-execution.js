@@ -727,6 +727,19 @@ export function createKernelToolExecutor({
     if (entityKey && receipt?.status === 'succeeded' && response.result !== null) {
       response[entityKey] = copyResult();
     }
+    if (toolName === 'create_order' && response.order) {
+      if (response.order.order_number !== undefined && response.order.orderNumber === undefined) {
+        response.order.orderNumber = response.order.order_number;
+      }
+      if (response.order.total_amount !== undefined) {
+        if (response.order.totalAmountExact === undefined) {
+          response.order.totalAmountExact = String(response.order.total_amount);
+        }
+        if (response.order.totalAmount === undefined) {
+          response.order.totalAmount = String(response.order.total_amount);
+        }
+      }
+    }
     if (toolName === 'skip_billing_cycle' && response.subscription) {
       response.nextBillingDate = response.subscription.next_billing_date;
     }
