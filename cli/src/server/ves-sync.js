@@ -117,6 +117,14 @@ function initSchema(db) {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS server_ves_replays (
+      event_id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      status TEXT NOT NULL,
+      detail TEXT,
+      replayed_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -649,6 +657,140 @@ export function createServerVesSync({
   }
 
   /**
+   * Idempotently replay verified `applied` inbox events into the hub's local
+   * `Commerce` engine. Preview-only unless `allowApply: true`. Every event is
+   * recorded in `server_ves_replays` so it is applied at most once.
+   */
+  async function replayInboxToCommerce({ commerce, allowApply = false, limit = 100 } = {}) {
+    if (!commerce) {
+      throw new TypeError('replayInboxToCommerce requires a commerce instance');
+    }
+    const maxRows = Math.min(Math.max(Number(limit) || 100, 1), 1000);
+    const pending = db
+      .prepare(
+        `SELECT i.*
+         FROM server_ves_inbox i
+         LEFT JOIN server_ves_replays r ON r.event_id = i.event_id
+         WHERE i.status = 'applied' AND r.event_id IS NULL
+         ORDER BY i.seq ASC
+         LIMIT ?`,
+      )
+      .all(maxRows);
+
+    let replayed = 0;
+    let skipped = 0;
+    let failed = 0;
+    const results = [];
+
+    for (const row of pending) {
+      const evtProfile = row.hash_algorithm === 'sha384-jcs-v1' ? 'cnsa-2.0' : 'hybrid';
+      const expectedHash = digestForProfile(evtProfile, row.payload_json);
+      if (expectedHash !== row.payload_hash) {
+        failed += 1;
+        results.push({
+          event_id: row.event_id,
+          event_type: row.event_type,
+          status: 'failed',
+          reason: 'payload_hash_mismatch',
+        });
+        continue;
+      }
+
+      let payload = {};
+      try {
+        payload = JSON.parse(row.payload_json);
+      } catch {
+        failed += 1;
+        results.push({
+          event_id: row.event_id,
+          event_type: row.event_type,
+          status: 'failed',
+          reason: 'invalid_payload_json',
+        });
+        continue;
+      }
+
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      const reason = `ves-replay:${row.event_id}`;
+      let action = 'audit_only';
+
+      if (
+        (row.event_type === 'pos.checkout' || row.event_type === 'storefront.checkout') &&
+        items.length > 0 &&
+        commerce.inventory?.adjust
+      ) {
+        action = `inventory_deduct:${items.length}_line(s)`;
+        if (allowApply) {
+          for (const item of items) {
+            const sku = item?.sku;
+            const qty = Number(item?.qty ?? item?.quantity ?? 0);
+            if (sku && qty > 0) {
+              await commerce.inventory.adjust(sku, -qty, reason);
+            }
+          }
+        }
+      } else if (
+        (row.event_type === 'pos.refund' || row.event_type === 'transfer.received') &&
+        items.length > 0 &&
+        commerce.inventory?.adjust
+      ) {
+        action = `inventory_restock:${items.length}_line(s)`;
+        if (allowApply) {
+          for (const item of items) {
+            const sku = item?.sku;
+            const qty = Number(item?.qty ?? item?.quantity ?? 0);
+            if (sku && qty > 0) {
+              await commerce.inventory.adjust(sku, qty, reason);
+            }
+          }
+        }
+      } else if (
+        row.event_type === 'bopis.pickup.completed' &&
+        payload.orderId &&
+        commerce.orders?.updateStatus
+      ) {
+        action = `order_delivered:${payload.orderId}`;
+        if (allowApply) {
+          await commerce.orders.updateStatus(payload.orderId, 'delivered');
+        }
+      } else {
+        skipped += 1;
+      }
+
+      if (allowApply) {
+        db.prepare(
+          `INSERT INTO server_ves_replays (event_id, event_type, status, detail, replayed_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        ).run(
+          row.event_id,
+          row.event_type,
+          action === 'audit_only' ? 'audit_only' : 'replayed',
+          action,
+          new Date().toISOString(),
+        );
+      }
+      if (action !== 'audit_only') {
+        replayed += 1;
+      }
+      results.push({
+        event_id: row.event_id,
+        event_type: row.event_type,
+        status: allowApply ? (action === 'audit_only' ? 'audit_only' : 'replayed') : 'preview',
+        action,
+      });
+    }
+
+    return {
+      dryRun: !allowApply,
+      scanned: pending.length,
+      replayed,
+      skipped,
+      failed,
+      results,
+    };
+  }
+
+  /**
    * Attach automatic capture to a server `EventBus` so multi-store / POS / BOPIS
    * mutations are recorded into the durable VES outbox automatically.
    */
@@ -689,6 +831,7 @@ export function createServerVesSync({
     ingestRemoteEvents,
     pushPending,
     pullFromHub,
+    replayInboxToCommerce,
     attachToEventBus,
   };
 }

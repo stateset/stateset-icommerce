@@ -867,5 +867,27 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/ops/sync/replay') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!vesSync || !commerce) {
+      sendJson(res, 503, { error: 'VES sync bridge or commerce engine is not initialized.' });
+      return true;
+    }
+    const body = (await readJsonBody(req)) || {};
+    const effectiveApply = allowApply && body.dryRun !== true && body.apply !== false;
+    try {
+      const result = await vesSync.replayInboxToCommerce({
+        commerce,
+        allowApply: effectiveApply,
+        limit: body.limit,
+      });
+      sendJson(res, 200, { success: true, ...result });
+    } catch (err) {
+      sendJson(res, 500, { success: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
   return false;
 }

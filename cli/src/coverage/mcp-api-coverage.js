@@ -268,6 +268,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   PurchaseOrders: {
     tools: supplierTools,
+    // Suppliers with PO/AP history are deactivated, never hard-deleted by agents.
+    excludedMethods: ['deleteSupplier'],
     methodToTools: {
       createSupplier: ['create_supplier'],
       getSupplier: ['get_supplier'],
@@ -290,7 +292,7 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   GeneralLedger: {
     tools: generalLedgerTools,
-    // Internal GL auto-posting engine hooks and SDK bulk batch helpers.
+    // Internal GL auto-posting engine hooks, hard account deletes, and SDK bulk batch helpers.
     excludedMethods: [
       'autoPostBill',
       'autoPostBillPayment',
@@ -300,6 +302,7 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
       'autoPostPaymentReceived',
       'autoPostWriteOff',
       'createAccountsBatch',
+      'deleteAccount',
       'getAccountsBatch',
     ],
     methodToTools: {
@@ -343,8 +346,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   AccountsPayable: {
     tools: accountsPayableTools,
-    // SDK bulk batch helpers.
-    excludedMethods: ['createBillsBatch', 'getBillsBatch'],
+    // SDK bulk batch helpers and irreversible bill hard-deletes (agents use cancel_bill).
+    excludedMethods: ['createBillsBatch', 'deleteBill', 'getBillsBatch'],
     methodToTools: {
       createBill: ['create_bill'],
       getBill: ['get_bill'],
@@ -413,9 +416,14 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Payments: {
     tools: [...paymentTools, ...explainTools],
-    // Operator-owned server-side card routing accepts processor API secrets
-    // and must never be exposed as a model-callable MCP tool.
-    excludedMethods: ['routeCard'],
+    // Operator-owned server-side card routing and PCI payment-method vault operations
+    // must never be exposed as autonomous model-callable MCP tools.
+    excludedMethods: [
+      'routeCard',
+      'createPaymentMethod',
+      'deletePaymentMethod',
+      'setDefaultPaymentMethod',
+    ],
     methodToTools: {
       create: ['create_payment'],
       createExact: ['create_payment'],
@@ -491,6 +499,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Bom: {
     tools: manufacturingTools,
+    // Audited BOMs are archived/superseded, never hard-deleted by agents.
+    excludedMethods: ['delete'],
     methodToTools: {
       create: ['create_bom'],
       get: ['get_bom'],
@@ -505,6 +515,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   WorkOrders: {
     tools: manufacturingTools,
+    // Audited work orders are cancelled via cancel_work_order, never hard-deleted.
+    excludedMethods: ['delete'],
     methodToTools: {
       create: ['create_work_order'],
       get: ['get_work_order'],
@@ -524,8 +536,18 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   X402: {
     tools: [...x402Tools, ...agentCardTools, ...a2aTools],
-    // Sequencer & settlement-daemon background lifecycle hooks.
-    excludedMethods: ['expireStaleIntents', 'markBatched', 'markSequenced', 'markExpired'],
+    // Sequencer, messaging, & settlement-daemon background lifecycle hooks and hard agent deletes.
+    excludedMethods: [
+      'acknowledgeAgentMessage',
+      'deleteAgent',
+      'expireStaleIntents',
+      'failAgentMessage',
+      'linkPurchaseToOrder',
+      'markBatched',
+      'markExpired',
+      'markFailed',
+      'markSequenced',
+    ],
     methodToTools: {
       createIntent: ['x402_create_payment_intent'],
       createCartPayment: ['x402_create_payment_intent', 'x402_execute_agent_payment'],
@@ -619,8 +641,15 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Subscriptions: {
     tools: subscriptionTools,
-    // Background billing-daemon distributed lease primitives are worker-only.
-    excludedMethods: ['claimDueForBilling', 'createClaimedBillingCycle', 'releaseBillingClaim'],
+    // Background billing-daemon distributed lease and cycle-engine primitives are worker-only.
+    excludedMethods: [
+      'claimDueForBilling',
+      'createBillingCycle',
+      'createClaimedBillingCycle',
+      'markCycleFailed',
+      'releaseBillingClaim',
+      'updateBillingCycleStatus',
+    ],
     methodToTools: {
       createPlan: ['create_subscription_plan'],
       getPlan: ['get_subscription_plan'],
@@ -707,6 +736,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   CostAccounting: {
     tools: costAccountingTools,
+    // Subledger COGS posting hooks invoked automatically by inventory/order movements.
+    excludedMethods: ['issueFifo', 'issueLifo', 'recordCostTransaction', 'transactionCogs'],
     methodToTools: {
       getItemCost: ['get_item_cost'],
       getSkuCostSummary: ['get_item_cost'],
@@ -779,6 +810,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Quality: {
     tools: qualityTools,
+    // Audited quality inspections are never hard-deleted by agents.
+    excludedMethods: ['deleteInspection'],
     methodToTools: {
       createInspection: ['create_inspection'],
       getInspection: ['get_inspection'],
@@ -811,8 +844,15 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Lots: {
     tools: lotTools,
-    // SDK bulk batch helpers and background expiry sweeps.
-    excludedMethods: ['createBatch', 'getBatch', 'expireLots', 'releaseExpiredReservations'],
+    // SDK bulk batch helpers, background expiry sweeps, and irreversible traceability deletes.
+    excludedMethods: [
+      'createBatch',
+      'delete',
+      'deleteCertificate',
+      'expireLots',
+      'getBatch',
+      'releaseExpiredReservations',
+    ],
     methodToTools: {
       create: ['create_lot'],
       get: ['get_lot'],
@@ -837,10 +877,11 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Serials: {
     tools: serialTools,
-    // SDK bulk batch helpers and background expiry sweeps.
+    // SDK bulk batch helpers, background expiry sweeps, and irreversible serial deletes.
     excludedMethods: [
       'createBatch',
       'createBulk',
+      'delete',
       'getBatch',
       'getBatchBySerial',
       'releaseExpiredReservations',
@@ -865,8 +906,15 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Warehouse: {
     tools: warehouseTools,
-    // SDK bulk batch helpers.
-    excludedMethods: ['createLocationsBatch', 'getLocationsBatch'],
+    // SDK bulk batch helpers and destructive topology deletes.
+    excludedMethods: [
+      'createLocationsBatch',
+      'deleteBin',
+      'deleteLocation',
+      'deleteWarehouse',
+      'deleteZone',
+      'getLocationsBatch',
+    ],
     methodToTools: {
       createWarehouse: ['create_warehouse'],
       getWarehouse: ['get_warehouse'],
@@ -900,8 +948,8 @@ export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({
   },
   Receiving: {
     tools: receivingTools,
-    // SDK bulk batch helpers.
-    excludedMethods: ['createReceiptsBatch', 'getReceiptsBatch'],
+    // SDK bulk batch helpers and irreversible receipt hard-deletes (agents use cancel_receipt).
+    excludedMethods: ['createReceiptsBatch', 'deleteReceipt', 'getReceiptsBatch'],
     methodToTools: {
       createReceipt: ['create_receipt'],
       getReceipt: ['get_receipt'],

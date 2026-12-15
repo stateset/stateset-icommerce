@@ -217,9 +217,7 @@ impl MessageQueue {
             .checked_shl(attempts.saturating_sub(1))
             .unwrap_or(MAX_BACKOFF_SECS)
             .min(MAX_BACKOFF_SECS);
-        Utc::now()
-            + TimeDelta::try_seconds(secs)
-                .unwrap_or_else(|| TimeDelta::try_seconds(MAX_BACKOFF_SECS).expect("16s is valid"))
+        Utc::now() + TimeDelta::try_seconds(secs).unwrap_or(TimeDelta::seconds(MAX_BACKOFF_SECS))
     }
 }
 

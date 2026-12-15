@@ -221,10 +221,7 @@ impl PolicyEngine {
     /// Internal evaluation logic shared by `evaluate` and `evaluate_dry_run`.
     fn evaluate_inner(&self, domain: &str, context: &Value, dry_run: bool) -> PolicyEvaluation {
         // Look up domain index directly to avoid allocating a Vec<&PolicySet>.
-        let set_ids = self.domain_index.get(domain);
-        let is_empty = set_ids.is_none_or(Vec::is_empty);
-
-        if is_empty {
+        let Some(ids) = self.domain_index.get(domain).filter(|ids| !ids.is_empty()) else {
             let unknown_domain_action = match self.unknown_domain_mode {
                 UnknownDomainMode::Allow => PolicyAction::allow(),
                 UnknownDomainMode::Deny => PolicyAction::deny_simple(format!(
@@ -242,9 +239,7 @@ impl PolicyEngine {
                 should_deny: !should_allow,
                 dry_run,
             };
-        }
-
-        let ids = set_ids.expect("checked non-empty above");
+        };
 
         // SmallVec avoids heap allocation for typical policy counts (<=4 sets).
         let mut all_results: SmallVec<[PolicySetEvaluation; 4]> = SmallVec::new();

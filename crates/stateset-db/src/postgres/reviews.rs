@@ -109,47 +109,39 @@ impl PgReviewRepository {
         // Build dynamic SET clause
         let mut param_idx = 2u32;
         let mut query = String::from("UPDATE reviews SET updated_at = $1");
-        let mut has_rating = false;
-        let mut has_title = false;
-        let mut has_body = false;
-        let mut has_status = false;
 
         if input.rating.is_some() {
             query.push_str(&format!(", rating = ${param_idx}"));
             param_idx += 1;
-            has_rating = true;
         }
         if input.title.is_some() {
             query.push_str(&format!(", title = ${param_idx}"));
             param_idx += 1;
-            has_title = true;
         }
         if input.body.is_some() {
             query.push_str(&format!(", body = ${param_idx}"));
             param_idx += 1;
-            has_body = true;
         }
         if input.status.is_some() {
             query.push_str(&format!(", status = ${param_idx}"));
             param_idx += 1;
-            has_status = true;
         }
 
         query.push_str(&format!(" WHERE id = ${param_idx}"));
 
         let mut q = sqlx::query(&query).bind(now);
 
-        if has_rating {
-            q = q.bind(input.rating.expect("checked above") as i32);
+        if let Some(rating) = input.rating {
+            q = q.bind(rating as i32);
         }
-        if has_title {
-            q = q.bind(input.title.expect("checked above"));
+        if let Some(title) = input.title {
+            q = q.bind(title);
         }
-        if has_body {
-            q = q.bind(input.body.expect("checked above"));
+        if let Some(body) = input.body {
+            q = q.bind(body);
         }
-        if has_status {
-            q = q.bind(input.status.expect("checked above").to_string());
+        if let Some(status) = input.status {
+            q = q.bind(status.to_string());
         }
 
         q = q.bind(id);

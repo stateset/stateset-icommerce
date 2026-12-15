@@ -1956,7 +1956,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateBackorder>,
     ) -> Result<ExecutionReceipt<stateset_core::Backorder>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "backorders.create",
             "backorder",
@@ -1966,7 +1966,8 @@ impl PgKernelExecutor {
                 let result = db::PgBackorderRepository::new(self.pool.clone())
                     .create_backorder_in_tx(tx, p)
                     .await?;
-                Ok((result.id.to_string(), result))
+                let observed_qty = result.quantity_ordered;
+                Ok((result.id.to_string(), result, observed_qty))
             },
         )
         .await
@@ -2022,13 +2023,14 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::FulfillBackorder>,
     ) -> Result<ExecutionReceipt<stateset_core::Backorder>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "backorders.fulfill",
             "backorder",
             "backorders.fulfill.v1",
             async |tx| {
                 let p = &command.payload;
+                let observed_qty = p.quantity;
                 let request = stateset_core::FulfillBackorder {
                     fulfilled_by: Some(command.principal.id.clone()),
                     ..p.clone()
@@ -2036,7 +2038,7 @@ impl PgKernelExecutor {
                 let result = db::PgBackorderRepository::new(self.pool.clone())
                     .fulfill_backorder_tx(tx, request)
                     .await?;
-                Ok((result.id.to_string(), result))
+                Ok((result.id.to_string(), result, observed_qty))
             },
         )
         .await
@@ -2047,7 +2049,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::AllocateBackorder>,
     ) -> Result<ExecutionReceipt<stateset_core::BackorderAllocation>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "backorders.allocate",
             "backorder_allocation",
@@ -2057,7 +2059,8 @@ impl PgKernelExecutor {
                 let result = db::PgBackorderRepository::new(self.pool.clone())
                     .allocate_backorder_tx(tx, p.clone())
                     .await?;
-                Ok((result.id.to_string(), result))
+                let observed_qty = result.quantity;
+                Ok((result.id.to_string(), result, observed_qty))
             },
         )
         .await

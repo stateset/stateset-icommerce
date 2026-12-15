@@ -800,6 +800,7 @@ impl EconomicReceipt {
         &self,
         trusted_keys: &BTreeMap<String, stateset_crypto::pqc::AgileSigningPublicKey>,
     ) -> bool {
+        let strict_cnsa2 = std::env::var("STATESET_CNSA2_STRICT").is_ok_and(|v| v == "1");
         if self.signatures.is_empty() || self.validate().is_err() {
             return false;
         }
@@ -810,6 +811,9 @@ impl EconomicReceipt {
             let Some(public_key) = trusted_keys.get(&record.key_id) else {
                 return false;
             };
+            if strict_cnsa2 && !public_key.algorithm.is_cnsa2_compliant() {
+                return false;
+            }
             let Ok(alg) = record.algorithm.parse::<stateset_crypto::pqc::SignatureAlgorithm>()
             else {
                 return false;
@@ -844,13 +848,15 @@ impl EconomicReceipt {
         {
             return false;
         }
+        let effective_cnsa2 =
+            require_cnsa2 || std::env::var("STATESET_CNSA2_STRICT").is_ok_and(|v| v == "1");
         let mut keys = BTreeMap::new();
         let mut observed = BTreeSet::new();
         for signature in &self.signatures {
             let Some(key) = trusted_keys.get(&signature.key_id) else {
                 return false;
             };
-            if require_cnsa2 && !key.public_key.algorithm.is_cnsa2_compliant() {
+            if effective_cnsa2 && !key.public_key.algorithm.is_cnsa2_compliant() {
                 return false;
             }
             if key.revoked

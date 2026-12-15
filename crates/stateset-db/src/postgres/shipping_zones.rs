@@ -106,71 +106,59 @@ impl PgShippingZoneRepository {
 
         let mut param_idx = 2u32;
         let mut query = String::from("UPDATE shipping_zones SET updated_at = $1");
-        let mut has_name = false;
-        let mut has_countries = false;
-        let mut has_regions = false;
-        let mut has_postal_codes = false;
-        let mut has_priority = false;
-        let mut has_is_active = false;
 
         if input.name.is_some() {
             query.push_str(&format!(", name = ${param_idx}"));
             param_idx += 1;
-            has_name = true;
         }
         if input.countries.is_some() {
             query.push_str(&format!(", countries = ${param_idx}"));
             param_idx += 1;
-            has_countries = true;
         }
         if input.regions.is_some() {
             query.push_str(&format!(", regions = ${param_idx}"));
             param_idx += 1;
-            has_regions = true;
         }
         if input.postal_codes.is_some() {
             query.push_str(&format!(", postal_codes = ${param_idx}"));
             param_idx += 1;
-            has_postal_codes = true;
         }
         if input.priority.is_some() {
             query.push_str(&format!(", priority = ${param_idx}"));
             param_idx += 1;
-            has_priority = true;
         }
         if input.is_active.is_some() {
             query.push_str(&format!(", is_active = ${param_idx}"));
             param_idx += 1;
-            has_is_active = true;
         }
 
         query.push_str(&format!(" WHERE id = ${param_idx}"));
 
         let mut q = sqlx::query(&query).bind(now);
 
-        if has_name {
-            q = q.bind(input.name.expect("checked above"));
+        if let Some(name) = input.name {
+            q = q.bind(name);
         }
-        if has_countries {
-            let json = serde_json::to_value(input.countries.expect("checked above"))
+        if let Some(countries) = input.countries {
+            let json = serde_json::to_value(countries)
                 .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
             q = q.bind(json);
         }
-        if has_regions {
-            let json = serde_json::to_value(input.regions.expect("checked above"))
+        if let Some(regions) = input.regions {
+            let json = serde_json::to_value(regions)
                 .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
             q = q.bind(json);
         }
-        if has_postal_codes {
-            let json = serde_json::to_value(input.postal_codes.expect("checked above"))
+        if let Some(postal_codes) = input.postal_codes {
+            let json = serde_json::to_value(postal_codes)
                 .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
             q = q.bind(json);
         }
-        if has_priority {
-            q = q.bind(input.priority.expect("checked above"));
+        if let Some(priority) = input.priority {
+            q = q.bind(priority);
         }
-        if has_is_active {
-            q = q.bind(input.is_active.expect("checked above"));
+        if let Some(is_active) = input.is_active {
+            q = q.bind(is_active);
         }
 
         q = q.bind(id);

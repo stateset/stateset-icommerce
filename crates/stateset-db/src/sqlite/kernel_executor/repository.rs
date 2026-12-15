@@ -1888,7 +1888,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateBackorder>,
     ) -> Result<ExecutionReceipt<stateset_core::Backorder>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "backorders.create",
             "backorder",
@@ -1897,7 +1897,8 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::backorder::create_backorder_in_tx(tx, p).map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let observed_qty = result.quantity_ordered;
+                Ok((result.id.to_string(), result, observed_qty))
             },
         )
     }
@@ -1949,20 +1950,21 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::FulfillBackorder>,
     ) -> Result<ExecutionReceipt<stateset_core::Backorder>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "backorders.fulfill",
             "backorder",
             "backorders.fulfill.v1",
             |tx| {
                 let p = &command.payload;
+                let observed_qty = p.quantity;
                 let request = stateset_core::FulfillBackorder {
                     fulfilled_by: Some(command.principal.id.clone()),
                     ..p.clone()
                 };
                 let result = db::SqliteBackorderRepository::fulfill_backorder_tx(tx, &request)
                     .map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                Ok((result.id.to_string(), result, observed_qty))
             },
         )
     }
@@ -1972,7 +1974,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::AllocateBackorder>,
     ) -> Result<ExecutionReceipt<stateset_core::BackorderAllocation>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "backorders.allocate",
             "backorder_allocation",
@@ -1981,7 +1983,8 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteBackorderRepository::allocate_backorder_tx(tx, p)
                     .map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let observed_qty = result.quantity;
+                Ok((result.id.to_string(), result, observed_qty))
             },
         )
     }

@@ -103,38 +103,32 @@ impl PgSegmentRepository {
 
         let mut param_idx = 2u32;
         let mut query = String::from("UPDATE segments SET updated_at = $1");
-        let mut has_name = false;
-        let mut has_description = false;
-        let mut has_rules = false;
 
         if input.name.is_some() {
             query.push_str(&format!(", name = ${param_idx}"));
             param_idx += 1;
-            has_name = true;
         }
         if input.description.is_some() {
             query.push_str(&format!(", description = ${param_idx}"));
             param_idx += 1;
-            has_description = true;
         }
         if input.rules.is_some() {
             query.push_str(&format!(", rules = ${param_idx}"));
             param_idx += 1;
-            has_rules = true;
         }
 
         query.push_str(&format!(" WHERE id = ${param_idx}"));
 
         let mut q = sqlx::query(&query).bind(now);
 
-        if has_name {
-            q = q.bind(input.name.expect("checked above"));
+        if let Some(name) = input.name {
+            q = q.bind(name);
         }
-        if has_description {
-            q = q.bind(input.description.expect("checked above"));
+        if let Some(description) = input.description {
+            q = q.bind(description);
         }
-        if has_rules {
-            let rules_json = serde_json::to_value(input.rules.expect("checked above"))
+        if let Some(rules) = input.rules {
+            let rules_json = serde_json::to_value(rules)
                 .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
             q = q.bind(rules_json);
         }

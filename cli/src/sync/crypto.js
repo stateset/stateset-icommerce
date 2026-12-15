@@ -676,6 +676,39 @@ export function computePayloadPlainHash(payload, salt = null) {
 }
 
 /**
+ * Compute CNSA 2.0 SHA-384 payload_plain_hash (48 bytes).
+ * @param {Object} payload - JSON payload
+ * @param {Buffer | null} [salt] - Optional 16-byte salt for encrypted payloads
+ * @returns {Buffer} - 48-byte SHA-384 hash
+ */
+export function computePayloadPlainHashCnsa2(payload, salt = null) {
+  const canonical = canonicalizeJson(payload);
+  const hasher = crypto.createHash('sha384');
+  hasher.update(DOMAIN.PAYLOAD_PLAIN);
+  if (salt) {
+    if (salt.length !== 16) throw new Error('Salt must be 16 bytes');
+    hasher.update(salt);
+  }
+  hasher.update(canonical);
+  return hasher.digest();
+}
+
+/**
+ * Compute payload hash using SHA-384 under CNSA 2.0 profile or STATESET_CNSA2_STRICT=1,
+ * and SHA-256 otherwise.
+ * @param {string} securityProfile
+ * @param {Object} payload
+ * @param {Buffer | null} [salt]
+ * @returns {Buffer}
+ */
+export function computePayloadPlainHashForProfile(securityProfile, payload, salt = null) {
+  if (securityProfile === 'cnsa-2.0' || process.env.STATESET_CNSA2_STRICT === '1') {
+    return computePayloadPlainHashCnsa2(payload, salt);
+  }
+  return computePayloadPlainHash(payload, salt);
+}
+
+/**
  * Compute legacy payload hash (no domain prefix)
  * Used for compatibility with legacy gRPC API that uses EventEnvelope
  * @param {Object} payload - JSON payload

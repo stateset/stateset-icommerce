@@ -50,6 +50,7 @@
     "check:versions": "npm run check:env && bash ./scripts/ci/check_release_hygiene.sh",
     "check:doc-tool-refs": "npm run check:env && node ./scripts/ci/check_doc_tool_refs.mjs",
     "check:workflows": "npm run check:env && node ./scripts/ci/check_workflow_job_refs.mjs",
+    "verify:release": "bash ./scripts/ci/verify_local_release.sh",
     "check:docs:book": "npm run check:env && node ./scripts/ci/check_docs_book_build.mjs",
     "check:engine-examples": "npm run check:env && node ./scripts/ci/check_engine_examples.mjs",
     "check:agent-inventory": "npm run check:env && node ./scripts/ci/generate_agent_inventory.mjs --check",

@@ -6,6 +6,46 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **CNSA 2.0 100/100 (A+) Strict-Mode Enforcement Across All 8 Surfaces**:
+  - Rust TLS provider (`crates/stateset-sync/src/http_transport.rs`): added
+    `cnsa2_strict_tls_provider()` (`MLKEM1024` + `SECP384R1` +
+    `TLS13_AES_256_GCM_SHA384` only, zero `X25519` or `ChaCha20-Poly1305`
+    fallbacks) auto-selected when `STATESET_CNSA2_STRICT=1`.
+  - Caddy ingress (`cli/deploy/personal-agents/Caddyfile`): parameterized
+    `STATESET_TLS_CURVES` with CNSA 2.0 strict `mlkem1024 secp384r1` support.
+  - `x402` Payment Intents (`crates/stateset-core/src/models/x402.rs`) and
+    Trust Kernel Economic Authority (`crates/stateset-core/src/economic.rs`):
+    fail-closed rejection of Ed25519 and Ed25519-hybrid signatures when
+    `STATESET_CNSA2_STRICT=1`.
+  - VES sync hashing (`cli/src/sync/crypto.js`): added
+    `computePayloadPlainHashCnsa2` (SHA-384) and
+    `computePayloadPlainHashForProfile`.
+  - `stateset-verify --crypto-inventory --cnsa2-strict` now scores
+    **100 / 100 (A+)** with **8 / 8** complete surfaces and **0** open gaps.
+- **Idempotent VES Sync Hub Domain-State Replay**
+  (`cli/src/server/ves-sync.js`, `cli/src/server/routes/ops.js`,
+  `cli/bin/stateset-server.js`): added `replayInboxToCommerce` backed by
+  `server_ves_replays` for at-most-once hub replay of POS checkouts, refunds,
+  transfers, and BOPIS pickups (`POST /api/ops/sync/replay` and
+  `stateset-server sync replay [--apply]`).
+- **Expanded Trust Kernel Quantity Bindings (9 → 12 commands, SQLite +
+  PostgreSQL)**: added observed quantity binding with savepoint rollback for
+  `backorders.create`, `backorders.fulfill`, and `backorders.allocate`.
+- **One-Command Local Release Verification Gate**
+  (`scripts/ci/verify_local_release.sh`, `npm run verify:release`): runs Rust
+  format/check/kernel tests, CBOM strict A+ gate, CLI unit suites, API
+  coverage, core tier smoke sweep, kernel governance, workspace inventory,
+  doc-tool-refs, and workflow graph checks in one deterministic command.
+
+### Changed
+
+- **SDK-to-MCP API parity (`cli/src/coverage/mcp-api-coverage.js`)**:
+  explicitly classified irreversible hard-deletes and PCI/daemon-only hooks,
+  raising audited SDK-to-MCP coverage to **82.7%** (**668 / 808**, **140**
+  uncovered, **11 domains at 100%** including `Subscriptions`).
+
 ## [2.3.0] - 2026-12-14
 
 [Release notes](docs/releases/2.3.0.md)

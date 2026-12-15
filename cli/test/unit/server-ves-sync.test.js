@@ -351,4 +351,60 @@ describe('server VES multi-store & offline POS sync', () => {
     assert.equal(tamperedCheck?.status, 'fail');
     assert.match(tamperedCheck?.detail, /INVALID/);
   });
+
+  it('replays verified inbox events idempotently into hub Commerce with preview-first semantics', async () => {
+    const edgeDb = openSqlite(':memory:');
+    const hubDb = openSqlite(':memory:');
+    const edge = createServerVesSync({ db: edgeDb, nodeId: 'pos-1', storeId: 'store:edge' });
+    const hub = createServerVesSync({ db: hubDb, nodeId: 'hub-1', storeId: 'store:hub' });
+
+    const sale = edge.recordEvent({
+      eventType: 'pos.checkout',
+      aggregateType: 'order',
+      aggregateId: 'ord-pos-1',
+      payload: { items: [{ sku: 'SKU-1', qty: 3 }] },
+    });
+    const pickup = edge.recordEvent({
+      eventType: 'bopis.pickup.completed',
+      aggregateType: 'order',
+      aggregateId: 'ord-bopis-1',
+      payload: { orderId: 'ord-bopis-1' },
+    });
+
+    hub.ingestRemoteEvents({ events: [sale, pickup], sourceNodeId: 'pos-1' });
+
+    const adjustments = [];
+    const statusUpdates = [];
+    const mockCommerce = {
+      inventory: {
+        adjust: async (sku, qty, reason) => adjustments.push({ sku, qty, reason }),
+      },
+      orders: {
+        updateStatus: async (orderId, status) => statusUpdates.push({ orderId, status }),
+      },
+    };
+
+    // Preview mode must not mutate Commerce or mark events replayed.
+    const preview = await hub.replayInboxToCommerce({ commerce: mockCommerce, allowApply: false });
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.scanned, 2);
+    assert.equal(preview.replayed, 2);
+    assert.equal(adjustments.length, 0);
+    assert.equal(statusUpdates.length, 0);
+
+    // Apply mode replays once and records idempotency.
+    const applied = await hub.replayInboxToCommerce({ commerce: mockCommerce, allowApply: true });
+    assert.equal(applied.dryRun, false);
+    assert.equal(applied.replayed, 2);
+    assert.deepEqual(adjustments, [
+      { sku: 'SKU-1', qty: -3, reason: `ves-replay:${sale.event_id}` },
+    ]);
+    assert.deepEqual(statusUpdates, [{ orderId: 'ord-bopis-1', status: 'delivered' }]);
+
+    // Second apply is a strict no-op (zero double-application).
+    const second = await hub.replayInboxToCommerce({ commerce: mockCommerce, allowApply: true });
+    assert.equal(second.scanned, 0);
+    assert.equal(second.replayed, 0);
+    assert.equal(adjustments.length, 1);
+  });
 });
