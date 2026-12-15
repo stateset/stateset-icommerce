@@ -37,7 +37,7 @@ const ALL_TOOLS = [
 
 const byName = new Map(ALL_TOOLS.map((t) => [t.name, t]));
 
-describe('v2.3.0 read-only MCP tools', () => {
+describe('v2.4.0 read-only MCP tools', () => {
   const NEW_TOOL_NAMES = [
     'list_inventory_items',
     'get_inventory_reorder_needed',

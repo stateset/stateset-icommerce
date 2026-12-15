@@ -36,7 +36,7 @@ test('Wave H unit: Operator Dashboard Control Tower panels (LTR & Arabic RTL) an
   const spec = buildStorefrontOpenApiSpec({
     storeName: 'Global HQ',
     currency: 'EUR',
-    version: '2.3.0',
+    version: '2.4.0',
   });
   assert.equal(spec.openapi, '3.1.0');
   assert.deepEqual(spec.components.schemas.QuoteRequest.properties.fulfillmentMethod.enum, [
