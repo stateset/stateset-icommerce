@@ -1712,3 +1712,76 @@ fn credit_account_create_and_adjust_limit_enforce_money_and_counterparty_binding
     let status = executor.economic_budget_status("budget:credit-1").expect("status").unwrap();
     assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(6500.00));
 }
+
+#[test]
+fn item_cost_set_and_average_enforce_observed_money_binding() {
+    use stateset_core::{CostAccountingRepository, SetItemCost, UpdateAverageItemCost};
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let policy = KernelPolicy::new("finance-money-policy-1")
+        .allow(
+            "costs.item.set",
+            KernelCommandPolicy::requiring(["costs.item.set"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .with_budget(),
+        )
+        .allow(
+            "costs.item.average",
+            KernelCommandPolicy::requiring(["costs.item.average"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:cost-1", dec!(500.00));
+
+    let set_payload = SetItemCost {
+        sku: "SKU-COST-1".into(),
+        standard_cost: Some(dec!(45.00)),
+        currency: Some(CurrencyCode::USD),
+        ..Default::default()
+    };
+
+    // 1. Mismatched commitment ($5 declared vs $45 standard_cost) rejects and rolls back.
+    let bad = executor
+        .execute_set_item_cost(&envelope(
+            "costs.item.set",
+            "cost-set-mismatch",
+            ExecutionMode::Apply,
+            set_payload.clone(),
+            money_commitment("budget:cost-1", dec!(5.00), CurrencyCode::USD),
+        ))
+        .expect("bad cost set");
+    assert_eq!(bad.status, ExecutionStatus::Rejected);
+    assert_eq!(bad.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert!(db.cost_accounting().get_item_cost("SKU-COST-1").expect("lookup").is_none());
+
+    // 2. Exact commitment ($45) succeeds and persists item cost.
+    let ok = executor
+        .execute_set_item_cost(&envelope(
+            "costs.item.set",
+            "cost-set-ok",
+            ExecutionMode::Apply,
+            set_payload,
+            money_commitment("budget:cost-1", dec!(45.00), CurrencyCode::USD),
+        ))
+        .expect("ok cost set");
+    assert_eq!(ok.status, ExecutionStatus::Succeeded);
+
+    // 3. Updating average cost with exact resulting average ($50.00 when 10 units @ $50 added to 0 stock) succeeds.
+    let ok_avg = executor
+        .execute_update_average_item_cost(&envelope(
+            "costs.item.average",
+            "cost-avg-ok",
+            ExecutionMode::Apply,
+            UpdateAverageItemCost {
+                sku: "SKU-COST-1".into(),
+                quantity: dec!(10),
+                unit_cost: dec!(50.00),
+            },
+            money_commitment("budget:cost-1", dec!(50.00), CurrencyCode::USD),
+        ))
+        .expect("ok cost avg");
+    assert_eq!(ok_avg.status, ExecutionStatus::Succeeded);
+    let cost = db.cost_accounting().get_item_cost("SKU-COST-1").expect("lookup").expect("cost");
+    assert_eq!(cost.average_cost, dec!(50.00));
+}

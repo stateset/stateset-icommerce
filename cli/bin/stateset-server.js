@@ -91,7 +91,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve|replay] Manage multi-store & offline POS VES sync
   ${chalk.yellow('swarm')} [list|run <playbook> [--apply]]              Run governed autonomous back-office swarm playbooks
   ${chalk.yellow('federation')} [verify <trade-id>]                     Verify cross-org B2B ICP/VES SHA-384 federation threads
-  ${chalk.yellow('proof')} [cosign <file.json>] [--sign] [--threshold <M>] [--out <file.json>] [--verify] Export, cosign, or verify CNSA 2.0 state proof
+  ${chalk.yellow('proof')} [cosign|verify-quorum <file.json>] [--sign] [--pubkeys <id=hex,...>] [--threshold <M>] [--out <file.json>] [--verify] Export, cosign, or verify CNSA 2.0 state proof
   ${chalk.yellow('fleet')} [--json]                                     Show unified CNSA 2.0, VES sync, B2B federation & swarm summary
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
@@ -3357,6 +3357,43 @@ async function cmdProof(positionals, values) {
     }
     return;
   }
+  if (sub === 'verify-quorum') {
+    const filePath = positionals[2];
+    if (!filePath || !values.pubkeys) {
+      throw new Error(
+        'Usage: stateset-server proof verify-quorum <quorum.json> --pubkeys <id=hex,id=hex> [--threshold <M>]',
+      );
+    }
+    const raw = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8'));
+    const quorum = raw.quorum_state_proof || raw;
+    const trustedKeys = {};
+    for (const pair of String(values.pubkeys)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      const eq = pair.indexOf('=');
+      if (eq <= 0) throw new Error(`Invalid --pubkeys entry "${pair}" (expected id=hex)`);
+      trustedKeys[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+    }
+    const requiredThreshold = values.threshold
+      ? Number.parseInt(values.threshold, 10)
+      : Number(quorum.threshold || 2);
+    const { verifyQuorumStateProofOffline } = await import('./stateset-verify.js');
+    const result = verifyQuorumStateProofOffline(quorum, trustedKeys, requiredThreshold);
+    if (values.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.valid) {
+      console.log(
+        chalk.green(
+          `PASS: Verified M-of-N quorum state proof (${result.valid_signers.length}/${requiredThreshold} signers: ${result.valid_signers.join(', ')}, root=${result.actual_root})`,
+        ),
+      );
+    } else {
+      throw new Error(`Quorum state proof verification failed: ${result.errors.join('; ')}`);
+    }
+    if (!result.valid) process.exit(1);
+    return;
+  }
   const endpoint = values.sign ? '/api/ops/state-proof?sign=true' : '/api/ops/state-proof';
   const payload = await apiRequest(conn, endpoint);
   if (values.out) {
@@ -4356,6 +4393,7 @@ async function main() {
       sign: { type: 'boolean', default: false },
       verify: { type: 'boolean', default: false },
       threshold: { type: 'string' },
+      pubkeys: { type: 'string' },
       'api-key': { type: 'string' },
       'min-age': { type: 'string' },
       countries: { type: 'string' },
