@@ -920,7 +920,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::EnrollSubscription>,
     ) -> Result<ExecutionReceipt<stateset_core::Subscription>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "subscriptions.enroll",
             "subscription",
@@ -930,7 +930,10 @@ impl PgKernelExecutor {
                 let result = PgSubscriptionRepository::new(self.pool.clone())
                     .insert_subscription_tx(tx, &p.enrollment(), None)
                     .await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.price;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -1108,7 +1111,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::PaidMembershipRenewal>,
     ) -> Result<ExecutionReceipt<stateset_core::BillingCycle>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "subscriptions.membership.renew",
             "billing_cycle",
@@ -1118,7 +1121,16 @@ impl PgKernelExecutor {
                 let result = PgSubscriptionRepository::new(self.pool.clone())
                     .renew_membership_tx(tx, p)
                     .await?;
-                Ok((result.id.to_string(), result))
+                let customer_id: Uuid =
+                    sqlx::query_scalar("SELECT customer_id FROM subscriptions WHERE id = $1")
+                        .bind(result.subscription_id.into_uuid())
+                        .fetch_one(tx.as_mut())
+                        .await
+                        .map_err(pg_err)?;
+                let amount = result.total;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{customer_id}"));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -1129,7 +1141,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::EnrollPaidMembership>,
     ) -> Result<ExecutionReceipt<stateset_core::Subscription>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "subscriptions.membership.enroll",
             "subscription",
@@ -1139,7 +1151,10 @@ impl PgKernelExecutor {
                 let result = PgSubscriptionRepository::new(self.pool.clone())
                     .enroll_paid_membership_tx(tx, p)
                     .await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.price;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await

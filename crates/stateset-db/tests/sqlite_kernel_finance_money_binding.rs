@@ -1507,3 +1507,93 @@ fn ap_bill_approve_and_payment_run_lifecycle_enforce_money_binding() {
     let status = executor.economic_budget_status("budget:ap-life-1").expect("status").unwrap();
     assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(360.00));
 }
+
+#[test]
+fn subscription_enroll_enforces_money_budget_and_customer_counterparty_binding() {
+    use stateset_core::{BillingInterval, CreateSubscriptionPlan, EnrollSubscription};
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let customer = db
+        .customers()
+        .create(CreateCustomer {
+            email: "sub-bind@example.com".into(),
+            first_name: "Sub".into(),
+            last_name: "Member".into(),
+            ..Default::default()
+        })
+        .expect("customer");
+    let plan = db
+        .subscriptions()
+        .create_plan(CreateSubscriptionPlan {
+            code: Some("PRO-MONTHLY".into()),
+            name: "Pro Monthly".into(),
+            billing_interval: BillingInterval::Monthly,
+            price: dec!(49.00),
+            currency: Some(CurrencyCode::USD),
+            ..Default::default()
+        })
+        .expect("plan");
+    db.subscriptions().activate_plan(plan.id).expect("activate plan");
+
+    let customer_cp = format!("customer:{}", customer.id);
+    let policy = KernelPolicy::new("finance-money-policy-1").allow(
+        "subscriptions.enroll",
+        KernelCommandPolicy::requiring(["subscriptions.enroll"])
+            .with_max_amount(Money::new(dec!(100.00), CurrencyCode::USD))
+            .for_counterparties([customer_cp.clone()])
+            .with_budget(),
+    );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:sub-1", dec!(100.00));
+
+    let payload = EnrollSubscription {
+        customer_id: customer.id,
+        plan_id: plan.id,
+        payment_method_id: Some("pm_card_visa".into()),
+        skip_trial: Some(true),
+        coupon_code: None,
+    };
+
+    // 1. Declaring $5 for a $49 plan rejects and rolls back subscription creation.
+    let bad = executor
+        .execute_create_subscription(&envelope(
+            "subscriptions.enroll",
+            "sub-enroll-mismatch",
+            ExecutionMode::Apply,
+            payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:sub-1".into()),
+                amount: Some(Money::new(dec!(5.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad sub enroll");
+    assert_eq!(bad.status, ExecutionStatus::Rejected);
+    assert_eq!(bad.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert!(db.subscriptions().list_subscriptions(Default::default()).expect("subs").is_empty());
+
+    // 2. Declaring exact $49 + customer counterparty succeeds and debits budget.
+    let ok = executor
+        .execute_create_subscription(&envelope(
+            "subscriptions.enroll",
+            "sub-enroll-ok",
+            ExecutionMode::Apply,
+            payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:sub-1".into()),
+                amount: Some(Money::new(dec!(49.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok sub enroll");
+    assert_eq!(ok.status, ExecutionStatus::Succeeded);
+    assert_eq!(db.subscriptions().list_subscriptions(Default::default()).expect("subs").len(), 1);
+    let status = executor.economic_budget_status("budget:sub-1").expect("status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(49.00));
+}
