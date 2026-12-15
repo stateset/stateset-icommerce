@@ -74,14 +74,14 @@ pub use state_proof::{
     STATE_PROOF_HASH_ALGORITHM, STATE_PROOF_SCHEMA_VERSION, SignedStateProof,
     StateProofVerification, StoreStateLeaf, VerifiableStateProof, assemble_state_proof,
     build_state_leaf, compute_leaf_checksum_sha384, compute_sha384_merkle_root,
-    ed25519_public_key_hex_from_seed, parse_ed25519_seed_hex, sign_state_proof_ed25519,
-    sign_state_proof_ed25519_at, sign_state_proof_ed25519_from_seed,
+    ed25519_public_key_hex_from_seed, mldsa87_public_key_hex_from_seed, parse_ed25519_seed_hex,
+    sign_state_proof_ed25519, sign_state_proof_ed25519_at, sign_state_proof_ed25519_from_seed,
     sign_state_proof_hybrid_ed25519_mldsa87, sign_state_proof_mldsa87,
     sign_state_proof_quorum_ed25519, state_proof_signing_bytes,
     verify_quorum_signed_state_proof_ed25519, verify_quorum_signed_state_proof_ed25519_hex,
     verify_signed_state_proof_ed25519, verify_signed_state_proof_ed25519_bytes,
     verify_signed_state_proof_hybrid_ed25519_mldsa87, verify_signed_state_proof_mldsa87,
-    verify_state_proof_offline,
+    verify_signed_state_proof_mldsa87_hex, verify_state_proof_offline,
 };
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]

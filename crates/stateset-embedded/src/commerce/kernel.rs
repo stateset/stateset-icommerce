@@ -222,6 +222,14 @@ impl KernelAudit {
         )
     }
 
+    /// Verify a pure CNSA 2.0 Level 5 `ML-DSA-87` `SignedStateProof` completely offline using a hex public key.
+    pub fn verify_signed_state_proof_mldsa87_hex(
+        signed: &stateset_db::kernel::SignedStateProof,
+        mldsa87_public_key_hex: &str,
+    ) -> Result<stateset_db::kernel::StateProofVerification, CommerceError> {
+        stateset_db::kernel::verify_signed_state_proof_mldsa87_hex(signed, mldsa87_public_key_hex)
+    }
+
     /// Mint a checkpoint and sign it with an operator-owned Ed25519 seed.
     ///
     /// The signing key is host configuration. It must never be accepted
@@ -380,6 +388,21 @@ impl Commerce {
         let seed = stateset_db::kernel::parse_ed25519_seed_hex(signing_key_seed_hex)?;
         let public_key_hex = stateset_db::kernel::ed25519_public_key_hex_from_seed(&seed);
         let signed = self.export_signed_state_proof_ed25519(store_id, signer_id, &seed)?;
+        Ok((public_key_hex, signed))
+    }
+
+    /// Export and sign a CNSA 2.0 (`SHA-384`) store state proof with FIPS 204 Level 5
+    /// `ML-DSA-87` from a 64-character hex 32-byte seed, returning `(public_key_hex, SignedStateProof)`.
+    pub fn export_signed_state_proof_mldsa87_hex(
+        &self,
+        store_id: Option<&str>,
+        signer_id: impl Into<String>,
+        mldsa87_seed_hex: &str,
+    ) -> Result<(String, stateset_db::kernel::SignedStateProof), CommerceError> {
+        let seed = stateset_db::kernel::parse_ed25519_seed_hex(mldsa87_seed_hex)?;
+        let public_key_hex = stateset_db::kernel::mldsa87_public_key_hex_from_seed(&seed);
+        let proof = self.export_verifiable_state_proof(store_id)?;
+        let signed = stateset_db::kernel::sign_state_proof_mldsa87(proof, signer_id, &seed)?;
         Ok((public_key_hex, signed))
     }
 }

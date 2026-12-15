@@ -146,4 +146,45 @@ impl KernelAudit {
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         serialize_json(&result, "quorum state proof verification")
     }
+
+    /// Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON.
+    #[pyo3(signature = (signer_id, mldsa87_seed_hex, store_id=None))]
+    fn export_signed_state_proof_mldsa87(
+        &self,
+        signer_id: String,
+        mldsa87_seed_hex: String,
+        store_id: Option<String>,
+    ) -> PyResult<String> {
+        let commerce = self.commerce.lock().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let (public_key_hex, signed_state_proof) = commerce
+            .export_signed_state_proof_mldsa87_hex(
+                store_id.as_deref(),
+                signer_id,
+                &mldsa87_seed_hex,
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(
+            &serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }),
+            "mldsa87 signed state proof",
+        )
+    }
+
+    /// Verify a pure CNSA 2.0 Level 5 ML-DSA-87 signed state proof completely offline.
+    #[staticmethod]
+    fn verify_signed_state_proof_mldsa87(
+        signed_json: String,
+        mldsa87_public_key_hex: String,
+    ) -> PyResult<String> {
+        let signed = serde_json::from_str(&signed_json)
+            .map_err(|e| PyValueError::new_err(format!("Invalid signed state proof JSON: {e}")))?;
+        let result = ::stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex(
+            &signed,
+            &mldsa87_public_key_hex,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(&result, "mldsa87 state proof verification")
+    }
 }

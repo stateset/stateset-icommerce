@@ -222,19 +222,20 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ExportStateProofQuery {
-    /// When `true`, sign the exported state proof with Ed25519 using
-    /// `STATESET_STATE_PROOF_SIGNING_KEY_HEX` (fails closed with 400 if unset).
+    /// Optional signing mode: `"true"` / `"1"` / `"ed25519"` signs with Ed25519
+    /// (`STATESET_STATE_PROOF_SIGNING_KEY_HEX`), or `"mldsa87"` signs with pure
+    /// CNSA 2.0 FIPS 204 Level 5 ML-DSA-87 (`STATESET_STATE_PROOF_MLDSA87_SEED_HEX`).
     #[serde(default)]
-    pub sign: bool,
+    pub sign: Option<String>,
 }
 
 /// `GET /api/v1/kernel/state-proof` — export an offline-verifiable CNSA 2.0
 /// (`SHA-384`) Merkle state proof bundle over the store's audit chain, orders,
 /// inventory, and General Ledger trial balance.
 ///
-/// Pass `?sign=true` to wrap the proof in an Ed25519-attested envelope
-/// (`{ public_key_hex, signed_state_proof }`) signed with
-/// `STATESET_STATE_PROOF_SIGNING_KEY_HEX` (fails closed with `400` if unset).
+/// Pass `?sign=true` / `?sign=ed25519` for Ed25519 attestation or
+/// `?sign=mldsa87` for pure CNSA 2.0 FIPS 204 Level 5 ML-DSA-87 attestation
+/// (`{ public_key_hex, signed_state_proof }`; fails closed with `400` if key unset).
 #[tracing::instrument(skip(state, headers))]
 pub(crate) async fn export_state_proof(
     State(state): State<AppState>,
@@ -242,10 +243,21 @@ pub(crate) async fn export_state_proof(
     Query(query): Query<ExportStateProofQuery>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
     let tenant_id = tenant_id_from_headers(&headers);
-    let seed_hex = std::env::var("STATESET_STATE_PROOF_SIGNING_KEY_HEX").ok();
+    let sign_mode = query.sign.as_deref().map(str::trim).unwrap_or("");
+    let seed_hex = if sign_mode.eq_ignore_ascii_case("mldsa87") {
+        std::env::var("STATESET_STATE_PROOF_MLDSA87_SEED_HEX").ok()
+    } else {
+        std::env::var("STATESET_STATE_PROOF_SIGNING_KEY_HEX").ok()
+    };
     let signer_id = std::env::var("STATESET_STATE_PROOF_SIGNER_ID").ok();
-    let value =
-        export_state_proof_with_signing(&state, tenant_id, query.sign, seed_hex, signer_id).await?;
+    let value = export_state_proof_with_signing(
+        &state,
+        tenant_id,
+        query.sign.as_deref(),
+        seed_hex,
+        signer_id,
+    )
+    .await?;
     Ok(Json(value))
 }
 
@@ -282,37 +294,81 @@ pub(crate) async fn verify_quorum_state_proof(
 async fn export_state_proof_with_signing(
     state: &AppState,
     tenant_id: Option<String>,
-    sign: bool,
+    sign: Option<&str>,
     seed_hex: Option<String>,
     signer_id: Option<String>,
 ) -> Result<serde_json::Value, HttpError> {
     let store_id = tenant_id.clone();
-    if sign {
-        let seed_hex = seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
-            HttpError::BadRequest(
-                "Ed25519 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_SIGNING_KEY_HEX"
-                    .into(),
-            )
-        })?;
-        let signer = signer_id
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("node:{}", store_id.as_deref().unwrap_or("default")));
-        return state
-            .run_blocking(tenant_id.as_deref(), move |commerce| {
-                let (public_key_hex, signed_state_proof) = commerce
-                    .export_signed_state_proof_ed25519_hex(store_id.as_deref(), signer, &seed_hex)
-                    .map_err(|err| match err {
-                        stateset_core::CommerceError::ValidationError(msg) => {
-                            HttpError::BadRequest(msg)
-                        }
-                        other => HttpError::from(other),
-                    })?;
-                Ok(serde_json::json!({
-                    "public_key_hex": public_key_hex,
-                    "signed_state_proof": signed_state_proof,
-                }))
-            })
-            .await;
+    let sign_norm = sign.map(|s| s.trim().to_ascii_lowercase());
+    match sign_norm.as_deref() {
+        None | Some("" | "false" | "0") => {}
+        Some("true" | "1" | "ed25519") => {
+            let seed_hex = seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "Ed25519 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_SIGNING_KEY_HEX"
+                        .into(),
+                )
+            })?;
+            let signer = signer_id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("node:{}", store_id.as_deref().unwrap_or("default")));
+            return state
+                .run_blocking(tenant_id.as_deref(), move |commerce| {
+                    let (public_key_hex, signed_state_proof) = commerce
+                        .export_signed_state_proof_ed25519_hex(
+                            store_id.as_deref(),
+                            signer,
+                            &seed_hex,
+                        )
+                        .map_err(|err| match err {
+                            stateset_core::CommerceError::ValidationError(msg) => {
+                                HttpError::BadRequest(msg)
+                            }
+                            other => HttpError::from(other),
+                        })?;
+                    Ok(serde_json::json!({
+                        "public_key_hex": public_key_hex,
+                        "signed_state_proof": signed_state_proof,
+                    }))
+                })
+                .await;
+        }
+        Some("mldsa87") => {
+            let seed_hex = seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "ML-DSA-87 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_MLDSA87_SEED_HEX"
+                        .into(),
+                )
+            })?;
+            let signer = signer_id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("node:{}", store_id.as_deref().unwrap_or("default")));
+            return state
+                .run_blocking(tenant_id.as_deref(), move |commerce| {
+                    let (public_key_hex, signed_state_proof) = commerce
+                        .export_signed_state_proof_mldsa87_hex(
+                            store_id.as_deref(),
+                            signer,
+                            &seed_hex,
+                        )
+                        .map_err(|err| match err {
+                            stateset_core::CommerceError::ValidationError(msg) => {
+                                HttpError::BadRequest(msg)
+                            }
+                            other => HttpError::from(other),
+                        })?;
+                    Ok(serde_json::json!({
+                        "public_key_hex": public_key_hex,
+                        "signed_state_proof": signed_state_proof,
+                    }))
+                })
+                .await;
+        }
+        Some(other) => {
+            return Err(HttpError::BadRequest(format!(
+                "unsupported state proof sign mode '{other}' (expected true, ed25519, or mldsa87)"
+            )));
+        }
     }
 
     state
@@ -734,7 +790,7 @@ mod tests {
 
         // 2. Signed request with no seed fails closed (400 Bad Request)
         let state = AppState::new(stateset_embedded::Commerce::in_memory().expect("in-memory"));
-        let err = export_state_proof_with_signing(&state, None, true, None, None)
+        let err = export_state_proof_with_signing(&state, None, Some("true"), None, None)
             .await
             .expect_err("must fail closed without signing seed");
         assert!(matches!(err, HttpError::BadRequest(_)));
@@ -743,7 +799,7 @@ mod tests {
         let signed_payload = export_state_proof_with_signing(
             &state,
             None,
-            true,
+            Some("ed25519"),
             Some("42".repeat(32)),
             Some("operator:http-node".into()),
         )
@@ -755,6 +811,27 @@ mod tests {
         );
         assert_eq!(signed_payload["signed_state_proof"]["signature_algorithm"], "ed25519");
         assert_eq!(signed_payload["signed_state_proof"]["signer_id"], "operator:http-node");
+
+        // 3b. Pure CNSA 2.0 Level 5 ML-DSA-87 signed proof export & offline verification
+        let pqc_payload = export_state_proof_with_signing(
+            &state,
+            None,
+            Some("mldsa87"),
+            Some("55".repeat(32)),
+            Some("operator:cnsa2-node".into()),
+        )
+        .await
+        .expect("mldsa87 signed proof");
+        assert_eq!(pqc_payload["signed_state_proof"]["signature_algorithm"], "mldsa87");
+        let pqc_signed =
+            serde_json::from_value(pqc_payload["signed_state_proof"].clone()).expect("parse pqc");
+        let pqc_pk_hex = pqc_payload["public_key_hex"].as_str().expect("pqc pubkey hex");
+        let pqc_check = stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex(
+            &pqc_signed,
+            pqc_pk_hex,
+        )
+        .expect("verify mldsa87");
+        assert!(pqc_check.valid, "mldsa87 errors: {:?}", pqc_check.errors);
 
         // 4. POST /api/v1/kernel/state-proof/verify-quorum verifies valid 1-of-1 quorum (200)
         //    and returns 422 when required_threshold exceeds valid signers.

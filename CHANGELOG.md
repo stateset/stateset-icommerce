@@ -18,6 +18,16 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Post-Quantum `ML-DSA-87` State Proofs Across HTTP, `stateset-embedded`, Node N-API, & Python PyO3**
+  (`crates/stateset-http/src/routes/kernel.rs`,
+  `crates/stateset-embedded/src/commerce/kernel.rs`,
+  `crates/stateset-db/src/kernel/state_proof.rs`,
+  `bindings/node/src/domains/kernel_audit.rs`,
+  `bindings/python/src/domains/kernel_audit.rs`): added `?sign=mldsa87` on
+  `GET /api/v1/kernel/state-proof` (fail-closed via
+  `STATESET_STATE_PROOF_MLDSA87_SEED_HEX`), `Commerce::export_signed_state_proof_mldsa87_hex`,
+  `KernelAudit::verify_signed_state_proof_mldsa87_hex`, and native Node/Python
+  `export_signed_state_proof_mldsa87` / `verify_signed_state_proof_mldsa87`.
 - **CNSA 2.0 Post-Quantum (`ML-DSA-87`) & Hybrid (`ed25519+mldsa87`) State Proof Attestations**
   (`crates/stateset-db/src/kernel/state_proof.rs`,
   `crates/stateset-db/src/kernel/mod.rs`): added FIPS 204 Level 5 `ML-DSA-87`
