@@ -468,6 +468,7 @@ pub(crate) static ROUTE_POLICIES: &[RoutePolicy] = &[
     RoutePolicy { method: "GET", path: "/api/v1/kernel/audit", action: ActionClass::List, access: Access::Operator },
     RoutePolicy { method: "GET", path: "/api/v1/kernel/audit/checkpoint", action: ActionClass::List, access: Access::Operator },
     RoutePolicy { method: "GET", path: "/api/v1/kernel/audit/bundle", action: ActionClass::Read, access: Access::Operator },
+    RoutePolicy { method: "GET", path: "/api/v1/kernel/state-proof", action: ActionClass::Read, access: Access::Operator },
     RoutePolicy { method: "GET", path: "/api/v1/kernel/budgets", action: ActionClass::List, access: Access::Operator },
     RoutePolicy { method: "POST", path: "/api/v1/kernel/budgets", action: ActionClass::ManageFinance, access: Access::Operator },
     RoutePolicy { method: "GET", path: "/api/v1/kernel/budgets/{budget_id}", action: ActionClass::Read, access: Access::Operator },

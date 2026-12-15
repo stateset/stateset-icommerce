@@ -89,6 +89,8 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('webhooks')} [ls|add|remove]   Manage verified inbound commerce webhook sources
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
   ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve|replay] Manage multi-store & offline POS VES sync
+  ${chalk.yellow('swarm')} [list|run <playbook> [--apply]]              Run governed autonomous back-office swarm playbooks
+  ${chalk.yellow('federation')} [verify <trade-id>]                     Verify cross-org B2B ICP/VES SHA-384 federation threads
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report|refund|refunds|labels|pickups|pickup-complete]
@@ -3276,6 +3278,48 @@ async function cmdSync(positionals, values) {
   );
 }
 
+async function cmdSwarm(positionals, values) {
+  const sub = positionals[1] || 'list';
+  const conn = resolveServerConnection(values);
+  if (sub === 'list') {
+    const data = await apiRequest(conn, '/api/ops/swarm/playbooks');
+    if (values.json) console.log(JSON.stringify(data, null, 2));
+    else console.log(`Available swarm playbooks: ${(data.playbooks || []).join(', ')}`);
+    return;
+  }
+  if (sub === 'run') {
+    const playbook = positionals[2];
+    if (!playbook) {
+      throw new Error('Usage: stateset-server swarm run <playbook> [--apply]');
+    }
+    const data = await apiRequest(conn, '/api/ops/swarm/run', {
+      method: 'POST',
+      body: { playbook, apply: Boolean(values.apply), dryRun: !values.apply },
+    });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  throw new Error(`Unknown swarm subcommand "${sub}". Expected: list, run`);
+}
+
+async function cmdFederation(positionals, values) {
+  const sub = positionals[1] || 'verify';
+  const conn = resolveServerConnection(values);
+  if (sub === 'verify') {
+    const tradeId = positionals[2];
+    if (!tradeId) {
+      throw new Error('Usage: stateset-server federation verify <trade-id>');
+    }
+    const data = await apiRequest(
+      conn,
+      `/api/ops/federation/verify?tradeId=${encodeURIComponent(tradeId)}`,
+    );
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  throw new Error(`Unknown federation subcommand "${sub}". Expected: verify`);
+}
+
 async function cmdOutbound(positionals, values) {
   const sub = positionals[1] || 'ls';
   const conn = resolveConnection(values);
@@ -4370,6 +4414,12 @@ async function main() {
       return;
     case 'sync':
       await cmdSync(positionals, values);
+      return;
+    case 'swarm':
+      await cmdSwarm(positionals, values);
+      return;
+    case 'federation':
+      await cmdFederation(positionals, values);
       return;
     case 'playbooks':
     case 'playbook':
