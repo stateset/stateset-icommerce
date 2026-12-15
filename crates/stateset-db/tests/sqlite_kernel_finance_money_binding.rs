@@ -1233,3 +1233,96 @@ fn ar_credit_memo_and_payment_apply_enforce_money_and_counterparty_binding() {
     let status = executor.economic_budget_status("budget:ar-cm-1").expect("status").unwrap();
     assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(250.00));
 }
+
+#[test]
+fn orders_create_enforces_money_budget_and_customer_counterparty_binding() {
+    use stateset_core::{CreateQuotedOrder, OrderRepository, QuotedOrderLine};
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let customer = db
+        .customers()
+        .create(CreateCustomer {
+            email: "order-bind@example.com".into(),
+            first_name: "Order".into(),
+            last_name: "Buyer".into(),
+            ..Default::default()
+        })
+        .expect("customer");
+
+    let customer_cp = format!("customer:{}", customer.id);
+    let policy = KernelPolicy::new("finance-money-policy-1").allow(
+        "orders.create",
+        KernelCommandPolicy::requiring(["orders.create"])
+            .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+            .for_counterparties([customer_cp.clone()])
+            .with_budget(),
+    );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:orders-1", dec!(300.00));
+
+    let payload = CreateQuotedOrder {
+        cart_id: None,
+        coupon_code: None,
+        discount_amount: None,
+        customer_id: customer.id,
+        currency: CurrencyCode::USD,
+        notes: Some("kernel governed order".into()),
+        items: vec![
+            QuotedOrderLine {
+                sku: "TEE-BLK-M".into(),
+                name: "Black Tee".into(),
+                quantity: 2,
+                unit_price: dec!(35.00),
+            },
+            QuotedOrderLine {
+                sku: "CAP-NVY-OS".into(),
+                name: "Navy Cap".into(),
+                quantity: 1,
+                unit_price: dec!(25.00),
+            },
+        ],
+    };
+
+    // 1. Declaring $10 for a $95 order rejects and rolls back order creation.
+    let bad = executor
+        .execute_create_order(&envelope(
+            "orders.create",
+            "order-create-mismatch",
+            ExecutionMode::Apply,
+            payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:orders-1".into()),
+                amount: Some(Money::new(dec!(10.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad order create");
+    assert_eq!(bad.status, ExecutionStatus::Rejected);
+    assert_eq!(bad.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert!(db.orders().list(Default::default()).expect("orders").is_empty());
+
+    // 2. Declaring exact $95 + customer counterparty succeeds and debits budget.
+    let ok = executor
+        .execute_create_order(&envelope(
+            "orders.create",
+            "order-create-ok",
+            ExecutionMode::Apply,
+            payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:orders-1".into()),
+                amount: Some(Money::new(dec!(95.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok order create");
+    assert_eq!(ok.status, ExecutionStatus::Succeeded);
+    assert_eq!(db.orders().list(Default::default()).expect("orders").len(), 1);
+    let status = executor.economic_budget_status("budget:orders-1").expect("status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(95.00));
+}

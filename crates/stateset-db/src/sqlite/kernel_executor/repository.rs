@@ -5605,7 +5605,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateQuotedOrder>,
     ) -> Result<ExecutionReceipt<stateset_core::Order>> {
-        self.repository_step(command, "orders.create", "order", "orders.create.v1", |tx| {
+        self.repository_money_step(command, "orders.create", "order", "orders.create.v1", |tx| {
             let p = &command.payload;
             let mut input = p.order_input()?;
             for item in &mut input.items {
@@ -5660,7 +5660,10 @@ impl SqliteKernelExecutor {
                     .map_err(db::map_db_error)?
             };
             let result = p.confirm_order(order)?;
-            Ok((result.id.to_string(), result))
+            let amount = result.total_amount;
+            let currency = result.currency;
+            let counterparty = Some(format!("customer:{}", result.customer_id));
+            Ok((result.id.to_string(), result, amount, currency, counterparty))
         })
     }
 }
