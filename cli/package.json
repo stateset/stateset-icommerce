@@ -1,6 +1,6 @@
 {
   "name": "@stateset/cli",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "AI-powered local-first commerce engine — orders, inventory, payments, policies, and integrations",
   "type": "module",
   "bin": {
@@ -231,7 +231,7 @@
     "@stateset/embedded": "file:../bindings/node",
     "bignumber.js": "^9.3.1",
     "chalk": "^5.3.0",
-    "commander": "^12.1.0",
+    "commander": "^12.2.0",
     "ethers": "^6.16.0",
     "jose": "^6.2.12",
     "ora": "^9.4.1",

@@ -6928,11 +6928,20 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 48,
+      "exposedCount": 52,
       "applicableCount": 1254,
-      "coverage": 3.8,
+      "coverage": 4.1,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
+        "commerce": {
+          "coverage": 18.2,
+          "exposed": [
+            "begin_kernel_host_effect",
+            "execute_kernel_command",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect"
+          ]
+        },
         "accounts_payable": {
           "coverage": 4.9,
           "exposed": [
@@ -7084,11 +7093,20 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 77,
+      "exposedCount": 81,
       "applicableCount": 1254,
-      "coverage": 6.1,
+      "coverage": 6.5,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
+        "commerce": {
+          "coverage": 18.2,
+          "exposed": [
+            "begin_kernel_host_effect",
+            "execute_kernel_command",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect"
+          ]
+        },
         "accounts_payable": {
           "coverage": 7.3,
           "exposed": [
@@ -7274,11 +7292,20 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 61,
+      "exposedCount": 65,
       "applicableCount": 1254,
-      "coverage": 4.9,
+      "coverage": 5.2,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
+        "commerce": {
+          "coverage": 18.2,
+          "exposed": [
+            "begin_kernel_host_effect",
+            "execute_kernel_command",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect"
+          ]
+        },
         "accounts_payable": {
           "coverage": 7.3,
           "exposed": [
@@ -7443,11 +7470,20 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 178,
+      "exposedCount": 182,
       "applicableCount": 1254,
-      "coverage": 14.2,
+      "coverage": 14.5,
       "notes": "engine linkage is behind an optional cargo feature",
       "domains": {
+        "commerce": {
+          "coverage": 18.2,
+          "exposed": [
+            "begin_kernel_host_effect",
+            "execute_kernel_command",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect"
+          ]
+        },
         "accounts_payable": {
           "coverage": 9.8,
           "exposed": [
@@ -7796,11 +7832,20 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 51,
+      "exposedCount": 55,
       "applicableCount": 1254,
-      "coverage": 4.1,
+      "coverage": 4.4,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
+        "commerce": {
+          "coverage": 18.2,
+          "exposed": [
+            "begin_kernel_host_effect",
+            "execute_kernel_command",
+            "finish_kernel_host_effect",
+            "reconcile_kernel_host_effect"
+          ]
+        },
         "accounts_payable": {
           "coverage": 7.3,
           "exposed": [
@@ -7984,28 +8029,44 @@
       ]
     },
     "dotnet": {
-      "shared": 48,
+      "shared": 49,
       "referenceExposed": 1243,
       "parity": 3.9,
-      "beyondReference": []
+      "beyondReference": [
+        "commerce.begin_kernel_host_effect",
+        "commerce.finish_kernel_host_effect",
+        "commerce.reconcile_kernel_host_effect"
+      ]
     },
     "java": {
-      "shared": 77,
+      "shared": 78,
       "referenceExposed": 1243,
-      "parity": 6.2,
-      "beyondReference": []
+      "parity": 6.3,
+      "beyondReference": [
+        "commerce.begin_kernel_host_effect",
+        "commerce.finish_kernel_host_effect",
+        "commerce.reconcile_kernel_host_effect"
+      ]
     },
     "kotlin": {
-      "shared": 61,
+      "shared": 62,
       "referenceExposed": 1243,
-      "parity": 4.9,
-      "beyondReference": []
+      "parity": 5,
+      "beyondReference": [
+        "commerce.begin_kernel_host_effect",
+        "commerce.finish_kernel_host_effect",
+        "commerce.reconcile_kernel_host_effect"
+      ]
     },
     "php": {
-      "shared": 178,
+      "shared": 179,
       "referenceExposed": 1243,
-      "parity": 14.3,
-      "beyondReference": []
+      "parity": 14.4,
+      "beyondReference": [
+        "commerce.begin_kernel_host_effect",
+        "commerce.finish_kernel_host_effect",
+        "commerce.reconcile_kernel_host_effect"
+      ]
     },
     "ruby": {
       "shared": 0,
@@ -8014,10 +8075,14 @@
       "beyondReference": []
     },
     "swift": {
-      "shared": 51,
+      "shared": 52,
       "referenceExposed": 1243,
-      "parity": 4.1,
-      "beyondReference": []
+      "parity": 4.2,
+      "beyondReference": [
+        "commerce.begin_kernel_host_effect",
+        "commerce.finish_kernel_host_effect",
+        "commerce.reconcile_kernel_host_effect"
+      ]
     },
     "wasm": {
       "shared": 0,
