@@ -98,4 +98,73 @@ impl KernelAudit {
         })
         .await
     }
+
+    /// Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.
+    #[napi]
+    pub async fn export_state_proof(&self, store_id: Option<String>) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let proof = commerce
+                .export_verifiable_state_proof(store_id.as_deref())
+                .map_err(|e| from_cause(ErrCode::Internal, e))?;
+            audit_json(&proof)
+        })
+        .await
+    }
+
+    /// Export an Ed25519-signed state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON.
+    #[napi]
+    pub async fn export_signed_state_proof(
+        &self,
+        signer_id: String,
+        signing_key_seed_hex: String,
+        store_id: Option<String>,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let (public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_ed25519_hex(
+                    store_id.as_deref(),
+                    signer_id,
+                    &signing_key_seed_hex,
+                )
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+        .await
+    }
+
+    /// Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
+    #[napi]
+    pub async fn verify_state_proof(proof_json: String) -> Result<String> {
+        guard_async(async move {
+            let proof = serde_json::from_str(&proof_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid state proof JSON", e))?;
+            let result = stateset_embedded::KernelAudit::verify_state_proof(&proof);
+            audit_json(&result)
+        })
+        .await
+    }
+
+    /// Verify an Ed25519-signed state proof completely offline using a 64-char hex public key.
+    #[napi]
+    pub async fn verify_signed_state_proof(
+        signed_json: String,
+        public_key_hex: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let signed = serde_json::from_str(&signed_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid signed state proof JSON", e))?;
+            let result = stateset_embedded::KernelAudit::verify_signed_state_proof_hex(
+                &signed,
+                &public_key_hex,
+            )
+            .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&result)
+        })
+        .await
+    }
 }

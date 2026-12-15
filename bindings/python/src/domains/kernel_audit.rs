@@ -67,4 +67,61 @@ impl KernelAudit {
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         serialize_json(&result, "audit verification")
     }
+
+    /// Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.
+    #[pyo3(signature = (store_id=None))]
+    fn export_state_proof(&self, store_id: Option<String>) -> PyResult<String> {
+        let commerce = self.commerce.lock().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let proof = commerce
+            .export_verifiable_state_proof(store_id.as_deref())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        serialize_json(&proof, "state proof")
+    }
+
+    /// Export an Ed25519-signed state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON.
+    #[pyo3(signature = (signer_id, signing_key_seed_hex, store_id=None))]
+    fn export_signed_state_proof(
+        &self,
+        signer_id: String,
+        signing_key_seed_hex: String,
+        store_id: Option<String>,
+    ) -> PyResult<String> {
+        let commerce = self.commerce.lock().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let (public_key_hex, signed_state_proof) = commerce
+            .export_signed_state_proof_ed25519_hex(
+                store_id.as_deref(),
+                signer_id,
+                &signing_key_seed_hex,
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(
+            &serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }),
+            "signed state proof",
+        )
+    }
+
+    /// Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
+    #[staticmethod]
+    fn verify_state_proof(proof_json: String) -> PyResult<String> {
+        let proof = serde_json::from_str(&proof_json)
+            .map_err(|e| PyValueError::new_err(format!("Invalid state proof JSON: {e}")))?;
+        let result = ::stateset_embedded::KernelAudit::verify_state_proof(&proof);
+        serialize_json(&result, "state proof verification")
+    }
+
+    /// Verify an Ed25519-signed state proof completely offline using a 64-char hex public key.
+    #[staticmethod]
+    fn verify_signed_state_proof(signed_json: String, public_key_hex: String) -> PyResult<String> {
+        let signed = serde_json::from_str(&signed_json)
+            .map_err(|e| PyValueError::new_err(format!("Invalid signed state proof JSON: {e}")))?;
+        let result = ::stateset_embedded::KernelAudit::verify_signed_state_proof_hex(
+            &signed,
+            &public_key_hex,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(&result, "signed state proof verification")
+    }
 }
