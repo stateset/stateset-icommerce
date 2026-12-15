@@ -315,7 +315,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<ApplyPaymentToInvoices>,
     ) -> Result<ExecutionReceipt<Vec<ArPaymentApplication>>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ar.payment.apply",
             "payment",
@@ -323,7 +323,20 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = db::ar_settlement::apply_payment(tx, p).await?;
-                Ok((p.payment_id.to_string(), result))
+                let (customer_id, currency_str): (Option<Uuid>, String) =
+                    sqlx::query_as("SELECT customer_id, currency FROM payments WHERE id = $1")
+                        .bind(p.payment_id)
+                        .fetch_one(tx.as_mut())
+                        .await
+                        .map_err(pg_err)?;
+                let currency: stateset_core::CurrencyCode = currency_str.parse().map_err(|_| {
+                    CommerceError::DatabaseError(format!(
+                        "invalid payment currency: {currency_str}"
+                    ))
+                })?;
+                let amount = result.iter().fold(Decimal::ZERO, |acc, app| acc + app.applied_amount);
+                let counterparty = customer_id.map(|cid| format!("customer:{cid}"));
+                Ok((p.payment_id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -1359,7 +1372,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateCreditMemo>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditMemo>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ar.credit_memo.create",
             "ar_credit_memo",
@@ -1369,7 +1382,24 @@ impl PgKernelExecutor {
                 let result = db::PgAccountsReceivableRepository::new(self.pool.clone())
                     .create_credit_memo_tx(tx, p.clone())
                     .await?;
-                Ok((result.id.to_string(), result))
+                let currency = if let Some(invoice_id) = result.original_invoice_id {
+                    let currency_str: String =
+                        sqlx::query_scalar("SELECT currency FROM invoices WHERE id = $1")
+                            .bind(invoice_id)
+                            .fetch_one(tx.as_mut())
+                            .await
+                            .map_err(pg_err)?;
+                    currency_str.parse().map_err(|_| {
+                        CommerceError::DatabaseError(format!(
+                            "invalid invoice currency: {currency_str}"
+                        ))
+                    })?
+                } else {
+                    stateset_core::CurrencyCode::USD
+                };
+                let amount = result.amount;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -1380,7 +1410,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::ApplyCreditMemo>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditMemo>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ar.credit_memo.apply",
             "ar_credit_memo",
@@ -1389,7 +1419,20 @@ impl PgKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::PgAccountsReceivableRepository::apply_credit_memo_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let currency_str: String =
+                    sqlx::query_scalar("SELECT currency FROM invoices WHERE id = $1")
+                        .bind(p.invoice_id)
+                        .fetch_one(tx.as_mut())
+                        .await
+                        .map_err(pg_err)?;
+                let currency: stateset_core::CurrencyCode = currency_str.parse().map_err(|_| {
+                    CommerceError::DatabaseError(format!(
+                        "invalid invoice currency: {currency_str}"
+                    ))
+                })?;
+                let amount = p.amount;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await

@@ -15,6 +15,14 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- **Expanded Trust Kernel Observed Money & Counterparty Bindings (21 → 24
+  Commands, SQLite + PostgreSQL)** (`crates/stateset-db/src/kernel/run.rs`,
+  `crates/stateset-db/src/sqlite/kernel_executor/repository.rs`,
+  `crates/stateset-db/src/postgres/kernel_executor/repository.rs`,
+  `crates/stateset-db/tests/sqlite_kernel_finance_money_binding.rs`): added
+  authoritative amount, currency, and customer counterparty binding with
+  savepoint rollback on mismatch for `ar.credit_memo.create`,
+  `ar.credit_memo.apply`, and `ar.payment.apply`.
 - **Expanded Trust Kernel Observed Quantity Bindings (12 → 15 Commands, SQLite +
   PostgreSQL)** (`crates/stateset-db/src/kernel/run.rs`,
   `crates/stateset-db/src/sqlite/kernel_executor/repository.rs`,
