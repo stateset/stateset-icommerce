@@ -419,3 +419,252 @@ fn ap_bill_create_enforces_supplier_counterparty_binding_and_rolls_back() {
     assert_eq!(ok.status, ExecutionStatus::Succeeded);
     assert_eq!(db.accounts_payable().list_bills(Default::default()).expect("bills").len(), 1);
 }
+
+#[test]
+fn payment_obligation_enforces_money_and_counterparty_binding() {
+    use stateset_core::{CreatePaymentObligation, PayObligation, PaymentObligationRepository};
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let supplier = db
+        .purchase_orders()
+        .create_supplier(CreateSupplier { name: "Obligation Vendor".into(), ..Default::default() })
+        .expect("supplier");
+    let supplier_counterparty = format!("supplier:{}", supplier.id);
+
+    let policy = KernelPolicy::new("finance-money-policy-1")
+        .allow(
+            "payment_obligations.create",
+            KernelCommandPolicy::requiring(["payment_obligations.create"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .for_counterparties([supplier_counterparty.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "payment_obligations.record_payment",
+            KernelCommandPolicy::requiring(["payment_obligations.record_payment"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .for_counterparties([supplier_counterparty.clone()])
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:po-obl-1", dec!(300.00));
+
+    let create_payload = CreatePaymentObligation {
+        supplier_id: supplier.id,
+        purchase_order_id: None,
+        amount: dec!(150.00),
+        currency: Some(CurrencyCode::USD),
+        due_date: (Utc::now() + Duration::days(30)).date_naive(),
+        notes: None,
+    };
+
+    // Mismatched amount must reject and roll back.
+    let mismatch = executor
+        .execute_create_payment_obligation(&envelope(
+            "payment_obligations.create",
+            "obl-create-mismatch",
+            ExecutionMode::Apply,
+            create_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:po-obl-1".into()),
+                amount: Some(Money::new(dec!(50.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_counterparty.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("mismatch obligation");
+    assert_eq!(mismatch.status, ExecutionStatus::Rejected);
+    assert_eq!(mismatch.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert!(db.payment_obligations().list(Default::default()).expect("obligations").is_empty());
+
+    // Matching apply succeeds and debits $150 from $300 budget.
+    let created = executor
+        .execute_create_payment_obligation(&envelope(
+            "payment_obligations.create",
+            "obl-create-ok",
+            ExecutionMode::Apply,
+            create_payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:po-obl-1".into()),
+                amount: Some(Money::new(dec!(150.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_counterparty.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("create obligation");
+    assert_eq!(created.status, ExecutionStatus::Succeeded);
+    let obl = created.result.expect("obligation result");
+
+    // Recording a $100 payment succeeds and debits another $100.
+    let paid = executor
+        .execute_record_payment_obligation_payment(&envelope(
+            "payment_obligations.record_payment",
+            "obl-pay-ok",
+            ExecutionMode::Apply,
+            PayObligation { id: obl.id, amount: dec!(100.00) },
+            Some(EconomicCommitment {
+                budget_id: Some("budget:po-obl-1".into()),
+                amount: Some(Money::new(dec!(100.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_counterparty),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("pay obligation");
+    assert_eq!(paid.status, ExecutionStatus::Succeeded);
+    let status =
+        executor.economic_budget_status("budget:po-obl-1").expect("budget status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(250.00));
+    assert_eq!(status.available.amount.parse::<Decimal>().unwrap(), dec!(50.00));
+}
+
+#[test]
+fn transfer_order_create_enforces_observed_quantity_binding() {
+    use stateset_core::{
+        CreateLocation, CreateProduct, CreateProductVariant, CreateTransferOrder,
+        CreateTransferOrderItem, CreateWarehouse, ProductRepository, TransferOrderRepository,
+        WarehouseId, WarehouseRepository, WarehouseType,
+    };
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let product = db
+        .products()
+        .create(CreateProduct {
+            name: "Transfer Widget".into(),
+            variants: Some(vec![
+                CreateProductVariant {
+                    sku: "SKU-A".into(),
+                    price: dec!(10.00),
+                    ..Default::default()
+                },
+                CreateProductVariant {
+                    sku: "SKU-B".into(),
+                    price: dec!(15.00),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        })
+        .expect("product");
+    let wh = db
+        .warehouse()
+        .create_warehouse(CreateWarehouse {
+            code: "WH-MAIN".into(),
+            name: "Main Warehouse".into(),
+            warehouse_type: WarehouseType::Distribution,
+            ..Default::default()
+        })
+        .expect("warehouse");
+    let loc_src = db
+        .warehouse()
+        .create_location(CreateLocation {
+            warehouse_id: wh.id,
+            code: Some("LOC-SRC".into()),
+            ..Default::default()
+        })
+        .expect("src location");
+    let loc_dst = db
+        .warehouse()
+        .create_location(CreateLocation {
+            warehouse_id: wh.id,
+            code: Some("LOC-DST".into()),
+            is_receivable: Some(true),
+            ..Default::default()
+        })
+        .expect("dst location");
+
+    let policy = KernelPolicy::new("finance-money-policy-1").allow(
+        "transfers.create",
+        KernelCommandPolicy::requiring(["transfers.create"]).with_max_quantity(dec!(10)),
+    );
+    let executor = db.kernel_executor(policy);
+
+    let payload = CreateTransferOrder {
+        source_warehouse_id: WarehouseId::new(),
+        destination_warehouse_id: WarehouseId::new(),
+        source_location_id: loc_src.id,
+        destination_location_id: loc_dst.id,
+        items: vec![
+            CreateTransferOrderItem {
+                sku: "SKU-A".into(),
+                product_id: product.id,
+                lot_id: None,
+                quantity: dec!(4),
+            },
+            CreateTransferOrderItem {
+                sku: "SKU-B".into(),
+                product_id: product.id,
+                lot_id: None,
+                quantity: dec!(3),
+            },
+        ],
+        expected_at: None,
+        notes: None,
+    };
+
+    // Declaring quantity 1 while moving 7 units must reject and roll back savepoint.
+    let mismatch = executor
+        .execute_create_transfer_order(&envelope(
+            "transfers.create",
+            "transfer-qty-mismatch",
+            ExecutionMode::Apply,
+            payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("1".into()),
+                evidence: vec![],
+            }),
+        ))
+        .expect("mismatch transfer");
+    assert_eq!(mismatch.status, ExecutionStatus::Rejected);
+    assert_eq!(mismatch.error_code.as_deref(), Some("kernel.commitment_quantity_mismatch"));
+    assert!(db.transfer_orders().list(Default::default()).expect("transfers").is_empty());
+
+    // Preview with exact declared quantity 7 succeeds without persisting.
+    let preview = executor
+        .execute_create_transfer_order(&envelope(
+            "transfers.create",
+            "transfer-qty-preview",
+            ExecutionMode::Preview,
+            payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("7".into()),
+                evidence: vec![],
+            }),
+        ))
+        .expect("preview transfer");
+    assert_eq!(preview.status, ExecutionStatus::Previewed);
+    assert!(db.transfer_orders().list(Default::default()).expect("transfers").is_empty());
+
+    // Apply with exact declared quantity 7 persists 1 transfer order.
+    let applied = executor
+        .execute_create_transfer_order(&envelope(
+            "transfers.create",
+            "transfer-qty-apply",
+            ExecutionMode::Apply,
+            payload,
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("7".into()),
+                evidence: vec![],
+            }),
+        ))
+        .expect("apply transfer");
+    assert_eq!(applied.status, ExecutionStatus::Succeeded);
+    assert_eq!(db.transfer_orders().list(Default::default()).expect("transfers").len(), 1);
+}

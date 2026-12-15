@@ -1,0 +1,16 @@
+{
+  "name": "procurement-po-auto-approval",
+  "goal": "may_create_purchase_order",
+  "rules": [
+    {
+      "name": "approve_active_supplier_usd_po_under_cap",
+      "head": { "predicate": "may_create_purchase_order", "terms": [{ "Variable": "?s" }] },
+      "body": [
+        { "predicate": "po_supplier_active", "terms": [{ "Variable": "?s" }] },
+        { "predicate": "po_currency", "terms": [{ "Variable": "?s" }, { "Constant": "USD" }] },
+        { "predicate": "po_total", "terms": [{ "Variable": "?s" }, { "Variable": "?total" }] },
+        { "predicate": "lte", "terms": [{ "Variable": "?total" }, { "Constant": 100000 }] }
+      ]
+    }
+  ]
+}

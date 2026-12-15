@@ -492,6 +492,101 @@ export function apBillApprovalFacts(commerce) {
 }
 
 /**
+ * Facts about an AR write-off request, read from the store's invoice record
+ * rather than trusting model-supplied balances or statuses.
+ *
+ *   write_off_invoice_status(I, STATUS)   authoritative invoice status
+ *   write_off_currency(I, CODE)           ISO 4217 code from invoice
+ *   write_off_amount(I, AMOUNT)           requested write-off in minor units
+ *   write_off_invoice_balance(I, BALANCE) authoritative balance due in minor units
+ *   write_off_customer(I, CUSTOMER_ID)    authoritative customer id
+ *   write_off_reason(I, REASON)           write-off reason code, if set
+ *   write_off_days_overdue(I, DAYS)       whole days past due date (0 if not overdue)
+ *
+ * An invoice the store does not know yields no facts, so a policy refuses.
+ */
+export function writeOffCreationFacts(commerce, { now = () => Date.now() } = {}) {
+  return async (command) => {
+    const invoiceId = command?.payload?.invoice_id;
+    if (typeof invoiceId !== 'string' || !invoiceId) return [];
+    const invoice = await commerce.invoices.get(invoiceId);
+    if (!invoice) return [];
+    const currency = String(invoice.currency || 'USD').toUpperCase();
+    const places = commerce.currency.decimalPlaces(currency);
+    const balanceRaw =
+      invoice.balanceDueExact ?? invoice.balanceDue ?? invoice.totalExact ?? invoice.total;
+    const requestedRaw = command?.payload?.amount;
+    if (requestedRaw === undefined || requestedRaw === null) return [];
+    const facts = [
+      fact('write_off_invoice_status', invoice.id, String(invoice.status)),
+      fact('write_off_currency', invoice.id, currency),
+      fact('write_off_amount', invoice.id, minorUnits(requestedRaw, places)),
+      fact('write_off_invoice_balance', invoice.id, minorUnits(balanceRaw, places)),
+      fact('write_off_customer', invoice.id, String(invoice.customerId)),
+    ];
+    if (typeof command?.payload?.reason === 'string' && command.payload.reason) {
+      facts.push(fact('write_off_reason', invoice.id, command.payload.reason));
+    }
+    if (invoice.dueDate) {
+      const dueMs = Date.parse(invoice.dueDate);
+      if (Number.isFinite(dueMs)) {
+        facts.push(
+          fact(
+            'write_off_days_overdue',
+            invoice.id,
+            Math.max(0, Math.floor((now() - dueMs) / DAY_MS)),
+          ),
+        );
+      }
+    }
+    return facts;
+  };
+}
+
+/**
+ * Facts about a purchase order creation request, verifying the supplier
+ * against the store and computing exact minor-unit totals from line items.
+ *
+ *   po_supplier_active(S)          present when supplier exists and is active
+ *   po_currency(S, CODE)           ISO 4217 code, e.g. USD
+ *   po_total(S, AMOUNT)            sum of line item totals in minor units
+ *   po_item_count(S, COUNT)        number of line items
+ *   po_has_expected_date(S)        present when expected_date is specified
+ *
+ * A supplier the store does not know yields no facts, so a policy refuses.
+ */
+export function purchaseOrderCreationFacts(commerce) {
+  return async (command) => {
+    const supplierId = command?.payload?.supplier_id;
+    if (typeof supplierId !== 'string' || !supplierId) return [];
+    const supplier = await commerce.purchaseOrders.getSupplier(supplierId);
+    if (!supplier) return [];
+    const currency = String(command?.payload?.currency || supplier.currency || 'USD').toUpperCase();
+    const places = commerce.currency.decimalPlaces(currency);
+    const items = Array.isArray(command?.payload?.items) ? command.payload.items : [];
+    let totalMinor = 0;
+    for (const item of items) {
+      const qty = Number(item?.quantity ?? 0);
+      if (!Number.isFinite(qty) || qty < 0) return [];
+      const unitMinor = minorUnits(item?.unit_cost ?? item?.unitCost ?? 0, places);
+      totalMinor += Math.round(qty * unitMinor);
+    }
+    const facts = [
+      fact('po_currency', supplier.id, currency),
+      fact('po_total', supplier.id, totalMinor),
+      fact('po_item_count', supplier.id, items.length),
+    ];
+    if (supplier.active !== false && supplier.status !== 'inactive') {
+      facts.push(fact('po_supplier_active', supplier.id));
+    }
+    if (command?.payload?.expected_date) {
+      facts.push(fact('po_has_expected_date', supplier.id));
+    }
+    return facts;
+  };
+}
+
+/**
  * Commands an operator can put to a policy from configuration alone: how to
  * name the case and where its facts come from.
  */
@@ -507,6 +602,14 @@ export const BUILT_IN_COMMANDS = Object.freeze({
   'ap.bill.approve': Object.freeze({
     subject: (command) => command?.payload?.bill_id,
     facts: apBillApprovalFacts,
+  }),
+  'ar.write_off.create': Object.freeze({
+    subject: (command) => command?.payload?.invoice_id,
+    facts: writeOffCreationFacts,
+  }),
+  'procurement.create': Object.freeze({
+    subject: (command) => command?.payload?.supplier_id,
+    facts: purchaseOrderCreationFacts,
   }),
 });
 

@@ -1,0 +1,30 @@
+{
+  "name": "ar-write-off-auto-approval",
+  "goal": "may_write_off_invoice",
+  "rules": [
+    {
+      "name": "approve_overdue_small_balance_write_off",
+      "head": { "predicate": "may_write_off_invoice", "terms": [{ "Variable": "?i" }] },
+      "body": [
+        {
+          "predicate": "write_off_invoice_status",
+          "terms": [{ "Variable": "?i" }, { "Constant": "overdue" }]
+        },
+        {
+          "predicate": "write_off_currency",
+          "terms": [{ "Variable": "?i" }, { "Constant": "USD" }]
+        },
+        {
+          "predicate": "write_off_days_overdue",
+          "terms": [{ "Variable": "?i" }, { "Variable": "?days" }]
+        },
+        { "predicate": "gte", "terms": [{ "Variable": "?days" }, { "Constant": 90 }] },
+        {
+          "predicate": "write_off_amount",
+          "terms": [{ "Variable": "?i" }, { "Variable": "?amt" }]
+        },
+        { "predicate": "lte", "terms": [{ "Variable": "?amt" }, { "Constant": 25000 }] }
+      ]
+    }
+  ]
+}

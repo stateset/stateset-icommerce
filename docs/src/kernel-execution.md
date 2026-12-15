@@ -210,26 +210,38 @@ exact committed and available decimal-string balances.
 
 Budget debits currently bind to `checkout.commit`, `payments.create`,
 `payments.create_refund`, `subscriptions.charge`, `ap.bill.create`,
-`ap.payment.create`, `ap.run.create`, `invoices.create`,
+`ap.payment.create`, `ap.run.create`, `ar.write_off.create`, `invoices.create`,
 `invoices.payment.record`, `procurement.create`, `gift_cards.create`,
-`store_credits.create`, `prepayments.create`, and `vendor_credits.create`.
-A policy that configures `with_budget()`,
+`gift_cards.charge`, `store_credits.create`, `store_credits.apply`,
+`prepayments.create`, `prepayments.apply`, `vendor_credits.create`,
+`vendor_credits.apply`, `payment_obligations.create`, and
+`payment_obligations.record_payment`. A policy that configures `with_budget()`,
 `max_amount`, or `approval_above` for another command fails closed with
 `policy.money_binding_unsupported` until that command has a domain-specific
 observed-amount binding. A signed declaration alone is not treated as proof of
 what the underlying mutation commits.
 
 The same distinction applies to counterparties. Payments, refunds,
-subscription charges, invoices (`invoices.create`, `invoices.payment.record`),
-and store credits (`store_credits.create`) map their customer to
+subscription charges, AR write-offs (`ar.write_off.create`), invoices
+(`invoices.create`, `invoices.payment.record`), and store credits
+(`store_credits.create`, `store_credits.apply`) map their customer to
 `customer:<uuid>`, while AP bills (`ap.bill.create`), AP payments
 (`ap.payment.create`), purchase orders (`procurement.create`), prepayments
-(`prepayments.create`), and vendor credits (`vendor_credits.create`) map their
+(`prepayments.create`, `prepayments.apply`), vendor credits
+(`vendor_credits.create`, `vendor_credits.apply`), and payment obligations
+(`payment_obligations.create`, `payment_obligations.record_payment`) map their
 supplier to `supplier:<uuid>` and compare it with the signed declaration. A
 mismatch or an unresolvable declared target is rejected before mutation. Other
 executor policies with a non-empty `allowed_counterparty_ids` reject with
 `policy.counterparty_binding_unsupported` until they define an equivalent
 observed identity mapping.
+
+Quantity ceilings (`max_quantity`) bind to observed unit counts on
+`inventory.item.create`, `inventory.reserve`, `inventory.reservation.confirm`,
+`checkout.commit`, `orders.ship`, `receiving.items.receive`,
+`receiving.put_away.create`, `transfers.create`, and `transfers.receive_line`.
+Other commands with `max_quantity` fail closed with
+`policy.quantity_binding_unsupported`.
 
 Provision budgets from trusted operator code, never from a model-facing tool:
 
