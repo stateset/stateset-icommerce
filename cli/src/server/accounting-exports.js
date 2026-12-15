@@ -852,7 +852,7 @@ export function exportSaftXml(orders, opts = {}) {
     <AuditFileDateCreated>${escapeXml(today)}</AuditFileDateCreated>
     <SoftwareCompanyName>StateSet</SoftwareCompanyName>
     <SoftwareID>StateSet iCommerce</SoftwareID>
-    <SoftwareVersion>2.3.0</SoftwareVersion>
+    <SoftwareVersion>2.4.0</SoftwareVersion>
     <Company>
       <RegistrationNumber>${escapeXml(taxId)}</RegistrationNumber>
       <Name>${escapeXml(companyName)}</Name>
