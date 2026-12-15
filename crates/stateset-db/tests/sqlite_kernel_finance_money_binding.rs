@@ -668,3 +668,206 @@ fn transfer_order_create_enforces_observed_quantity_binding() {
     assert_eq!(applied.status, ExecutionStatus::Succeeded);
     assert_eq!(db.transfer_orders().list(Default::default()).expect("transfers").len(), 1);
 }
+
+#[test]
+fn ar_write_off_create_enforces_money_and_customer_counterparty_binding() {
+    use stateset_core::{AccountsReceivableRepository, CreateWriteOff, WriteOffReason};
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let customer = db
+        .customers()
+        .create(CreateCustomer {
+            email: "ar-wo@example.com".into(),
+            first_name: "Ar".into(),
+            last_name: "Customer".into(),
+            ..Default::default()
+        })
+        .expect("customer");
+    let invoice = db
+        .invoices()
+        .create(CreateInvoice {
+            customer_id: customer.id,
+            currency: Some(CurrencyCode::USD),
+            items: vec![CreateInvoiceItem {
+                description: "Consulting".into(),
+                quantity: dec!(1),
+                unit_price: dec!(200.00),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("invoice");
+    db.invoices().send(invoice.id).expect("send invoice");
+
+    let customer_cp = format!("customer:{}", customer.id);
+    let policy = KernelPolicy::new("finance-money-policy-1").allow(
+        "ar.write_off.create",
+        KernelCommandPolicy::requiring(["ar.write_off.create"])
+            .with_max_amount(Money::new(dec!(250.00), CurrencyCode::USD))
+            .for_counterparties([customer_cp.clone()])
+            .with_budget(),
+    );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:ar-wo-1", dec!(250.00));
+
+    let payload = CreateWriteOff {
+        invoice_id: invoice.id.into_uuid(),
+        amount: dec!(200.00),
+        reason: WriteOffReason::Uncollectible,
+        notes: Some("aged > 120d".into()),
+        approved_by: None,
+    };
+
+    // Mismatched amount rejects and rolls back.
+    let bad_amount = executor
+        .execute_create_write_off(&envelope(
+            "ar.write_off.create",
+            "wo-bad-amt",
+            ExecutionMode::Apply,
+            payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-wo-1".into()),
+                amount: Some(Money::new(dec!(50.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad amt write-off");
+    assert_eq!(bad_amount.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_amount.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert!(db.accounts_receivable().list_write_offs(Default::default()).expect("wos").is_empty());
+
+    // Matching amount + customer counterparty succeeds and debits budget.
+    let ok = executor
+        .execute_create_write_off(&envelope(
+            "ar.write_off.create",
+            "wo-ok",
+            ExecutionMode::Apply,
+            payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-wo-1".into()),
+                amount: Some(Money::new(dec!(200.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok write-off");
+    assert_eq!(ok.status, ExecutionStatus::Succeeded);
+    assert_eq!(db.accounts_receivable().list_write_offs(Default::default()).expect("wos").len(), 1);
+    let status = executor.economic_budget_status("budget:ar-wo-1").expect("status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(200.00));
+}
+
+#[test]
+fn gift_card_charge_and_store_credit_apply_enforce_money_and_counterparty_binding() {
+    use stateset_core::{GiftCardAmount, StoreCreditAmount};
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let customer = db
+        .customers()
+        .create(CreateCustomer {
+            email: "sc-apply@example.com".into(),
+            first_name: "Store".into(),
+            last_name: "Credit".into(),
+            ..Default::default()
+        })
+        .expect("customer");
+    let card = db
+        .gift_cards()
+        .create(CreateGiftCard {
+            code: None,
+            initial_balance: dec!(100.00),
+            currency: CurrencyCode::USD,
+            recipient_email: None,
+            sender_name: None,
+            message: None,
+            expires_at: None,
+        })
+        .expect("gift card");
+    let credit = db
+        .store_credits()
+        .create(CreateStoreCredit {
+            customer_id: customer.id,
+            amount: dec!(100.00),
+            currency: CurrencyCode::USD,
+            reason: StoreCreditReason::Return,
+            reference_id: None,
+            note: None,
+            expires_at: None,
+        })
+        .expect("store credit");
+
+    let customer_cp = format!("customer:{}", customer.id);
+    let policy = KernelPolicy::new("finance-money-policy-1")
+        .allow(
+            "gift_cards.charge",
+            KernelCommandPolicy::requiring(["gift_cards.charge"])
+                .with_max_amount(Money::new(dec!(100.00), CurrencyCode::USD))
+                .with_budget(),
+        )
+        .allow(
+            "store_credits.apply",
+            KernelCommandPolicy::requiring(["store_credits.apply"])
+                .with_max_amount(Money::new(dec!(100.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:gc-sc-1", dec!(120.00));
+
+    // gift_cards.charge mismatch rolls back balance.
+    let bad_gc = executor
+        .execute_charge_gift_card(&envelope(
+            "gift_cards.charge",
+            "gc-charge-mismatch",
+            ExecutionMode::Apply,
+            GiftCardAmount { id: card.id, amount: dec!(40.00), reference_id: None },
+            money_commitment("budget:gc-sc-1", dec!(10.00), CurrencyCode::USD),
+        ))
+        .expect("bad gc charge");
+    assert_eq!(bad_gc.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_gc.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert_eq!(db.gift_cards().get(card.id).expect("gc").unwrap().current_balance, dec!(100.00));
+
+    // gift_cards.charge match succeeds and debits $40.
+    let ok_gc = executor
+        .execute_charge_gift_card(&envelope(
+            "gift_cards.charge",
+            "gc-charge-ok",
+            ExecutionMode::Apply,
+            GiftCardAmount { id: card.id, amount: dec!(40.00), reference_id: None },
+            money_commitment("budget:gc-sc-1", dec!(40.00), CurrencyCode::USD),
+        ))
+        .expect("ok gc charge");
+    assert_eq!(ok_gc.status, ExecutionStatus::Succeeded);
+    assert_eq!(db.gift_cards().get(card.id).expect("gc").unwrap().current_balance, dec!(60.00));
+
+    // store_credits.apply match succeeds and debits $35.
+    let ok_sc = executor
+        .execute_apply_store_credit(&envelope(
+            "store_credits.apply",
+            "sc-apply-ok",
+            ExecutionMode::Apply,
+            StoreCreditAmount { id: credit.id, amount: dec!(35.00), reference_id: None },
+            Some(EconomicCommitment {
+                budget_id: Some("budget:gc-sc-1".into()),
+                amount: Some(Money::new(dec!(35.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok sc apply");
+    assert_eq!(ok_sc.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        db.store_credits().get(credit.id).expect("sc").unwrap().current_balance,
+        dec!(65.00)
+    );
+    let status = executor.economic_budget_status("budget:gc-sc-1").expect("status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(75.00));
+}
