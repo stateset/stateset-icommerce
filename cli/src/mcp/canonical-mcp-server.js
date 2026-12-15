@@ -18,6 +18,11 @@ import { CLI_VERSION } from '../config.js';
 import { decimal } from '../tools/providers/money.js';
 import { buildCanonicalToolDescriptors } from './canonical-workflows.js';
 import { ALL_DOMAIN_TOOLS } from '../tools/domain-registry.js';
+import {
+  buildToolAnnotations,
+  registerBuiltinMcpPrompts,
+  registerBuiltinMcpResources,
+} from './spec-primitives.js';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
@@ -130,11 +135,17 @@ export function createCanonicalMcpServer({
   });
 
   for (const tool of descriptors) {
+    const annotations = buildToolAnnotations({
+      name: tool.name,
+      permission: tool.name === 'commerce_quote' ? 'read' : 'write',
+    });
     server.registerTool(
       tool.name,
       {
+        title: annotations.title,
         description: tool.description,
         inputSchema: fromJsonSchema(tool.inputSchema),
+        annotations,
       },
       async (args) => {
         try {
@@ -152,11 +163,16 @@ export function createCanonicalMcpServer({
     );
   }
 
+  const discoverAnnotations = buildToolAnnotations({
+    name: 'commerce_discover_tools',
+    permission: 'read',
+  });
   server.registerTool(
     'commerce_discover_tools',
     {
+      title: discoverAnnotations.title,
       description:
-        'Search the full 990+ StateSet commerce/ERP/finance tool catalog by keyword to discover specialized domain tools.',
+        'Search the full 1,000+ StateSet commerce/ERP/finance tool catalog by keyword to discover specialized domain tools.',
       inputSchema: fromJsonSchema({
         type: 'object',
         required: ['query'],
@@ -168,6 +184,7 @@ export function createCanonicalMcpServer({
           limit: { type: 'integer', minimum: 1, maximum: 25, default: 8 },
         },
       }),
+      annotations: discoverAnnotations,
     },
     async (args) => {
       const matches = searchFullCatalog(args?.query || '', args?.limit || 8);
@@ -190,6 +207,15 @@ export function createCanonicalMcpServer({
       };
     },
   );
+
+  registerBuiltinMcpResources(server, {
+    commerce,
+    allowApply,
+    toolProfile: 'canonical',
+    toolCount: descriptors.length + 1,
+    serverName: 'stateset-commerce-canonical',
+  });
+  registerBuiltinMcpPrompts(server, { allowApply });
 
   return server;
 }
