@@ -91,7 +91,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve|replay] Manage multi-store & offline POS VES sync
   ${chalk.yellow('swarm')} [list|run <playbook> [--apply]]              Run governed autonomous back-office swarm playbooks
   ${chalk.yellow('federation')} [verify <trade-id>]                     Verify cross-org B2B ICP/VES SHA-384 federation threads
-  ${chalk.yellow('proof')} [--out <file.json>] [--verify]               Export & offline-verify CNSA 2.0 SHA-384 store state proof
+  ${chalk.yellow('proof')} [--sign] [--out <file.json>] [--verify]      Export & offline-verify CNSA 2.0 SHA-384 store state proof
   ${chalk.yellow('fleet')} [--json]                                     Show unified CNSA 2.0, VES sync, B2B federation & swarm summary
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
@@ -3324,28 +3324,39 @@ async function cmdFederation(positionals, values) {
 
 async function cmdProof(values) {
   const conn = resolveConnection(values);
-  const proof = await apiRequest(conn, '/api/ops/state-proof');
+  const endpoint = values.sign ? '/api/ops/state-proof?sign=true' : '/api/ops/state-proof';
+  const payload = await apiRequest(conn, endpoint);
   if (values.out) {
-    fs.writeFileSync(path.resolve(values.out), `${JSON.stringify(proof, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(path.resolve(values.out), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   }
   if (values.verify) {
-    const { verifyStateProofOffline } = await import('./stateset-verify.js');
-    const check = verifyStateProofOffline(proof);
+    const { verifyStateProofOffline, verifySignedStateProofOffline } = await import(
+      './stateset-verify.js'
+    );
+    const check = values.sign
+      ? verifySignedStateProofOffline(payload.signed_state_proof, payload.public_key_hex)
+      : verifyStateProofOffline(payload);
     if (!check.valid) {
       throw new Error(`State proof verification failed: ${check.errors.join('; ')}`);
     }
     if (values.json) {
-      console.log(JSON.stringify({ proof, verification: check }, null, 2));
+      console.log(JSON.stringify({ proof: payload, verification: check }, null, 2));
+    } else if (values.sign) {
+      console.log(
+        chalk.green(
+          `PASS: Verified Ed25519 signed state proof (signer=${check.signer_id}, root=${check.actual_root})`,
+        ),
+      );
     } else {
       console.log(
         chalk.green(
-          `PASS: Verified state proof (${proof.leaves.length} leaves, root=${check.actual_root})`,
+          `PASS: Verified state proof (${payload.leaves.length} leaves, root=${check.actual_root})`,
         ),
       );
     }
     return;
   }
-  console.log(JSON.stringify(proof, null, 2));
+  console.log(JSON.stringify(payload, null, 2));
 }
 
 async function cmdFleet(values) {
@@ -4309,6 +4320,8 @@ async function main() {
       to: { type: 'string' },
       chart: { type: 'string' },
       out: { type: 'string' },
+      sign: { type: 'boolean', default: false },
+      verify: { type: 'boolean', default: false },
       'api-key': { type: 'string' },
       'min-age': { type: 'string' },
       countries: { type: 'string' },

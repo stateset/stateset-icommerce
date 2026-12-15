@@ -217,4 +217,51 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('exports an Ed25519-signed state proof via GET /api/ops/state-proof?sign=true and fails closed without a key', async () => {
+    const makeCtx = (extra = {}) => ({
+      meta: { serverName: 'store:signed-hq' },
+      commerce: {
+        orders: { list: async () => [{ id: 'ord-1', currency: 'USD', totalAmount: '75.00' }] },
+        inventory: { list: async () => [{ sku: 'MUG-1', onHand: 10 }] },
+      },
+      safeCommerceList: async (fn) => (await fn()) || [],
+      requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
+      ...extra,
+    });
+
+    // Fail closed when no signing seed is configured
+    const unconfigured = [];
+    await handleOpsRoutes(
+      {},
+      {},
+      '/api/ops/state-proof',
+      'GET',
+      new URL('http://localhost/api/ops/state-proof?sign=true'),
+      makeCtx({ sendJson: (_res, status, payload) => unconfigured.push({ status, payload }) }),
+    );
+    assert.equal(unconfigured[0].status, 400);
+    assert.match(unconfigured[0].payload.error, /STATESET_STATE_PROOF_SIGNING_KEY_HEX/);
+
+    // Signed export verifies cleanly offline
+    const signedRes = [];
+    await handleOpsRoutes(
+      {},
+      {},
+      '/api/ops/state-proof',
+      'GET',
+      new URL('http://localhost/api/ops/state-proof?sign=true'),
+      makeCtx({
+        stateProofSigningKeyHex: '42'.repeat(32),
+        stateProofSignerId: 'operator:signed-hq',
+        sendJson: (_res, status, payload) => signedRes.push({ status, payload }),
+      }),
+    );
+    assert.equal(signedRes[0].status, 200);
+    const { public_key_hex, signed_state_proof } = signedRes[0].payload;
+    assert.equal(public_key_hex.length, 64);
+    const check = verifySignedStateProofOffline(signed_state_proof, public_key_hex);
+    assert.equal(check.valid, true, `unexpected errors: ${check.errors.join(', ')}`);
+    assert.equal(check.signer_id, 'operator:signed-hq');
+  });
 });
