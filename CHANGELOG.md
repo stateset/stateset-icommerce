@@ -11,10 +11,19 @@ This project follows Keep a Changelog and Semantic Versioning.
 - **Verifiable CNSA 2.0 (`SHA-384`) Store State Root & Offline Audit Proofs**
   (`crates/stateset-db/src/kernel/state_proof.rs`,
   `crates/stateset-db/src/sqlite/mod.rs`,
-  `crates/stateset-db/tests/sqlite_verifiable_state_proof.rs`): exports a
-  self-contained `SHA-384` Merkle proof bundle over a store's kernel audit
+  `crates/stateset-db/src/postgres/mod.rs`,
+  `crates/stateset-db/tests/sqlite_verifiable_state_proof.rs`,
+  `crates/stateset-db/tests/postgres_kernel_finance_money_binding.rs`): exports
+  a self-contained `SHA-384` Merkle proof bundle over a store's kernel audit
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
-  balance, verifiable completely offline via `verify_state_proof_offline()`.
+  balance across **both** SQLite and PostgreSQL, verifiable completely offline
+  via `verify_state_proof_offline()`.
+- **Server Control-Plane Routes for B2B Federation & Autonomous Swarm**
+  (`cli/src/server/routes/ops.js`, `bindings/wasm/src/ves_outbox.rs`): wired
+  `/api/ops/federation/*`, `GET /api/ops/swarm/playbooks`, and
+  `POST /api/ops/swarm/run` into `handleOpsRoutes`, and added `#[wasm_bindgen]`
+  `WasmCheckoutOutbox` JS-callable exports for local-first browser/edge
+  checkout and `SHA-384` VES outbox generation.
 - **Cross-Organization B2B ICP/VES Federation Engine**
   (`cli/src/server/b2b-federation.js`,
   `cli/test/integration/b2b-federation-e2e.test.js`): enables two live

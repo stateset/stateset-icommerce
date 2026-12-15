@@ -8,7 +8,9 @@ use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
+use std::str::FromStr;
 use uuid::Uuid;
+use wasm_bindgen::prelude::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalCartLine {
@@ -165,6 +167,72 @@ impl WasmLocalCheckoutOutbox {
             expected_prev = evt.event_hash.clone();
         }
         true
+    }
+}
+
+/// JS/WASM-callable wrapper over [`WasmLocalCheckoutOutbox`].
+#[wasm_bindgen]
+pub struct WasmCheckoutOutbox {
+    inner: WasmLocalCheckoutOutbox,
+}
+
+#[wasm_bindgen]
+impl WasmCheckoutOutbox {
+    #[wasm_bindgen(constructor)]
+    pub fn new(node_id: String, store_id: String) -> Self {
+        Self { inner: WasmLocalCheckoutOutbox::new(node_id, store_id) }
+    }
+
+    #[wasm_bindgen(js_name = quoteCart)]
+    pub fn quote_cart_js(
+        &self,
+        lines_json: &str,
+        currency: &str,
+        discount_amount: &str,
+        tax_rate: &str,
+    ) -> Result<String, JsValue> {
+        let lines: Vec<LocalCartLine> = serde_json::from_str(lines_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid lines JSON: {e}")))?;
+        let discount = Decimal::from_str(discount_amount)
+            .map_err(|e| JsValue::from_str(&format!("invalid discount: {e}")))?;
+        let rate = Decimal::from_str(tax_rate)
+            .map_err(|e| JsValue::from_str(&format!("invalid tax_rate: {e}")))?;
+        let quote = WasmLocalCheckoutOutbox::quote_cart(&lines, currency, discount, rate);
+        serde_json::to_string(&quote).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen(js_name = recordCheckout)]
+    pub fn record_checkout_js(
+        &mut self,
+        order_id: String,
+        lines_json: &str,
+        currency: &str,
+        discount_amount: &str,
+        tax_rate: &str,
+    ) -> Result<String, JsValue> {
+        let lines: Vec<LocalCartLine> = serde_json::from_str(lines_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid lines JSON: {e}")))?;
+        let discount = Decimal::from_str(discount_amount)
+            .map_err(|e| JsValue::from_str(&format!("invalid discount: {e}")))?;
+        let rate = Decimal::from_str(tax_rate)
+            .map_err(|e| JsValue::from_str(&format!("invalid tax_rate: {e}")))?;
+        let (quote, event) = self
+            .inner
+            .record_checkout(order_id, &lines, currency, discount, rate)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&serde_json::json!({ "quote": quote, "event": event }))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen(js_name = pendingEvents)]
+    pub fn pending_events_js(&self) -> Result<String, JsValue> {
+        serde_json::to_string(self.inner.pending_events())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen(js_name = verifyChain)]
+    pub fn verify_chain_js(&self) -> bool {
+        self.inner.verify_chain()
     }
 }
 
