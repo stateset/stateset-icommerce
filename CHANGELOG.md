@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Rust HTTP Quorum State Proof Verification (`POST /api/v1/kernel/state-proof/verify-quorum`)
+  & `stateset-server proof cosign` CLI** (`crates/stateset-http/src/routes/kernel.rs`,
+  `crates/stateset-http/src/route_policy.rs`,
+  `crates/stateset-embedded/src/commerce/kernel.rs`,
+  `crates/stateset-db/src/kernel/state_proof.rs`, `cli/bin/stateset-server.js`):
+  added offline M-of-N Ed25519 quorum verification to the Rust Axum API
+  (matching Node's `200`/`422` wire contract), `KernelAudit::verify_quorum_state_proof_hex`,
+  and `stateset-server proof cosign <file.json> [--threshold <M>] [--out <file>]`.
 - **Multi-Operator Quorum Cosign & Verification HTTP Endpoints (`POST
   /api/ops/state-proof/cosign` & `POST /api/ops/state-proof/verify-quorum`)**
   (`cli/src/server/routes/ops.js`, `cli/test/unit/state-proof-verify.test.js`):

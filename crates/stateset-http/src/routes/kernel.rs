@@ -21,7 +21,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -212,6 +212,7 @@ pub fn router() -> Router<AppState> {
         .route("/kernel/audit/checkpoint", get(audit_checkpoint))
         .route("/kernel/audit/bundle", get(export_audit_bundle))
         .route("/kernel/state-proof", get(export_state_proof))
+        .route("/kernel/state-proof/verify-quorum", post(verify_quorum_state_proof))
         .route("/kernel/budgets", get(list_economic_budgets).post(provision_economic_budget))
         .route("/kernel/budgets/{budget_id}", get(get_economic_budget))
         .route("/kernel/budgets/{budget_id}/commitments", get(list_economic_budget_commitments))
@@ -246,6 +247,36 @@ pub(crate) async fn export_state_proof(
     let value =
         export_state_proof_with_signing(&state, tenant_id, query.sign, seed_hex, signer_id).await?;
     Ok(Json(value))
+}
+
+/// Request body for `POST /api/v1/kernel/state-proof/verify-quorum`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VerifyQuorumStateProofRequest {
+    pub quorum_state_proof: serde_json::Value,
+    pub trusted_keys: std::collections::BTreeMap<String, String>,
+    pub required_threshold: Option<usize>,
+}
+
+/// `POST /api/v1/kernel/state-proof/verify-quorum` — verify an M-of-N Ed25519
+/// quorum-signed CNSA 2.0 (`SHA-384`) store state proof completely offline.
+#[tracing::instrument(skip(req))]
+pub(crate) async fn verify_quorum_state_proof(
+    Json(req): Json<VerifyQuorumStateProofRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), HttpError> {
+    let quorum = serde_json::from_value(req.quorum_state_proof)
+        .map_err(|err| HttpError::BadRequest(format!("invalid quorum_state_proof JSON: {err}")))?;
+    let required_threshold = req.required_threshold.unwrap_or(2);
+    let report = stateset_embedded::KernelAudit::verify_quorum_state_proof_hex(
+        &quorum,
+        &req.trusted_keys,
+        required_threshold,
+    )
+    .map_err(|err| HttpError::BadRequest(err.to_string()))?;
+    let status = if report.valid { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+    let body = serde_json::to_value(report).map_err(|err| {
+        HttpError::InternalError(format!("quorum verification serialization failed: {err}"))
+    })?;
+    Ok((status, Json(body)))
 }
 
 async fn export_state_proof_with_signing(
@@ -724,5 +755,54 @@ mod tests {
         );
         assert_eq!(signed_payload["signed_state_proof"]["signature_algorithm"], "ed25519");
         assert_eq!(signed_payload["signed_state_proof"]["signer_id"], "operator:http-node");
+
+        // 4. POST /api/v1/kernel/state-proof/verify-quorum verifies valid 1-of-1 quorum (200)
+        //    and returns 422 when required_threshold exceeds valid signers.
+        let sig_entry = &signed_payload["signed_state_proof"];
+        let quorum_req = json!({
+            "quorum_state_proof": {
+                "proof": sig_entry["proof"],
+                "threshold": 1,
+                "signatures": [{
+                    "signer_id": sig_entry["signer_id"],
+                    "signature_algorithm": sig_entry["signature_algorithm"],
+                    "signature_hex": sig_entry["signature_hex"],
+                    "signed_at": sig_entry["signed_at"]
+                }]
+            },
+            "trusted_keys": {
+                "operator:http-node": signed_payload["public_key_hex"]
+            },
+            "required_threshold": 1
+        });
+        let (q_status, q_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/state-proof/verify-quorum")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(quorum_req.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(q_status, StatusCode::OK, "quorum verify: {q_body}");
+        assert_eq!(q_body["valid"], true);
+
+        let mut short_req = quorum_req;
+        short_req["required_threshold"] = json!(2);
+        let (short_status, short_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/state-proof/verify-quorum")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(short_req.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(short_status, StatusCode::UNPROCESSABLE_ENTITY, "short: {short_body}");
+        assert_eq!(short_body["valid"], false);
     }
 }
