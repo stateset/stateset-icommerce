@@ -1,6 +1,7 @@
 [package]
 name = "stateset-saga"
 description = "Persisted saga coordinator for StateSet iCommerce multi-step orchestrations (PostgreSQL)"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

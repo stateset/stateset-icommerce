@@ -8,6 +8,9 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Rust SDK for the Intelligent Commerce Protocol (ICP-1.0). Mirrors the API surface of @stateset/icp-client (npm) and icp-client (PyPI). Produces byte-identical wire bytes verified by the ICP conformance suite."
+readme = "README.md"
+keywords = ["commerce", "icp", "agents", "payments", "sdk"]
+categories = ["api-bindings", "cryptography"]
 
 [lints]
 workspace = true

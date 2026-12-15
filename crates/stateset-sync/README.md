@@ -124,6 +124,13 @@ entity, then requeued or discarded — and `status()` reports `caught_up`,
 `next_pull_cursor`, and `retained_confirmations` for pagination-aware health checks.
 See the [API docs](https://docs.rs/stateset-sync) for the full method list.
 
+## CNSA 2.0 Strict TLS Transport
+
+When `STATESET_CNSA2_STRICT=1` is set in the environment, `SequencerHttpTransport`
+automatically selects `cnsa2_strict_tls_provider()`, restricting TLS 1.3 negotiation to
+`MLKEM1024` + `SECP384R1` key exchange and `TLS13_AES_256_GCM_SHA384` cipher suites with
+zero classical `X25519` or `ChaCha20-Poly1305` fallbacks.
+
 ## Part of StateSet iCommerce
 
 Uses [`stateset-crypto`](https://crates.io/crates/stateset-crypto) for event signing

@@ -141,6 +141,24 @@ Each call appends a distinct observation, so provider delivery deduplication mus
 be handled by the caller. This native tracking API does not certify a carrier's
 claims or provide governed command receipts.
 
+## Trust Kernel & Authoritative Economic Bindings
+
+Both SQLite and PostgreSQL ship full `KernelExecutor` implementations that commit
+governed command receipts and audit chains transactionally. Monetary, counterparty, and
+quantity policies fail closed unless the executor proves the committed domain value
+matches the signed `EconomicCommitment` inside a savepoint (rolling back the mutation on
+mismatch):
+
+- **31 observed money & counterparty bindings** (orders, checkout, payments, refunds,
+  subscriptions & paid memberships, AP bills/approvals/payment runs, AR write-offs,
+  credit memos & payment applications, invoices, procurement, gift cards, store credits,
+  prepayments, vendor credits, and payment obligations).
+- **15 observed quantity bindings** (inventory create/adjust/reserve/confirm, checkout,
+  order shipment, receiving & put-away, transfer orders, backorders, lots, and cart item
+  updates).
+- **Panic-free production code:** Zero production `.unwrap()`, `.expect()`, `panic!()`,
+  `todo!()`, or `unsafe` across the crate.
+
 ## Feature Flags
 
 | Feature | Description | Default |
