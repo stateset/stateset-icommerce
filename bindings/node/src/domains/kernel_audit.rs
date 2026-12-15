@@ -192,4 +192,48 @@ impl KernelAudit {
         })
         .await
     }
+
+    /// Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON.
+    #[napi]
+    pub async fn export_signed_state_proof_mldsa87(
+        &self,
+        signer_id: String,
+        mldsa87_seed_hex: String,
+        store_id: Option<String>,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let (public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_mldsa87_hex(
+                    store_id.as_deref(),
+                    signer_id,
+                    &mldsa87_seed_hex,
+                )
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+        .await
+    }
+
+    /// Verify a pure CNSA 2.0 Level 5 ML-DSA-87 signed state proof completely offline.
+    #[napi]
+    pub async fn verify_signed_state_proof_mldsa87(
+        signed_json: String,
+        mldsa87_public_key_hex: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let signed = serde_json::from_str(&signed_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid signed state proof JSON", e))?;
+            let result = stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex(
+                &signed,
+                &mldsa87_public_key_hex,
+            )
+            .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&result)
+        })
+        .await
+    }
 }

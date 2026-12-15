@@ -754,6 +754,23 @@ pub fn verify_signed_state_proof_hybrid_ed25519_mldsa87(
     report
 }
 
+/// Derive the lowercase hex FIPS 204 `ML-DSA-87` verifying key from a 32-byte seed.
+#[must_use]
+pub fn mldsa87_public_key_hex_from_seed(mldsa87_seed: &[u8; 32]) -> String {
+    hex::encode(stateset_crypto::pqc::test_vector_ml_dsa_87_public_key(mldsa87_seed))
+}
+
+/// Verify a pure CNSA 2.0 `ML-DSA-87` [`SignedStateProof`] completely offline using a hex public key.
+pub fn verify_signed_state_proof_mldsa87_hex(
+    signed: &SignedStateProof,
+    mldsa87_public_key_hex: &str,
+) -> Result<StateProofVerification> {
+    let pk_bytes = hex::decode(mldsa87_public_key_hex.trim()).map_err(|err| {
+        CommerceError::ValidationError(format!("invalid ML-DSA-87 public key hex: {err}"))
+    })?;
+    Ok(verify_signed_state_proof_mldsa87(signed, &pk_bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
