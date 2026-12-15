@@ -918,7 +918,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::EnrollSubscription>,
     ) -> Result<ExecutionReceipt<stateset_core::Subscription>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "subscriptions.enroll",
             "subscription",
@@ -927,7 +927,10 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteSubscriptionRepository::new(self.pool.clone())
                     .insert_subscription_tx(tx, &p.enrollment(), None)?;
-                Ok((result.id.to_string(), result))
+                let amount = result.price;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -1096,7 +1099,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::PaidMembershipRenewal>,
     ) -> Result<ExecutionReceipt<stateset_core::BillingCycle>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "subscriptions.membership.renew",
             "billing_cycle",
@@ -1106,7 +1109,17 @@ impl SqliteKernelExecutor {
                 let result = db::SqliteSubscriptionRepository::new(self.pool.clone())
                     .renew_membership_tx(tx, p)
                     .map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let customer_id: String = tx
+                    .query_row(
+                        "SELECT customer_id FROM subscriptions WHERE id = ?1",
+                        rusqlite::params![result.subscription_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .map_err(db::map_db_error)?;
+                let amount = result.total;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{customer_id}"));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -1116,7 +1129,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::EnrollPaidMembership>,
     ) -> Result<ExecutionReceipt<stateset_core::Subscription>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "subscriptions.membership.enroll",
             "subscription",
@@ -1125,7 +1138,10 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteSubscriptionRepository::new(self.pool.clone())
                     .enroll_paid_membership_tx(tx, p)?;
-                Ok((result.id.to_string(), result))
+                let amount = result.price;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }

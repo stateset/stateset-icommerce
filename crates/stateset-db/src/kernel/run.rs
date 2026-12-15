@@ -249,6 +249,9 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "payments.create"
             | "payments.create_refund"
             | "subscriptions.charge"
+            | "subscriptions.enroll"
+            | "subscriptions.membership.enroll"
+            | "subscriptions.membership.renew"
             | "ap.bill.create"
             | "ap.bill.approve"
             | "ap.payment.create"
@@ -284,6 +287,9 @@ fn supports_observed_counterparty_binding(command_type: &str) -> bool {
             | "payments.create"
             | "payments.create_refund"
             | "subscriptions.charge"
+            | "subscriptions.enroll"
+            | "subscriptions.membership.enroll"
+            | "subscriptions.membership.renew"
             | "ap.bill.create"
             | "ap.bill.approve"
             | "ap.payment.create"
@@ -390,6 +396,9 @@ mod tests {
     fn erp_finance_commands_support_observed_money_binding() {
         for command_type in [
             "orders.create",
+            "subscriptions.enroll",
+            "subscriptions.membership.enroll",
+            "subscriptions.membership.renew",
             "ap.bill.create",
             "ap.bill.approve",
             "ap.payment.create",
@@ -415,6 +424,9 @@ mod tests {
         }
         for command_type in [
             "orders.create",
+            "subscriptions.enroll",
+            "subscriptions.membership.enroll",
+            "subscriptions.membership.renew",
             "ap.bill.create",
             "ap.bill.approve",
             "ap.payment.create",

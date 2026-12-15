@@ -8,6 +8,16 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- **Trust Kernel Observed Money & Counterparty Bindings for Subscription &
+  Membership Billing (28 → 31 Commands, SQLite + PostgreSQL)**
+  (`crates/stateset-db/src/kernel/run.rs`,
+  `crates/stateset-db/src/sqlite/kernel_executor/repository.rs`,
+  `crates/stateset-db/src/postgres/kernel_executor/repository.rs`,
+  `crates/stateset-db/tests/sqlite_kernel_finance_money_binding.rs`): upgraded
+  `subscriptions.enroll`, `subscriptions.membership.enroll`, and
+  `subscriptions.membership.renew` to `repository_money_step` with authoritative
+  price/total, currency, and `customer:<id>` counterparty verification plus
+  savepoint rollback on commitment mismatch.
 - **Trust Kernel Observed Money & Counterparty Bindings for AP Approval &
   Disbursement Lifecycle (25 → 28 Commands, SQLite + PostgreSQL)**
   (`crates/stateset-db/src/kernel/run.rs`,
