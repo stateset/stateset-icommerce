@@ -18,6 +18,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **CNSA 2.0 Post-Quantum (`ML-DSA-87`) & Hybrid (`ed25519+mldsa87`) State Proof Attestations**
+  (`crates/stateset-db/src/kernel/state_proof.rs`,
+  `crates/stateset-db/src/kernel/mod.rs`): added FIPS 204 Level 5 `ML-DSA-87`
+  (`sign_state_proof_mldsa87`, `verify_signed_state_proof_mldsa87`) and hybrid
+  `ed25519+mldsa87` (`sign_state_proof_hybrid_ed25519_mldsa87`,
+  `verify_signed_state_proof_hybrid_ed25519_mldsa87`) offline state proof
+  signing and verification over CNSA 2.0 `SHA-384` canonical digests.
 - **Live PostgreSQL Parity Tests for `credit.account.*` & `costs.item.*` Money Bindings**
   (`crates/stateset-db/tests/postgres_kernel_finance_money_binding.rs`): added
   `pg_credit_account_and_item_cost_enforce_money_and_counterparty_binding`,

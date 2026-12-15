@@ -575,6 +575,185 @@ pub fn verify_quorum_signed_state_proof_ed25519_hex(
     Ok(verify_quorum_signed_state_proof_ed25519(quorum, &trusted, required_threshold))
 }
 
+/// Compute a 32-byte CNSA 2.0 `SHA-384` truncated digest over the canonical state proof signing bytes
+/// for FIPS 204 `ML-DSA-87` / hybrid `ed25519+mldsa87` signing.
+fn state_proof_pqc_digest(
+    proof: &VerifiableStateProof,
+    signer_id: &str,
+    signed_at: DateTime<Utc>,
+) -> Result<[u8; 32]> {
+    let msg = state_proof_signing_bytes(proof, signer_id, signed_at)?;
+    let sha384 = Sha384::digest(&msg);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&sha384[..32]);
+    Ok(out)
+}
+
+/// Sign a [`VerifiableStateProof`] with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87`.
+pub fn sign_state_proof_mldsa87(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    mldsa87_seed: &[u8; 32],
+) -> Result<SignedStateProof> {
+    use stateset_crypto::pqc::{AgileSigningPrivateKey, SignatureAlgorithm, agile_sign_event_hash};
+
+    let signer_id = signer_id.into();
+    let signed_at = Utc::now();
+    let digest = state_proof_pqc_digest(&proof, &signer_id, signed_at)?;
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::MlDsa87,
+        ed25519_private_key: None,
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_event_hash(&digest, &private_key).map_err(|err| {
+        CommerceError::ValidationError(format!("ML-DSA-87 state proof signing failed: {err}"))
+    })?;
+    Ok(SignedStateProof {
+        proof,
+        signer_id,
+        signature_algorithm: "mldsa87".to_string(),
+        signature_hex: hex::encode(&bundle.pq_signature),
+        signed_at,
+    })
+}
+
+/// Verify a pure CNSA 2.0 `ML-DSA-87` [`SignedStateProof`] completely offline.
+#[must_use]
+pub fn verify_signed_state_proof_mldsa87(
+    signed: &SignedStateProof,
+    mldsa87_public_key: &[u8],
+) -> StateProofVerification {
+    use stateset_crypto::pqc::{
+        AgileSignatureBundle, AgileSigningPublicKey, SignatureAlgorithm,
+        agile_verify_event_signature,
+    };
+
+    let mut report = verify_state_proof_offline(&signed.proof);
+    if signed.signature_algorithm != "mldsa87" {
+        report.errors.push(format!(
+            "unsupported signature_algorithm: expected mldsa87, got {}",
+            signed.signature_algorithm
+        ));
+    } else {
+        match (
+            hex::decode(&signed.signature_hex),
+            state_proof_pqc_digest(&signed.proof, &signed.signer_id, signed.signed_at),
+        ) {
+            (Ok(pq_signature), Ok(digest)) => {
+                let bundle = AgileSignatureBundle {
+                    algorithm: SignatureAlgorithm::MlDsa87,
+                    ed25519_signature: None,
+                    pq_signature,
+                };
+                let public_key = AgileSigningPublicKey {
+                    algorithm: SignatureAlgorithm::MlDsa87,
+                    ed25519_public_key: None,
+                    pq_public_key: mldsa87_public_key.to_vec(),
+                };
+                if !agile_verify_event_signature(&digest, &bundle, &public_key) {
+                    report
+                        .errors
+                        .push("mldsa87 state proof signature verification failed".to_string());
+                }
+            }
+            (Err(err), _) => report.errors.push(format!("invalid signature_hex: {err}")),
+            (_, Err(err)) => report.errors.push(format!("signing digest error: {err}")),
+        }
+    }
+    report.valid = report.errors.is_empty();
+    report
+}
+
+/// Sign a [`VerifiableStateProof`] with hybrid classical + post-quantum `ed25519+mldsa87`
+/// (64-byte Ed25519 signature concatenated with ML-DSA-87 signature in `signature_hex`).
+pub fn sign_state_proof_hybrid_ed25519_mldsa87(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    ed25519_seed: &[u8; 32],
+    mldsa87_seed: &[u8; 32],
+) -> Result<SignedStateProof> {
+    use stateset_crypto::pqc::{AgileSigningPrivateKey, SignatureAlgorithm, agile_sign_event_hash};
+
+    let signer_id = signer_id.into();
+    let signed_at = Utc::now();
+    let digest = state_proof_pqc_digest(&proof, &signer_id, signed_at)?;
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+        ed25519_private_key: Some(*ed25519_seed),
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_event_hash(&digest, &private_key).map_err(|err| {
+        CommerceError::ValidationError(format!("ed25519+mldsa87 state proof signing failed: {err}"))
+    })?;
+    let mut combined = Vec::with_capacity(64 + bundle.pq_signature.len());
+    if let Some(ed_sig) = bundle.ed25519_signature {
+        combined.extend_from_slice(&ed_sig);
+    }
+    combined.extend_from_slice(&bundle.pq_signature);
+    Ok(SignedStateProof {
+        proof,
+        signer_id,
+        signature_algorithm: "ed25519+mldsa87".to_string(),
+        signature_hex: hex::encode(combined),
+        signed_at,
+    })
+}
+
+/// Verify a hybrid `ed25519+mldsa87` [`SignedStateProof`] completely offline; both classical
+/// Ed25519 and post-quantum ML-DSA-87 signatures must verify.
+#[must_use]
+pub fn verify_signed_state_proof_hybrid_ed25519_mldsa87(
+    signed: &SignedStateProof,
+    ed25519_public_key: &[u8; 32],
+    mldsa87_public_key: &[u8],
+) -> StateProofVerification {
+    use stateset_crypto::pqc::{
+        AgileSignatureBundle, AgileSigningPublicKey, SignatureAlgorithm,
+        agile_verify_event_signature,
+    };
+
+    let mut report = verify_state_proof_offline(&signed.proof);
+    if signed.signature_algorithm != "ed25519+mldsa87" {
+        report.errors.push(format!(
+            "unsupported signature_algorithm: expected ed25519+mldsa87, got {}",
+            signed.signature_algorithm
+        ));
+    } else {
+        match (
+            hex::decode(&signed.signature_hex),
+            state_proof_pqc_digest(&signed.proof, &signed.signer_id, signed.signed_at),
+        ) {
+            (Ok(combined), Ok(digest)) if combined.len() > 64 => {
+                let mut ed_sig = [0u8; 64];
+                ed_sig.copy_from_slice(&combined[..64]);
+                let pq_signature = combined[64..].to_vec();
+                let bundle = AgileSignatureBundle {
+                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                    ed25519_signature: Some(ed_sig),
+                    pq_signature,
+                };
+                let public_key = AgileSigningPublicKey {
+                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                    ed25519_public_key: Some(*ed25519_public_key),
+                    pq_public_key: mldsa87_public_key.to_vec(),
+                };
+                if !agile_verify_event_signature(&digest, &bundle, &public_key) {
+                    report.errors.push(
+                        "ed25519+mldsa87 state proof signature verification failed".to_string(),
+                    );
+                }
+            }
+            (Ok(_), Ok(_)) => report
+                .errors
+                .push("invalid ed25519+mldsa87 signature: expected >64 combined bytes".to_string()),
+            (Err(err), _) => report.errors.push(format!("invalid signature_hex: {err}")),
+            (_, Err(err)) => report.errors.push(format!("signing digest error: {err}")),
+        }
+    }
+    report.valid = report.errors.is_empty();
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +899,71 @@ mod tests {
         let rogue_check = verify_quorum_signed_state_proof_ed25519(&rogue_quorum, &trusted, 2);
         assert!(!rogue_check.valid);
         assert_eq!(rogue_check.valid_signers, vec!["cfo@corp"]);
+    }
+
+    #[test]
+    fn cnsa2_mldsa87_and_hybrid_state_proofs_verify_and_reject_tamper() {
+        let leaf = build_state_leaf(
+            "gl_trial_balance",
+            2,
+            serde_json::json!({ "total_debits": "750.00", "total_credits": "750.00" }),
+        )
+        .expect("leaf");
+        let proof = assemble_state_proof(
+            Some("store:cnsa2-pqc".into()),
+            Some("c".repeat(96)),
+            15,
+            true,
+            vec![leaf],
+        )
+        .expect("proof");
+
+        let mldsa_seed = [0x55u8; 32];
+        let wrong_mldsa_seed = [0x66u8; 32];
+        let mldsa_pk = stateset_crypto::pqc::test_vector_ml_dsa_87_public_key(&mldsa_seed);
+        let wrong_mldsa_pk =
+            stateset_crypto::pqc::test_vector_ml_dsa_87_public_key(&wrong_mldsa_seed);
+
+        // 1. Pure CNSA 2.0 Level 5 ML-DSA-87
+        let pqc_signed =
+            sign_state_proof_mldsa87(proof.clone(), "node:cnsa2-1", &mldsa_seed).expect("pqc sign");
+        assert_eq!(pqc_signed.signature_algorithm, "mldsa87");
+        assert!(verify_signed_state_proof_mldsa87(&pqc_signed, &mldsa_pk).valid);
+        assert!(!verify_signed_state_proof_mldsa87(&pqc_signed, &wrong_mldsa_pk).valid);
+
+        let mut pqc_tampered = pqc_signed;
+        pqc_tampered.signer_id = "node:evil".into();
+        assert!(!verify_signed_state_proof_mldsa87(&pqc_tampered, &mldsa_pk).valid);
+
+        // 2. Hybrid Ed25519 + ML-DSA-87
+        let ed_seed = [0x77u8; 32];
+        let ed_pk = SigningKey::from_bytes(&ed_seed).verifying_key().to_bytes();
+        let wrong_ed_pk = SigningKey::from_bytes(&[0x88u8; 32]).verifying_key().to_bytes();
+
+        let hybrid_signed =
+            sign_state_proof_hybrid_ed25519_mldsa87(proof, "node:hybrid-1", &ed_seed, &mldsa_seed)
+                .expect("hybrid sign");
+        assert_eq!(hybrid_signed.signature_algorithm, "ed25519+mldsa87");
+        assert!(
+            verify_signed_state_proof_hybrid_ed25519_mldsa87(&hybrid_signed, &ed_pk, &mldsa_pk)
+                .valid
+        );
+        // Reject if either classical OR PQC key is wrong
+        assert!(
+            !verify_signed_state_proof_hybrid_ed25519_mldsa87(
+                &hybrid_signed,
+                &wrong_ed_pk,
+                &mldsa_pk
+            )
+            .valid
+        );
+        assert!(
+            !verify_signed_state_proof_hybrid_ed25519_mldsa87(
+                &hybrid_signed,
+                &ed_pk,
+                &wrong_mldsa_pk
+            )
+            .valid
+        );
     }
 }
