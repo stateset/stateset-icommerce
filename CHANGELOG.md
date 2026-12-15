@@ -18,6 +18,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Observed Money & Counterparty Binding for `credit.account.create` and
+  `credit.account.adjust_limit`** (`crates/stateset-db/src/kernel/run.rs`,
+  `crates/stateset-db/src/sqlite/kernel_executor/catalog.rs`,
+  `crates/stateset-db/src/postgres/kernel_executor/catalog.rs`,
+  `crates/stateset-db/tests/sqlite_kernel_finance_money_binding.rs`): bound
+  exact `credit_limit`, `currency`, and `customer:<id>` counterparty checks
+  across both SQLite and PostgreSQL (34 money-bound governed commands).
 - **Institutional M-of-N Quorum Ed25519 State Proof Attestations**
   (`crates/stateset-db/src/kernel/state_proof.rs`,
   `cli/bin/stateset-verify.js`, `cli/test/unit/state-proof-verify.test.js`):

@@ -1597,3 +1597,118 @@ fn subscription_enroll_enforces_money_budget_and_customer_counterparty_binding()
     let status = executor.economic_budget_status("budget:sub-1").expect("status").unwrap();
     assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(49.00));
 }
+
+#[test]
+fn credit_account_create_and_adjust_limit_enforce_money_and_counterparty_binding() {
+    use stateset_core::{
+        AdjustCustomerCreditLimit, CreateCreditAccount, CreateCustomer, CreditRepository,
+        CustomerRepository,
+    };
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let customer = db
+        .customers()
+        .create(CreateCustomer {
+            email: "credit-bound@example.com".into(),
+            first_name: "Grace".into(),
+            last_name: "Credit".into(),
+            ..Default::default()
+        })
+        .expect("customer");
+    let customer_cp = format!("customer:{}", customer.id);
+
+    let policy = KernelPolicy::new("finance-money-policy-1")
+        .allow(
+            "credit.account.create",
+            KernelCommandPolicy::requiring(["credit.account.create"])
+                .with_max_amount(Money::new(dec!(5000.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "credit.account.adjust_limit",
+            KernelCommandPolicy::requiring(["credit.account.adjust_limit"])
+                .with_max_amount(Money::new(dec!(10000.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:credit-1", dec!(12000.00));
+
+    let create_payload = CreateCreditAccount {
+        customer_id: customer.id,
+        credit_limit: dec!(2500.00),
+        currency: Some(CurrencyCode::USD),
+        payment_terms: Some("Net 30".into()),
+        risk_rating: None,
+        notes: None,
+    };
+
+    // 1. Mismatched commitment ($100 declared vs $2,500 actual) rejects and rolls back.
+    let bad_create = executor
+        .execute_create_credit_account(&envelope(
+            "credit.account.create",
+            "credit-create-mismatch",
+            ExecutionMode::Apply,
+            create_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:credit-1".into()),
+                amount: Some(Money::new(dec!(100.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad credit create");
+    assert_eq!(bad_create.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_create.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert!(db.credit().get_credit_account_by_customer(customer.id).expect("lookup").is_none());
+
+    // 2. Exact commitment ($2,500 + customer counterparty) succeeds and debits budget.
+    let ok_create = executor
+        .execute_create_credit_account(&envelope(
+            "credit.account.create",
+            "credit-create-ok",
+            ExecutionMode::Apply,
+            create_payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:credit-1".into()),
+                amount: Some(Money::new(dec!(2500.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok credit create");
+    assert_eq!(ok_create.status, ExecutionStatus::Succeeded);
+
+    // 3. Adjust limit with exact commitment ($4,000) succeeds and debits budget.
+    let ok_adjust = executor
+        .execute_adjust_credit_limit(&envelope(
+            "credit.account.adjust_limit",
+            "credit-adjust-ok",
+            ExecutionMode::Apply,
+            AdjustCustomerCreditLimit {
+                customer_id: customer.id,
+                new_limit: dec!(4000.00),
+                reason: "Annual B2B review".into(),
+            },
+            Some(EconomicCommitment {
+                budget_id: Some("budget:credit-1".into()),
+                amount: Some(Money::new(dec!(4000.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok credit adjust");
+    assert_eq!(ok_adjust.status, ExecutionStatus::Succeeded);
+    let acct =
+        db.credit().get_credit_account_by_customer(customer.id).expect("lookup").expect("account");
+    assert_eq!(acct.credit_limit, dec!(4000.00));
+    let status = executor.economic_budget_status("budget:credit-1").expect("status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(6500.00));
+}

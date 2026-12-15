@@ -276,6 +276,8 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "vendor_credits.apply"
             | "payment_obligations.create"
             | "payment_obligations.record_payment"
+            | "credit.account.create"
+            | "credit.account.adjust_limit"
     )
 }
 
@@ -310,6 +312,8 @@ fn supports_observed_counterparty_binding(command_type: &str) -> bool {
             | "vendor_credits.apply"
             | "payment_obligations.create"
             | "payment_obligations.record_payment"
+            | "credit.account.create"
+            | "credit.account.adjust_limit"
     )
 }
 
@@ -419,6 +423,8 @@ mod tests {
             "store_credits.create",
             "prepayments.create",
             "vendor_credits.create",
+            "credit.account.create",
+            "credit.account.adjust_limit",
         ] {
             assert!(
                 supports_observed_money_binding(command_type),
@@ -444,6 +450,8 @@ mod tests {
             "store_credits.create",
             "prepayments.create",
             "vendor_credits.create",
+            "credit.account.create",
+            "credit.account.adjust_limit",
         ] {
             assert!(
                 supports_observed_counterparty_binding(command_type),

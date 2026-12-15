@@ -140,7 +140,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateCreditAccount>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "credit.account.create",
             "credit_account",
@@ -149,7 +149,10 @@ impl PgKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::PgCreditRepository::create_credit_account_in_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.credit_limit;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -160,7 +163,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::AdjustCustomerCreditLimit>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "credit.account.adjust_limit",
             "credit_account",
@@ -174,7 +177,10 @@ impl PgKernelExecutor {
                     &p.reason,
                 )
                 .await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.credit_limit;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await

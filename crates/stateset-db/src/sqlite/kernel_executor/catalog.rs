@@ -141,7 +141,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateCreditAccount>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "credit.account.create",
             "credit_account",
@@ -150,7 +150,10 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteCreditRepository::new(self.pool.clone())
                     .create_credit_account_in_tx(tx, p.clone())?;
-                Ok((result.id.to_string(), result))
+                let amount = result.credit_limit;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -160,7 +163,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::AdjustCustomerCreditLimit>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "credit.account.adjust_limit",
             "credit_account",
@@ -169,7 +172,10 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteCreditRepository::new(self.pool.clone())
                     .adjust_credit_limit_in_tx(tx, p.customer_id, p.new_limit, &p.reason)?;
-                Ok((result.id.to_string(), result))
+                let amount = result.credit_limit;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
