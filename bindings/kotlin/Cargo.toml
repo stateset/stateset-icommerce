@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Kotlin JNI bindings for StateSet Embedded Commerce"
+readme = "README.md"
 
 [lib]
 name = "stateset_kotlin"
