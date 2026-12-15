@@ -78,6 +78,126 @@ function receiptAuditHash(previousHash, requestHash, receipt, algorithm = 'sha25
   );
 }
 
+const STATE_PROOF_SCHEMA_VERSION = 'stateset.state_proof.v1';
+const STATE_PROOF_HASH_ALGORITHM = 'sha384-jcs-v1';
+const STATE_PROOF_LEAF_SEP = Buffer.from('stateset.state_proof.leaf.v1:', 'utf8');
+const STATE_PROOF_NODE_SEP = Buffer.from('stateset.state_proof.node.v1:', 'utf8');
+
+export function computeStateProofLeafSha384(domain, recordCount, summary) {
+  const canonical = canonicalJson({
+    domain,
+    record_count: recordCount,
+    summary,
+  });
+  return createHash('sha384')
+    .update(STATE_PROOF_LEAF_SEP)
+    .update(Buffer.from(canonical, 'utf8'))
+    .digest('hex');
+}
+
+export function computeStateProofMerkleRootSha384(leaves) {
+  if (!Array.isArray(leaves) || leaves.length === 0) {
+    return createHash('sha384')
+      .update(STATE_PROOF_NODE_SEP)
+      .update(Buffer.from('empty', 'utf8'))
+      .digest('hex');
+  }
+  let level = leaves.map((leaf) => {
+    if (typeof leaf.checksum_sha384 !== 'string' || !/^[0-9a-f]{96}$/i.test(leaf.checksum_sha384)) {
+      throw new Error(`leaf ${leaf.domain} checksum must be 96-char hex SHA-384`);
+    }
+    return Buffer.from(leaf.checksum_sha384, 'hex');
+  });
+  while (level.length > 1) {
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      const left = level[i];
+      const right = level[i + 1] ?? left;
+      next.push(
+        createHash('sha384').update(STATE_PROOF_NODE_SEP).update(left).update(right).digest(),
+      );
+    }
+    level = next;
+  }
+  return level[0].toString('hex');
+}
+
+function normalizeDecimalForCompare(raw) {
+  if (typeof raw !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(raw.trim())) return null;
+  const s = raw.trim();
+  const neg = s.startsWith('-');
+  const [intPartRaw, fracRaw = ''] = (neg ? s.slice(1) : s).split('.');
+  const intPart = intPartRaw.replace(/^0+(?=\d)/, '');
+  const fracPart = fracRaw.replace(/0+$/, '');
+  const normalized = fracPart ? `${intPart}.${fracPart}` : intPart;
+  return normalized === '0' ? '0' : `${neg ? '-' : ''}${normalized}`;
+}
+
+/**
+ * Offline verifier for CNSA 2.0 (`sha384-jcs-v1`) store state proof bundles
+ * exported by `SqliteDatabase::export_verifiable_state_proof` or
+ * `PostgresDatabase::export_verifiable_state_proof_async`.
+ */
+export function verifyStateProofOffline(proof) {
+  const errors = [];
+  if (!proof || typeof proof !== 'object') {
+    return { valid: false, expected_root: '', actual_root: '', errors: ['Invalid proof object'] };
+  }
+  if (proof.schema_version !== STATE_PROOF_SCHEMA_VERSION) {
+    errors.push(
+      `unsupported schema_version: expected ${STATE_PROOF_SCHEMA_VERSION}, got ${proof.schema_version}`,
+    );
+  }
+  if (proof.hash_algorithm !== STATE_PROOF_HASH_ALGORITHM) {
+    errors.push(
+      `unsupported hash_algorithm: expected ${STATE_PROOF_HASH_ALGORITHM}, got ${proof.hash_algorithm}`,
+    );
+  }
+  if (proof.audit_chain_valid !== true) {
+    errors.push('kernel audit chain reported invalid');
+  }
+
+  const leaves = Array.isArray(proof.leaves) ? proof.leaves : [];
+  for (let i = 1; i < leaves.length; i++) {
+    if (leaves[i - 1].domain >= leaves[i].domain) {
+      errors.push(`leaves must be strictly sorted by domain (${leaves[i - 1].domain} >= ${leaves[i].domain})`);
+    }
+  }
+
+  for (const leaf of leaves) {
+    const recomputed = computeStateProofLeafSha384(leaf.domain, leaf.record_count, leaf.summary);
+    if (recomputed !== leaf.checksum_sha384) {
+      errors.push(`leaf ${leaf.domain} checksum mismatch: expected ${recomputed}, got ${leaf.checksum_sha384}`);
+    }
+    if (leaf.domain === 'gl_trial_balance') {
+      const debits = normalizeDecimalForCompare(leaf.summary?.total_debits);
+      const credits = normalizeDecimalForCompare(leaf.summary?.total_credits);
+      if (debits === null || credits === null) {
+        errors.push('gl_trial_balance leaf missing valid decimal total_debits/total_credits');
+      } else if (debits !== credits) {
+        errors.push(`gl_trial_balance out of balance: debits ${debits} != credits ${credits}`);
+      }
+    }
+  }
+
+  let actualRoot = '';
+  try {
+    actualRoot = computeStateProofMerkleRootSha384(leaves);
+  } catch (err) {
+    errors.push(`merkle root computation failed: ${err.message}`);
+  }
+  if (actualRoot !== proof.merkle_root_sha384) {
+    errors.push(`merkle root mismatch: expected ${proof.merkle_root_sha384}, got ${actualRoot}`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    expected_root: proof.merkle_root_sha384 || '',
+    actual_root: actualRoot,
+    errors,
+  };
+}
+
 export function checkpointHashIsValid(checkpoint) {
   if (!checkpoint || typeof checkpoint !== 'object') return false;
   if (!SUPPORTED_HASH_ALGORITHMS.has(checkpoint.algorithm)) return false;
@@ -926,6 +1046,7 @@ export function runVerifyCli(argv) {
   let markdownOut = false;
   let cryptoInventory = false;
   let cnsa2Strict = false;
+  let verifyStateProofPath = null;
   let rootDir = null;
   let checkpointPath = null;
   let signedCheckpointPath = null;
@@ -948,6 +1069,8 @@ export function runVerifyCli(argv) {
       cryptoInventory = true;
     } else if (arg === '--cnsa2-strict') {
       cnsa2Strict = true;
+    } else if (arg === '--verify-state-proof') {
+      verifyStateProofPath = argv[++i];
     } else if (arg === '--root') {
       rootDir = argv[++i];
     } else if (arg === '--checkpoint') {
@@ -968,6 +1091,35 @@ export function runVerifyCli(argv) {
       bundlePath = arg;
     } else {
       return { exitCode: 2, stdout: '', stderr: `Unknown option: ${arg}\n${usage()}\n` };
+    }
+  }
+
+  if (verifyStateProofPath) {
+    try {
+      const proof = readJsonFileOrStdin(verifyStateProofPath);
+      const result = verifyStateProofOffline(proof);
+      if (jsonOut) {
+        return {
+          exitCode: result.valid ? 0 : 1,
+          stdout: `${JSON.stringify(result, null, 2)}\n`,
+          stderr: '',
+        };
+      }
+      if (result.valid) {
+        return {
+          exitCode: 0,
+          stdout: `PASS: VALID state proof (${proof.leaves?.length ?? 0} leaves, root=${result.actual_root})\n`,
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `FAIL: ${result.errors.join('; ')}\n`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { exitCode: 2, stdout: '', stderr: `stateset-verify error: ${msg}\n` };
     }
   }
 

@@ -18,6 +18,11 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Offline State Proof CLI Verifier & `stateset-embedded` API**
+  (`cli/bin/stateset-verify.js`, `cli/test/unit/state-proof-verify.test.js`,
+  `crates/stateset-embedded/src/commerce/kernel.rs`): added zero-dependency
+  `stateset-verify --verify-state-proof <file.json>` offline `SHA-384` Merkle
+  state proof verifier and exposed `Commerce::export_verifiable_state_proof()`.
 - **Server Control-Plane Routes for B2B Federation & Autonomous Swarm**
   (`cli/src/server/routes/ops.js`, `bindings/wasm/src/ves_outbox.rs`): wired
   `/api/ops/federation/*`, `GET /api/ops/swarm/playbooks`, and
