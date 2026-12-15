@@ -21,6 +21,8 @@ import {
   computeStateProofLeafSha384,
   computeStateProofMerkleRootSha384,
   signStateProofEd25519,
+  verifyQuorumStateProofOffline,
+  verifyStateProofOffline,
 } from '../../../bin/stateset-verify.js';
 
 export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
@@ -1051,6 +1053,100 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       sendJson(res, 200, proof);
     } catch (err) {
       sendJson(res, 500, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/state-proof/cosign') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    try {
+      const body = (await readJsonBody(req)) || {};
+      const proof = body.proof || body.quorum_state_proof?.proof;
+      if (!proof || typeof proof !== 'object') {
+        sendJson(res, 400, { error: 'Request body must include proof or quorum_state_proof.proof.' });
+        return true;
+      }
+      const proofCheck = verifyStateProofOffline(proof);
+      if (!proofCheck.valid) {
+        sendJson(res, 400, {
+          error: `Refusing to cosign invalid state proof: ${proofCheck.errors.join('; ')}`,
+          verification: proofCheck,
+        });
+        return true;
+      }
+      const seedHex =
+        ctx.stateProofSigningKeyHex || process.env.STATESET_STATE_PROOF_SIGNING_KEY_HEX || '';
+      if (!/^[0-9a-f]{64}$/i.test(seedHex)) {
+        sendJson(res, 400, {
+          error:
+            'Ed25519 state proof cosigning requires a 64-char hex seed in STATESET_STATE_PROOF_SIGNING_KEY_HEX.',
+        });
+        return true;
+      }
+      const signerId =
+        ctx.stateProofSignerId ||
+        process.env.STATESET_STATE_PROOF_SIGNER_ID ||
+        `node:${meta?.serverName || 'default'}`;
+      const existing = Array.isArray(body.existing_signatures)
+        ? body.existing_signatures
+        : Array.isArray(body.quorum_state_proof?.signatures)
+          ? body.quorum_state_proof.signatures
+          : [];
+      if (existing.some((s) => s?.signer_id === signerId)) {
+        sendJson(res, 409, { error: `Signer "${signerId}" has already cosigned this state proof.` });
+        return true;
+      }
+      const threshold = Number.isInteger(body.threshold)
+        ? body.threshold
+        : Number.isInteger(body.quorum_state_proof?.threshold)
+          ? body.quorum_state_proof.threshold
+          : 2;
+      if (threshold < 1) {
+        sendJson(res, 400, { error: 'Quorum threshold must be a positive integer.' });
+        return true;
+      }
+      const { public_key_hex, signed_state_proof } = signStateProofEd25519(proof, signerId, seedHex);
+      const signatures = [
+        ...existing,
+        {
+          signer_id: signed_state_proof.signer_id,
+          signature_algorithm: signed_state_proof.signature_algorithm,
+          signature_hex: signed_state_proof.signature_hex,
+          signed_at: signed_state_proof.signed_at,
+        },
+      ];
+      sendJson(res, 200, {
+        public_key_hex,
+        signer_id: signerId,
+        quorum_state_proof: {
+          proof,
+          threshold,
+          signatures,
+        },
+      });
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/state-proof/verify-quorum') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    try {
+      const body = (await readJsonBody(req)) || {};
+      const quorum = body.quorum_state_proof || body.quorum;
+      const trustedKeys = body.trusted_keys || body.public_keys || {};
+      const requiredThreshold = Number.isInteger(body.required_threshold)
+        ? body.required_threshold
+        : Number.isInteger(quorum?.threshold)
+          ? quorum.threshold
+          : 2;
+      const result = verifyQuorumStateProofOffline(quorum, trustedKeys, requiredThreshold);
+      sendJson(res, result.valid ? 200 : 422, result);
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
     }
     return true;
   }

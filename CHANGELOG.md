@@ -18,6 +18,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Multi-Operator Quorum Cosign & Verification HTTP Endpoints (`POST
+  /api/ops/state-proof/cosign` & `POST /api/ops/state-proof/verify-quorum`)**
+  (`cli/src/server/routes/ops.js`, `cli/test/unit/state-proof-verify.test.js`):
+  added server-side Ed25519 cosigning (refusing tampered proofs with `400` and
+  duplicate cosigners with `409`, using only operator-owned
+  `STATESET_STATE_PROOF_SIGNING_KEY_HEX`) and M-of-N quorum verification (`200`
+  / `422`).
 - **Observed Money & Counterparty Binding for `credit.account.create` and
   `credit.account.adjust_limit`** (`crates/stateset-db/src/kernel/run.rs`,
   `crates/stateset-db/src/sqlite/kernel_executor/catalog.rs`,

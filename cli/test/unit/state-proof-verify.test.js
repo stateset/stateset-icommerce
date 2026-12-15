@@ -313,4 +313,88 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('supports multi-operator M-of-N cosigning and verification via POST /api/ops/state-proof/cosign and /verify-quorum', async () => {
+    const proof = makeValidProof();
+
+    const postOps = async (pathname, body, extraCtx = {}) => {
+      const responses = [];
+      const handled = await handleOpsRoutes(
+        {},
+        {},
+        pathname,
+        'POST',
+        new URL(`http://localhost${pathname}`),
+        {
+          meta: { serverName: 'store:treasury' },
+          requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
+          readJsonBody: async () => body,
+          sendJson: (_res, status, payload) => responses.push({ status, payload }),
+          ...extraCtx,
+        },
+      );
+      assert.equal(handled, true);
+      return responses[0];
+    };
+
+    // 1. Refuse to cosign a tampered proof (400)
+    const tampered = structuredClone(proof);
+    tampered.leaves[0].summary.total_debits = '999.00';
+    const badProofRes = await postOps(
+      '/api/ops/state-proof/cosign',
+      { proof: tampered, threshold: 2 },
+      { stateProofSigningKeyHex: '11'.repeat(32), stateProofSignerId: 'cfo@corp' },
+    );
+    assert.equal(badProofRes.status, 400);
+    assert.match(badProofRes.payload.error, /invalid state proof/i);
+
+    // 2. CFO cosigns (1/2)
+    const cfoRes = await postOps(
+      '/api/ops/state-proof/cosign',
+      { proof, threshold: 2 },
+      { stateProofSigningKeyHex: '11'.repeat(32), stateProofSignerId: 'cfo@corp' },
+    );
+    assert.equal(cfoRes.status, 200);
+    assert.equal(cfoRes.payload.quorum_state_proof.signatures.length, 1);
+
+    // 3. Duplicate CFO cosign is rejected with 409 Conflict
+    const dupRes = await postOps(
+      '/api/ops/state-proof/cosign',
+      { quorum_state_proof: cfoRes.payload.quorum_state_proof },
+      { stateProofSigningKeyHex: '11'.repeat(32), stateProofSignerId: 'cfo@corp' },
+    );
+    assert.equal(dupRes.status, 409);
+
+    // 4. Auditor cosigns (2/2)
+    const audRes = await postOps(
+      '/api/ops/state-proof/cosign',
+      { quorum_state_proof: cfoRes.payload.quorum_state_proof },
+      { stateProofSigningKeyHex: '22'.repeat(32), stateProofSignerId: 'auditor@big4' },
+    );
+    assert.equal(audRes.status, 200);
+    assert.equal(audRes.payload.quorum_state_proof.signatures.length, 2);
+
+    // 5. Verify 2-of-2 quorum via POST /api/ops/state-proof/verify-quorum -> 200 OK
+    const trustedKeys = {
+      'cfo@corp': cfoRes.payload.public_key_hex,
+      'auditor@big4': audRes.payload.public_key_hex,
+    };
+    const verifyOk = await postOps('/api/ops/state-proof/verify-quorum', {
+      quorum_state_proof: audRes.payload.quorum_state_proof,
+      trusted_keys: trustedKeys,
+      required_threshold: 2,
+    });
+    assert.equal(verifyOk.status, 200);
+    assert.equal(verifyOk.payload.valid, true);
+    assert.deepEqual(verifyOk.payload.valid_signers, ['cfo@corp', 'auditor@big4']);
+
+    // 6. Requiring 3-of-3 returns 422 Unprocessable Entity
+    const verifyShort = await postOps('/api/ops/state-proof/verify-quorum', {
+      quorum_state_proof: audRes.payload.quorum_state_proof,
+      trusted_keys: trustedKeys,
+      required_threshold: 3,
+    });
+    assert.equal(verifyShort.status, 422);
+    assert.equal(verifyShort.payload.valid, false);
+  });
 });
