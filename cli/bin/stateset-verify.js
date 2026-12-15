@@ -635,7 +635,8 @@ export function buildCryptoInventory(options = {}) {
     ],
     [
       'Transport Security',
-      httpTransportRs?.includes('kx_group::X25519'),
+      !(cnsa2Strict && httpTransportRs?.includes('cnsa2_strict_tls_provider')) &&
+        httpTransportRs?.includes('kx_group::X25519'),
       'Rust TLS provider keeps X25519MLKEM768, X25519 and ChaCha20-Poly1305 as fallbacks',
     ],
     [
@@ -645,12 +646,17 @@ export function buildCryptoInventory(options = {}) {
     ],
     [
       'x402 Payment Intents',
-      hasX402MlDsa87 && x402Rs.includes('Ed25519'),
+      !(cnsa2Strict && x402Rs?.includes('STATESET_CNSA2_STRICT')) &&
+        hasX402MlDsa87 &&
+        x402Rs.includes('Ed25519'),
       'Ed25519 and Ed25519 hybrids are accepted unless the caller checks is_cnsa2_compliant',
     ],
     [
       'Trust Kernel Authority',
-      hasEconomicPq && hasKernelPq && economicRs.includes('Ed25519'),
+      !(cnsa2Strict && economicRs?.includes('STATESET_CNSA2_STRICT')) &&
+        hasEconomicPq &&
+        hasKernelPq &&
+        economicRs.includes('Ed25519'),
       'Ed25519 and Ed25519 hybrids are accepted unless CNSA 2.0 verification is requested',
     ],
     [

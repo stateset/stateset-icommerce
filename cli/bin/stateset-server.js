@@ -88,7 +88,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
                              Inspect or operate on live commerce store data
   ${chalk.yellow('webhooks')} [ls|add|remove]   Manage verified inbound commerce webhook sources
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
-  ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve] Manage multi-store & offline POS VES sync
+  ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve|replay] Manage multi-store & offline POS VES sync
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report|refund|refunds|labels|pickups|pickup-complete]
@@ -3262,8 +3262,17 @@ async function cmdSync(positionals, values) {
     return;
   }
 
+  if (sub === 'replay') {
+    const data = await apiRequest(conn, '/api/ops/sync/replay', {
+      method: 'POST',
+      body: { dryRun: !values.apply, limit: values.limit ? Number(values.limit) : 100 },
+    });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
   throw new Error(
-    `Unknown sync subcommand "${sub}". Expected: status, events, verify, push, pull, conflicts, resolve`,
+    `Unknown sync subcommand "${sub}". Expected: status, events, verify, push, pull, conflicts, resolve, replay`,
   );
 }
 

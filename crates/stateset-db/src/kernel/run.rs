@@ -318,6 +318,9 @@ fn supports_observed_quantity_binding(command_type: &str) -> bool {
             | "receiving.put_away.create"
             | "transfers.create"
             | "transfers.receive_line"
+            | "backorders.create"
+            | "backorders.fulfill"
+            | "backorders.allocate"
     )
 }
 

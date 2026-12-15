@@ -239,7 +239,8 @@ observed identity mapping.
 Quantity ceilings (`max_quantity`) bind to observed unit counts on
 `inventory.item.create`, `inventory.reserve`, `inventory.reservation.confirm`,
 `checkout.commit`, `orders.ship`, `receiving.items.receive`,
-`receiving.put_away.create`, `transfers.create`, and `transfers.receive_line`.
+`receiving.put_away.create`, `transfers.create`, `transfers.receive_line`,
+`backorders.create`, `backorders.fulfill`, and `backorders.allocate`.
 Other commands with `max_quantity` fail closed with
 `policy.quantity_binding_unsupported`.
 

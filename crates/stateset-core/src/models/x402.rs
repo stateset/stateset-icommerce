@@ -960,7 +960,15 @@ impl X402PaymentIntent {
     }
 
     /// Verify the configured x402 signature against the sequencer-compatible hash.
+    ///
+    /// When `STATESET_CNSA2_STRICT=1` is set in the process environment, any
+    /// signature scheme that is not CNSA 2.0 compliant (`ML-DSA-87` alone) fails closed.
     pub fn verify_signature(&self) -> Result<bool, X402CryptoError> {
+        if std::env::var("STATESET_CNSA2_STRICT").is_ok_and(|v| v == "1")
+            && !self.signature_scheme().is_cnsa2_compliant()
+        {
+            return Ok(false);
+        }
         let signing_hash = self.sequencer_signing_hash();
 
         let stored_hash =

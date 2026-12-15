@@ -61,10 +61,31 @@ impl std::fmt::Debug for SequencerHttpTransport {
     }
 }
 
+/// Build a strict CNSA 2.0 Level 5 `rustls` crypto provider admitting ONLY
+/// `MLKEM1024` / `SECP384R1` key exchange and `TLS13_AES_256_GCM_SHA384`
+/// (no classical `X25519`, no `ChaCha20-Poly1305`, no `AES-128`).
+#[must_use]
+pub fn cnsa2_strict_tls_provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::MLKEM1024,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+    ];
+    provider.cipher_suites =
+        vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
+    provider
+}
+
 /// Build the CNSA 2.0 Level 5 `rustls` crypto provider preferring `MLKEM1024`
 /// (NIST Category 5) first, `X25519MLKEM768` (IETF hybrid PQ) second, and
 /// `TLS13_AES_256_GCM_SHA384` (CNSA 2.0 cipher suite) first.
+///
+/// When `STATESET_CNSA2_STRICT=1` is set, delegates to [`cnsa2_strict_tls_provider`]
+/// so no classical `X25519` or `ChaCha20-Poly1305` fallbacks are offered.
 fn cnsa2_tls_provider() -> rustls::crypto::CryptoProvider {
+    if std::env::var("STATESET_CNSA2_STRICT").is_ok_and(|v| v == "1") {
+        return cnsa2_strict_tls_provider();
+    }
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.kx_groups = vec![
         rustls::crypto::aws_lc_rs::kx_group::MLKEM1024,

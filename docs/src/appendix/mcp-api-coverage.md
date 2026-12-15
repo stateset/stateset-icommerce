@@ -19,7 +19,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
-| Audited methods | 837 |
+| Audited methods | 808 |
 | Mapped audited methods | 668 |
 | Fully covered | no |
 
@@ -100,38 +100,38 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 
 | Class | Methods | Mapped | Uncovered | Stale mappings | Invalid tool refs |
 | --- | --- | --- | --- | --- | --- |
-| `AccountsPayable` | 37 | 32 | 5 | 0 | 0 |
+| `AccountsPayable` | 36 | 32 | 4 | 0 | 0 |
 | `AccountsReceivable` | 27 | 24 | 3 | 0 | 0 |
 | `Analytics` | 14 | 14 | 0 | 0 | 0 |
 | `Backorders` | 21 | 21 | 0 | 0 | 0 |
-| `Bom` | 13 | 9 | 4 | 0 | 0 |
+| `Bom` | 12 | 9 | 3 | 0 | 0 |
 | `Carts` | 33 | 33 | 0 | 0 | 0 |
-| `CostAccounting` | 29 | 18 | 11 | 0 | 0 |
+| `CostAccounting` | 25 | 18 | 7 | 0 | 0 |
 | `Credit` | 29 | 18 | 11 | 0 | 0 |
 | `CurrencyOperations` | 17 | 17 | 0 | 0 | 0 |
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
 | `Fulfillment` | 44 | 27 | 17 | 0 | 0 |
-| `GeneralLedger` | 37 | 35 | 2 | 0 | 0 |
+| `GeneralLedger` | 36 | 35 | 1 | 0 | 0 |
 | `Inventory` | 16 | 16 | 0 | 0 | 0 |
 | `Invoices` | 22 | 14 | 8 | 0 | 0 |
-| `Lots` | 31 | 19 | 12 | 0 | 0 |
+| `Lots` | 29 | 19 | 10 | 0 | 0 |
 | `Orders` | 18 | 15 | 3 | 0 | 0 |
-| `Payments` | 27 | 22 | 5 | 0 | 0 |
+| `Payments` | 24 | 22 | 2 | 0 | 0 |
 | `Products` | 17 | 17 | 0 | 0 | 0 |
 | `Promotions` | 20 | 20 | 0 | 0 | 0 |
-| `PurchaseOrders` | 26 | 17 | 9 | 0 | 0 |
-| `Quality` | 33 | 27 | 6 | 0 | 0 |
-| `Receiving` | 22 | 20 | 2 | 0 | 0 |
+| `PurchaseOrders` | 25 | 17 | 8 | 0 | 0 |
+| `Quality` | 32 | 27 | 5 | 0 | 0 |
+| `Receiving` | 21 | 20 | 1 | 0 | 0 |
 | `Returns` | 15 | 13 | 2 | 0 | 0 |
-| `Serials` | 31 | 15 | 16 | 0 | 0 |
+| `Serials` | 30 | 15 | 15 | 0 | 0 |
 | `Shipments` | 23 | 22 | 1 | 0 | 0 |
-| `Subscriptions` | 33 | 30 | 3 | 0 | 0 |
+| `Subscriptions` | 30 | 30 | 0 | 0 | 0 |
 | `Tax` | 21 | 21 | 0 | 0 | 0 |
-| `Warehouse` | 43 | 28 | 15 | 0 | 0 |
+| `Warehouse` | 39 | 28 | 11 | 0 | 0 |
 | `Warranties` | 24 | 18 | 6 | 0 | 0 |
-| `WorkOrders` | 24 | 14 | 10 | 0 | 0 |
-| `X402` | 65 | 47 | 18 | 0 | 0 |
+| `WorkOrders` | 23 | 14 | 9 | 0 | 0 |
+| `X402` | 60 | 47 | 13 | 0 | 0 |
 
 ## Uncovered Commerce Getters
 
@@ -145,13 +145,11 @@ None.
 
 - `AccountsPayable.addBillItem`
 - `AccountsPayable.clearPayment`
-- `AccountsPayable.deleteBill`
 - `AccountsPayable.removeBillItem`
 - `AccountsPayable.updateBill`
 - `AccountsReceivable.logCollectionActivity`
 - `AccountsReceivable.sendDunningLetter`
 - `AccountsReceivable.updateCollectionStatus`
-- `Bom.delete`
 - `Bom.removeComponent`
 - `Bom.update`
 - `Bom.updateComponent`
@@ -160,12 +158,8 @@ None.
 - `CostAccounting.calculateRollup`
 - `CostAccounting.createAdjustment`
 - `CostAccounting.createCostLayer`
-- `CostAccounting.issueFifo`
-- `CostAccounting.issueLifo`
-- `CostAccounting.recordCostTransaction`
 - `CostAccounting.recordVariance`
 - `CostAccounting.rejectAdjustment`
-- `CostAccounting.transactionCogs`
 - `Credit.applyPayment`
 - `Credit.chargeCredit`
 - `Credit.placeHold`
@@ -194,7 +188,6 @@ None.
 - `Fulfillment.printLabel`
 - `Fulfillment.reportShort`
 - `Fulfillment.startPack`
-- `GeneralLedger.deleteAccount`
 - `GeneralLedger.updateAccount`
 - `Invoices.addItem`
 - `Invoices.dispute`
@@ -208,8 +201,6 @@ None.
 - `Lots.adjust`
 - `Lots.confirmReservation`
 - `Lots.consume`
-- `Lots.delete`
-- `Lots.deleteCertificate`
 - `Lots.merge`
 - `Lots.releaseReservation`
 - `Lots.reserve`
@@ -219,15 +210,11 @@ None.
 - `Orders.addItem`
 - `Orders.removeItem`
 - `Orders.removeItemWith`
-- `Payments.createPaymentMethod`
-- `Payments.deletePaymentMethod`
 - `Payments.markProcessing`
-- `Payments.setDefaultPaymentMethod`
 - `Payments.update`
 - `PurchaseOrders.acknowledge`
 - `PurchaseOrders.addItem`
 - `PurchaseOrders.complete`
-- `PurchaseOrders.deleteSupplier`
 - `PurchaseOrders.hold`
 - `PurchaseOrders.removeItem`
 - `PurchaseOrders.update`
@@ -236,17 +223,14 @@ None.
 - `Quality.cancelNcr`
 - `Quality.createDefectCode`
 - `Quality.deactivateDefectCode`
-- `Quality.deleteInspection`
 - `Quality.recordInspectionResult`
 - `Quality.updateInspection`
-- `Receiving.deleteReceipt`
 - `Receiving.updateReceipt`
 - `Returns.setItemDisposition`
 - `Returns.update`
 - `Serials.activate`
 - `Serials.changeStatus`
 - `Serials.confirmReservation`
-- `Serials.delete`
 - `Serials.markReturned`
 - `Serials.markShipped`
 - `Serials.moveSerial`
@@ -260,17 +244,10 @@ None.
 - `Serials.update`
 - `Serials.validate`
 - `Shipments.addEvent`
-- `Subscriptions.createBillingCycle`
-- `Subscriptions.markCycleFailed`
-- `Subscriptions.updateBillingCycleStatus`
 - `Warehouse.adjustBinLevel`
 - `Warehouse.adjustInventory`
 - `Warehouse.createBin`
 - `Warehouse.createZone`
-- `Warehouse.deleteBin`
-- `Warehouse.deleteLocation`
-- `Warehouse.deleteWarehouse`
-- `Warehouse.deleteZone`
 - `Warehouse.moveBetweenBins`
 - `Warehouse.moveInventory`
 - `Warehouse.reconcileBins`
@@ -288,25 +265,19 @@ None.
 - `WorkOrders.addTask`
 - `WorkOrders.completeTask`
 - `WorkOrders.consumeMaterial`
-- `WorkOrders.delete`
 - `WorkOrders.hold`
 - `WorkOrders.removeTask`
 - `WorkOrders.resume`
 - `WorkOrders.startTask`
 - `WorkOrders.updateTask`
-- `X402.acknowledgeAgentMessage`
 - `X402.cancelIntent`
 - `X402.chargeCreditTerms`
 - `X402.confirmDelivery`
 - `X402.createCreditTerms`
-- `X402.deleteAgent`
-- `X402.failAgentMessage`
 - `X402.getAgentMessage`
 - `X402.getCreditTerms`
-- `X402.linkPurchaseToOrder`
 - `X402.listCreditTerms`
 - `X402.listCreditTermsEntries`
-- `X402.markFailed`
 - `X402.reactivateAgent`
 - `X402.recordCreditTermsPayment`
 - `X402.suspendAgent`

@@ -6,6 +6,9 @@
 #
 # Usage:
 #   caddy run --config cli/deploy/personal-agents/Caddyfile
+#
+# Strict CNSA 2.0 mode (ML-KEM-1024 + P-384 only, no X25519):
+#   STATESET_TLS_CURVES="mlkem1024 secp384r1" caddy run --config cli/deploy/personal-agents/Caddyfile
 
 {
 	auto_https disable_redirects
@@ -14,7 +17,7 @@
 {$STATESET_PUBLIC_DOMAIN:localhost} {
 	tls {
 		protocols tls1.3
-		curves x25519mlkem768 x25519 secp384r1
+		curves {$STATESET_TLS_CURVES:x25519mlkem768 x25519 secp384r1}
 	}
 
 	header {
