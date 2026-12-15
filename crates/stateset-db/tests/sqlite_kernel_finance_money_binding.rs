@@ -1326,3 +1326,184 @@ fn orders_create_enforces_money_budget_and_customer_counterparty_binding() {
     let status = executor.economic_budget_status("budget:orders-1").expect("status").unwrap();
     assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(95.00));
 }
+
+#[test]
+fn ap_bill_approve_and_payment_run_lifecycle_enforce_money_binding() {
+    use stateset_core::{
+        AccountsPayableRepository, ApproveBill, BillRunTarget, BillStatus, CreateBill,
+        CreateBillItem, CreatePaymentRun, CreateSupplier, PaymentMethodAP, PaymentRunStatus,
+        PurchaseOrderRepository,
+    };
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let supplier = db
+        .purchase_orders()
+        .create_supplier(CreateSupplier {
+            name: "AP Lifecycle Vendor".into(),
+            ..Default::default()
+        })
+        .expect("supplier");
+    let bill = db
+        .accounts_payable()
+        .create_bill(CreateBill {
+            supplier_id: supplier.id,
+            bill_number: Some("BILL-LIFE-001".into()),
+            bill_date: Some(Utc::now()),
+            due_date: Utc::now() + Duration::days(30),
+            currency: Some(CurrencyCode::USD),
+            items: vec![CreateBillItem {
+                description: "Hosting".into(),
+                quantity: dec!(1),
+                unit_price: dec!(120.00),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("bill");
+
+    let supplier_cp = format!("supplier:{}", supplier.id);
+    let policy = KernelPolicy::new("finance-money-policy-1")
+        .allow(
+            "ap.bill.approve",
+            KernelCommandPolicy::requiring(["ap.bill.approve"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .for_counterparties([supplier_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "ap.run.approve",
+            KernelCommandPolicy::requiring(["ap.run.approve"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .with_budget(),
+        )
+        .allow(
+            "ap.run.process",
+            KernelCommandPolicy::requiring(["ap.run.process"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:ap-life-1", dec!(500.00));
+
+    // 1. ap.bill.approve mismatch rejects and leaves bill Draft.
+    let bad_approve = executor
+        .execute_approve_bill(&envelope(
+            "ap.bill.approve",
+            "ap-bill-approve-bad",
+            ExecutionMode::Apply,
+            ApproveBill { bill_id: bill.id, override_reason: None },
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ap-life-1".into()),
+                amount: Some(Money::new(dec!(10.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad approve bill");
+    assert_eq!(bad_approve.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_approve.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert_eq!(
+        db.accounts_payable().get_bill(bill.id).expect("bill").unwrap().status,
+        BillStatus::Draft
+    );
+
+    // 2. ap.bill.approve truthful commitment approves bill.
+    let ok_approve = executor
+        .execute_approve_bill(&envelope(
+            "ap.bill.approve",
+            "ap-bill-approve-ok",
+            ExecutionMode::Apply,
+            ApproveBill { bill_id: bill.id, override_reason: None },
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ap-life-1".into()),
+                amount: Some(Money::new(dec!(120.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(supplier_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok approve bill");
+    assert_eq!(ok_approve.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        db.accounts_payable().get_bill(bill.id).expect("bill").unwrap().status,
+        BillStatus::Approved
+    );
+
+    let run = db
+        .accounts_payable()
+        .create_payment_run(CreatePaymentRun {
+            payment_date: Utc::now(),
+            payment_method: PaymentMethodAP::Ach,
+            bill_ids: vec![bill.id],
+            notes: None,
+            created_by: Some("user:ap-clerk".into()),
+        })
+        .expect("payment run");
+
+    // 3. ap.run.approve mismatch rejects and leaves run Draft.
+    let bad_run_approve = executor
+        .execute_approve_bill_payment_run(&envelope(
+            "ap.run.approve",
+            "ap-run-approve-bad",
+            ExecutionMode::Apply,
+            BillRunTarget { run_id: run.id },
+            money_commitment("budget:ap-life-1", dec!(5.00), CurrencyCode::USD),
+        ))
+        .expect("bad run approve");
+    assert_eq!(bad_run_approve.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_run_approve.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert_eq!(
+        db.accounts_payable().get_payment_run(run.id).expect("run").unwrap().status,
+        PaymentRunStatus::Draft
+    );
+
+    // 4. ap.run.approve truthful commitment succeeds.
+    let ok_run_approve = executor
+        .execute_approve_bill_payment_run(&envelope(
+            "ap.run.approve",
+            "ap-run-approve-ok",
+            ExecutionMode::Apply,
+            BillRunTarget { run_id: run.id },
+            money_commitment("budget:ap-life-1", dec!(120.00), CurrencyCode::USD),
+        ))
+        .expect("ok run approve");
+    assert_eq!(ok_run_approve.status, ExecutionStatus::Succeeded);
+
+    // 5. ap.run.process mismatch rejects and rolls back disbursement.
+    let bad_run_process = executor
+        .execute_process_bill_payment_run(&envelope(
+            "ap.run.process",
+            "ap-run-process-bad",
+            ExecutionMode::Apply,
+            BillRunTarget { run_id: run.id },
+            money_commitment("budget:ap-life-1", dec!(5.00), CurrencyCode::USD),
+        ))
+        .expect("bad run process");
+    assert_eq!(bad_run_process.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_run_process.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert_eq!(
+        db.accounts_payable().get_payment_run(run.id).expect("run").unwrap().status,
+        PaymentRunStatus::Approved
+    );
+
+    // 6. ap.run.process truthful commitment completes payment run and debits total $360 ($120 x 3).
+    let ok_run_process = executor
+        .execute_process_bill_payment_run(&envelope(
+            "ap.run.process",
+            "ap-run-process-ok",
+            ExecutionMode::Apply,
+            BillRunTarget { run_id: run.id },
+            money_commitment("budget:ap-life-1", dec!(120.00), CurrencyCode::USD),
+        ))
+        .expect("ok run process");
+    assert_eq!(ok_run_process.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        db.accounts_payable().get_payment_run(run.id).expect("run").unwrap().status,
+        PaymentRunStatus::Completed
+    );
+    let status = executor.economic_budget_status("budget:ap-life-1").expect("status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(360.00));
+}

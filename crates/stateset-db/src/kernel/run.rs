@@ -250,8 +250,11 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "payments.create_refund"
             | "subscriptions.charge"
             | "ap.bill.create"
+            | "ap.bill.approve"
             | "ap.payment.create"
             | "ap.run.create"
+            | "ap.run.approve"
+            | "ap.run.process"
             | "ar.write_off.create"
             | "ar.credit_memo.create"
             | "ar.credit_memo.apply"
@@ -282,6 +285,7 @@ fn supports_observed_counterparty_binding(command_type: &str) -> bool {
             | "payments.create_refund"
             | "subscriptions.charge"
             | "ap.bill.create"
+            | "ap.bill.approve"
             | "ap.payment.create"
             | "ar.write_off.create"
             | "ar.credit_memo.create"
@@ -387,8 +391,11 @@ mod tests {
         for command_type in [
             "orders.create",
             "ap.bill.create",
+            "ap.bill.approve",
             "ap.payment.create",
             "ap.run.create",
+            "ap.run.approve",
+            "ap.run.process",
             "ar.write_off.create",
             "ar.credit_memo.create",
             "ar.credit_memo.apply",
@@ -409,6 +416,7 @@ mod tests {
         for command_type in [
             "orders.create",
             "ap.bill.create",
+            "ap.bill.approve",
             "ap.payment.create",
             "ar.write_off.create",
             "ar.credit_memo.create",

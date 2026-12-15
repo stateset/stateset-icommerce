@@ -277,17 +277,26 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<ApproveBill>,
     ) -> Result<ExecutionReceipt<Bill>> {
-        self.repository_step(command, "ap.bill.approve", "bill", "ap.bill.approve.v1", async |tx| {
-            let p = &command.payload;
-            let result = ApRepo::approve_bill_tx(
-                tx,
-                p.bill_id,
-                p.override_reason.as_deref(),
-                Some(&command.principal.id),
-            )
-            .await?;
-            Ok((result.id.to_string(), result))
-        })
+        self.repository_money_step(
+            command,
+            "ap.bill.approve",
+            "bill",
+            "ap.bill.approve.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = ApRepo::approve_bill_tx(
+                    tx,
+                    p.bill_id,
+                    p.override_reason.as_deref(),
+                    Some(&command.principal.id),
+                )
+                .await?;
+                let amount = result.total_amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
         .await
     }
 
@@ -1257,7 +1266,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::BillRunTarget>,
     ) -> Result<ExecutionReceipt<stateset_core::PaymentRun>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ap.run.approve",
             "ap_payment_run",
@@ -1266,7 +1275,9 @@ impl PgKernelExecutor {
                 let p = &command.payload;
                 let result =
                     ApRepo::approve_payment_run_tx(tx, p.run_id, &command.principal.id).await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.total_amount;
+                let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
         .await
@@ -1277,7 +1288,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::BillRunTarget>,
     ) -> Result<ExecutionReceipt<stateset_core::PaymentRun>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ap.run.process",
             "ap_payment_run",
@@ -1285,7 +1296,9 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = ApRepo::process_payment_run_tx(tx, p.run_id).await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.total_amount;
+                let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
         .await
