@@ -6,6 +6,23 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Security
+
+- **Dotnet Binding `System.Text.Json` Security Patch**
+  (`bindings/dotnet/dotnet/StateSet/StateSet.csproj`): bumped
+  `System.Text.Json` from `10.0.12` to `10.0.16` to remediate Dependabot
+  high-severity alerts #263 and #264 (`CVE-2026-128145`, `CVE-2026-136570`).
+
+### Added
+
+- **Live Two-Node Multi-Store POS Edge-to-Hub VES Sync E2E Test**
+  (`cli/test/integration/server-ves-sync-e2e.test.js`,
+  `scripts/ci/verify_local_release.sh`): spins up two live HTTP server nodes
+  (Edge POS + Hub) under CNSA 2.0 (`sha384-jcs-v1`) and verifies EventBus
+  outbox capture, HTTP hash-chain verification, live push/ingest with Bearer
+  auth, preview + idempotent apply replay into Hub Commerce, divergent conflict
+  resolution, and `/api/server/doctor` health checks.
+
 ## [2.4.0] - 2026-12-14
 
 [Release notes](docs/releases/2.4.0.md)
