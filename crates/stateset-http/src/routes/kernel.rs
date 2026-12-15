@@ -217,25 +217,81 @@ pub fn router() -> Router<AppState> {
         .route("/kernel/budgets/{budget_id}/commitments", get(list_economic_budget_commitments))
 }
 
+/// Query parameters for `GET /api/v1/kernel/state-proof`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ExportStateProofQuery {
+    /// When `true`, sign the exported state proof with Ed25519 using
+    /// `STATESET_STATE_PROOF_SIGNING_KEY_HEX` (fails closed with 400 if unset).
+    #[serde(default)]
+    pub sign: bool,
+}
+
 /// `GET /api/v1/kernel/state-proof` — export an offline-verifiable CNSA 2.0
 /// (`SHA-384`) Merkle state proof bundle over the store's audit chain, orders,
 /// inventory, and General Ledger trial balance.
+///
+/// Pass `?sign=true` to wrap the proof in an Ed25519-attested envelope
+/// (`{ public_key_hex, signed_state_proof }`) signed with
+/// `STATESET_STATE_PROOF_SIGNING_KEY_HEX` (fails closed with `400` if unset).
 #[tracing::instrument(skip(state, headers))]
 pub(crate) async fn export_state_proof(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<ExportStateProofQuery>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
     let tenant_id = tenant_id_from_headers(&headers);
+    let seed_hex = std::env::var("STATESET_STATE_PROOF_SIGNING_KEY_HEX").ok();
+    let signer_id = std::env::var("STATESET_STATE_PROOF_SIGNER_ID").ok();
+    let value =
+        export_state_proof_with_signing(&state, tenant_id, query.sign, seed_hex, signer_id).await?;
+    Ok(Json(value))
+}
+
+async fn export_state_proof_with_signing(
+    state: &AppState,
+    tenant_id: Option<String>,
+    sign: bool,
+    seed_hex: Option<String>,
+    signer_id: Option<String>,
+) -> Result<serde_json::Value, HttpError> {
     let store_id = tenant_id.clone();
-    let proof = state
+    if sign {
+        let seed_hex = seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            HttpError::BadRequest(
+                "Ed25519 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_SIGNING_KEY_HEX"
+                    .into(),
+            )
+        })?;
+        let signer = signer_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("node:{}", store_id.as_deref().unwrap_or("default")));
+        return state
+            .run_blocking(tenant_id.as_deref(), move |commerce| {
+                let (public_key_hex, signed_state_proof) = commerce
+                    .export_signed_state_proof_ed25519_hex(store_id.as_deref(), signer, &seed_hex)
+                    .map_err(|err| match err {
+                        stateset_core::CommerceError::ValidationError(msg) => {
+                            HttpError::BadRequest(msg)
+                        }
+                        other => HttpError::from(other),
+                    })?;
+                Ok(serde_json::json!({
+                    "public_key_hex": public_key_hex,
+                    "signed_state_proof": signed_state_proof,
+                }))
+            })
+            .await;
+    }
+
+    state
         .run_blocking(tenant_id.as_deref(), move |commerce| {
             let p = commerce.export_verifiable_state_proof(store_id.as_deref())?;
             serde_json::to_value(p).map_err(|err| {
                 HttpError::InternalError(format!("state proof serialization failed: {err}"))
             })
         })
-        .await?;
-    Ok(Json(proof))
+        .await
 }
 
 /// `GET /api/v1/kernel/audit` — recompute the receipt audit chain.
@@ -623,5 +679,50 @@ mod tests {
         )
         .await;
         assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn kernel_state_proof_http_export_and_ed25519_signing() {
+        let router = test_router();
+
+        // 1. Unsigned GET /api/v1/kernel/state-proof -> 200 OK
+        let (status, proof_json) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/state-proof")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "proof: {proof_json}");
+        assert_eq!(proof_json["schema_version"], "stateset.state_proof.v1");
+        assert_eq!(proof_json["hash_algorithm"], "sha384-jcs-v1");
+        assert_eq!(proof_json["merkle_root_sha384"].as_str().map(str::len), Some(96));
+
+        // 2. Signed request with no seed fails closed (400 Bad Request)
+        let state = AppState::new(stateset_embedded::Commerce::in_memory().expect("in-memory"));
+        let err = export_state_proof_with_signing(&state, None, true, None, None)
+            .await
+            .expect_err("must fail closed without signing seed");
+        assert!(matches!(err, HttpError::BadRequest(_)));
+
+        // 3. Signed request with valid 32-byte hex seed returns { public_key_hex, signed_state_proof }
+        let signed_payload = export_state_proof_with_signing(
+            &state,
+            None,
+            true,
+            Some("42".repeat(32)),
+            Some("operator:http-node".into()),
+        )
+        .await
+        .expect("signed proof");
+        assert_eq!(
+            signed_payload["public_key_hex"],
+            "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+        );
+        assert_eq!(signed_payload["signed_state_proof"]["signature_algorithm"], "ed25519");
+        assert_eq!(signed_payload["signed_state_proof"]["signer_id"], "operator:http-node");
     }
 }

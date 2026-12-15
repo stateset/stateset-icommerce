@@ -338,6 +338,20 @@ impl Commerce {
         let proof = self.export_verifiable_state_proof(store_id)?;
         stateset_db::kernel::sign_state_proof_ed25519_from_seed(proof, signer_id, signing_key_seed)
     }
+
+    /// Export and Ed25519-sign a state proof from a 64-character hex signing seed,
+    /// returning `(public_key_hex, SignedStateProof)`.
+    pub fn export_signed_state_proof_ed25519_hex(
+        &self,
+        store_id: Option<&str>,
+        signer_id: impl Into<String>,
+        signing_key_seed_hex: &str,
+    ) -> Result<(String, stateset_db::kernel::SignedStateProof), CommerceError> {
+        let seed = stateset_db::kernel::parse_ed25519_seed_hex(signing_key_seed_hex)?;
+        let public_key_hex = stateset_db::kernel::ed25519_public_key_hex_from_seed(&seed);
+        let signed = self.export_signed_state_proof_ed25519(store_id, signer_id, &seed)?;
+        Ok((public_key_hex, signed))
+    }
 }
 
 #[cfg(test)]

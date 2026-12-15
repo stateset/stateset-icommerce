@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Rust HTTP Signed State Proof Export (`GET /api/v1/kernel/state-proof?sign=true`)**
+  (`crates/stateset-http/src/routes/kernel.rs`,
+  `crates/stateset-embedded/src/commerce/kernel.rs`,
+  `crates/stateset-db/src/kernel/state_proof.rs`): added fail-closed `?sign=true`
+  Ed25519 state proof attestation to the Rust Axum HTTP API matching the Node
+  `{ public_key_hex, signed_state_proof }` wire contract, plus
+  `Commerce::export_signed_state_proof_ed25519_hex`,
+  `ed25519_public_key_hex_from_seed`, and `parse_ed25519_seed_hex`.
 - **Live Ed25519 Signed State Proof Export (`GET /api/ops/state-proof?sign=true`,
   `stateset-server proof --sign --verify`, & `Commerce::export_signed_state_proof_ed25519`)**
   (`crates/stateset-db/src/kernel/state_proof.rs`,
