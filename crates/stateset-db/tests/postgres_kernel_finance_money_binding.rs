@@ -460,3 +460,213 @@ async fn pg_payment_obligation_and_transfer_quantity_binding_parity() {
         .expect("ok qty transfer");
     assert_eq!(qty_ok.status, ExecutionStatus::Succeeded);
 }
+
+#[tokio::test]
+async fn pg_inventory_adjust_and_ar_credit_memo_binding_parity() {
+    use stateset_core::{
+        AdjustInventory, ApplyCreditMemo, CreateCreditMemo, CreateCustomer, CreateInventoryItem,
+        CreateInvoice, CreateInvoiceItem, CreditMemoReason,
+    };
+
+    let db = require_db!();
+    let suffix = Uuid::new_v4();
+    let sku = format!("PG-ADJ-{}", &suffix.to_string()[..8]);
+
+    db.inventory()
+        .create_item_async(CreateInventoryItem {
+            sku: sku.clone(),
+            name: "PG Quantity Bound Widget".into(),
+            initial_quantity: Some(dec!(100)),
+            ..Default::default()
+        })
+        .await
+        .expect("pg inventory item");
+
+    let customer = db
+        .customers()
+        .create_async(CreateCustomer {
+            email: format!("pg-ar-cm-{suffix}@example.com"),
+            first_name: "Pg".into(),
+            last_name: "Credit".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("pg customer");
+    let invoice = db
+        .invoices()
+        .create_async(CreateInvoice {
+            customer_id: customer.id,
+            currency: Some(CurrencyCode::USD),
+            items: vec![CreateInvoiceItem {
+                description: "PG Consulting".into(),
+                quantity: dec!(1),
+                unit_price: dec!(200.00),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .expect("pg invoice");
+    db.invoices().send_async(invoice.id.into()).await.expect("send pg invoice");
+
+    let customer_cp = format!("customer:{}", customer.id);
+    let budget_id = format!("budget:pg-ar-cm-{suffix}");
+    let policy = KernelPolicy::new("pg-finance-money-policy-1")
+        .allow(
+            "inventory.adjust",
+            KernelCommandPolicy::requiring(["inventory.adjust"]).with_max_quantity(dec!(50)),
+        )
+        .allow(
+            "ar.credit_memo.create",
+            KernelCommandPolicy::requiring(["ar.credit_memo.create"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "ar.credit_memo.apply",
+            KernelCommandPolicy::requiring(["ar.credit_memo.apply"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    let now = Utc::now();
+    let budget = EconomicBudget::new(
+        &budget_id,
+        "agent:pg-finance-bot",
+        Money::new(dec!(300.00), CurrencyCode::USD),
+        now - Duration::minutes(1),
+        now + Duration::days(1),
+    )
+    .for_scope("tenant:pg-1", "store:pg-1");
+    executor.provision_economic_budget(&budget).await.expect("provision pg budget");
+
+    // 1. inventory.adjust mismatch rolls back stock on Postgres.
+    let adj_payload = AdjustInventory {
+        sku: sku.clone(),
+        location_id: None,
+        quantity: dec!(-12),
+        reason: "pg shrinkage".into(),
+        reference_type: None,
+        reference_id: None,
+    };
+    let adj_bad = executor
+        .execute_adjust_inventory_async(&envelope(
+            "inventory.adjust",
+            format!("pg-adj-bad-{suffix}"),
+            ExecutionMode::Apply,
+            adj_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("1".into()),
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("bad pg adjust");
+    assert_eq!(adj_bad.status, ExecutionStatus::Rejected);
+    assert_eq!(adj_bad.error_code.as_deref(), Some("kernel.commitment_quantity_mismatch"));
+    assert_eq!(
+        db.inventory().get_stock_async(&sku).await.expect("stock").unwrap().total_on_hand,
+        dec!(100)
+    );
+
+    let adj_ok = executor
+        .execute_adjust_inventory_async(&envelope(
+            "inventory.adjust",
+            format!("pg-adj-ok-{suffix}"),
+            ExecutionMode::Apply,
+            adj_payload,
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("12".into()),
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok pg adjust");
+    assert_eq!(adj_ok.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        db.inventory().get_stock_async(&sku).await.expect("stock").unwrap().total_on_hand,
+        dec!(88)
+    );
+
+    // 2. ar.credit_memo.create mismatch rolls back, truthful commitment succeeds.
+    let cm_payload = CreateCreditMemo {
+        customer_id: customer.id.into_uuid(),
+        original_invoice_id: Some(invoice.id.into_uuid()),
+        reason: CreditMemoReason::PricingError,
+        amount: dec!(40.00),
+        notes: Some("pg credit".into()),
+    };
+    let cm_bad = executor
+        .execute_create_credit_memo_async(&envelope(
+            "ar.credit_memo.create",
+            format!("pg-cm-bad-{suffix}"),
+            ExecutionMode::Apply,
+            cm_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(5.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("bad pg cm");
+    assert_eq!(cm_bad.status, ExecutionStatus::Rejected);
+    assert_eq!(cm_bad.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+
+    let cm_ok = executor
+        .execute_create_credit_memo_async(&envelope(
+            "ar.credit_memo.create",
+            format!("pg-cm-ok-{suffix}"),
+            ExecutionMode::Apply,
+            cm_payload,
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(40.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok pg cm");
+    assert_eq!(cm_ok.status, ExecutionStatus::Succeeded);
+    let cm = cm_ok.result.expect("pg credit memo");
+
+    // 3. ar.credit_memo.apply truthful commitment succeeds.
+    let apply_ok = executor
+        .execute_apply_credit_memo_async(&envelope(
+            "ar.credit_memo.apply",
+            format!("pg-cm-apply-ok-{suffix}"),
+            ExecutionMode::Apply,
+            ApplyCreditMemo {
+                credit_memo_id: cm.id,
+                invoice_id: invoice.id.into_uuid(),
+                amount: dec!(40.00),
+            },
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id),
+                amount: Some(Money::new(dec!(40.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok pg cm apply");
+    assert_eq!(apply_ok.status, ExecutionStatus::Succeeded);
+}

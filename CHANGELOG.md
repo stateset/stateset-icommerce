@@ -15,6 +15,18 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- **Live PostgreSQL 16 Kernel Parity Proof & Release Gate Hardening**
+  (`crates/stateset-db/tests/postgres_kernel_finance_money_binding.rs`,
+  `scripts/ci/verify_local_release.sh`): added live PostgreSQL parity coverage
+  for `inventory.adjust`, `ar.credit_memo.create`, and `ar.credit_memo.apply`;
+  raised the local release gate CBOM strict threshold to 100/100 (A+), added a
+  5-crate production panic-free Rust audit gate, and wired automatic live
+  PostgreSQL kernel parity execution when `POSTGRES_URL`/`DATABASE_URL` is set.
+- **Panic-Free `stateset-icp-client`**
+  (`crates/stateset-icp-client/src/client.rs`,
+  `crates/stateset-icp-client/src/identity.rs`): eliminated all 9 production
+  `.expect()` calls in favor of infallible seed construction and typed
+  `Error::Canonicalization` propagation (27/27 unit tests passing).
 - **Expanded Trust Kernel Observed Money & Counterparty Bindings (21 → 24
   Commands, SQLite + PostgreSQL)** (`crates/stateset-db/src/kernel/run.rs`,
   `crates/stateset-db/src/sqlite/kernel_executor/repository.rs`,

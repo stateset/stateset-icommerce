@@ -124,6 +124,12 @@ impl Client {
         parse_value(&text)
     }
 
+    fn intent_object_mut(intent: &mut Value) -> Result<&mut serde_json::Map<String, Value>, Error> {
+        intent.as_object_mut().ok_or_else(|| {
+            Error::Canonicalization("intent must serialize as a JSON object".to_string())
+        })
+    }
+
     fn zero_money() -> Money {
         Money { amount: "0".to_string(), currency: "USDC".to_string() }
     }
@@ -147,7 +153,7 @@ impl Client {
         );
         let mut intent = serde_json::to_value(base)?;
         let skus_json: Vec<Value> = skus.iter().map(|s| json!({ "sku": s })).collect();
-        intent.as_object_mut().expect("object").insert("skus".to_string(), Value::Array(skus_json));
+        Self::intent_object_mut(&mut intent)?.insert("skus".to_string(), Value::Array(skus_json));
         let env = build_intent_envelope(&self.identity, intent)?;
         self.post_intent(&env, "snapshot")
     }
@@ -170,7 +176,7 @@ impl Client {
             None,
         );
         let mut intent = serde_json::to_value(base)?;
-        let obj = intent.as_object_mut().expect("object");
+        let obj = Self::intent_object_mut(&mut intent)?;
         obj.insert("items".to_string(), serde_json::to_value(&items)?);
         obj.insert("max_total".to_string(), serde_json::to_value(&max_total)?);
         let env = build_intent_envelope(&self.identity, intent)?;
@@ -201,7 +207,7 @@ impl Client {
             None,
         );
         let mut intent = serde_json::to_value(base)?;
-        let obj = intent.as_object_mut().expect("object");
+        let obj = Self::intent_object_mut(&mut intent)?;
         obj.insert("service_id".to_string(), Value::String(service_id.to_string()));
         obj.insert("cadence".to_string(), Value::String(cadence.to_string()));
         obj.insert(
@@ -236,7 +242,7 @@ impl Client {
             None,
         );
         let mut intent = serde_json::to_value(base)?;
-        let obj = intent.as_object_mut().expect("object");
+        let obj = Self::intent_object_mut(&mut intent)?;
         obj.insert("subscription_id".to_string(), Value::String(subscription_id.to_string()));
         obj.insert("effective".to_string(), Value::String(effective.to_string()));
         if let Some(r) = reason {
@@ -268,7 +274,7 @@ impl Client {
             None,
         );
         let mut intent = serde_json::to_value(base)?;
-        let obj = intent.as_object_mut().expect("object");
+        let obj = Self::intent_object_mut(&mut intent)?;
         obj.insert(
             "original_settlement_id".to_string(),
             Value::String(original_settlement_id.to_string()),
@@ -298,7 +304,7 @@ impl Client {
             None,
         );
         let mut intent = serde_json::to_value(base)?;
-        let obj = intent.as_object_mut().expect("object");
+        let obj = Self::intent_object_mut(&mut intent)?;
         obj.insert("items".to_string(), items);
         let env = build_intent_envelope(&self.identity, intent)?;
         self.post_intent(&env, "proposal")
@@ -325,7 +331,7 @@ impl Client {
             Some(amount.clone()),
         );
         let mut intent = serde_json::to_value(base)?;
-        let obj = intent.as_object_mut().expect("object");
+        let obj = Self::intent_object_mut(&mut intent)?;
         obj.insert("seller".to_string(), Value::String(seller.to_string()));
         obj.insert("platform".to_string(), Value::String(platform.to_string()));
         obj.insert("amount".to_string(), serde_json::to_value(&amount)?);
@@ -362,7 +368,7 @@ impl Client {
             None,
         );
         let mut intent = serde_json::to_value(base)?;
-        let obj = intent.as_object_mut().expect("object");
+        let obj = Self::intent_object_mut(&mut intent)?;
         let mut channel = serde_json::Map::new();
         channel.insert("type".to_string(), Value::String(channel_type.to_string()));
         if let Some(u) = url {

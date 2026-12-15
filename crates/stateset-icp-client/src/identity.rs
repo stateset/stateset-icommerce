@@ -44,12 +44,10 @@ impl Identity {
         use rand_core::RngCore;
         OsRng.fill_bytes(&mut ed_seed);
         OsRng.fill_bytes(&mut x_seed);
-        Self::from_seeds(&ed_seed, &x_seed).expect("32-byte seeds")
+        Self::from_seeds_infallible(&ed_seed, &x_seed)
     }
 
-    /// Construct an Identity from explicit 32-byte seeds. Used for tests,
-    /// persistence, and conformance vectors.
-    pub fn from_seeds(ed_seed: &[u8; 32], x_seed: &[u8; 32]) -> Result<Self, Error> {
+    fn from_seeds_infallible(ed_seed: &[u8; 32], x_seed: &[u8; 32]) -> Self {
         let ed_signing = SigningKey::from_bytes(ed_seed);
         let ed_pub_raw: [u8; 32] = ed_signing.verifying_key().to_bytes();
 
@@ -63,7 +61,13 @@ impl Identity {
         let digest = hasher.finalize();
         let aid = format!("aid:v1:z{}", base58btc_encode(&digest));
 
-        Ok(Self { ed_signing, x_secret, ed_pub_raw, x_pub_raw, aid })
+        Self { ed_signing, x_secret, ed_pub_raw, x_pub_raw, aid }
+    }
+
+    /// Construct an Identity from explicit 32-byte seeds. Used for tests,
+    /// persistence, and conformance vectors.
+    pub fn from_seeds(ed_seed: &[u8; 32], x_seed: &[u8; 32]) -> Result<Self, Error> {
+        Ok(Self::from_seeds_infallible(ed_seed, x_seed))
     }
 
     /// Construct from explicit hex-encoded 32-byte seeds.
