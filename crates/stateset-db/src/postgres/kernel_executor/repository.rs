@@ -5453,13 +5453,22 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::SetExplicitCartTax>,
     ) -> Result<ExecutionReceipt<stateset_core::Cart>> {
-        self.repository_step(command, "carts.tax.set", "cart", "carts.tax.set.v1", async |tx| {
-            let p = &command.payload;
-            let repo = PgCartRepository::new(self.pool.clone());
-            let result = repo.set_tax_tx(tx, p.cart_id.into_uuid(), p.amount).await?;
-            let result = redact_payment_token(result);
-            Ok((p.cart_id.to_string(), result))
-        })
+        self.repository_money_step(
+            command,
+            "carts.tax.set",
+            "cart",
+            "carts.tax.set.v1",
+            async |tx| {
+                let p = &command.payload;
+                let repo = PgCartRepository::new(self.pool.clone());
+                let result = repo.set_tax_tx(tx, p.cart_id.into_uuid(), p.amount).await?;
+                let result = redact_payment_token(result);
+                let amount = result.tax_amount;
+                let currency = result.currency;
+                let counterparty = result.customer_id.map(|cid| format!("customer:{cid}"));
+                Ok((p.cart_id.to_string(), result, amount, currency, counterparty))
+            },
+        )
         .await
     }
     /// Execute `customers.update` under the configured kernel policy.

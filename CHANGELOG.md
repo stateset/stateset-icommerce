@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Live Server Federation/Swarm Bootstrap & `carts.tax.set` Observed Money
+  Binding (31 → 32 Commands)** (`cli/src/server/console-server.js`,
+  `cli/src/server/routes/ops.js`, `crates/stateset-db/src/kernel/run.rs`,
+  `crates/stateset-db/src/sqlite/kernel_executor/repository.rs`,
+  `crates/stateset-db/src/postgres/kernel_executor/repository.rs`): auto-wired
+  `createB2bFederationNode` and `swarmPolicy` into `console-server.js` +
+  `/api/server/doctor` (`b2b_federation`, `autonomous_swarm`), and upgraded
+  `carts.tax.set` to `repository_money_step` across SQLite and PostgreSQL.
 - **HTTP State Proof Endpoint & Server Swarm/Federation CLI Commands**
   (`crates/stateset-http/src/routes/kernel.rs`,
   `crates/stateset-http/src/route_policy.rs`, `cli/bin/stateset-server.js`):

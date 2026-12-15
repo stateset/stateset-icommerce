@@ -5163,12 +5163,15 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::SetExplicitCartTax>,
     ) -> Result<ExecutionReceipt<stateset_core::Cart>> {
-        self.repository_step(command, "carts.tax.set", "cart", "carts.tax.set.v1", |tx| {
+        self.repository_money_step(command, "carts.tax.set", "cart", "carts.tax.set.v1", |tx| {
             let p = &command.payload;
             let repo = SqliteCartRepository::new(self.pool.clone());
             let result = repo.set_tax_tx(tx, p.cart_id, p.amount)?;
             let result = redact_payment_token(result);
-            Ok((p.cart_id.to_string(), result))
+            let amount = result.tax_amount;
+            let currency = result.currency;
+            let counterparty = result.customer_id.map(|cid| format!("customer:{cid}"));
+            Ok((p.cart_id.to_string(), result, amount, currency, counterparty))
         })
     }
     /// Execute `customers.update` under the configured kernel policy.
