@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1071,
+  "totalTools": 1081,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1053
+      "count": 1063
     },
     {
       "name": "stateset-scaffold",
@@ -163,7 +163,7 @@
     },
     {
       "name": "general_ledger",
-      "count": 26
+      "count": 28
     },
     {
       "name": "gift_cards",
@@ -207,7 +207,7 @@
     },
     {
       "name": "manufacturing",
-      "count": 12
+      "count": 14
     },
     {
       "name": "orders",
@@ -219,7 +219,7 @@
     },
     {
       "name": "payments",
-      "count": 20
+      "count": 21
     },
     {
       "name": "policies",
@@ -263,7 +263,7 @@
     },
     {
       "name": "quality",
-      "count": 15
+      "count": 17
     },
     {
       "name": "receiving",
@@ -375,7 +375,7 @@
     },
     {
       "name": "warranties",
-      "count": 7
+      "count": 10
     },
     {
       "name": "wishlists",
@@ -397,7 +397,7 @@
     },
     {
       "name": "read",
-      "count": 538
+      "count": 548
     },
     {
       "name": "write",
@@ -407,7 +407,7 @@
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
-    "read": 538,
+    "read": 548,
     "write": 411
   },
   "tools": [
@@ -5146,6 +5146,15 @@
       "permission": "read"
     },
     {
+      "name": "get_claims_for_warranty",
+      "description": "List all claims filed against a specific warranty.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_claims_for_warranty",
+      "policyDomain": "warranties",
+      "permission": "read"
+    },
+    {
       "name": "get_company",
       "description": "Get a company by ID.",
       "serverName": "stateset-commerce",
@@ -5308,6 +5317,15 @@
       "permission": "read"
     },
     {
+      "name": "get_defect_code",
+      "description": "Get details for a specific quality defect code.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_defect_code",
+      "policyDomain": "quality",
+      "permission": "read"
+    },
+    {
       "name": "get_demand_forecast",
       "description": "Get demand forecast for inventory items based on historical sales. Predicts future demand and days until stockout.",
       "serverName": "stateset-commerce",
@@ -5421,6 +5439,24 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_gl_account_balance",
+      "policyDomain": "general_ledger",
+      "permission": "read"
+    },
+    {
+      "name": "get_gl_account_hierarchy",
+      "description": "Get the hierarchical chart of accounts tree ordered by account number.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_gl_account_hierarchy",
+      "policyDomain": "general_ledger",
+      "permission": "read"
+    },
+    {
+      "name": "get_gl_account_transactions",
+      "description": "List posted journal entry lines for a general ledger account.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_gl_account_transactions",
       "policyDomain": "general_ledger",
       "permission": "read"
     },
@@ -6415,6 +6451,15 @@
       "permission": "read"
     },
     {
+      "name": "get_warranty_claim",
+      "description": "Get details of a single warranty claim by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_warranty_claim",
+      "policyDomain": "warranties",
+      "permission": "read"
+    },
+    {
       "name": "get_wishlist",
       "description": "Get a wishlist by ID including all items.",
       "serverName": "stateset-commerce",
@@ -6429,6 +6474,24 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_work_order",
+      "policyDomain": "manufacturing",
+      "permission": "read"
+    },
+    {
+      "name": "get_work_order_materials",
+      "description": "List raw material allocations and consumption lines for a manufacturing work order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_work_order_materials",
+      "policyDomain": "manufacturing",
+      "permission": "read"
+    },
+    {
+      "name": "get_work_order_tasks",
+      "description": "List production routing tasks assigned to a manufacturing work order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_work_order_tasks",
       "policyDomain": "manufacturing",
       "permission": "read"
     },
@@ -6937,6 +7000,15 @@
       "permission": "read"
     },
     {
+      "name": "list_customer_payment_methods",
+      "description": "List saved payment methods on file for a customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_customer_payment_methods",
+      "policyDomain": "payments",
+      "permission": "read"
+    },
+    {
       "name": "list_customers",
       "description": "List all customers in the database. Returns customer details including email, name, and status.",
       "serverName": "stateset-commerce",
@@ -6952,6 +7024,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_cycle_counts",
       "policyDomain": "cycle_counts",
+      "permission": "read"
+    },
+    {
+      "name": "list_defect_codes",
+      "description": "List quality defect codes with an optional category filter.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_defect_codes",
+      "policyDomain": "quality",
       "permission": "read"
     },
     {
@@ -7869,6 +7950,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_warranties",
+      "policyDomain": "warranties",
+      "permission": "read"
+    },
+    {
+      "name": "list_warranty_claims",
+      "description": "List warranty claims with optional warranty, customer, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_warranty_claims",
       "policyDomain": "warranties",
       "permission": "read"
     },

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:1e3fa0d76f19ef1b3a69bcc4edb80c8ac50ae44e8f97c04add02a78bb565c248",
+  "digest": "sha256:5a8aad8e9d8809a88b02329182071383772d0b5c76dbb4e9d203be70793896b7",
   "counts": {
-    "total": 1053,
-    "readOnly": 529,
+    "total": 1063,
+    "readOnly": 539,
     "mutations": 524,
     "governed": 522,
     "governedComposite": 2,
@@ -3925,6 +3925,13 @@
       "commandType": null
     },
     {
+      "name": "get_claims_for_warranty",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_company",
       "permission": "read",
       "mutation": false,
@@ -4051,6 +4058,13 @@
       "commandType": null
     },
     {
+      "name": "get_defect_code",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_demand_forecast",
       "permission": "read",
       "mutation": false,
@@ -4136,6 +4150,20 @@
     },
     {
       "name": "get_gl_account_balance",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_gl_account_hierarchy",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_gl_account_transactions",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4912,6 +4940,13 @@
       "commandType": null
     },
     {
+      "name": "get_warranty_claim",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_wishlist",
       "permission": "read",
       "mutation": false,
@@ -4920,6 +4955,20 @@
     },
     {
       "name": "get_work_order",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_work_order_materials",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_work_order_tasks",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5340,6 +5389,13 @@
       "commandType": null
     },
     {
+      "name": "list_customer_payment_methods",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_customers",
       "permission": "read",
       "mutation": false,
@@ -5348,6 +5404,13 @@
     },
     {
       "name": "list_cycle_counts",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_defect_codes",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -6062,6 +6125,13 @@
     },
     {
       "name": "list_warranties",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_warranty_claims",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

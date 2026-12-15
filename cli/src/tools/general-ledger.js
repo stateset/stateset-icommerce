@@ -511,6 +511,33 @@ export const generalLedgerTools = withPolicyDomain('general_ledger', [
       };
     },
   },
+  {
+    name: 'get_gl_account_hierarchy',
+    description: 'Get the hierarchical chart of accounts tree ordered by account number.',
+    permission: 'read',
+    inputSchema: {},
+    handler: async ({ commerce }) => {
+      const accounts = await commerce.generalLedger.getAccountHierarchy();
+      return { success: true, count: accounts.length, accounts };
+    },
+  },
+  {
+    name: 'get_gl_account_transactions',
+    description: 'List posted journal entry lines for a general ledger account.',
+    permission: 'read',
+    inputSchema: {
+      accountId: z.string().uuid().describe('GL account ID'),
+      fromDate: z.string().datetime().optional().describe('Start date (ISO 8601)'),
+      toDate: z.string().datetime().optional().describe('End date (ISO 8601)'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    handler: async ({ commerce, params }) => {
+      const { accountId, ...filter } = params;
+      const transactions = await commerce.generalLedger.getAccountTransactions(accountId, filter);
+      return { success: true, accountId, count: transactions.length, transactions };
+    },
+  },
 ]);
 
 export default generalLedgerTools;

@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1038 |
+| Domain tools | 1048 |
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
 | Audited methods | 837 |
-| Mapped audited methods | 642 |
+| Mapped audited methods | 654 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -33,7 +33,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `analytics` | `analytics` | 14 |
 | `backorder` | `backorders` | 20 |
 | `backorders` | `backorders` | 20 |
-| `bom` | `manufacturing` | 12 |
+| `bom` | `manufacturing` | 14 |
 | `carts` | `carts` | 30 |
 | `channels` | `channels` | 8 |
 | `companies` | `companies` | 9 |
@@ -48,7 +48,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `fixedAssets` | `fixed-assets` | 9 |
 | `fraud` | `fraud` | 6 |
 | `fulfillment` | `fulfillment` | 20 |
-| `generalLedger` | `general-ledger` | 26 |
+| `generalLedger` | `general-ledger` | 28 |
 | `giftCards` | `gift-cards` | 7 |
 | `inboundShipments` | `inbound-shipments` | 8 |
 | `integrationFieldMappings` | `integration-field-mappings` | 8 |
@@ -60,7 +60,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `maintenance` | `maintenance` | 5 |
 | `orders` | `orders` | 6 |
 | `paymentObligations` | `payment-obligations` | 7 |
-| `payments` | `payments` | 20 |
+| `payments` | `payments` | 21 |
 | `prepayments` | `prepayments` | 8 |
 | `priceLevels` | `price-levels` | 9 |
 | `priceSchedules` | `price-schedules` | 10 |
@@ -70,7 +70,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `promotions` | `promotions` | 17 |
 | `purchaseOrders` | `suppliers` | 12 |
 | `purgatory` | `purgatory` | 6 |
-| `quality` | `quality` | 15 |
+| `quality` | `quality` | 17 |
 | `receiving` | `receiving` | 16 |
 | `returns` | `returns` | 12 |
 | `revenueRecognition` | `revenue-recognition` | 6 |
@@ -91,9 +91,9 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `vendorCredits` | `vendor-credits` | 8 |
 | `vendorReturns` | `vendor-returns` | 6 |
 | `warehouse` | `warehouse` | 16 |
-| `warranties` | `warranties` | 7 |
+| `warranties` | `warranties` | 10 |
 | `wishlists` | `wishlists` | 6 |
-| `workOrders` | `manufacturing` | 12 |
+| `workOrders` | `manufacturing` | 14 |
 | `x402` | `x402` | 14 |
 
 ## Audited Class Coverage
@@ -112,16 +112,16 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
 | `Fulfillment` | 44 | 27 | 17 | 0 | 0 |
-| `GeneralLedger` | 37 | 33 | 4 | 0 | 0 |
+| `GeneralLedger` | 37 | 35 | 2 | 0 | 0 |
 | `Inventory` | 16 | 16 | 0 | 0 | 0 |
 | `Invoices` | 22 | 14 | 8 | 0 | 0 |
 | `Lots` | 31 | 19 | 12 | 0 | 0 |
 | `Orders` | 18 | 15 | 3 | 0 | 0 |
-| `Payments` | 27 | 21 | 6 | 0 | 0 |
+| `Payments` | 27 | 22 | 5 | 0 | 0 |
 | `Products` | 17 | 17 | 0 | 0 | 0 |
 | `Promotions` | 20 | 20 | 0 | 0 | 0 |
 | `PurchaseOrders` | 26 | 17 | 9 | 0 | 0 |
-| `Quality` | 33 | 25 | 8 | 0 | 0 |
+| `Quality` | 33 | 27 | 6 | 0 | 0 |
 | `Receiving` | 22 | 20 | 2 | 0 | 0 |
 | `Returns` | 15 | 13 | 2 | 0 | 0 |
 | `Serials` | 31 | 15 | 16 | 0 | 0 |
@@ -129,8 +129,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Subscriptions` | 33 | 30 | 3 | 0 | 0 |
 | `Tax` | 21 | 21 | 0 | 0 | 0 |
 | `Warehouse` | 43 | 23 | 20 | 0 | 0 |
-| `Warranties` | 24 | 13 | 11 | 0 | 0 |
-| `WorkOrders` | 24 | 12 | 12 | 0 | 0 |
+| `Warranties` | 24 | 18 | 6 | 0 | 0 |
+| `WorkOrders` | 24 | 14 | 10 | 0 | 0 |
 | `X402` | 65 | 47 | 18 | 0 | 0 |
 
 ## Uncovered Commerce Getters
@@ -204,8 +204,6 @@ None.
 - `Fulfillment.reportShort`
 - `Fulfillment.startPack`
 - `GeneralLedger.deleteAccount`
-- `GeneralLedger.getAccountHierarchy`
-- `GeneralLedger.getAccountTransactions`
 - `GeneralLedger.updateAccount`
 - `Invoices.addItem`
 - `Invoices.dispute`
@@ -232,7 +230,6 @@ None.
 - `Orders.removeItemWith`
 - `Payments.createPaymentMethod`
 - `Payments.deletePaymentMethod`
-- `Payments.getPaymentMethods`
 - `Payments.markProcessing`
 - `Payments.setDefaultPaymentMethod`
 - `Payments.update`
@@ -249,8 +246,6 @@ None.
 - `Quality.createDefectCode`
 - `Quality.deactivateDefectCode`
 - `Quality.deleteInspection`
-- `Quality.getDefectCode`
-- `Quality.listDefectCodes`
 - `Quality.recordInspectionResult`
 - `Quality.updateInspection`
 - `Receiving.deleteReceipt`
@@ -298,12 +293,7 @@ None.
 - `Warehouse.updateWarehouse`
 - `Warehouse.updateZone`
 - `Warranties.cancelClaim`
-- `Warranties.countClaims`
 - `Warranties.expire`
-- `Warranties.getClaim`
-- `Warranties.getClaimByNumber`
-- `Warranties.getClaims`
-- `Warranties.listClaims`
 - `Warranties.transfer`
 - `Warranties.update`
 - `Warranties.updateClaim`
@@ -313,8 +303,6 @@ None.
 - `WorkOrders.completeTask`
 - `WorkOrders.consumeMaterial`
 - `WorkOrders.delete`
-- `WorkOrders.getMaterials`
-- `WorkOrders.getTasks`
 - `WorkOrders.hold`
 - `WorkOrders.removeTask`
 - `WorkOrders.resume`

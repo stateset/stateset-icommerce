@@ -608,6 +608,23 @@ export const paymentTools = [
       };
     },
   },
+  {
+    name: 'list_customer_payment_methods',
+    description: 'List saved payment methods on file for a customer.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const paymentMethods = await commerce.payments.getPaymentMethods(params.customerId);
+      return {
+        success: true,
+        customerId: params.customerId,
+        count: paymentMethods.length,
+        paymentMethods,
+      };
+    },
+  },
 ];
 
 export default paymentTools;

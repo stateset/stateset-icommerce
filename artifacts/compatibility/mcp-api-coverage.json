@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1038,
+  "totalDomainTools": 1048,
   "totalCommerceGetters": 68,
   "mappedCommerceGetters": 68,
   "uncoveredCommerceGetters": [],
@@ -43,7 +43,7 @@
     {
       "getter": "bom",
       "module": "manufacturing",
-      "toolCount": 12
+      "toolCount": 14
     },
     {
       "getter": "carts",
@@ -118,7 +118,7 @@
     {
       "getter": "generalLedger",
       "module": "general-ledger",
-      "toolCount": 26
+      "toolCount": 28
     },
     {
       "getter": "giftCards",
@@ -178,7 +178,7 @@
     {
       "getter": "payments",
       "module": "payments",
-      "toolCount": 20
+      "toolCount": 21
     },
     {
       "getter": "prepayments",
@@ -228,7 +228,7 @@
     {
       "getter": "quality",
       "module": "quality",
-      "toolCount": 15
+      "toolCount": 17
     },
     {
       "getter": "receiving",
@@ -333,7 +333,7 @@
     {
       "getter": "warranties",
       "module": "warranties",
-      "toolCount": 7
+      "toolCount": 10
     },
     {
       "getter": "wishlists",
@@ -343,7 +343,7 @@
     {
       "getter": "workOrders",
       "module": "manufacturing",
-      "toolCount": 12
+      "toolCount": 14
     },
     {
       "getter": "x402",
@@ -353,7 +353,7 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 837,
-  "mappedAuditedMethods": 642,
+  "mappedAuditedMethods": 654,
   "uncoveredAuditedMethods": [
     "AccountsPayable.addBillItem",
     "AccountsPayable.clearPayment",
@@ -416,8 +416,6 @@
     "Fulfillment.reportShort",
     "Fulfillment.startPack",
     "GeneralLedger.deleteAccount",
-    "GeneralLedger.getAccountHierarchy",
-    "GeneralLedger.getAccountTransactions",
     "GeneralLedger.updateAccount",
     "Invoices.addItem",
     "Invoices.dispute",
@@ -444,7 +442,6 @@
     "Orders.removeItemWith",
     "Payments.createPaymentMethod",
     "Payments.deletePaymentMethod",
-    "Payments.getPaymentMethods",
     "Payments.markProcessing",
     "Payments.setDefaultPaymentMethod",
     "Payments.update",
@@ -461,8 +458,6 @@
     "Quality.createDefectCode",
     "Quality.deactivateDefectCode",
     "Quality.deleteInspection",
-    "Quality.getDefectCode",
-    "Quality.listDefectCodes",
     "Quality.recordInspectionResult",
     "Quality.updateInspection",
     "Receiving.deleteReceipt",
@@ -510,12 +505,7 @@
     "Warehouse.updateWarehouse",
     "Warehouse.updateZone",
     "Warranties.cancelClaim",
-    "Warranties.countClaims",
     "Warranties.expire",
-    "Warranties.getClaim",
-    "Warranties.getClaimByNumber",
-    "Warranties.getClaims",
-    "Warranties.listClaims",
     "Warranties.transfer",
     "Warranties.update",
     "Warranties.updateClaim",
@@ -525,8 +515,6 @@
     "WorkOrders.completeTask",
     "WorkOrders.consumeMaterial",
     "WorkOrders.delete",
-    "WorkOrders.getMaterials",
-    "WorkOrders.getTasks",
     "WorkOrders.hold",
     "WorkOrders.removeTask",
     "WorkOrders.resume",
@@ -719,11 +707,9 @@
     {
       "className": "GeneralLedger",
       "methodCount": 37,
-      "mappedMethodCount": 33,
+      "mappedMethodCount": 35,
       "uncoveredMethods": [
         "deleteAccount",
-        "getAccountHierarchy",
-        "getAccountTransactions",
         "updateAccount"
       ],
       "staleMappedMethods": [],
@@ -790,11 +776,10 @@
     {
       "className": "Payments",
       "methodCount": 27,
-      "mappedMethodCount": 21,
+      "mappedMethodCount": 22,
       "uncoveredMethods": [
         "createPaymentMethod",
         "deletePaymentMethod",
-        "getPaymentMethods",
         "markProcessing",
         "setDefaultPaymentMethod",
         "update"
@@ -839,14 +824,12 @@
     {
       "className": "Quality",
       "methodCount": 33,
-      "mappedMethodCount": 25,
+      "mappedMethodCount": 27,
       "uncoveredMethods": [
         "cancelNcr",
         "createDefectCode",
         "deactivateDefectCode",
         "deleteInspection",
-        "getDefectCode",
-        "listDefectCodes",
         "recordInspectionResult",
         "updateInspection"
       ],
@@ -962,15 +945,10 @@
     {
       "className": "Warranties",
       "methodCount": 24,
-      "mappedMethodCount": 13,
+      "mappedMethodCount": 18,
       "uncoveredMethods": [
         "cancelClaim",
-        "countClaims",
         "expire",
-        "getClaim",
-        "getClaimByNumber",
-        "getClaims",
-        "listClaims",
         "transfer",
         "update",
         "updateClaim",
@@ -982,15 +960,13 @@
     {
       "className": "WorkOrders",
       "methodCount": 24,
-      "mappedMethodCount": 12,
+      "mappedMethodCount": 14,
       "uncoveredMethods": [
         "addMaterial",
         "addTask",
         "completeTask",
         "consumeMaterial",
         "delete",
-        "getMaterials",
-        "getTasks",
         "hold",
         "removeTask",
         "resume",

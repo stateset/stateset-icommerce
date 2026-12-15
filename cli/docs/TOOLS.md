@@ -5,25 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1038 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1048 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
-| core | 217 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 570 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| core | 218 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
+| extended | 579 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1053 | every domain |
-| checkout | 169 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
-| core (default) | 217 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 242 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 178 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| all | 1063 | every domain |
+| checkout | 170 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
+| core (default) | 218 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
+| operations | 249 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| finance | 181 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 257 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -46,8 +46,8 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [promotions](#promotions) | core | 17 |
 | [subscriptions](#subscriptions) | extended | 20 |
 | [sync](#sync) | experimental | 20 |
-| [manufacturing](#manufacturing) | extended | 12 |
-| [payments](#payments) | core | 20 |
+| [manufacturing](#manufacturing) | extended | 14 |
+| [payments](#payments) | core | 21 |
 | [stablecoin](#stablecoin) | experimental | 4 |
 | [treasury](#treasury) | experimental | 6 |
 | [erc8004](#erc8004) | experimental | 5 |
@@ -58,7 +58,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [shipments](#shipments) | core | 20 |
 | [suppliers](#suppliers) | extended | 12 |
 | [invoices](#invoices) | extended | 7 |
-| [warranties](#warranties) | extended | 7 |
+| [warranties](#warranties) | extended | 10 |
 | [import](#import) | experimental | 12 |
 | [policies](#policies) | extended | 5 |
 | [vector](#vector) | experimental | 16 |
@@ -90,7 +90,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [a2a-observability](#a2a-observability) | experimental | 15 |
 | [a2a-platform](#a2a-platform) | experimental | 16 |
 | [a2a-intelligence](#a2a-intelligence) | experimental | 17 |
-| [quality](#quality) | extended | 15 |
+| [quality](#quality) | extended | 17 |
 | [lots](#lots) | extended | 17 |
 | [search-config](#search-config) | extended | 7 |
 | [serials](#serials) | extended | 10 |
@@ -102,7 +102,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [cost-accounting](#cost-accounting) | extended | 10 |
 | [credit](#credit) | extended | 13 |
 | [backorders](#backorders) | extended | 20 |
-| [general-ledger](#general-ledger) | extended | 26 |
+| [general-ledger](#general-ledger) | extended | 28 |
 | [agent-receipt](#agent-receipt) | experimental | 11 |
 | [fixed-assets](#fixed-assets) | extended | 9 |
 | [maintenance](#maintenance) | extended | 5 |
@@ -442,6 +442,8 @@ Tier: **extended**
 | `start_work_order` | extended | write | Start a work order (begin production). |
 | `complete_work_order` | extended | write | Complete a work order with the quantity produced. |
 | `cancel_work_order` | extended | delete | Cancel a work order. |
+| `get_work_order_tasks` | extended | read | List production routing tasks assigned to a manufacturing work order. |
+| `get_work_order_materials` | extended | read | List raw material allocations and consumption lines for a manufacturing work order. |
 
 ## payments
 
@@ -469,6 +471,7 @@ Tier: **core**
 | `cancel_payment_intent` | core | delete | Cancel an uncaptured provider-backed payment intent. |
 | `refund_payment_intent` | core | write | Refund all or part of a captured provider-backed payment intent. |
 | `ingest_payment_provider_webhook` | core | write | Ingest a payment provider webhook event and reconcile payment intent state in shadow or production mode. |
+| `list_customer_payment_methods` | core | read | List saved payment methods on file for a customer. |
 
 ## stablecoin
 
@@ -714,6 +717,9 @@ Tier: **extended**
 | `approve_warranty_claim` | extended | write | Approve a warranty claim. |
 | `deny_warranty_claim` | extended | write | Deny a warranty claim with a reason. |
 | `complete_warranty_claim` | extended | write | Complete a warranty claim with a final resolution. |
+| `list_warranty_claims` | extended | read | List warranty claims with optional warranty, customer, and status filters. |
+| `get_warranty_claim` | extended | read | Get details of a single warranty claim by ID. |
+| `get_claims_for_warranty` | extended | read | List all claims filed against a specific warranty. |
 
 ## import
 
@@ -1229,6 +1235,8 @@ Tier: **extended**
 | `release_quality_hold` | extended | write | Release a quality hold. |
 | `list_active_quality_holds` | extended | read | List active quality holds. |
 | `count_active_quality_holds` | extended | read | Count active quality holds. |
+| `list_defect_codes` | extended | read | List quality defect codes with an optional category filter. |
+| `get_defect_code` | extended | read | Get details for a specific quality defect code. |
 
 ## lots
 
@@ -1511,6 +1519,8 @@ Tier: **extended**
 | `lock_gl_period` | extended | admin | Lock an accounting period. |
 | `reopen_gl_period` | extended | admin | Reopen an accounting period. |
 | `reclose_gl_period` | extended | admin | Reclose an accounting period. |
+| `get_gl_account_hierarchy` | extended | read | Get the hierarchical chart of accounts tree ordered by account number. |
+| `get_gl_account_transactions` | extended | read | List posted journal entry lines for a general ledger account. |
 
 ## agent-receipt
 

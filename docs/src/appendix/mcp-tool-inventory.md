@@ -13,10 +13,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1071 |
+| Total tools | 1081 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 538 |
+| Read tools | 548 |
 | Write tools | 411 |
 | Delete tools | 20 |
 | Admin tools | 102 |
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1053 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1063 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -69,7 +69,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | fixed_assets | 9 |
 | fraud | 6 |
 | fulfillment | 20 |
-| general_ledger | 26 |
+| general_ledger | 28 |
 | gift_cards | 7 |
 | import | 12 |
 | inbound_shipments | 8 |
@@ -80,10 +80,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | lots | 17 |
 | loyalty | 8 |
 | maintenance | 5 |
-| manufacturing | 12 |
+| manufacturing | 14 |
 | orders | 6 |
 | payment-obligations | 7 |
-| payments | 20 |
+| payments | 21 |
 | policies | 5 |
 | prepayments | 8 |
 | price_levels | 9 |
@@ -94,7 +94,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | promotions | 17 |
 | proofs | 7 |
 | purgatory | 6 |
-| quality | 15 |
+| quality | 17 |
 | receiving | 16 |
 | returns | 12 |
 | revenue_recognition | 6 |
@@ -122,7 +122,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | vendor_credits | 8 |
 | vendor-returns | 6 |
 | warehouse | 16 |
-| warranties | 7 |
+| warranties | 10 |
 | wishlists | 6 |
 | x402 | 19 |
 
@@ -132,7 +132,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | --- | --- |
 | admin | 102 |
 | delete | 20 |
-| read | 538 |
+| read | 548 |
 | write | 411 |
 
 ## Tool Registry
@@ -665,6 +665,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_bom` | `stateset-commerce` | `manufacturing` | `read` |
 | `get_cart` | `stateset-commerce` | `carts` | `read` |
 | `get_channel` | `stateset-commerce` | `channels` | `read` |
+| `get_claims_for_warranty` | `stateset-commerce` | `warranties` | `read` |
 | `get_company` | `stateset-commerce` | `companies` | `read` |
 | `get_cost_variance_summary` | `stateset-commerce` | `cost_accounting` | `read` |
 | `get_coupon` | `stateset-commerce` | `promotions` | `read` |
@@ -683,6 +684,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_customer_tax_exemptions` | `stateset-commerce` | `tax` | `read` |
 | `get_cycle_count` | `stateset-commerce` | `cycle_counts` | `read` |
 | `get_days_sales_outstanding` | `stateset-commerce` | `accounts_receivable` | `read` |
+| `get_defect_code` | `stateset-commerce` | `quality` | `read` |
 | `get_demand_forecast` | `stateset-commerce` | `analytics` | `read` |
 | `get_depreciation_schedule` | `stateset-commerce` | `fixed_assets` | `read` |
 | `get_edi_document` | `stateset-commerce` | `edi_documents` | `read` |
@@ -696,6 +698,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_gift_card` | `stateset-commerce` | `gift_cards` | `read` |
 | `get_gl_account` | `stateset-commerce` | `general_ledger` | `read` |
 | `get_gl_account_balance` | `stateset-commerce` | `general_ledger` | `read` |
+| `get_gl_account_hierarchy` | `stateset-commerce` | `general_ledger` | `read` |
+| `get_gl_account_transactions` | `stateset-commerce` | `general_ledger` | `read` |
 | `get_gl_period` | `stateset-commerce` | `general_ledger` | `read` |
 | `get_gl_posting_config` | `stateset-commerce` | `general_ledger` | `read` |
 | `get_inbound_shipment` | `stateset-commerce` | `inbound_shipments` | `read` |
@@ -806,8 +810,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_warehouse_sku_inventory` | `stateset-commerce` | `warehouse` | `read` |
 | `get_warehouse_sku_on_hand` | `stateset-commerce` | `warehouse` | `read` |
 | `get_warranty` | `stateset-commerce` | `warranties` | `read` |
+| `get_warranty_claim` | `stateset-commerce` | `warranties` | `read` |
 | `get_wishlist` | `stateset-commerce` | `wishlists` | `read` |
 | `get_work_order` | `stateset-commerce` | `manufacturing` | `read` |
+| `get_work_order_materials` | `stateset-commerce` | `manufacturing` | `read` |
+| `get_work_order_tasks` | `stateset-commerce` | `manufacturing` | `read` |
 | `handle_fulfillment_exception` | `stateset-commerce` | `shipments` | `write` |
 | `import_csv` | `stateset-commerce` | `import` | `write` |
 | `import_full_data` | `stateset-commerce` | `maintenance` | `write` |
@@ -864,8 +871,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `list_custom_objects` | `stateset-commerce` | `custom_objects` | `read` |
 | `list_customer_addresses` | `stateset-commerce` | `customers` | `read` |
 | `list_customer_carts` | `stateset-commerce` | `carts` | `read` |
+| `list_customer_payment_methods` | `stateset-commerce` | `payments` | `read` |
 | `list_customers` | `stateset-commerce` | `customers` | `read` |
 | `list_cycle_counts` | `stateset-commerce` | `cycle_counts` | `read` |
+| `list_defect_codes` | `stateset-commerce` | `quality` | `read` |
 | `list_edi_documents` | `stateset-commerce` | `edi_documents` | `read` |
 | `list_exchange_rates` | `stateset-commerce` | `currency` | `read` |
 | `list_expired_lots` | `stateset-commerce` | `lots` | `read` |
@@ -968,6 +977,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `list_warehouse_zones` | `stateset-commerce` | `warehouse` | `read` |
 | `list_warehouses` | `stateset-commerce` | `warehouse` | `read` |
 | `list_warranties` | `stateset-commerce` | `warranties` | `read` |
+| `list_warranty_claims` | `stateset-commerce` | `warranties` | `read` |
 | `list_wishlists` | `stateset-commerce` | `wishlists` | `read` |
 | `list_work_orders` | `stateset-commerce` | `manufacturing` | `read` |
 | `list_write_offs` | `stateset-commerce` | `accounts_receivable` | `read` |
