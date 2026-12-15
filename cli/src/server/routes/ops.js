@@ -1036,5 +1036,45 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
     return true;
   }
 
+  if (method === 'GET' && pathname === '/api/ops/fleet/summary') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const syncStatus = vesSync ? vesSync.getStatus() : null;
+    const chainCheck = vesSync ? vesSync.verifyOutboxChain() : null;
+    const strictCnsa2 =
+      process.env.STATESET_CNSA2_STRICT === '1' || syncStatus?.securityProfile === 'cnsa-2.0';
+    sendJson(res, 200, {
+      store_id: meta?.serverName || 'store:default',
+      version: meta?.version || CLI_VERSION,
+      write_mode: allowApply ? 'apply' : 'preview',
+      security_posture: {
+        cnsa2_strict: strictCnsa2,
+        security_profile: syncStatus?.securityProfile || 'cnsa-2.0',
+        hash_algorithm: syncStatus?.hashAlgorithm || 'sha384-jcs-v1',
+      },
+      ves_sync: syncStatus
+        ? {
+            node_id: syncStatus.nodeId,
+            outbox_pending: syncStatus.outbox.pending,
+            outbox_pushed: syncStatus.outbox.pushed,
+            inbox_conflicts: syncStatus.inbox.conflicts,
+            chain_valid: Boolean(chainCheck?.valid),
+          }
+        : null,
+      b2b_federation: federation
+        ? {
+            org_id: federation.orgId,
+            org_name: federation.orgName,
+            security_profile: federation.securityProfile,
+          }
+        : null,
+      autonomous_swarm: {
+        playbooks: SWARM_PLAYBOOKS,
+        default_mode: 'preview',
+      },
+    });
+    return true;
+  }
+
   return false;
 }

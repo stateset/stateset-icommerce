@@ -18,6 +18,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Signed State Proof Attestations & Unified Fleet Summary (`GET
+  /api/ops/fleet/summary`)** (`crates/stateset-db/src/kernel/state_proof.rs`,
+  `cli/src/server/routes/ops.js`): added Ed25519-attested `SignedStateProof`
+  signing & offline verification (`sign_state_proof_ed25519`,
+  `verify_signed_state_proof_ed25519`) and a unified operator fleet control-plane
+  endpoint reporting CNSA 2.0 posture, VES sync health, B2B federation identity,
+  and governed swarm playbooks.
 - **Server Control-Plane State Proof Export (`GET /api/ops/state-proof` &
   `stateset-server proof`)** (`cli/src/server/routes/ops.js`,
   `cli/bin/stateset-server.js`, `cli/test/unit/state-proof-verify.test.js`):
