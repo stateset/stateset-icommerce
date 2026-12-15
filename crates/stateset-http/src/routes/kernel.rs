@@ -211,9 +211,31 @@ pub fn router() -> Router<AppState> {
         .route("/kernel/audit", get(verify_audit_chain))
         .route("/kernel/audit/checkpoint", get(audit_checkpoint))
         .route("/kernel/audit/bundle", get(export_audit_bundle))
+        .route("/kernel/state-proof", get(export_state_proof))
         .route("/kernel/budgets", get(list_economic_budgets).post(provision_economic_budget))
         .route("/kernel/budgets/{budget_id}", get(get_economic_budget))
         .route("/kernel/budgets/{budget_id}/commitments", get(list_economic_budget_commitments))
+}
+
+/// `GET /api/v1/kernel/state-proof` — export an offline-verifiable CNSA 2.0
+/// (`SHA-384`) Merkle state proof bundle over the store's audit chain, orders,
+/// inventory, and General Ledger trial balance.
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn export_state_proof(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let store_id = tenant_id.clone();
+    let proof = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            let p = commerce.export_verifiable_state_proof(store_id.as_deref())?;
+            serde_json::to_value(p).map_err(|err| {
+                HttpError::InternalError(format!("state proof serialization failed: {err}"))
+            })
+        })
+        .await?;
+    Ok(Json(proof))
 }
 
 /// `GET /api/v1/kernel/audit` — recompute the receipt audit chain.

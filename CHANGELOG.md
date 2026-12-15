@@ -18,6 +18,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **HTTP State Proof Endpoint & Server Swarm/Federation CLI Commands**
+  (`crates/stateset-http/src/routes/kernel.rs`,
+  `crates/stateset-http/src/route_policy.rs`, `cli/bin/stateset-server.js`):
+  added operator-authenticated `GET /api/v1/kernel/state-proof` in
+  `stateset-http` and `stateset-server swarm` / `stateset-server federation`
+  CLI subcommands.
 - **Offline State Proof CLI Verifier & `stateset-embedded` API**
   (`cli/bin/stateset-verify.js`, `cli/test/unit/state-proof-verify.test.js`,
   `crates/stateset-embedded/src/commerce/kernel.rs`): added zero-dependency
