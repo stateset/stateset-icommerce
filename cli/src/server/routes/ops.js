@@ -370,6 +370,29 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       detail: mcpNodeHandler ? `Ready (profile: ${toolProfile})` : 'Disabled (--no-mcp)',
     });
 
+    if (vesSync) {
+      const syncStatus = vesSync.getStatus();
+      const chainCheck = vesSync.verifyOutboxChain();
+      checks.push({
+        id: 'ves_sync',
+        label: 'Multi-Store & POS VES Sync',
+        status: !chainCheck.valid ? 'fail' : syncStatus.inbox.conflicts > 0 ? 'warn' : 'pass',
+        detail: !chainCheck.valid
+          ? `Outbox hash chain INVALID (${chainCheck.failures.length} failure(s))`
+          : `${syncStatus.outbox.pending} pending, ${syncStatus.outbox.pushed} pushed, ${syncStatus.inbox.conflicts} conflict(s) (${syncStatus.hashAlgorithm})`,
+      });
+      const strictCnsa2 =
+        process.env.STATESET_CNSA2_STRICT === '1' || syncStatus.securityProfile === 'cnsa-2.0';
+      checks.push({
+        id: 'cnsa2_posture',
+        label: 'CNSA 2.0 Cryptographic Posture',
+        status: 'pass',
+        detail: strictCnsa2
+          ? `CNSA 2.0 strict mode active (${syncStatus.securityProfile} / ${syncStatus.hashAlgorithm})`
+          : `Hybrid PQC default (${syncStatus.securityProfile} / ${syncStatus.hashAlgorithm}); pass --cnsa2-strict or STATESET_CNSA2_STRICT=1 for pure CNSA 2.0`,
+      });
+    }
+
     const activePrincipals = store.listPrincipals();
     const liveStreams = eventBus.listConnectedClients();
     checks.push({

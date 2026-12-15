@@ -10,12 +10,15 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 - **Multi-Store & Offline POS Edge-to-Hub VES Sync (`stateset-server` × VES)**
   (`cli/src/server/ves-sync.js`, `cli/src/server/routes/ops.js`,
-  `cli/src/server/console-server.js`): persistent SQLite outbox/inbox tables
-  (`server_ves_outbox`, `server_ves_inbox`, `server_ves_state`), JCS-canonical
-  hash-chaining (`sha256-jcs-v1` and CNSA 2.0 `sha384-jcs-v1`), offline chain
-  verification (`verifyOutboxChain`), idempotent remote ingest with conflict
-  detection, automatic `EventBus` replication for POS/BOPIS/transfer/wholesale
-  events, and `/api/ops/sync/{status,events,verify,push,pull,ingest}` routes.
+  `cli/src/server/console-server.js`, `cli/bin/stateset-server.js`): persistent
+  SQLite outbox/inbox tables (`server_ves_outbox`, `server_ves_inbox`,
+  `server_ves_state`), JCS-canonical hash-chaining (`sha256-jcs-v1` and CNSA 2.0
+  `sha384-jcs-v1`), offline chain verification (`verifyOutboxChain`), idempotent
+  remote ingest with conflict detection and resolution (`keep_local`,
+  `accept_remote`, `dismiss`), automatic `EventBus` replication for
+  POS/BOPIS/transfer/wholesale events, `/api/ops/sync/{status,events,verify,push,pull,ingest,conflicts,conflicts/resolve}`
+  routes, `stateset-server sync` CLI subcommands, and `/api/server/doctor`
+  diagnostics.
 - **Expanded Trust Kernel Economic & Quantity Controls (SQLite + PostgreSQL
   parity)** (`crates/stateset-db`):
   - Observed money + budget + counterparty binding expanded from 14 → 21
@@ -41,12 +44,20 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Changed
 
-- **SDK-to-MCP API parity burn-down** (`cli/src/coverage/mcp-api-coverage.js`,
-  `artifacts/compatibility/mcp-api-coverage.json`): reduced uncovered audited
-  SDK methods from **409 → 247** (590 / 837 mapped, 70.5%), bringing 9 domains
-  to 100% coverage (`Analytics`, `Backorders`, `Carts`, `CurrencyOperations`,
-  `Customers`, `CustomObjects`, `Products`, `Promotions`, `Tax`) while keeping
-  100% kernel mutation governance (524 / 524).
+- **SDK-to-MCP API parity burn-down & 10 new read-only MCP tools**
+  (`cli/src/tools/inventory.js`, `cli/src/tools/shipments.js`,
+  `cli/src/tools/accounts-receivable.js`,
+  `cli/src/coverage/mcp-api-coverage.js`,
+  `artifacts/compatibility/mcp-api-coverage.json`): added 10 read-only MCP tools
+  across Inventory (`list_inventory_items`, `get_inventory_reorder_needed`,
+  `get_inventory_transactions`, `get_inventory_reservation`,
+  `list_inventory_reservations_by_reference`), Shipments (`get_shipment_items`,
+  `get_shipment_events`), and AccountsReceivable (`get_customer_ar_summary`,
+  `get_invoices_due_for_dunning`, `list_collection_activities`); reduced uncovered
+  audited SDK methods from **409 → 237** (600 / 837 mapped, 71.7%), bringing 10
+  domains to 100% coverage (`Analytics`, `Backorders`, `Carts`,
+  `CurrencyOperations`, `Customers`, `CustomObjects`, `Inventory`, `Products`,
+  `Promotions`, `Tax`) while keeping 100% kernel mutation governance (524 / 524).
 
 ## [2.2.0] - 2026-12-14
 
