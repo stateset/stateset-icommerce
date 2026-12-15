@@ -1744,6 +1744,21 @@ mod tests {
     }
 
     #[test]
+    fn cnsa2_strict_tls_provider_admits_only_cnsa2_algorithms() {
+        let provider = cnsa2_strict_tls_provider();
+        assert_eq!(provider.kx_groups.len(), 2);
+        assert_eq!(provider.cipher_suites.len(), 1);
+        assert_eq!(
+            provider.cipher_suites[0].suite(),
+            rustls::CipherSuite::TLS13_AES_256_GCM_SHA384
+        );
+        for kx in &provider.kx_groups {
+            assert_ne!(kx.name(), rustls::NamedGroup::X25519);
+            assert_ne!(kx.name(), rustls::NamedGroup::X25519MLKEM768);
+        }
+    }
+
+    #[test]
     fn pq_tls_provider_prefers_cnsa2_mlkem1024_and_aes256_sha384() {
         let provider = cnsa2_tls_provider();
         assert_eq!(

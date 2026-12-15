@@ -299,29 +299,25 @@ impl PgWishlistRepository {
 
         let mut query = String::from("UPDATE wishlists SET updated_at = $1");
         let mut param_idx = 2u32;
-        let mut has_name = false;
-        let mut has_is_public = false;
 
         if input.name.is_some() {
             query.push_str(&format!(", name = ${param_idx}"));
             param_idx += 1;
-            has_name = true;
         }
         if input.is_public.is_some() {
             query.push_str(&format!(", is_public = ${param_idx}"));
             param_idx += 1;
-            has_is_public = true;
         }
 
         query.push_str(&format!(" WHERE id = ${param_idx}"));
 
         let mut q = sqlx::query(&query).bind(now);
 
-        if has_name {
-            q = q.bind(input.name.expect("checked above"));
+        if let Some(name) = input.name {
+            q = q.bind(name);
         }
-        if has_is_public {
-            q = q.bind(input.is_public.expect("checked above"));
+        if let Some(is_public) = input.is_public {
+            q = q.bind(is_public);
         }
 
         q = q.bind(id);

@@ -2371,7 +2371,11 @@ impl SqliteKernelExecutor {
                 payment_id: input.payment_id.clone(),
                 buyer_address: input.buyer_address.clone(),
                 seller_address: input.seller_address.clone(),
-                amount: escrow_legacy_amount(input).expect("validated legacy amount"),
+                amount: escrow_legacy_amount(input).ok_or_else(|| {
+                    to_sql_err(CommerceError::ValidationError(
+                        "escrow amount cannot be represented in legacy minor units".into(),
+                    ))
+                })?,
                 amount_decimal: input.amount,
                 asset: canonical_escrow_asset(&input.asset),
                 network: input.network.clone(),
@@ -3091,8 +3095,12 @@ impl SqliteKernelExecutor {
                         true,
                     ),
                     A2ADisputeResolutionType::Split => {
-                        let buyer = input.buyer_amount.expect("validated buyer allocation");
-                        let seller = input.seller_amount.expect("validated seller allocation");
+                        let (Some(buyer), Some(seller)) = (input.buyer_amount, input.seller_amount)
+                        else {
+                            return Err(to_sql_err(CommerceError::ValidationError(
+                                "split resolution requires buyer_amount and seller_amount".into(),
+                            )));
+                        };
                         if buyer < zero || seller < zero || buyer + seller != dispute.amount {
                             let mut receipt = rejected_receipt(
                                 command,
