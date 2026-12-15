@@ -10,6 +10,7 @@ import {
   runVerifyCli,
   verifyStateProofOffline,
 } from '../../bin/stateset-verify.js';
+import { handleOpsRoutes } from '../../src/server/routes/ops.js';
 
 function makeValidProof() {
   const leaves = [
@@ -89,5 +90,43 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('exports a live offline-verifiable SHA-384 state proof via GET /api/ops/state-proof', async () => {
+    const responses = [];
+    const ctx = {
+      meta: { serverName: 'store:flagship-nyc' },
+      commerce: {
+        orders: {
+          list: async () => [
+            { id: 'ord-1', currency: 'USD', totalAmount: '120.00' },
+            { id: 'ord-2', currency: 'USD', totalAmount: '80.50' },
+          ],
+        },
+        inventory: {
+          list: async () => [{ sku: 'TEE-BLK-M', onHand: 42 }],
+        },
+      },
+      safeCommerceList: async (fn) => (await fn()) || [],
+      requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
+      sendJson: (_res, status, payload) => responses.push({ status, payload }),
+    };
+
+    const handled = await handleOpsRoutes(
+      {},
+      {},
+      '/api/ops/state-proof',
+      'GET',
+      new URL('http://localhost/api/ops/state-proof'),
+      ctx,
+    );
+    assert.equal(handled, true);
+    assert.equal(responses[0].status, 200);
+    const proof = responses[0].payload;
+    assert.equal(proof.schema_version, 'stateset.state_proof.v1');
+    assert.equal(proof.hash_algorithm, 'sha384-jcs-v1');
+    assert.equal(proof.leaves.length, 4);
+    const check = verifyStateProofOffline(proof);
+    assert.equal(check.valid, true, `unexpected errors: ${check.errors.join(', ')}`);
   });
 });

@@ -18,6 +18,11 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Server Control-Plane State Proof Export (`GET /api/ops/state-proof` &
+  `stateset-server proof`)** (`cli/src/server/routes/ops.js`,
+  `cli/bin/stateset-server.js`, `cli/test/unit/state-proof-verify.test.js`):
+  added live `SHA-384` Merkle state proof export to `stateset-server` and a
+  `stateset-server proof [--out <file>] [--verify]` CLI command.
 - **Live Server Federation/Swarm Bootstrap & `carts.tax.set` Observed Money
   Binding (31 → 32 Commands)** (`cli/src/server/console-server.js`,
   `cli/src/server/routes/ops.js`, `crates/stateset-db/src/kernel/run.rs`,
