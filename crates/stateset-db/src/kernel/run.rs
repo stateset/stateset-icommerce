@@ -310,6 +310,7 @@ fn supports_observed_quantity_binding(command_type: &str) -> bool {
     matches!(
         command_type,
         "inventory.item.create"
+            | "inventory.adjust"
             | "inventory.reserve"
             | "inventory.reservation.confirm"
             | "checkout.commit"
@@ -321,6 +322,8 @@ fn supports_observed_quantity_binding(command_type: &str) -> bool {
             | "backorders.create"
             | "backorders.fulfill"
             | "backorders.allocate"
+            | "lots.create"
+            | "carts.item.update"
     )
 }
 
@@ -607,9 +610,23 @@ mod tests {
 
     #[test]
     fn quantity_rules_reach_the_observed_binding_layer_for_bound_commands() {
-        for command_type in
-            ["inventory.reserve", "inventory.reservation.confirm", "checkout.commit", "orders.ship"]
-        {
+        for command_type in [
+            "inventory.item.create",
+            "inventory.adjust",
+            "inventory.reserve",
+            "inventory.reservation.confirm",
+            "checkout.commit",
+            "orders.ship",
+            "receiving.items.receive",
+            "receiving.put_away.create",
+            "transfers.create",
+            "transfers.receive_line",
+            "backorders.create",
+            "backorders.fulfill",
+            "backorders.allocate",
+            "lots.create",
+            "carts.item.update",
+        ] {
             let mut command = CommandEnvelope::preview(
                 command_type,
                 "quantity-binding-supported",

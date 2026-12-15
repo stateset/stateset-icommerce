@@ -25,9 +25,10 @@ if (d.summary.score < 95) {
 console.log("CBOM strict passed:", d.summary.score + "/100 (" + d.summary.grade + ")");
 '
 
-echo "==> 3/7 Core CLI unit suites (VES sync, NSR approvers, CNSA 2.0, read tools)"
+echo "==> 3/7 Core CLI unit & E2E suites (VES sync, live edge-to-hub E2E, NSR approvers, CNSA 2.0, read tools)"
 node --test \
   cli/test/unit/server-ves-sync.test.js \
+  cli/test/integration/server-ves-sync-e2e.test.js \
   cli/test/unit/kernel-v23-approvers.test.js \
   cli/test/unit/cnsa2-strict-mode.test.js \
   cli/test/unit/mcp-v23-read-tools.test.js
