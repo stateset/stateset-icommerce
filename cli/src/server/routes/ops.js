@@ -17,6 +17,10 @@ import {
 import { recoverAbandonedCarts } from '../email-mailer.js';
 import { handleFederationRoutes } from '../b2b-federation.js';
 import { createAutonomousSwarm, SWARM_PLAYBOOKS } from '../autonomous-swarm.js';
+import {
+  computeStateProofLeafSha384,
+  computeStateProofMerkleRootSha384,
+} from '../../../bin/stateset-verify.js';
 
 export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
     const {
@@ -951,6 +955,83 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       sendJson(res, result.status === 'denied' ? 403 : 200, result);
     } catch (err) {
       sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/ops/state-proof') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!commerce) {
+      sendJson(res, 503, { error: 'Commerce engine is not initialized.' });
+      return true;
+    }
+    try {
+      const [orders, skus] = await Promise.all([
+        safeCommerceList(() => commerce.orders?.list?.()),
+        safeCommerceList(() => commerce.inventory?.list?.()),
+      ]);
+      const totalsByCurrency = {};
+      for (const order of orders) {
+        const ccy = String(order.currency || 'USD').toUpperCase();
+        const prev = Number(totalsByCurrency[ccy] || 0);
+        const amt = Number(order.totalAmount ?? order.total_amount ?? 0);
+        totalsByCurrency[ccy] = (prev + (Number.isFinite(amt) ? amt : 0)).toFixed(2);
+      }
+      const onHandBySku = {};
+      for (const item of skus) {
+        if (!item.sku) continue;
+        const prev = Number(onHandBySku[item.sku] || 0);
+        const qty = Number(item.onHand ?? item.quantityOnHand ?? item.total_on_hand ?? 0);
+        onHandBySku[item.sku] = String(prev + (Number.isFinite(qty) ? qty : 0));
+      }
+      const chainCheck = vesSync ? vesSync.verifyOutboxChain() : { valid: true, entries: 0, headHash: null };
+      const leaves = [
+        {
+          domain: 'gl_trial_balance',
+          record_count: 0,
+          summary: { total_debits: '0', total_credits: '0' },
+        },
+        {
+          domain: 'inventory_on_hand',
+          record_count: skus.length,
+          summary: { on_hand_by_sku: onHandBySku },
+        },
+        {
+          domain: 'kernel_audit_chain',
+          record_count: Number(chainCheck.entries || 0),
+          summary: {
+            valid: Boolean(chainCheck.valid),
+            head_hash: chainCheck.headHash || null,
+            entries: Number(chainCheck.entries || 0),
+          },
+        },
+        {
+          domain: 'orders_ledger',
+          record_count: orders.length,
+          summary: { totals_by_currency: totalsByCurrency },
+        },
+      ]
+        .sort((a, b) => a.domain.localeCompare(b.domain))
+        .map((leaf) => ({
+          ...leaf,
+          checksum_sha384: computeStateProofLeafSha384(leaf.domain, leaf.record_count, leaf.summary),
+        }));
+
+      const proof = {
+        schema_version: 'stateset.state_proof.v1',
+        hash_algorithm: 'sha384-jcs-v1',
+        store_id: meta?.serverName || 'store:default',
+        generated_at: new Date().toISOString(),
+        audit_chain_head: chainCheck.headHash || null,
+        audit_chain_entries: Number(chainCheck.entries || 0),
+        audit_chain_valid: Boolean(chainCheck.valid),
+        leaves,
+        merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
+      };
+      sendJson(res, 200, proof);
+    } catch (err) {
+      sendJson(res, 500, { error: err?.message || String(err) });
     }
     return true;
   }

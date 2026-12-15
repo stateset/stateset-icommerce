@@ -91,6 +91,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve|replay] Manage multi-store & offline POS VES sync
   ${chalk.yellow('swarm')} [list|run <playbook> [--apply]]              Run governed autonomous back-office swarm playbooks
   ${chalk.yellow('federation')} [verify <trade-id>]                     Verify cross-org B2B ICP/VES SHA-384 federation threads
+  ${chalk.yellow('proof')} [--out <file.json>] [--verify]               Export & offline-verify CNSA 2.0 SHA-384 store state proof
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report|refund|refunds|labels|pickups|pickup-complete]
@@ -3320,6 +3321,32 @@ async function cmdFederation(positionals, values) {
   throw new Error(`Unknown federation subcommand "${sub}". Expected: verify`);
 }
 
+async function cmdProof(values) {
+  const conn = resolveServerConnection(values);
+  const proof = await apiRequest(conn, '/api/ops/state-proof');
+  if (values.out) {
+    fs.writeFileSync(path.resolve(values.out), `${JSON.stringify(proof, null, 2)}\n`, 'utf8');
+  }
+  if (values.verify) {
+    const { verifyStateProofOffline } = await import('./stateset-verify.js');
+    const check = verifyStateProofOffline(proof);
+    if (!check.valid) {
+      throw new Error(`State proof verification failed: ${check.errors.join('; ')}`);
+    }
+    if (values.json) {
+      console.log(JSON.stringify({ proof, verification: check }, null, 2));
+    } else {
+      console.log(
+        chalk.green(
+          `PASS: Verified state proof (${proof.leaves.length} leaves, root=${check.actual_root})`,
+        ),
+      );
+    }
+    return;
+  }
+  console.log(JSON.stringify(proof, null, 2));
+}
+
 async function cmdOutbound(positionals, values) {
   const sub = positionals[1] || 'ls';
   const conn = resolveConnection(values);
@@ -4420,6 +4447,9 @@ async function main() {
       return;
     case 'federation':
       await cmdFederation(positionals, values);
+      return;
+    case 'proof':
+      await cmdProof(values);
       return;
     case 'playbooks':
     case 'playbook':
