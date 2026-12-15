@@ -11,6 +11,7 @@
 //! without database access.
 
 use chrono::{DateTime, Utc};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
@@ -24,6 +25,7 @@ pub const STATE_PROOF_HASH_ALGORITHM: &str = "sha384-jcs-v1";
 
 const LEAF_DOMAIN_SEP: &[u8] = b"stateset.state_proof.leaf.v1:";
 const NODE_DOMAIN_SEP: &[u8] = b"stateset.state_proof.node.v1:";
+const ATTEST_DOMAIN_SEP: &[u8] = b"stateset.state_proof.attest.v1:";
 
 /// A single domain leaf commitment inside a [`VerifiableStateProof`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -258,6 +260,96 @@ pub fn verify_state_proof_offline(proof: &VerifiableStateProof) -> StateProofVer
     }
 }
 
+/// Cryptographically attested wrapper around a [`VerifiableStateProof`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedStateProof {
+    pub proof: VerifiableStateProof,
+    pub signer_id: String,
+    pub signature_algorithm: String,
+    pub signature_hex: String,
+    pub signed_at: DateTime<Utc>,
+}
+
+/// Compute the canonical domain-separated bytes signed by an operator/node key.
+pub fn state_proof_signing_bytes(
+    proof: &VerifiableStateProof,
+    signer_id: &str,
+    signed_at: DateTime<Utc>,
+) -> Result<Vec<u8>> {
+    let canonical = serde_jcs::to_vec(&serde_json::json!({
+        "schema_version": proof.schema_version,
+        "hash_algorithm": proof.hash_algorithm,
+        "store_id": proof.store_id,
+        "merkle_root_sha384": proof.merkle_root_sha384,
+        "audit_chain_head": proof.audit_chain_head,
+        "audit_chain_entries": proof.audit_chain_entries,
+        "signer_id": signer_id,
+        "signed_at": signed_at.to_rfc3339(),
+    }))
+    .map_err(|err| CommerceError::ValidationError(format!("JCS canonicalization failed: {err}")))?;
+    let mut out = Vec::with_capacity(ATTEST_DOMAIN_SEP.len() + canonical.len());
+    out.extend_from_slice(ATTEST_DOMAIN_SEP);
+    out.extend_from_slice(&canonical);
+    Ok(out)
+}
+
+/// Sign a [`VerifiableStateProof`] with an Ed25519 signing key.
+pub fn sign_state_proof_ed25519(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    signing_key: &SigningKey,
+) -> Result<SignedStateProof> {
+    let signer_id = signer_id.into();
+    let signed_at = Utc::now();
+    let msg = state_proof_signing_bytes(&proof, &signer_id, signed_at)?;
+    let sig = signing_key.sign(&msg);
+    Ok(SignedStateProof {
+        proof,
+        signer_id,
+        signature_algorithm: "ed25519".to_string(),
+        signature_hex: hex::encode(sig.to_bytes()),
+        signed_at,
+    })
+}
+
+/// Verify both the underlying [`VerifiableStateProof`] and its Ed25519 attestation completely offline.
+#[must_use]
+pub fn verify_signed_state_proof_ed25519(
+    signed: &SignedStateProof,
+    verifying_key: &VerifyingKey,
+) -> StateProofVerification {
+    let mut report = verify_state_proof_offline(&signed.proof);
+    if signed.signature_algorithm != "ed25519" {
+        report.errors.push(format!(
+            "unsupported signature_algorithm: expected ed25519, got {}",
+            signed.signature_algorithm
+        ));
+    } else {
+        match hex::decode(&signed.signature_hex) {
+            Ok(bytes) => match Signature::from_slice(&bytes) {
+                Ok(sig) => match state_proof_signing_bytes(
+                    &signed.proof,
+                    &signed.signer_id,
+                    signed.signed_at,
+                ) {
+                    Ok(msg) => {
+                        if verifying_key.verify(&msg, &sig).is_err() {
+                            report.errors.push(
+                                "ed25519 state proof signature verification failed".to_string(),
+                            );
+                        }
+                    }
+                    Err(err) => report.errors.push(format!("signing bytes error: {err}")),
+                },
+                Err(err) => report.errors.push(format!("invalid ed25519 signature bytes: {err}")),
+            },
+            Err(err) => report.errors.push(format!("invalid signature_hex: {err}")),
+        }
+    }
+    report.valid = report.errors.is_empty();
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +404,34 @@ mod tests {
         let unbalanced_check = verify_state_proof_offline(&unbalanced);
         assert!(!unbalanced_check.valid);
         assert!(unbalanced_check.errors.iter().any(|e| e.contains("out of balance")));
+    }
+
+    #[test]
+    fn signed_state_proof_verifies_and_rejects_wrong_key_or_tamper() {
+        let leaf = build_state_leaf(
+            "gl_trial_balance",
+            2,
+            serde_json::json!({ "total_debits": "100.00", "total_credits": "100.00" }),
+        )
+        .expect("leaf");
+        let proof = assemble_state_proof(
+            Some("store:signed-1".into()),
+            Some("a".repeat(96)),
+            5,
+            true,
+            vec![leaf],
+        )
+        .expect("proof");
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let verifying_key = signing_key.verifying_key();
+        let wrong_key = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+
+        let signed = sign_state_proof_ed25519(proof, "node:hq-1", &signing_key).expect("sign");
+        assert!(verify_signed_state_proof_ed25519(&signed, &verifying_key).valid);
+        assert!(!verify_signed_state_proof_ed25519(&signed, &wrong_key).valid);
+
+        let mut tampered = signed;
+        tampered.signer_id = "node:impostor".into();
+        assert!(!verify_signed_state_proof_ed25519(&tampered, &verifying_key).valid);
     }
 }

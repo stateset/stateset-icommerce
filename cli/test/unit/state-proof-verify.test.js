@@ -141,4 +141,28 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     assert.equal(parsed.valid, true);
     assert.equal(parsed.actual_root.length, 96);
   });
+
+  it('returns unified CNSA 2.0, VES sync, federation, and swarm posture via GET /api/ops/fleet/summary', async () => {
+    const responses = [];
+    const ctx = {
+      allowApply: false,
+      meta: { serverName: 'store:fleet-hq', version: '2.6.0' },
+      federation: { orgId: 'org:hq', orgName: 'HQ Inc.', securityProfile: 'cnsa-2.0' },
+      requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
+      sendJson: (_res, status, payload) => responses.push({ status, payload }),
+    };
+    const handled = await handleOpsRoutes(
+      {},
+      {},
+      '/api/ops/fleet/summary',
+      'GET',
+      new URL('http://localhost/api/ops/fleet/summary'),
+      ctx,
+    );
+    assert.equal(handled, true);
+    assert.equal(responses[0].status, 200);
+    assert.equal(responses[0].payload.write_mode, 'preview');
+    assert.equal(responses[0].payload.b2b_federation.org_id, 'org:hq');
+    assert.equal(responses[0].payload.autonomous_swarm.playbooks.length, 4);
+  });
 });
