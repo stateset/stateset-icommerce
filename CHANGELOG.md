@@ -18,6 +18,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **MCP State Proof Tools (`audit_export_state_proof` & `audit_verify_state_proof`)**
+  (`cli/src/tools/audit.js`, `cli/docs/TOOLS.md`,
+  `cli/test/unit/state-proof-verify.test.js`): added read-only MCP tools so
+  autonomous agents can export CNSA 2.0 `SHA-384` store state proofs and
+  offline-verify unsigned, Ed25519-signed, and M-of-N quorum proofs directly
+  over MCP.
 - **Live Multi-Node HTTP State Proof & Quorum E2E Suite**
   (`cli/test/integration/state-proof-quorum-e2e.test.js`,
   `scripts/ci/verify_local_release.sh`): added a live two-node loopback HTTP

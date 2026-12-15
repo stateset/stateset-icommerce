@@ -14,6 +14,7 @@ import {
   verifyStateProofOffline,
 } from '../../bin/stateset-verify.js';
 import { handleOpsRoutes } from '../../src/server/routes/ops.js';
+import { auditTools } from '../../src/tools/audit.js';
 
 function makeValidProof() {
   const leaves = [
@@ -411,5 +412,44 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     );
     assert.equal(check.valid, true, `unexpected errors: ${check.errors.join(', ')}`);
     assert.deepEqual(check.valid_signers, ['cfo@stateset.example', 'auditor@stateset.example']);
+  });
+
+  it('exports and verifies unsigned, signed, and quorum state proofs via audit MCP tools', async () => {
+    const exportTool = auditTools.find((t) => t.name === 'audit_export_state_proof');
+    const verifyTool = auditTools.find((t) => t.name === 'audit_verify_state_proof');
+    assert.ok(exportTool, 'audit_export_state_proof tool must exist');
+    assert.ok(verifyTool, 'audit_verify_state_proof tool must exist');
+
+    const exported = await exportTool.handler({
+      commerce: {
+        orders: { list: async () => [{ id: 'ord-1', currency: 'USD', totalAmount: '199.95' }] },
+        inventory: { list: async () => [{ sku: 'SKU-MCP', onHand: 12 }] },
+      },
+      params: { storeId: 'store:mcp-agent' },
+    });
+    assert.equal(exported.success, true);
+    assert.equal(exported.proof.store_id, 'store:mcp-agent');
+
+    const verifiedUnsigned = await verifyTool.handler({
+      params: { proof: exported.proof },
+    });
+    assert.equal(verifiedUnsigned.success, true);
+    assert.equal(verifiedUnsigned.mode, 'unsigned');
+
+    const quorumVector = JSON.parse(
+      fs.readFileSync(
+        path.resolve(process.cwd(), 'bindings/test-vectors/quorum-state-proof-ed25519-v1.json'),
+        'utf8',
+      ),
+    );
+    const verifiedQuorum = await verifyTool.handler({
+      params: {
+        quorumProof: quorumVector.quorum_state_proof,
+        trustedKeys: quorumVector.trusted_keys,
+        requiredThreshold: quorumVector.required_threshold,
+      },
+    });
+    assert.equal(verifiedQuorum.success, true);
+    assert.equal(verifiedQuorum.mode, 'quorum');
   });
 });

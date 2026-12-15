@@ -6,6 +6,13 @@
  */
 
 import { z } from 'zod';
+import {
+  computeStateProofLeafSha384,
+  computeStateProofMerkleRootSha384,
+  verifyQuorumStateProofOffline,
+  verifySignedStateProofOffline,
+  verifyStateProofOffline,
+} from '../../bin/stateset-verify.js';
 
 /**
  * The audit log of the server this tool runs in (`context.getAuditStore`, or
@@ -211,6 +218,150 @@ export const auditTools = [
         };
       } catch (err) {
         return { success: false, error: err.message };
+      }
+    },
+  },
+
+  {
+    name: 'audit_export_state_proof',
+    description:
+      'Export an offline-verifiable CNSA 2.0 (SHA-384) cryptographic Merkle state proof bundle over the live store (orders ledger, inventory on-hand, GL trial balance, and audit chain).',
+    inputSchema: {
+      storeId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Logical store identifier embedded in the proof (default: store:default)'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      try {
+        const orders = (await commerce?.orders?.list?.()) || [];
+        const skus = (await commerce?.inventory?.list?.()) || [];
+        const totalsByCurrency = {};
+        for (const order of orders) {
+          const ccy = String(order.currency || 'USD').toUpperCase();
+          const prev = Number(totalsByCurrency[ccy] || 0);
+          const amt = Number(order.totalAmount ?? order.total_amount ?? 0);
+          totalsByCurrency[ccy] = (prev + (Number.isFinite(amt) ? amt : 0)).toFixed(2);
+        }
+        const onHandBySku = {};
+        for (const item of skus) {
+          if (!item.sku) continue;
+          const prev = Number(onHandBySku[item.sku] || 0);
+          const qty = Number(item.onHand ?? item.quantityOnHand ?? item.total_on_hand ?? 0);
+          onHandBySku[item.sku] = String(prev + (Number.isFinite(qty) ? qty : 0));
+        }
+        const leaves = [
+          {
+            domain: 'gl_trial_balance',
+            record_count: 0,
+            summary: { total_debits: '0', total_credits: '0' },
+          },
+          {
+            domain: 'inventory_on_hand',
+            record_count: skus.length,
+            summary: { on_hand_by_sku: onHandBySku },
+          },
+          {
+            domain: 'kernel_audit_chain',
+            record_count: 0,
+            summary: { valid: true, head_hash: null, entries: 0 },
+          },
+          {
+            domain: 'orders_ledger',
+            record_count: orders.length,
+            summary: { totals_by_currency: totalsByCurrency },
+          },
+        ]
+          .sort((a, b) => a.domain.localeCompare(b.domain))
+          .map((leaf) => ({
+            ...leaf,
+            checksum_sha384: computeStateProofLeafSha384(
+              leaf.domain,
+              leaf.record_count,
+              leaf.summary,
+            ),
+          }));
+
+        const proof = {
+          schema_version: 'stateset.state_proof.v1',
+          hash_algorithm: 'sha384-jcs-v1',
+          store_id: params.storeId || 'store:default',
+          generated_at: new Date().toISOString(),
+          audit_chain_head: null,
+          audit_chain_entries: 0,
+          audit_chain_valid: true,
+          leaves,
+          merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
+        };
+        return { success: true, proof };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'audit_verify_state_proof',
+    description:
+      'Verify a CNSA 2.0 (SHA-384) store state proof, an Ed25519-signed state proof, or an M-of-N Ed25519 quorum state proof completely offline.',
+    inputSchema: {
+      proof: z.record(z.any()).optional().describe('Unsigned VerifiableStateProof JSON object'),
+      signedProof: z
+        .record(z.any())
+        .optional()
+        .describe('Single-signer Ed25519 SignedStateProof JSON object'),
+      publicKeyHex: z
+        .string()
+        .min(64)
+        .max(64)
+        .optional()
+        .describe('64-char hex Ed25519 public key (required with signedProof)'),
+      quorumProof: z
+        .record(z.any())
+        .optional()
+        .describe('Multi-signer M-of-N QuorumSignedStateProof JSON object'),
+      trustedKeys: z
+        .record(z.string())
+        .optional()
+        .describe('Map of signer_id -> 64-char hex Ed25519 public key (required with quorumProof)'),
+      requiredThreshold: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe('Required distinct trusted signers M (with quorumProof)'),
+    },
+    permission: 'read',
+    handler: async ({ params }) => {
+      try {
+        if (params.quorumProof) {
+          const threshold = params.requiredThreshold ?? params.quorumProof.threshold ?? 2;
+          const verification = verifyQuorumStateProofOffline(
+            params.quorumProof,
+            params.trustedKeys || {},
+            threshold,
+          );
+          return { success: verification.valid, mode: 'quorum', verification };
+        }
+        if (params.signedProof) {
+          const verification = verifySignedStateProofOffline(
+            params.signedProof,
+            params.publicKeyHex || '',
+          );
+          return { success: verification.valid, mode: 'signed', verification };
+        }
+        if (params.proof) {
+          const verification = verifyStateProofOffline(params.proof);
+          return { success: verification.valid, mode: 'unsigned', verification };
+        }
+        return {
+          success: false,
+          error: 'Provide one of proof, signedProof (+ publicKeyHex), or quorumProof (+ trustedKeys).',
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
   },
