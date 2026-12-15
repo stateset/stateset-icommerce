@@ -308,6 +308,24 @@ impl Commerce {
             ))
         })
     }
+
+    /// Export an offline-verifiable CNSA 2.0 (`SHA-384`) Merkle state proof
+    /// bundle over this store's kernel audit chain, orders ledger, inventory
+    /// on-hand snapshot, and General Ledger trial balance.
+    pub fn export_verifiable_state_proof(
+        &self,
+        store_id: Option<&str>,
+    ) -> Result<stateset_db::kernel::VerifiableStateProof, CommerceError> {
+        self.sqlite_db
+            .as_ref()
+            .ok_or_else(|| {
+                CommerceError::Internal(
+                    "synchronous export_verifiable_state_proof requires a SQLite commerce instance"
+                        .into(),
+                )
+            })?
+            .export_verifiable_state_proof(store_id)
+    }
 }
 
 #[cfg(test)]
