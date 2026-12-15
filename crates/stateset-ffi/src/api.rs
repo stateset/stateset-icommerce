@@ -26,7 +26,7 @@ use crate::error::{
     FfiErrorCode, FfiResult, catch_ffi_result, catch_ffi_void, clear_last_error,
     set_commerce_error, set_last_error,
 };
-use crate::strings::c_string_to_rust;
+use crate::strings::{c_string_to_rust, rust_to_c_string};
 use crate::types::{FfiCustomer, FfiInventoryLevel, FfiOrder, FfiProduct, FfiUuid};
 
 // ---------------------------------------------------------------------------
@@ -677,6 +677,261 @@ pub unsafe extern "C" fn stateset_inventory_adjust(
 }
 
 // ---------------------------------------------------------------------------
+// Kernel execution & governed host-effect C API
+// ---------------------------------------------------------------------------
+
+fn serialize_ffi_json(
+    serialized: Result<String, serde_json::Error>,
+) -> Result<*mut c_char, FfiErrorCode> {
+    let json = serialized.map_err(|e| {
+        set_last_error(&format!("failed to serialize kernel response: {e}"));
+        FfiErrorCode::InternalError
+    })?;
+    let ptr = rust_to_c_string(&json);
+    if ptr.is_null() { Err(FfiErrorCode::InternalError) } else { Ok(ptr) }
+}
+
+/// Execute a governed kernel command (safe implementation).
+pub(crate) fn execute_kernel_command_safe(
+    engine: &Commerce,
+    command_json: &str,
+    policy_json: &str,
+) -> Result<*mut c_char, FfiErrorCode> {
+    let command: serde_json::Value = serde_json::from_str(command_json).map_err(|e| {
+        set_last_error(&format!("invalid kernel command JSON: {e}"));
+        FfiErrorCode::InvalidArgument
+    })?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json).map_err(|e| {
+        set_last_error(&format!("invalid kernel policy JSON: {e}"));
+        FfiErrorCode::InvalidArgument
+    })?;
+    let receipt =
+        engine.execute_kernel_command(command, policy).map_err(|e| set_commerce_error(&e))?;
+    serialize_ffi_json(serde_json::to_string(&receipt))
+}
+
+/// Authorize and claim a typed external host effect (safe implementation).
+pub(crate) fn begin_kernel_host_effect_safe(
+    engine: &Commerce,
+    command_json: &str,
+    policy_json: &str,
+) -> Result<*mut c_char, FfiErrorCode> {
+    let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+        serde_json::from_str(command_json).map_err(|e| {
+            set_last_error(&format!("invalid host-effect command JSON: {e}"));
+            FfiErrorCode::InvalidArgument
+        })?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json).map_err(|e| {
+        set_last_error(&format!("invalid kernel policy JSON: {e}"));
+        FfiErrorCode::InvalidArgument
+    })?;
+    let begun =
+        engine.begin_kernel_host_effect(&command, policy).map_err(|e| set_commerce_error(&e))?;
+    serialize_ffi_json(serde_json::to_string(&begun))
+}
+
+/// Seal verified evidence for a claimed host effect (safe implementation).
+pub(crate) fn finish_kernel_host_effect_safe(
+    engine: &Commerce,
+    command_json: &str,
+    policy_json: &str,
+    confirmation_json: &str,
+) -> Result<*mut c_char, FfiErrorCode> {
+    let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+        serde_json::from_str(command_json).map_err(|e| {
+            set_last_error(&format!("invalid host-effect command JSON: {e}"));
+            FfiErrorCode::InvalidArgument
+        })?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json).map_err(|e| {
+        set_last_error(&format!("invalid kernel policy JSON: {e}"));
+        FfiErrorCode::InvalidArgument
+    })?;
+    let confirmation: stateset_core::HostEffectFinish = serde_json::from_str(confirmation_json)
+        .map_err(|e| {
+            set_last_error(&format!("invalid host-effect finish JSON: {e}"));
+            FfiErrorCode::InvalidArgument
+        })?;
+    let receipt = engine
+        .finish_kernel_host_effect(&command, policy, &confirmation)
+        .map_err(|e| set_commerce_error(&e))?;
+    serialize_ffi_json(serde_json::to_string(&receipt))
+}
+
+/// Record independently verified operator evidence after an ambiguous host outcome (safe implementation).
+pub(crate) fn reconcile_kernel_host_effect_safe(
+    engine: &Commerce,
+    command_json: &str,
+    policy_json: &str,
+) -> Result<*mut c_char, FfiErrorCode> {
+    let command: stateset_core::CommandEnvelope<stateset_core::ReconcileHostEffect> =
+        serde_json::from_str(command_json).map_err(|e| {
+            set_last_error(&format!("invalid host-effect reconcile JSON: {e}"));
+            FfiErrorCode::InvalidArgument
+        })?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json).map_err(|e| {
+        set_last_error(&format!("invalid kernel policy JSON: {e}"));
+        FfiErrorCode::InvalidArgument
+    })?;
+    let receipt = engine
+        .reconcile_kernel_host_effect(&command, policy)
+        .map_err(|e| set_commerce_error(&e))?;
+    serialize_ffi_json(serde_json::to_string(&receipt))
+}
+
+/// Execute a governed kernel command and return its durable receipt JSON.
+///
+/// The returned string must be freed with [`crate::strings::stateset_string_free`].
+///
+/// # Safety
+///
+/// `engine` must be a valid handle from [`stateset_init`]. `command_json` and
+/// `policy_json` must be valid, null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub unsafe extern "C" fn stateset_kernel_execute_command(
+    engine: CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> FfiResult<*mut c_char> {
+    clear_last_error();
+    catch_ffi_result(|| {
+        let lease = match unsafe { deref_engine(engine) } {
+            Ok(lease) => lease,
+            Err(code) => return FfiResult::err(code),
+        };
+        let cmd = match unsafe { c_string_to_rust(command_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        let pol = match unsafe { c_string_to_rust(policy_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        match execute_kernel_command_safe(lease.engine(), cmd, pol) {
+            Ok(ptr) => FfiResult::ok(ptr),
+            Err(code) => FfiResult::err(code),
+        }
+    })
+}
+
+/// Authorize and claim a typed external host effect and return `HostEffectBegin` JSON.
+///
+/// The returned string must be freed with [`crate::strings::stateset_string_free`].
+///
+/// # Safety
+///
+/// `engine` must be a valid handle from [`stateset_init`]. `command_json` and
+/// `policy_json` must be valid, null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub unsafe extern "C" fn stateset_kernel_host_effect_begin(
+    engine: CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> FfiResult<*mut c_char> {
+    clear_last_error();
+    catch_ffi_result(|| {
+        let lease = match unsafe { deref_engine(engine) } {
+            Ok(lease) => lease,
+            Err(code) => return FfiResult::err(code),
+        };
+        let cmd = match unsafe { c_string_to_rust(command_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        let pol = match unsafe { c_string_to_rust(policy_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        match begin_kernel_host_effect_safe(lease.engine(), cmd, pol) {
+            Ok(ptr) => FfiResult::ok(ptr),
+            Err(code) => FfiResult::err(code),
+        }
+    })
+}
+
+/// Seal verified evidence obtained by the worker holding the dispatch token.
+///
+/// The returned string must be freed with [`crate::strings::stateset_string_free`].
+///
+/// # Safety
+///
+/// `engine` must be a valid handle from [`stateset_init`]. All JSON arguments
+/// must be valid, null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub unsafe extern "C" fn stateset_kernel_host_effect_finish(
+    engine: CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+    confirmation_json: *const c_char,
+) -> FfiResult<*mut c_char> {
+    clear_last_error();
+    catch_ffi_result(|| {
+        let lease = match unsafe { deref_engine(engine) } {
+            Ok(lease) => lease,
+            Err(code) => return FfiResult::err(code),
+        };
+        let cmd = match unsafe { c_string_to_rust(command_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        let pol = match unsafe { c_string_to_rust(policy_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        let conf = match unsafe { c_string_to_rust(confirmation_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        match finish_kernel_host_effect_safe(lease.engine(), cmd, pol, conf) {
+            Ok(ptr) => FfiResult::ok(ptr),
+            Err(code) => FfiResult::err(code),
+        }
+    })
+}
+
+/// Record independently verified operator evidence after an ambiguous host outcome.
+///
+/// The returned string must be freed with [`crate::strings::stateset_string_free`].
+///
+/// # Safety
+///
+/// `engine` must be a valid handle from [`stateset_init`]. `command_json` and
+/// `policy_json` must be valid, null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub unsafe extern "C" fn stateset_kernel_host_effect_reconcile(
+    engine: CommerceHandle,
+    command_json: *const c_char,
+    policy_json: *const c_char,
+) -> FfiResult<*mut c_char> {
+    clear_last_error();
+    catch_ffi_result(|| {
+        let lease = match unsafe { deref_engine(engine) } {
+            Ok(lease) => lease,
+            Err(code) => return FfiResult::err(code),
+        };
+        let cmd = match unsafe { c_string_to_rust(command_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        let pol = match unsafe { c_string_to_rust(policy_json) } {
+            Ok(s) => s,
+            Err(code) => return FfiResult::err(code),
+        };
+        match reconcile_kernel_host_effect_safe(lease.engine(), cmd, pol) {
+            Ok(ptr) => FfiResult::ok(ptr),
+            Err(code) => FfiResult::err(code),
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Tests — safe helpers only (no unsafe needed)
 // ---------------------------------------------------------------------------
 
@@ -1039,5 +1294,240 @@ mod tests {
         assert_eq!(stale_use.code, FfiErrorCode::InvalidArgument);
 
         unsafe { stateset_destroy(init_2.value) };
+    }
+
+    #[test]
+    fn kernel_execute_and_host_effect_c_api_roundtrip() {
+        use stateset_core::{
+            CommandEnvelope, HostEffectEvidence, HostEffectIntent, HostEffectOutcome,
+            KernelCommandPolicy, KernelPolicy, KernelPrincipal, PrincipalKind, ReconcileHostEffect,
+        };
+
+        let path = CString::new(":memory:").unwrap();
+        let init = unsafe { stateset_init(path.as_ptr()) };
+        assert_eq!(init.code, FfiErrorCode::Ok);
+        let engine = init.value;
+
+        // 1. Null / invalid JSON guards on all 4 entrypoints
+        let bad = CString::new("{not-json").unwrap();
+        let empty = CString::new("{}").unwrap();
+        assert_eq!(
+            unsafe {
+                stateset_kernel_execute_command(
+                    std::ptr::null_mut(),
+                    empty.as_ptr(),
+                    empty.as_ptr(),
+                )
+            }
+            .code,
+            FfiErrorCode::NullPointer
+        );
+        assert_eq!(
+            unsafe { stateset_kernel_execute_command(engine, std::ptr::null(), empty.as_ptr()) }
+                .code,
+            FfiErrorCode::NullPointer
+        );
+        assert_eq!(
+            unsafe { stateset_kernel_execute_command(engine, empty.as_ptr(), std::ptr::null()) }
+                .code,
+            FfiErrorCode::NullPointer
+        );
+        assert_eq!(
+            unsafe { stateset_kernel_execute_command(engine, bad.as_ptr(), empty.as_ptr()) }.code,
+            FfiErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { stateset_kernel_execute_command(engine, empty.as_ptr(), bad.as_ptr()) }.code,
+            FfiErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            unsafe {
+                stateset_kernel_host_effect_begin(
+                    std::ptr::null_mut(),
+                    empty.as_ptr(),
+                    empty.as_ptr(),
+                )
+            }
+            .code,
+            FfiErrorCode::NullPointer
+        );
+        assert_eq!(
+            unsafe { stateset_kernel_host_effect_begin(engine, bad.as_ptr(), empty.as_ptr()) }.code,
+            FfiErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            unsafe {
+                stateset_kernel_host_effect_finish(
+                    std::ptr::null_mut(),
+                    empty.as_ptr(),
+                    empty.as_ptr(),
+                    empty.as_ptr(),
+                )
+            }
+            .code,
+            FfiErrorCode::NullPointer
+        );
+        assert_eq!(
+            unsafe {
+                stateset_kernel_host_effect_finish(
+                    engine,
+                    bad.as_ptr(),
+                    empty.as_ptr(),
+                    empty.as_ptr(),
+                )
+            }
+            .code,
+            FfiErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            unsafe {
+                stateset_kernel_host_effect_reconcile(
+                    std::ptr::null_mut(),
+                    empty.as_ptr(),
+                    empty.as_ptr(),
+                )
+            }
+            .code,
+            FfiErrorCode::NullPointer
+        );
+        assert_eq!(
+            unsafe { stateset_kernel_host_effect_reconcile(engine, bad.as_ptr(), empty.as_ptr()) }
+                .code,
+            FfiErrorCode::InvalidArgument
+        );
+
+        // 2. Native governed command preview via stateset_kernel_execute_command
+        let policy = KernelPolicy::new("ffi-policy-1")
+            .allow("customers.create", KernelCommandPolicy::requiring(["customers.create"]))
+            .allow("host.a2a_pay", KernelCommandPolicy::requiring(["host.a2a_pay"]))
+            .allow(
+                "kernel.host_effect.reconcile",
+                KernelCommandPolicy::requiring(["kernel.host_effect.reconcile"]),
+            );
+        let policy_json = CString::new(serde_json::to_string(&policy).unwrap()).unwrap();
+        let mut customer_cmd = CommandEnvelope::preview(
+            "customers.create",
+            "ffi-cust-1",
+            KernelPrincipal {
+                id: "agent:ffi".into(),
+                kind: PrincipalKind::Agent,
+                tenant_id: Some("tenant:ffi".into()),
+                delegated_by: Some("user:op".into()),
+                capabilities: vec!["customers.create".into()],
+            },
+            serde_json::json!({
+                "email": "ffi@example.com",
+                "first_name": "Ada",
+                "last_name": "Lovelace"
+            }),
+        );
+        customer_cmd.store_id = Some("store:ffi".into());
+        customer_cmd.policy_version = Some("ffi-policy-1".into());
+        let cmd_json = CString::new(serde_json::to_string(&customer_cmd).unwrap()).unwrap();
+        let exec_res = unsafe {
+            stateset_kernel_execute_command(engine, cmd_json.as_ptr(), policy_json.as_ptr())
+        };
+        assert_eq!(exec_res.code, FfiErrorCode::Ok);
+        assert!(!exec_res.value.is_null());
+        let receipt_str = unsafe { c_string_to_rust(exec_res.value) }.unwrap().to_string();
+        unsafe { crate::strings::stateset_string_free(exec_res.value) };
+        let receipt_val: serde_json::Value = serde_json::from_str(&receipt_str).unwrap();
+        assert_eq!(receipt_val["status"], "previewed");
+
+        // 3. Host-effect begin -> finish (ambiguous) -> reconcile roundtrip
+        let mut host_cmd = CommandEnvelope::preview(
+            "host.a2a_pay",
+            "ffi-host-1",
+            KernelPrincipal {
+                id: "agent:ffi".into(),
+                kind: PrincipalKind::Agent,
+                tenant_id: Some("tenant:ffi".into()),
+                delegated_by: Some("user:op".into()),
+                capabilities: vec!["host.a2a_pay".into()],
+            },
+            HostEffectIntent {
+                args_digest: "a".repeat(64),
+                context_digest: "b".repeat(64),
+                effect: serde_json::json!({"tool": "a2a_pay"}).as_object().unwrap().clone(),
+            },
+        )
+        .into_apply();
+        host_cmd.store_id = Some("store:ffi".into());
+        host_cmd.policy_version = Some("ffi-policy-1".into());
+        let host_cmd_json = CString::new(serde_json::to_string(&host_cmd).unwrap()).unwrap();
+
+        let begin_res = unsafe {
+            stateset_kernel_host_effect_begin(engine, host_cmd_json.as_ptr(), policy_json.as_ptr())
+        };
+        assert_eq!(begin_res.code, FfiErrorCode::Ok);
+        let begin_str = unsafe { c_string_to_rust(begin_res.value) }.unwrap().to_string();
+        unsafe { crate::strings::stateset_string_free(begin_res.value) };
+        let begin_val: serde_json::Value = serde_json::from_str(&begin_str).unwrap();
+        let claim_token = begin_val["claim_token"].as_str().unwrap().to_string();
+        let receipt_id: uuid::Uuid =
+            serde_json::from_value(begin_val["receipt"]["receipt_id"].clone()).unwrap();
+
+        let finish_json = CString::new(
+            serde_json::json!({
+                "claim_token": claim_token,
+                "evidence": {
+                    "outcome": "unknown",
+                    "result_digest": "c".repeat(64),
+                    "summary": {"status": "timeout"}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let finish_res = unsafe {
+            stateset_kernel_host_effect_finish(
+                engine,
+                host_cmd_json.as_ptr(),
+                policy_json.as_ptr(),
+                finish_json.as_ptr(),
+            )
+        };
+        assert_eq!(finish_res.code, FfiErrorCode::Ok);
+        let finish_str = unsafe { c_string_to_rust(finish_res.value) }.unwrap().to_string();
+        unsafe { crate::strings::stateset_string_free(finish_res.value) };
+        let finish_val: serde_json::Value = serde_json::from_str(&finish_str).unwrap();
+        let finish_receipt_id: uuid::Uuid =
+            serde_json::from_value(finish_val["receipt_id"].clone()).unwrap();
+
+        let _ = receipt_id;
+        let mut rec_cmd = CommandEnvelope::preview(
+            "kernel.host_effect.reconcile",
+            "ffi-host-rec-1",
+            KernelPrincipal {
+                id: "user:op".into(),
+                kind: PrincipalKind::Human,
+                tenant_id: Some("tenant:ffi".into()),
+                delegated_by: None,
+                capabilities: vec!["kernel.host_effect.reconcile".into()],
+            },
+            ReconcileHostEffect {
+                original_idempotency_key: "ffi-host-1".into(),
+                expected_receipt_id: finish_receipt_id,
+                evidence: HostEffectEvidence {
+                    outcome: HostEffectOutcome::Confirmed,
+                    result_digest: "d".repeat(64),
+                    summary: serde_json::json!({"reference": "tx-1"}).as_object().unwrap().clone(),
+                },
+            },
+        )
+        .into_apply();
+        rec_cmd.store_id = Some("store:ffi".into());
+        rec_cmd.policy_version = Some("ffi-policy-1".into());
+        let rec_json = CString::new(serde_json::to_string(&rec_cmd).unwrap()).unwrap();
+        let rec_res = unsafe {
+            stateset_kernel_host_effect_reconcile(engine, rec_json.as_ptr(), policy_json.as_ptr())
+        };
+        assert_eq!(rec_res.code, FfiErrorCode::Ok);
+        let rec_str = unsafe { c_string_to_rust(rec_res.value) }.unwrap().to_string();
+        unsafe { crate::strings::stateset_string_free(rec_res.value) };
+        let rec_val: serde_json::Value = serde_json::from_str(&rec_str).unwrap();
+        assert_eq!(rec_val["status"], "succeeded");
+
+        unsafe { stateset_destroy(engine) };
     }
 }
