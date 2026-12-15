@@ -115,6 +115,8 @@ node --test \
   cli/test/unit/kernel-v23-approvers.test.js \
   cli/test/unit/cnsa2-strict-mode.test.js \
   cli/test/unit/mcp-v23-read-tools.test.js \
+  cli/test/unit/mcp-http-security.test.js \
+  cli/test/unit/mcp-spec-primitives.test.js \
   bindings/generator/generate.test.mjs
 
 echo "==> 4/7 MCP API coverage & tool registry suite"

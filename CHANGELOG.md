@@ -18,6 +18,15 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Full MCP 2026-07-28 Spec Primitives: Tool Annotations, Built-in Resources & Guided Prompts**
+  (`cli/src/mcp/spec-primitives.js`, `cli/src/mcp/v2-server.js`,
+  `cli/src/mcp/canonical-mcp-server.js`, `cli/test/unit/mcp-spec-primitives.test.js`):
+  advertised MCP `ToolAnnotations` (`title`, `readOnlyHint`, `destructiveHint`,
+  `idempotentHint`, `openWorldHint`) on every tool across stdio, Streamable HTTP,
+  and 9-tool canonical MCP servers; added live built-in MCP Resources
+  (`stateset://store/summary`, `stateset://store/state-proof`,
+  `stateset://store/capabilities`) and 4 guided operator Prompts
+  (`checkout_flow`, `refund_triage`, `store_audit_proof`, `inventory_restock_review`).
 - **MCP HTTP Security & DoS Hardening (`stateset-mcp-http`)**
   (`cli/src/mcp/http-security.js`, `cli/bin/stateset-mcp-http.js`,
   `cli/test/unit/mcp-http-security.test.js`,

@@ -29,6 +29,11 @@ import { z } from 'zod';
 import { zodToInputJsonSchema } from './zod-json-schema.js';
 import { CLI_VERSION } from '../config.js';
 import { attachContractToResponse, normalizeToolError } from './tool-result-contract.js';
+import {
+  buildToolAnnotations,
+  registerBuiltinMcpPrompts,
+  registerBuiltinMcpResources,
+} from './spec-primitives.js';
 
 /**
  * Tool schemas are static, but the server is rebuilt per request — converting
@@ -112,15 +117,27 @@ function standardSchemaFor(inputSchema) {
  * @param {{name: string, description: string, inputSchema: object, handler: Function}} toolDef
  * @param {Promise<void>|undefined} servicesReady
  */
-function registerAdaptedTool(server, toolDef, servicesReady) {
+function registerAdaptedTool(server, toolDef, servicesReady, metaByName) {
   const { name, description, inputSchema, handler } = toolDef;
+  const meta = metaByName?.get(name);
+  const annotations = buildToolAnnotations({
+    name,
+    permission: meta?.permission ?? toolDef.permission,
+    policyDomain: meta?.policyDomain ?? toolDef.policyDomain,
+    annotations: toolDef.annotations,
+  });
 
   // An empty object is a legitimate no-argument tool and becomes `z.object({})`.
   const schema = inputSchema && typeof inputSchema === 'object' ? inputSchema : EMPTY_SCHEMA;
 
   server.registerTool(
     name,
-    { description, inputSchema: standardSchemaFor(schema) },
+    {
+      title: annotations.title,
+      description,
+      inputSchema: standardSchemaFor(schema),
+      annotations,
+    },
     async (args, ctx) => {
       // Each HTTP request creates a fresh runtime whose optional services are
       // loaded asynchronously. Discovery can run immediately; execution must
@@ -228,6 +245,9 @@ export function createStatesetV2McpServer({ createServer, ...serverOptions }) {
 
   try {
     const tools = stateset.getAdaptedTools();
+    const rawDefs =
+      typeof stateset.getToolDefinitions === 'function' ? stateset.getToolDefinitions() : [];
+    const metaByName = new Map(rawDefs.map((d) => [d.name, d]));
     const server = new McpServer({ name: 'stateset-commerce', version: CLI_VERSION });
     // Both hooks are needed: onclose handles transport disconnects, while
     // close() can run on an instance that never connected (such as warm-up).
@@ -246,9 +266,18 @@ export function createStatesetV2McpServer({ createServer, ...serverOptions }) {
     };
 
     for (const toolDef of tools) {
-      registerAdaptedTool(server, toolDef, stateset.servicesReady);
+      registerAdaptedTool(server, toolDef, stateset.servicesReady, metaByName);
     }
     installToolCallContract(server, tools, stateset.servicesReady);
+    registerBuiltinMcpResources(server, {
+      commerce: serverOptions.commerce ?? null,
+      allowApply: Boolean(serverOptions.allowApply),
+      toolProfile: serverOptions.toolProfile || 'core',
+      toolCount: tools.length,
+      kernel: serverOptions.kernel ?? null,
+      serverName: 'stateset-commerce',
+    });
+    registerBuiltinMcpPrompts(server, { allowApply: Boolean(serverOptions.allowApply) });
     return server;
   } catch (error) {
     // Schema conversion and registration can fail after the underlying
