@@ -871,3 +871,138 @@ fn gift_card_charge_and_store_credit_apply_enforce_money_and_counterparty_bindin
     let status = executor.economic_budget_status("budget:gc-sc-1").expect("status").unwrap();
     assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(75.00));
 }
+
+#[test]
+fn inventory_adjust_and_lot_create_enforce_observed_quantity_binding() {
+    use stateset_core::{
+        AdjustInventory, CreateInventoryItem, CreateLot, InventoryRepository, LotRepository,
+    };
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    db.inventory()
+        .create_item(CreateInventoryItem {
+            sku: "SKU-QTY-BIND".into(),
+            name: "Quantity Bound Widget".into(),
+            initial_quantity: Some(dec!(100)),
+            ..Default::default()
+        })
+        .expect("inventory item");
+
+    let policy = KernelPolicy::new("finance-money-policy-1")
+        .allow(
+            "inventory.adjust",
+            KernelCommandPolicy::requiring(["inventory.adjust"]).with_max_quantity(dec!(50)),
+        )
+        .allow(
+            "lots.create",
+            KernelCommandPolicy::requiring(["lots.create"]).with_max_quantity(dec!(50)),
+        );
+    let executor = db.kernel_executor(policy);
+
+    let adjust_payload = AdjustInventory {
+        sku: "SKU-QTY-BIND".into(),
+        location_id: None,
+        quantity: dec!(-15),
+        reason: "cycle count shrinkage".into(),
+        reference_type: None,
+        reference_id: None,
+    };
+
+    // Declaring quantity 1 while adjusting -15 units must reject and roll back stock.
+    let bad_adjust = executor
+        .execute_adjust_inventory(&envelope(
+            "inventory.adjust",
+            "inv-adjust-qty-mismatch",
+            ExecutionMode::Apply,
+            adjust_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("1".into()),
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad adjust");
+    assert_eq!(bad_adjust.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_adjust.error_code.as_deref(), Some("kernel.commitment_quantity_mismatch"));
+    assert_eq!(
+        db.inventory().get_stock("SKU-QTY-BIND").expect("stock").unwrap().total_on_hand,
+        dec!(100)
+    );
+
+    // Declaring exact magnitude 15 succeeds and updates stock to 85.
+    let ok_adjust = executor
+        .execute_adjust_inventory(&envelope(
+            "inventory.adjust",
+            "inv-adjust-qty-ok",
+            ExecutionMode::Apply,
+            adjust_payload,
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("15".into()),
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok adjust");
+    assert_eq!(ok_adjust.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        db.inventory().get_stock("SKU-QTY-BIND").expect("stock").unwrap().total_on_hand,
+        dec!(85)
+    );
+
+    let lot_payload = CreateLot {
+        lot_number: Some("LOT-BIND-001".into()),
+        sku: "SKU-QTY-BIND".into(),
+        quantity: dec!(25),
+        ..Default::default()
+    };
+
+    // Declaring quantity 5 while producing a lot of 25 must reject and roll back lot creation.
+    let bad_lot = executor
+        .execute_create_lot(&envelope(
+            "lots.create",
+            "lot-create-qty-mismatch",
+            ExecutionMode::Apply,
+            lot_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("5".into()),
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad lot");
+    assert_eq!(bad_lot.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_lot.error_code.as_deref(), Some("kernel.commitment_quantity_mismatch"));
+    assert!(db.lots().get_by_number("LOT-BIND-001").expect("lot lookup").is_none());
+
+    // Declaring exact quantity 25 succeeds and persists the lot.
+    let ok_lot = executor
+        .execute_create_lot(&envelope(
+            "lots.create",
+            "lot-create-qty-ok",
+            ExecutionMode::Apply,
+            lot_payload,
+            Some(EconomicCommitment {
+                budget_id: None,
+                amount: None,
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: Some("25".into()),
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok lot");
+    assert_eq!(ok_lot.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        db.lots().get_by_number("LOT-BIND-001").expect("lot lookup").unwrap().quantity_produced,
+        dec!(25)
+    );
+}

@@ -15,6 +15,13 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- **Expanded Trust Kernel Observed Quantity Bindings (12 → 15 Commands, SQLite +
+  PostgreSQL)** (`crates/stateset-db/src/kernel/run.rs`,
+  `crates/stateset-db/src/sqlite/kernel_executor/repository.rs`,
+  `crates/stateset-db/src/postgres/kernel_executor/repository.rs`,
+  `crates/stateset-db/tests/sqlite_kernel_finance_money_binding.rs`): added
+  observed quantity binding with savepoint rollback on commitment mismatch for
+  `inventory.adjust`, `lots.create`, and `carts.item.update`.
 - **Live Two-Node Multi-Store POS Edge-to-Hub VES Sync E2E Test**
   (`cli/test/integration/server-ves-sync-e2e.test.js`,
   `scripts/ci/verify_local_release.sh`): spins up two live HTTP server nodes

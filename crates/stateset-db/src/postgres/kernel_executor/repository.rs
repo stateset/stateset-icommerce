@@ -576,7 +576,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::AdjustInventory>,
     ) -> Result<ExecutionReceipt<StockLevel>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "inventory.adjust",
             "inventory_item",
@@ -592,7 +592,8 @@ impl PgKernelExecutor {
                 let stock = PgInventoryRepository::get_stock_with_conn(tx.as_mut(), &p.sku)
                     .await?
                     .ok_or(CommerceError::NotFound)?;
-                Ok((adjustment.item_id.to_string(), stock))
+                let observed_qty = adjustment.quantity.abs();
+                Ok((adjustment.item_id.to_string(), stock, observed_qty))
             },
         )
         .await
@@ -2305,10 +2306,11 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateLot>,
     ) -> Result<ExecutionReceipt<stateset_core::Lot>> {
-        self.repository_step(command, "lots.create", "lot", "lots.create.v1", async |tx| {
+        self.repository_quantity_step(command, "lots.create", "lot", "lots.create.v1", async |tx| {
             let p = &command.payload;
             let result = db::PgLotRepository::create_tx(tx, p.clone()).await?;
-            Ok((result.id.to_string(), result))
+            let observed_qty = result.quantity_produced;
+            Ok((result.id.to_string(), result, observed_qty))
         })
         .await
     }
@@ -5239,7 +5241,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::ChangeCartItemQuantity>,
     ) -> Result<ExecutionReceipt<stateset_core::CartItem>> {
-        self.repository_step(
+        self.repository_quantity_step(
             command,
             "carts.item.update",
             "cart_item",
@@ -5257,7 +5259,8 @@ impl PgKernelExecutor {
                         },
                     )
                     .await?;
-                Ok((p.item_id.to_string(), result))
+                let observed_qty = Decimal::from(result.quantity);
+                Ok((p.item_id.to_string(), result, observed_qty))
             },
         )
         .await
