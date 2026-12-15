@@ -103,4 +103,17 @@ describe('v2.3.0 CNSA 2.0 strict mode (--cnsa2-strict / STATESET_CNSA2_STRICT=1)
     assert.equal(parsed.summary.cnsa2Strict, true);
     assert.equal(parsed.summary.score, strictInv.summary.score);
   });
+
+  it('documents --cnsa2-strict on stateset-mcp and stateset-mcp-http entrypoints', async () => {
+    const { readFileSync } = await import('node:fs');
+    const mcpBin = readFileSync(new URL('../../bin/stateset-mcp.js', import.meta.url), 'utf8');
+    const httpBin = readFileSync(
+      new URL('../../bin/stateset-mcp-http.js', import.meta.url),
+      'utf8',
+    );
+    const srvBin = readFileSync(new URL('../../bin/stateset-server.js', import.meta.url), 'utf8');
+    assert.match(mcpBin, /--cnsa2-strict/);
+    assert.match(httpBin, /--cnsa2-strict/);
+    assert.match(srvBin, /'cnsa2-strict'/);
+  });
 });

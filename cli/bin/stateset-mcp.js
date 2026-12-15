@@ -37,6 +37,8 @@ OPTIONS:
                              (default: core -- the stable tier; all = every tier)
   --domains <a,b,...>        Add specific tool domains to the selected profile
   --strict-protocol          Serve ONLY 2026-07-28; reject 2025-era clients
+  --cnsa2-strict             Enforce CNSA 2.0 strict mode (ML-DSA-87 / ML-KEM-1024 / SHA-384;
+                             env STATESET_CNSA2_STRICT=1)
   --kernel-policy <path>     Trusted kernel policy JSON (env STATESET_KERNEL_POLICY)
   --actor <id>            Trusted operator/service identity for ERP audit and approvals
   --kernel-principal <path>  Trusted principal JSON (env STATESET_KERNEL_PRINCIPAL)
@@ -65,6 +67,7 @@ async function main() {
       profile: { type: 'string', default: DEFAULT_MCP_TOOL_PROFILE },
       domains: { type: 'string' },
       'strict-protocol': { type: 'boolean', default: false },
+      'cnsa2-strict': { type: 'boolean', default: false },
       'kernel-policy': { type: 'string' },
       'kernel-principal': { type: 'string' },
       'kernel-store-id': { type: 'string' },
@@ -78,6 +81,10 @@ async function main() {
   if (values.help) {
     console.error(HELP);
     process.exit(0);
+  }
+
+  if (values['cnsa2-strict'] || process.env.STATESET_CNSA2_STRICT === '1') {
+    process.env.STATESET_CNSA2_STRICT = '1';
   }
 
   const [{ Commerce }, { serveStdio }, { createStatesetMcpServer }, { createStatesetV2McpServer }] =
