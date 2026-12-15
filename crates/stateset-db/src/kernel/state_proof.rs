@@ -284,7 +284,7 @@ pub fn state_proof_signing_bytes(
         "audit_chain_head": proof.audit_chain_head,
         "audit_chain_entries": proof.audit_chain_entries,
         "signer_id": signer_id,
-        "signed_at": signed_at.to_rfc3339(),
+        "signed_at": signed_at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
     }))
     .map_err(|err| CommerceError::ValidationError(format!("JCS canonicalization failed: {err}")))?;
     let mut out = Vec::with_capacity(ATTEST_DOMAIN_SEP.len() + canonical.len());
@@ -293,14 +293,14 @@ pub fn state_proof_signing_bytes(
     Ok(out)
 }
 
-/// Sign a [`VerifiableStateProof`] with an Ed25519 signing key.
-pub fn sign_state_proof_ed25519(
+/// Sign a [`VerifiableStateProof`] with an Ed25519 signing key at a specified timestamp.
+pub fn sign_state_proof_ed25519_at(
     proof: VerifiableStateProof,
     signer_id: impl Into<String>,
     signing_key: &SigningKey,
+    signed_at: DateTime<Utc>,
 ) -> Result<SignedStateProof> {
     let signer_id = signer_id.into();
-    let signed_at = Utc::now();
     let msg = state_proof_signing_bytes(&proof, &signer_id, signed_at)?;
     let sig = signing_key.sign(&msg);
     Ok(SignedStateProof {
@@ -310,6 +310,15 @@ pub fn sign_state_proof_ed25519(
         signature_hex: hex::encode(sig.to_bytes()),
         signed_at,
     })
+}
+
+/// Sign a [`VerifiableStateProof`] with an Ed25519 signing key using the current UTC timestamp.
+pub fn sign_state_proof_ed25519(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    signing_key: &SigningKey,
+) -> Result<SignedStateProof> {
+    sign_state_proof_ed25519_at(proof, signer_id, signing_key, Utc::now())
 }
 
 /// Verify both the underlying [`VerifiableStateProof`] and its Ed25519 attestation completely offline.
