@@ -21,6 +21,7 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
     store,
     commerce,
     eventBus,
+    vesSync,
     loopRunner,
     pushDispatcher,
     emailService,
@@ -682,6 +683,119 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       revoked_by: auth.principal.id,
     });
     sendJson(res, 200, { success: true, id: targetId });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/ops/sync/status') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    sendJson(res, 200, { success: true, sync: vesSync.getStatus() });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/ops/sync/events') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    const afterSeq = parseIntParam(url.searchParams.get('after'), 0, {
+      min: 0,
+      max: Number.MAX_SAFE_INTEGER,
+    });
+    const limit = parseIntParam(url.searchParams.get('limit'), 100, { min: 1, max: 1000 });
+    const status = url.searchParams.get('status') || null;
+    const excludeNodeId = url.searchParams.get('excludeNode') || null;
+    const events = vesSync.listOutbox({ status, afterSeq, limit, excludeNodeId });
+    sendJson(res, 200, {
+      success: true,
+      nodeId: vesSync.nodeId,
+      storeId: vesSync.storeId,
+      securityProfile: vesSync.securityProfile,
+      events,
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/sync/verify') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    const verification = vesSync.verifyOutboxChain();
+    sendJson(res, verification.valid ? 200 : 409, { success: verification.valid, verification });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/sync/push') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    const body = (await readJsonBody(req)) || {};
+    const dryRun = body.dryRun === true || !allowApply;
+    try {
+      const result = await vesSync.pushPending({
+        targetHubUrl: body.hubUrl || undefined,
+        targetHubToken: body.hubToken || undefined,
+        limit: body.limit,
+        dryRun,
+      });
+      sendJson(res, 200, { success: true, ...result });
+    } catch (err) {
+      sendJson(res, 502, { success: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/sync/pull') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    const body = (await readJsonBody(req)) || {};
+    try {
+      const result = await vesSync.pullFromHub({
+        targetHubUrl: body.hubUrl || undefined,
+        targetHubToken: body.hubToken || undefined,
+        afterSeq: body.afterSeq,
+        limit: body.limit,
+      });
+      sendJson(res, 200, { success: true, ...result });
+    } catch (err) {
+      sendJson(res, 502, { success: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/sync/ingest') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    const body = (await readJsonBody(req)) || {};
+    if (!Array.isArray(body.events)) {
+      sendJson(res, 400, { success: false, error: 'events array is required.' });
+      return true;
+    }
+    const result = vesSync.ingestRemoteEvents({
+      events: body.events,
+      sourceNodeId: body.sourceNodeId || auth.principal.id,
+    });
+    sendJson(res, 200, { success: true, ...result });
     return true;
   }
 

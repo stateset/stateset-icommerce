@@ -63,6 +63,7 @@ import { handleStorefrontRoutes } from './routes/storefront.js';
 import { handleB2bLocationRoutes } from './routes/b2b-locations.js';
 import { handleWebhookRoutes } from './routes/webhooks.js';
 import { handleOpsRoutes } from './routes/ops.js';
+import { createServerVesSync } from './ves-sync.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -277,6 +278,17 @@ export async function createIcommerceServer(options = {}) {
   const startedAt = Date.now();
   const store = new ServerStateStore({ dbPath: stateDbPath, serverName });
   const eventBus = new ServerEventBus({ store });
+  const vesSync = createServerVesSync({
+    db: store.db,
+    storeId: kernel?.storeId || 'store:local',
+    securityProfile:
+      options.cnsa2Strict || process.env.STATESET_CNSA2_STRICT === '1'
+        ? 'cnsa-2.0'
+        : options.syncSecurityProfile || process.env.STATESET_SYNC_PROFILE || 'hybrid',
+    hubUrl: options.syncHubUrl || process.env.STATESET_SYNC_HUB_URL || null,
+    hubToken: options.syncHubToken || process.env.STATESET_SYNC_HUB_TOKEN || null,
+  });
+  vesSync.attachToEventBus(eventBus);
   const outboundWebhooks = new OutboundWebhookDispatcher({ store, eventBus });
   const resolvedMediaDir =
     mediaDir ||
@@ -1544,6 +1556,7 @@ export async function createIcommerceServer(options = {}) {
         store,
         commerce,
         eventBus,
+        vesSync,
         turnManager,
         loopRunner,
         outboundWebhooks,
