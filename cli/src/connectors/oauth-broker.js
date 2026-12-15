@@ -137,9 +137,17 @@ export function createOAuthBroker({
   accessTokenTtlSeconds = 3600,
   authCodeTtlSeconds = 300,
   allowApply = false,
-  signingAlg = 'EdDSA',
-  requirePqDpop = false,
+  cnsa2Strict = process.env.STATESET_CNSA2_STRICT === '1',
+  signingAlg = cnsa2Strict ? 'ML-DSA-87' : 'EdDSA',
+  requirePqDpop = cnsa2Strict,
 } = {}) {
+  const strictCnsa2 = Boolean(cnsa2Strict);
+  if (strictCnsa2 && signingAlg !== 'ML-DSA-87') {
+    throw new Error(
+      `CNSA 2.0 strict mode requires OAuth signingAlg 'ML-DSA-87' (got '${signingAlg}')`,
+    );
+  }
+  const effectiveRequirePqDpop = strictCnsa2 ? true : Boolean(requirePqDpop);
   const issuerOrigin = new URL(issuer).origin;
   const audienceOrigin = new URL(audience).origin;
   const kid = `stateset-oauth-${randomBytes(6).toString('hex')}`;
@@ -304,9 +312,12 @@ export function createOAuthBroker({
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none'],
       access_token_signing_alg: signingAlg,
-      dpop_signing_alg_values_supported: requirePqDpop
-        ? ['ML-DSA-87', 'EdDSA+ML-DSA-87']
-        : ['ML-DSA-87', 'EdDSA+ML-DSA-87', 'ES256', 'EdDSA'],
+      cnsa2_strict: strictCnsa2,
+      dpop_signing_alg_values_supported: strictCnsa2
+        ? ['ML-DSA-87']
+        : effectiveRequirePqDpop
+          ? ['ML-DSA-87', 'EdDSA+ML-DSA-87']
+          : ['ML-DSA-87', 'EdDSA+ML-DSA-87', 'ES256', 'EdDSA'],
       scopes_supported: scopes,
     };
   }
@@ -466,7 +477,7 @@ export function createOAuthBroker({
         method: 'POST',
         url: tokenUrl,
         nowSeconds: Math.floor(nowMs / 1000),
-        requirePq: requirePqDpop,
+        requirePq: effectiveRequirePqDpop,
       });
       if (!dpop.valid) {
         return {
@@ -476,7 +487,7 @@ export function createOAuthBroker({
         };
       }
       cnf = { jkt: dpop.jkt };
-    } else if (requirePqDpop) {
+    } else if (effectiveRequirePqDpop) {
       return {
         ok: false,
         error: 'invalid_dpop_proof',

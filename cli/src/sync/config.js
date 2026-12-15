@@ -8,12 +8,21 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import {
+  SECURITY_PROFILE_CNSA2,
   SECURITY_PROFILE_HYBRID,
   SECURITY_PROFILE_LEGACY,
   assertSecureTransportForProfile,
   isSecureSequencerProtocol,
   resolveSecurityProfile,
 } from './pqc.js';
+
+/**
+ * Whether process-wide CNSA 2.0 strict mode is enabled via environment.
+ * @returns {boolean}
+ */
+export function isCnsa2StrictEnv() {
+  return process.env.STATESET_CNSA2_STRICT === '1';
+}
 import { hasNativeHybridPqcSupport } from './crypto.js';
 import { auditProfileChanged, auditProfileDowngradeBlocked } from './pqc-audit.js';
 
@@ -428,9 +437,14 @@ export function createSyncConfig(options, cwd = process.cwd()) {
     typeof options.sequencerUrl === 'string' ? options.sequencerUrl.trim() : options.sequencerUrl;
   const url = parseSequencerUrl(sequencerUrl);
   const isSecure = url.protocol === 'grpcs:' || url.protocol === 'https:';
-  const securityProfile = resolveSecurityProfile(
-    options.securityProfile ?? DEFAULT_CONFIG.sync.securityProfile,
-  );
+  const cnsa2Strict = Boolean(options.cnsa2Strict || isCnsa2StrictEnv());
+  const defaultProfile = cnsa2Strict ? SECURITY_PROFILE_CNSA2 : DEFAULT_CONFIG.sync.securityProfile;
+  const securityProfile = resolveSecurityProfile(options.securityProfile ?? defaultProfile);
+  if (cnsa2Strict && securityProfile !== SECURITY_PROFILE_CNSA2) {
+    throw new Error(
+      `CNSA 2.0 strict mode forbids security profile "${securityProfile}"; only "${SECURITY_PROFILE_CNSA2}" is permitted.`,
+    );
+  }
   assertSecureTransportForProfile(
     securityProfile,
     isSecure,
@@ -535,8 +549,15 @@ export function updateSyncConfig(updates, cwd = process.cwd()) {
   };
 
   const securityProfile = resolveSecurityProfile(
-    updated.sync?.securityProfile ?? DEFAULT_CONFIG.sync.securityProfile,
+    updated.sync?.securityProfile ??
+      (isCnsa2StrictEnv() ? SECURITY_PROFILE_CNSA2 : DEFAULT_CONFIG.sync.securityProfile),
   );
+  if (isCnsa2StrictEnv() && securityProfile !== SECURITY_PROFILE_CNSA2) {
+    auditProfileDowngradeBlocked(SECURITY_PROFILE_CNSA2, securityProfile);
+    throw new Error(
+      `CNSA 2.0 strict mode forbids security profile "${securityProfile}"; only "${SECURITY_PROFILE_CNSA2}" is permitted.`,
+    );
+  }
 
   // Prevent profile downgrades that weaken post-quantum protection
   // (cnsa-2.0→hybrid/pqc-strict/legacy, hybrid→legacy, or pqc-strict→legacy)

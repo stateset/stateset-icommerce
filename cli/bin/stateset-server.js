@@ -798,6 +798,11 @@ async function cmdRun(values) {
     strict: Boolean(values.strict),
   });
 
+  const cnsa2Strict = Boolean(values['cnsa2-strict'] || process.env.STATESET_CNSA2_STRICT === '1');
+  if (cnsa2Strict) {
+    process.env.STATESET_CNSA2_STRICT = '1';
+  }
+
   const server = await createIcommerceServer({
     host,
     port,
@@ -806,6 +811,7 @@ async function cmdRun(values) {
     stateDbPath: paths.stateDbPath,
     serverName: values.name || null,
     allowApply: Boolean(values.apply),
+    cnsa2Strict,
     seedDemo: Boolean(values.seed || (isFreshStore && values.seed)),
     region: values.region || process.env.STATESET_REGION || null,
     demoGlobal: Boolean(values['demo-global']),
@@ -4050,6 +4056,7 @@ async function main() {
       name: { type: 'string' },
       apply: { type: 'boolean', default: false },
       strict: { type: 'boolean', default: false },
+      'cnsa2-strict': { type: 'boolean', default: false },
       force: { type: 'boolean', default: false },
       'tenant-id': { type: 'string' },
       'agent-id': { type: 'string' },
