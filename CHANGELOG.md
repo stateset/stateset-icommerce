@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Institutional M-of-N Quorum Ed25519 State Proof Attestations**
+  (`crates/stateset-db/src/kernel/state_proof.rs`,
+  `cli/bin/stateset-verify.js`, `cli/test/unit/state-proof-verify.test.js`):
+  added `QuorumSignedStateProof`, `sign_state_proof_quorum_ed25519`, and
+  `verify_quorum_signed_state_proof_ed25519` in Rust plus zero-dependency
+  `signStateProofQuorumEd25519`, `verifyQuorumStateProofOffline`, and
+  `stateset-verify --verify-quorum-state-proof <file> --pubkeys <id=hex,...> --threshold <M>`
+  with strict duplicate-signer and untrusted-key rejection.
 - **Node N-API & Python PyO3 State Proof Export & Offline Verification**
   (`bindings/node/src/domains/kernel_audit.rs`,
   `bindings/python/src/domains/kernel_audit.rs`,

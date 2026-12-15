@@ -300,6 +300,153 @@ export function verifySignedStateProofOffline(signed, publicKeyHex) {
   };
 }
 
+/**
+ * Sign a CNSA 2.0 `VerifiableStateProof` with multiple Ed25519 signers for M-of-N quorum attestation.
+ * `signers` is an array of `{ signer_id, signing_key_seed_hex }`.
+ */
+export function signStateProofQuorumEd25519(
+  proof,
+  threshold,
+  signers,
+  signedAt = new Date().toISOString(),
+) {
+  if (!Number.isInteger(threshold) || threshold < 1) {
+    throw new Error('quorum threshold must be a positive integer');
+  }
+  if (!Array.isArray(signers) || signers.length < threshold) {
+    throw new Error(`quorum threshold ${threshold} exceeds provided signers (${signers?.length ?? 0})`);
+  }
+  const seen = new Set();
+  const publicKeys = {};
+  const signatures = [];
+  for (const s of signers) {
+    if (!s?.signer_id || !String(s.signer_id).trim()) {
+      throw new Error('signer_id must not be empty');
+    }
+    if (seen.has(s.signer_id)) {
+      throw new Error(`duplicate signer_id in quorum signing: ${s.signer_id}`);
+    }
+    seen.add(s.signer_id);
+    const { public_key_hex, signed_state_proof } = signStateProofEd25519(
+      proof,
+      s.signer_id,
+      s.signing_key_seed_hex,
+      signedAt,
+    );
+    publicKeys[s.signer_id] = public_key_hex;
+    signatures.push({
+      signer_id: s.signer_id,
+      signature_algorithm: 'ed25519',
+      signature_hex: signed_state_proof.signature_hex,
+      signed_at: signed_state_proof.signed_at,
+    });
+  }
+  return {
+    public_keys: publicKeys,
+    quorum_state_proof: {
+      proof,
+      threshold,
+      signatures,
+    },
+  };
+}
+
+/**
+ * Offline verifier for an M-of-N Ed25519 `QuorumSignedStateProof` envelope.
+ * `trustedKeys` is a plain object mapping `signer_id -> 64-char hex Ed25519 public key`.
+ */
+export function verifyQuorumStateProofOffline(quorum, trustedKeys, requiredThreshold) {
+  if (!quorum || typeof quorum !== 'object' || !quorum.proof) {
+    return {
+      valid: false,
+      threshold: requiredThreshold ?? 0,
+      valid_signers: [],
+      expected_root: '',
+      actual_root: '',
+      errors: ['Invalid quorum state proof object'],
+    };
+  }
+  const base = verifyStateProofOffline(quorum.proof);
+  const errors = [...base.errors];
+  const validSigners = [];
+  const seenSigners = new Set();
+
+  if (!Number.isInteger(requiredThreshold) || requiredThreshold < 1) {
+    errors.push('requiredThreshold must be a positive integer');
+  }
+  if ((quorum.threshold ?? 0) < requiredThreshold) {
+    errors.push(`proof threshold ${quorum.threshold ?? 0} is below required threshold ${requiredThreshold}`);
+  }
+
+  const sigs = Array.isArray(quorum.signatures) ? quorum.signatures : [];
+  for (const entry of sigs) {
+    if (!entry || typeof entry.signer_id !== 'string' || !entry.signer_id.trim()) {
+      errors.push('quorum signature entry missing signer_id');
+      continue;
+    }
+    if (seenSigners.has(entry.signer_id)) {
+      errors.push(`duplicate signer attestation for ${entry.signer_id}`);
+      continue;
+    }
+    seenSigners.add(entry.signer_id);
+    if (entry.signature_algorithm !== 'ed25519') {
+      errors.push(
+        `signer ${entry.signer_id} uses unsupported signature_algorithm ${entry.signature_algorithm}`,
+      );
+      continue;
+    }
+    const pubKeyHex = trustedKeys?.[entry.signer_id];
+    if (!pubKeyHex) {
+      continue;
+    }
+    if (typeof pubKeyHex !== 'string' || !/^[0-9a-f]{64}$/i.test(pubKeyHex)) {
+      errors.push(`trusted key for ${entry.signer_id} must be 64-char hex`);
+      continue;
+    }
+    if (typeof entry.signature_hex !== 'string' || !/^[0-9a-f]{128}$/i.test(entry.signature_hex)) {
+      errors.push(`signer ${entry.signer_id} has invalid signature_hex`);
+      continue;
+    }
+    try {
+      const msg = stateProofSigningBytes(quorum.proof, entry.signer_id, entry.signed_at);
+      const der = Buffer.concat([
+        Buffer.from('302a300506032b6570032100', 'hex'),
+        Buffer.from(pubKeyHex, 'hex'),
+      ]);
+      const ok = verify(
+        null,
+        msg,
+        createPublicKey({ key: der, format: 'der', type: 'spki' }),
+        Buffer.from(entry.signature_hex, 'hex'),
+      );
+      if (ok) {
+        validSigners.push(entry.signer_id);
+      } else {
+        errors.push(`ed25519 signature verification failed for signer ${entry.signer_id}`);
+      }
+    } catch (err) {
+      errors.push(
+        `ed25519 verification error for signer ${entry.signer_id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  if (validSigners.length < requiredThreshold) {
+    errors.push(
+      `quorum not met: ${validSigners.length} valid trusted signer(s) < required threshold ${requiredThreshold}`,
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    threshold: requiredThreshold,
+    valid_signers: validSigners,
+    expected_root: base.expected_root,
+    actual_root: base.actual_root,
+    errors,
+  };
+}
+
 export function checkpointHashIsValid(checkpoint) {
   if (!checkpoint || typeof checkpoint !== 'object') return false;
   if (!SUPPORTED_HASH_ALGORITHMS.has(checkpoint.algorithm)) return false;
@@ -1126,6 +1273,9 @@ function usage() {
     '  --verify-state-proof <file>    Verify a CNSA 2.0 SHA-384 store state proof bundle offline',
     '  --verify-signed-state-proof <file> Verify an Ed25519-signed state proof envelope offline',
     '  --pubkey <hex>                 64-char hex Ed25519 verifying key (with --verify-signed-state-proof)',
+    '  --verify-quorum-state-proof <file> Verify an M-of-N Ed25519 quorum state proof offline',
+    '  --pubkeys <id=hex,id=hex>      Comma-separated trusted signer pubkey map (with --verify-quorum-state-proof)',
+    '  --threshold <M>                Required distinct trusted signers M (with --verify-quorum-state-proof)',
     '  --root <dir>                   Workspace root to inspect (with --crypto-inventory)',
     '  --checkpoint <file.json>       Cross-check against an externally pinned checkpoint',
     '  --signed-checkpoint <file>     Verify an Ed25519 or ML-DSA-87 signed checkpoint envelope',
@@ -1153,7 +1303,10 @@ export function runVerifyCli(argv) {
   let cnsa2Strict = false;
   let verifyStateProofPath = null;
   let verifySignedStateProofPath = null;
+  let verifyQuorumStateProofPath = null;
   let pubkeyHex = null;
+  let pubkeysArg = null;
+  let thresholdArg = null;
   let rootDir = null;
   let checkpointPath = null;
   let signedCheckpointPath = null;
@@ -1180,8 +1333,14 @@ export function runVerifyCli(argv) {
       verifyStateProofPath = argv[++i];
     } else if (arg === '--verify-signed-state-proof') {
       verifySignedStateProofPath = argv[++i];
+    } else if (arg === '--verify-quorum-state-proof') {
+      verifyQuorumStateProofPath = argv[++i];
     } else if (arg === '--pubkey') {
       pubkeyHex = argv[++i];
+    } else if (arg === '--pubkeys') {
+      pubkeysArg = argv[++i];
+    } else if (arg === '--threshold') {
+      thresholdArg = argv[++i];
     } else if (arg === '--root') {
       rootDir = argv[++i];
     } else if (arg === '--checkpoint') {
@@ -1202,6 +1361,51 @@ export function runVerifyCli(argv) {
       bundlePath = arg;
     } else {
       return { exitCode: 2, stdout: '', stderr: `Unknown option: ${arg}\n${usage()}\n` };
+    }
+  }
+
+  if (verifyQuorumStateProofPath) {
+    if (!pubkeysArg || !thresholdArg) {
+      return {
+        exitCode: 2,
+        stdout: '',
+        stderr: '--verify-quorum-state-proof requires both --pubkeys <id=hex,...> and --threshold <M>.\n',
+      };
+    }
+    try {
+      const quorum = readJsonFileOrStdin(verifyQuorumStateProofPath);
+      const trustedKeys = {};
+      for (const pair of pubkeysArg.split(',').map((s) => s.trim()).filter(Boolean)) {
+        const eq = pair.indexOf('=');
+        if (eq <= 0) {
+          return { exitCode: 2, stdout: '', stderr: `Invalid --pubkeys entry "${pair}" (expected id=hex).\n` };
+        }
+        trustedKeys[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+      }
+      const threshold = Number.parseInt(thresholdArg, 10);
+      const result = verifyQuorumStateProofOffline(quorum, trustedKeys, threshold);
+      if (jsonOut) {
+        return {
+          exitCode: result.valid ? 0 : 1,
+          stdout: `${JSON.stringify(result, null, 2)}\n`,
+          stderr: '',
+        };
+      }
+      if (result.valid) {
+        return {
+          exitCode: 0,
+          stdout: `PASS: VALID quorum state proof (${result.valid_signers.length}/${threshold} signers: ${result.valid_signers.join(', ')}, root=${result.actual_root})\n`,
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `FAIL: ${result.errors.join('; ')}\n`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { exitCode: 2, stdout: '', stderr: `stateset-verify error: ${msg}\n` };
     }
   }
 

@@ -8,6 +8,8 @@ import {
   computeStateProofLeafSha384,
   computeStateProofMerkleRootSha384,
   runVerifyCli,
+  signStateProofQuorumEd25519,
+  verifyQuorumStateProofOffline,
   verifySignedStateProofOffline,
   verifyStateProofOffline,
 } from '../../bin/stateset-verify.js';
@@ -263,5 +265,52 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     const check = verifySignedStateProofOffline(signed_state_proof, public_key_hex);
     assert.equal(check.valid, true, `unexpected errors: ${check.errors.join(', ')}`);
     assert.equal(check.signer_id, 'operator:signed-hq');
+  });
+
+  it('verifies M-of-N Ed25519 quorum state proofs offline via API and CLI and rejects duplicates or insufficient signers', () => {
+    const proof = makeValidProof();
+    const { public_keys, quorum_state_proof } = signStateProofQuorumEd25519(proof, 2, [
+      { signer_id: 'cfo@corp', signing_key_seed_hex: '11'.repeat(32) },
+      { signer_id: 'auditor@big4', signing_key_seed_hex: '22'.repeat(32) },
+    ]);
+
+    const ok = verifyQuorumStateProofOffline(quorum_state_proof, public_keys, 2);
+    assert.equal(ok.valid, true, `unexpected errors: ${ok.errors.join(', ')}`);
+    assert.deepEqual(ok.valid_signers, ['cfo@corp', 'auditor@big4']);
+
+    // Requiring 3-of-3 fails
+    const short = verifyQuorumStateProofOffline(quorum_state_proof, public_keys, 3);
+    assert.equal(short.valid, false);
+    assert.ok(short.errors.some((e) => e.includes('quorum not met')));
+
+    // Duplicate signer attack fails
+    const dup = structuredClone(quorum_state_proof);
+    dup.signatures[1] = structuredClone(dup.signatures[0]);
+    const dupCheck = verifyQuorumStateProofOffline(dup, public_keys, 2);
+    assert.equal(dupCheck.valid, false);
+    assert.ok(dupCheck.errors.some((e) => e.includes('duplicate signer')));
+
+    // CLI --verify-quorum-state-proof --pubkeys --threshold
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-quorum-proof-'));
+    try {
+      const qFile = path.join(tmpDir, 'quorum.json');
+      fs.writeFileSync(qFile, JSON.stringify(quorum_state_proof, null, 2));
+      const pubkeysArg = Object.entries(public_keys)
+        .map(([id, hex]) => `${id}=${hex}`)
+        .join(',');
+      const cliOk = runVerifyCli([
+        '--verify-quorum-state-proof',
+        qFile,
+        '--pubkeys',
+        pubkeysArg,
+        '--threshold',
+        '2',
+        '--json',
+      ]);
+      assert.equal(cliOk.exitCode, 0, cliOk.stderr || cliOk.stdout);
+      assert.equal(JSON.parse(cliOk.stdout).valid, true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

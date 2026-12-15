@@ -10,6 +10,8 @@
 //! [`VerifiableStateProof`] completely offline via [`verify_state_proof_offline`]
 //! without database access.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rust_decimal::Decimal;
@@ -405,6 +407,154 @@ pub fn verify_signed_state_proof_ed25519(
     report
 }
 
+/// Single signer's Ed25519 attestation inside a [`QuorumSignedStateProof`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuorumStateProofSignature {
+    pub signer_id: String,
+    pub signature_algorithm: String,
+    pub signature_hex: String,
+    pub signed_at: DateTime<Utc>,
+}
+
+/// Multi-signature (M-of-N) Ed25519 quorum attestation over a [`VerifiableStateProof`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuorumSignedStateProof {
+    pub proof: VerifiableStateProof,
+    pub threshold: usize,
+    pub signatures: Vec<QuorumStateProofSignature>,
+}
+
+/// Result of offline M-of-N quorum state proof verification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuorumStateProofVerification {
+    pub valid: bool,
+    pub threshold: usize,
+    pub valid_signers: Vec<String>,
+    pub expected_root: String,
+    pub actual_root: String,
+    pub errors: Vec<String>,
+}
+
+/// Sign a [`VerifiableStateProof`] with multiple Ed25519 signers for M-of-N institutional quorum attestation.
+pub fn sign_state_proof_quorum_ed25519(
+    proof: VerifiableStateProof,
+    threshold: usize,
+    signers: &[(&str, &SigningKey)],
+) -> Result<QuorumSignedStateProof> {
+    if threshold == 0 {
+        return Err(CommerceError::ValidationError(
+            "quorum threshold must be at least 1".to_string(),
+        ));
+    }
+    if signers.len() < threshold {
+        return Err(CommerceError::ValidationError(format!(
+            "quorum threshold {threshold} exceeds provided signers ({})",
+            signers.len()
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    let mut signatures = Vec::with_capacity(signers.len());
+    let signed_at = Utc::now();
+    for (signer_id, signing_key) in signers {
+        if signer_id.trim().is_empty() {
+            return Err(CommerceError::ValidationError("signer_id must not be empty".to_string()));
+        }
+        if !seen.insert((*signer_id).to_string()) {
+            return Err(CommerceError::ValidationError(format!(
+                "duplicate signer_id in quorum signing: {signer_id}"
+            )));
+        }
+        let msg = state_proof_signing_bytes(&proof, signer_id, signed_at)?;
+        let sig = signing_key.sign(&msg);
+        signatures.push(QuorumStateProofSignature {
+            signer_id: (*signer_id).to_string(),
+            signature_algorithm: "ed25519".to_string(),
+            signature_hex: hex::encode(sig.to_bytes()),
+            signed_at,
+        });
+    }
+    Ok(QuorumSignedStateProof { proof, threshold, signatures })
+}
+
+/// Verify a [`QuorumSignedStateProof`] completely offline against a trusted signer registry
+/// and a required M-of-N threshold.
+#[must_use]
+pub fn verify_quorum_signed_state_proof_ed25519(
+    quorum: &QuorumSignedStateProof,
+    trusted_keys: &BTreeMap<String, VerifyingKey>,
+    required_threshold: usize,
+) -> QuorumStateProofVerification {
+    let base = verify_state_proof_offline(&quorum.proof);
+    let mut errors = base.errors;
+    let mut valid_signers = Vec::new();
+    let mut seen_signers = BTreeSet::new();
+
+    if required_threshold == 0 {
+        errors.push("required_threshold must be at least 1".to_string());
+    }
+    if quorum.threshold < required_threshold {
+        errors.push(format!(
+            "proof threshold {} is below required threshold {required_threshold}",
+            quorum.threshold
+        ));
+    }
+
+    for entry in &quorum.signatures {
+        if !seen_signers.insert(entry.signer_id.clone()) {
+            errors.push(format!("duplicate signer attestation for {}", entry.signer_id));
+            continue;
+        }
+        if entry.signature_algorithm != "ed25519" {
+            errors.push(format!(
+                "signer {} uses unsupported signature_algorithm {}",
+                entry.signer_id, entry.signature_algorithm
+            ));
+            continue;
+        }
+        let Some(verifying_key) = trusted_keys.get(&entry.signer_id) else {
+            continue;
+        };
+        let Ok(sig_bytes) = hex::decode(&entry.signature_hex) else {
+            errors.push(format!("signer {} has invalid signature_hex", entry.signer_id));
+            continue;
+        };
+        let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+            errors.push(format!("signer {} has invalid ed25519 signature length", entry.signer_id));
+            continue;
+        };
+        match state_proof_signing_bytes(&quorum.proof, &entry.signer_id, entry.signed_at) {
+            Ok(msg) if verifying_key.verify(&msg, &sig).is_ok() => {
+                valid_signers.push(entry.signer_id.clone());
+            }
+            Ok(_) => {
+                errors.push(format!(
+                    "ed25519 signature verification failed for signer {}",
+                    entry.signer_id
+                ));
+            }
+            Err(err) => {
+                errors.push(format!("signing bytes error for signer {}: {err}", entry.signer_id));
+            }
+        }
+    }
+
+    if valid_signers.len() < required_threshold {
+        errors.push(format!(
+            "quorum not met: {} valid trusted signer(s) < required threshold {required_threshold}",
+            valid_signers.len()
+        ));
+    }
+
+    QuorumStateProofVerification {
+        valid: errors.is_empty(),
+        threshold: required_threshold,
+        valid_signers,
+        expected_root: base.expected_root,
+        actual_root: base.actual_root,
+        errors,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,5 +638,67 @@ mod tests {
         let mut tampered = signed;
         tampered.signer_id = "node:impostor".into();
         assert!(!verify_signed_state_proof_ed25519(&tampered, &verifying_key).valid);
+    }
+
+    #[test]
+    fn quorum_signed_state_proof_enforces_m_of_n_threshold_and_rejects_duplicates() {
+        let leaf = build_state_leaf(
+            "gl_trial_balance",
+            4,
+            serde_json::json!({ "total_debits": "500.00", "total_credits": "500.00" }),
+        )
+        .expect("leaf");
+        let proof = assemble_state_proof(
+            Some("store:treasury".into()),
+            Some("b".repeat(96)),
+            20,
+            true,
+            vec![leaf],
+        )
+        .expect("proof");
+
+        let sk_cfo = SigningKey::from_bytes(&[1u8; 32]);
+        let sk_ctrl = SigningKey::from_bytes(&[2u8; 32]);
+        let sk_aud = SigningKey::from_bytes(&[3u8; 32]);
+        let sk_rogue = SigningKey::from_bytes(&[99u8; 32]);
+
+        let mut trusted = BTreeMap::new();
+        trusted.insert("cfo@corp".to_string(), sk_cfo.verifying_key());
+        trusted.insert("controller@corp".to_string(), sk_ctrl.verifying_key());
+        trusted.insert("auditor@big4".to_string(), sk_aud.verifying_key());
+
+        // 2-of-3 quorum passes
+        let quorum = sign_state_proof_quorum_ed25519(
+            proof.clone(),
+            2,
+            &[("cfo@corp", &sk_cfo), ("auditor@big4", &sk_aud)],
+        )
+        .expect("quorum sign");
+        let ok = verify_quorum_signed_state_proof_ed25519(&quorum, &trusted, 2);
+        assert!(ok.valid, "errors: {:?}", ok.errors);
+        assert_eq!(ok.valid_signers, vec!["cfo@corp", "auditor@big4"]);
+
+        // Requiring 3-of-3 fails
+        let short = verify_quorum_signed_state_proof_ed25519(&quorum, &trusted, 3);
+        assert!(!short.valid);
+        assert!(short.errors.iter().any(|e| e.contains("quorum not met")));
+
+        // Duplicate signer attack cannot satisfy 2-of-3
+        let mut dup = quorum.clone();
+        dup.signatures[1] = dup.signatures[0].clone();
+        let dup_check = verify_quorum_signed_state_proof_ed25519(&dup, &trusted, 2);
+        assert!(!dup_check.valid);
+        assert!(dup_check.errors.iter().any(|e| e.contains("duplicate signer")));
+
+        // Untrusted rogue signer does not count toward quorum
+        let rogue_quorum = sign_state_proof_quorum_ed25519(
+            proof,
+            2,
+            &[("cfo@corp", &sk_cfo), ("rogue@evil", &sk_rogue)],
+        )
+        .expect("rogue quorum");
+        let rogue_check = verify_quorum_signed_state_proof_ed25519(&rogue_quorum, &trusted, 2);
+        assert!(!rogue_check.valid);
+        assert_eq!(rogue_check.valid_signers, vec!["cfo@corp"]);
     }
 }
