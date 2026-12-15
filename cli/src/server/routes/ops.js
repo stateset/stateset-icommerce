@@ -20,6 +20,7 @@ import { createAutonomousSwarm, SWARM_PLAYBOOKS } from '../autonomous-swarm.js';
 import {
   computeStateProofLeafSha384,
   computeStateProofMerkleRootSha384,
+  signStateProofEd25519,
 } from '../../../bin/stateset-verify.js';
 
 export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
@@ -1029,6 +1030,24 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
         leaves,
         merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
       };
+      const wantSign = url.searchParams.get('sign') === 'true' || url.searchParams.get('sign') === '1';
+      if (wantSign) {
+        const seedHex =
+          ctx.stateProofSigningKeyHex || process.env.STATESET_STATE_PROOF_SIGNING_KEY_HEX || '';
+        if (!/^[0-9a-f]{64}$/i.test(seedHex)) {
+          sendJson(res, 400, {
+            error:
+              'Ed25519 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_SIGNING_KEY_HEX.',
+          });
+          return true;
+        }
+        const signerId =
+          ctx.stateProofSignerId ||
+          process.env.STATESET_STATE_PROOF_SIGNER_ID ||
+          `node:${meta?.serverName || 'default'}`;
+        sendJson(res, 200, signStateProofEd25519(proof, signerId, seedHex));
+        return true;
+      }
       sendJson(res, 200, proof);
     } catch (err) {
       sendJson(res, 500, { error: err?.message || String(err) });

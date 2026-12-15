@@ -20,7 +20,7 @@
  *   2  Usage, IO, or JSON parse error, or an unusable proof verifier
  */
 
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -215,6 +215,38 @@ export function stateProofSigningBytes(proof, signerId, signedAt) {
     signed_at: signedAt,
   });
   return Buffer.concat([STATE_PROOF_ATTEST_SEP, Buffer.from(canonical, 'utf8')]);
+}
+
+/**
+ * Sign a CNSA 2.0 `VerifiableStateProof` with a raw 32-byte Ed25519 seed (64-char hex),
+ * producing a `SignedStateProof` envelope byte-identical to Rust `sign_state_proof_ed25519_at`.
+ */
+export function signStateProofEd25519(
+  proof,
+  signerId,
+  signingKeySeedHex,
+  signedAt = new Date().toISOString(),
+) {
+  if (typeof signingKeySeedHex !== 'string' || !/^[0-9a-f]{64}$/i.test(signingKeySeedHex)) {
+    throw new Error('signingKeySeedHex must be a 64-char hex 32-byte Ed25519 seed');
+  }
+  const seed = Buffer.from(signingKeySeedHex, 'hex');
+  const pkcs8 = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]);
+  const privKey = createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+  const pubKeyDer = createPublicKey(privKey).export({ format: 'der', type: 'spki' });
+  const publicKeyHex = pubKeyDer.subarray(pubKeyDer.length - 32).toString('hex');
+  const msg = stateProofSigningBytes(proof, signerId, signedAt);
+  const signatureHex = sign(null, msg, privKey).toString('hex');
+  return {
+    public_key_hex: publicKeyHex,
+    signed_state_proof: {
+      proof,
+      signer_id: signerId,
+      signature_algorithm: 'ed25519',
+      signature_hex: signatureHex,
+      signed_at: signedAt,
+    },
+  };
 }
 
 /**

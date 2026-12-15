@@ -18,6 +18,15 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Live Ed25519 Signed State Proof Export (`GET /api/ops/state-proof?sign=true`,
+  `stateset-server proof --sign --verify`, & `Commerce::export_signed_state_proof_ed25519`)**
+  (`crates/stateset-db/src/kernel/state_proof.rs`,
+  `crates/stateset-embedded/src/commerce/kernel.rs`,
+  `cli/src/server/routes/ops.js`, `cli/bin/stateset-server.js`,
+  `cli/bin/stateset-verify.js`): added raw-seed Ed25519 state proof signing and
+  offline verification across Rust (`stateset-db`, `stateset-embedded`) and Node
+  (`signStateProofEd25519`), fail-closed `?sign=true` server signing via
+  `STATESET_STATE_PROOF_SIGNING_KEY_HEX`, and `stateset-server proof --sign --verify`.
 - **Offline Ed25519 Signed State Proof Verification & `stateset-server fleet` CLI**
   (`cli/bin/stateset-verify.js`, `cli/bin/stateset-server.js`,
   `bindings/test-vectors/signed-state-proof-ed25519-v1.json`,

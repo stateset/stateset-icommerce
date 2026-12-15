@@ -321,6 +321,33 @@ pub fn sign_state_proof_ed25519(
     sign_state_proof_ed25519_at(proof, signer_id, signing_key, Utc::now())
 }
 
+/// Sign a [`VerifiableStateProof`] using a raw 32-byte Ed25519 signing key seed.
+pub fn sign_state_proof_ed25519_from_seed(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    signing_key_seed: &[u8; 32],
+) -> Result<SignedStateProof> {
+    let signing_key = SigningKey::from_bytes(signing_key_seed);
+    sign_state_proof_ed25519(proof, signer_id, &signing_key)
+}
+
+/// Verify a [`SignedStateProof`] completely offline using a raw 32-byte Ed25519 verifying key.
+#[must_use]
+pub fn verify_signed_state_proof_ed25519_bytes(
+    signed: &SignedStateProof,
+    verifying_key_bytes: &[u8; 32],
+) -> StateProofVerification {
+    match VerifyingKey::from_bytes(verifying_key_bytes) {
+        Ok(verifying_key) => verify_signed_state_proof_ed25519(signed, &verifying_key),
+        Err(err) => StateProofVerification {
+            valid: false,
+            expected_root: signed.proof.merkle_root_sha384.clone(),
+            actual_root: String::new(),
+            errors: vec![format!("invalid ed25519 verifying key bytes: {err}")],
+        },
+    }
+}
+
 /// Verify both the underlying [`VerifiableStateProof`] and its Ed25519 attestation completely offline.
 #[must_use]
 pub fn verify_signed_state_proof_ed25519(

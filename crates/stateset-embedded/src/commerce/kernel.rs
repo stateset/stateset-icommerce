@@ -326,6 +326,18 @@ impl Commerce {
             })?
             .export_verifiable_state_proof(store_id)
     }
+
+    /// Export and Ed25519-sign an offline-verifiable CNSA 2.0 (`SHA-384`) Merkle
+    /// state proof bundle using a 32-byte Ed25519 signing seed.
+    pub fn export_signed_state_proof_ed25519(
+        &self,
+        store_id: Option<&str>,
+        signer_id: impl Into<String>,
+        signing_key_seed: &[u8; 32],
+    ) -> Result<stateset_db::kernel::SignedStateProof, CommerceError> {
+        let proof = self.export_verifiable_state_proof(store_id)?;
+        stateset_db::kernel::sign_state_proof_ed25519_from_seed(proof, signer_id, signing_key_seed)
+    }
 }
 
 #[cfg(test)]
@@ -1109,5 +1121,31 @@ mod tests {
         assert_eq!(commitments[0].idempotency_key, "checkout-commit-1");
         assert_eq!(commitments[0].amount.amount, "25.00");
         assert_eq!(commitments[0].amount.currency, stateset_core::CurrencyCode::USD);
+    }
+
+    #[test]
+    fn commerce_exports_signed_ed25519_state_proof_verifiable_offline() {
+        let commerce = Commerce::in_memory().expect("in-memory commerce");
+        let seed = [0x42u8; 32];
+        let signed = commerce
+            .export_signed_state_proof_ed25519(
+                Some("store:embedded-signed"),
+                "operator:embedded-1",
+                &seed,
+            )
+            .expect("export signed state proof");
+        assert_eq!(signed.signature_algorithm, "ed25519");
+        assert_eq!(signed.signer_id, "operator:embedded-1");
+        assert_eq!(signed.proof.merkle_root_sha384.len(), 96);
+
+        // Known Ed25519 public key for seed [0x42; 32]
+        let expected_pk: [u8; 32] = [
+            0x21, 0x52, 0xf8, 0xd1, 0x9b, 0x79, 0x1d, 0x24, 0x45, 0x32, 0x42, 0xe1, 0x5f, 0x2e,
+            0xab, 0x6c, 0xb7, 0xcf, 0xfa, 0x7b, 0x6a, 0x5e, 0xd3, 0x00, 0x97, 0x96, 0x0e, 0x06,
+            0x98, 0x81, 0xdb, 0x12,
+        ];
+        let check =
+            stateset_db::kernel::verify_signed_state_proof_ed25519_bytes(&signed, &expected_pk);
+        assert!(check.valid, "expected valid signed state proof, errors={:?}", check.errors);
     }
 }
