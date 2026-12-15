@@ -178,6 +178,81 @@ export const lotTools = withPolicyDomain('lots', [
       return { success: true, count };
     },
   },
+  {
+    name: 'trace_lot',
+    description:
+      'Run full upstream and downstream traceability graph for a lot (recall and genealogy audit).',
+    inputSchema: {
+      lotId: z.string().uuid().describe('Lot ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const trace = await commerce.lots.trace(params.lotId);
+      return { success: true, lotId: params.lotId, trace };
+    },
+  },
+  {
+    name: 'get_lot_certificates',
+    description:
+      'List quality and compliance certificates (COA, origin, organic) attached to a lot.',
+    inputSchema: {
+      lotId: z.string().uuid().describe('Lot ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const certificates = await commerce.lots.getCertificates(params.lotId);
+      return { success: true, lotId: params.lotId, count: certificates.length, certificates };
+    },
+  },
+  {
+    name: 'get_lot_locations',
+    description: 'List warehouse locations currently holding stock of a lot.',
+    inputSchema: {
+      lotId: z.string().uuid().describe('Lot ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const locations = await commerce.lots.getLocations(params.lotId);
+      return { success: true, lotId: params.lotId, count: locations.length, locations };
+    },
+  },
+  {
+    name: 'get_lot_parents',
+    description: 'List upstream parent lots that fed into a split or manufactured lot.',
+    inputSchema: {
+      lotId: z.string().uuid().describe('Lot ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const parents = await commerce.lots.getParents(params.lotId);
+      return { success: true, lotId: params.lotId, count: parents.length, parents };
+    },
+  },
+  {
+    name: 'get_lot_children',
+    description: 'List downstream child lots derived from a lot.',
+    inputSchema: {
+      lotId: z.string().uuid().describe('Lot ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const children = await commerce.lots.getChildren(params.lotId);
+      return { success: true, lotId: params.lotId, count: children.length, children };
+    },
+  },
+  {
+    name: 'get_lot_transactions',
+    description: 'List stock movement and consumption transactions recorded against a lot.',
+    inputSchema: {
+      lotId: z.string().uuid().describe('Lot ID'),
+      limit: z.number().int().min(1).max(200).optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const transactions = await commerce.lots.getTransactions(params.lotId, params.limit);
+      return { success: true, lotId: params.lotId, count: transactions.length, transactions };
+    },
+  },
 ]);
 
 export default lotTools;

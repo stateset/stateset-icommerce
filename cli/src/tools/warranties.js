@@ -171,6 +171,49 @@ export const warrantyTools = [
       return { success: true, message: 'Claim completed', claim };
     },
   },
+  {
+    name: 'list_warranty_claims',
+    description: 'List warranty claims with optional warranty, customer, and status filters.',
+    inputSchema: {
+      warrantyId: z.string().uuid().optional().describe('Filter by warranty ID'),
+      customerId: z.string().uuid().optional().describe('Filter by customer ID'),
+      status: z.string().optional().describe('Filter by claim status'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const claims = await commerce.warranties.listClaims(params);
+      return { success: true, count: claims.length, claims };
+    },
+  },
+  {
+    name: 'get_warranty_claim',
+    description: 'Get details of a single warranty claim by ID.',
+    inputSchema: {
+      claimId: z.string().uuid().describe('Warranty claim ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const claim = await commerce.warranties.getClaim(params.claimId);
+      if (!claim) {
+        return { success: false, error: `Warranty claim ${params.claimId} not found` };
+      }
+      return { success: true, claim };
+    },
+  },
+  {
+    name: 'get_claims_for_warranty',
+    description: 'List all claims filed against a specific warranty.',
+    inputSchema: {
+      warrantyId: z.string().uuid().describe('Warranty ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const claims = await commerce.warranties.getClaims(params.warrantyId);
+      return { success: true, warrantyId: params.warrantyId, count: claims.length, claims };
+    },
+  },
 ];
 
 export default warrantyTools;

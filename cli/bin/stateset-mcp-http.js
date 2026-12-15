@@ -89,6 +89,8 @@ OPTIONS:
   --read-only            Disable write tools (default for a durable --db)
   --no-seed              Start with an EMPTY store (default: seeded demo data)
   --strict-protocol      Serve ONLY 2026-07-28; reject 2025-era clients
+  --cnsa2-strict         Enforce CNSA 2.0 strict mode (ML-DSA-87 / ML-KEM-1024 / SHA-384;
+                         env STATESET_CNSA2_STRICT=1)
   --kernel-policy <path> Trusted kernel policy JSON (env STATESET_KERNEL_POLICY)
   --actor <id>            Trusted operator/service identity for ERP audit and approvals
   --kernel-principal <path>
@@ -154,6 +156,7 @@ async function main() {
       'read-only': { type: 'boolean', default: false },
       'no-seed': { type: 'boolean', default: false },
       'strict-protocol': { type: 'boolean', default: false },
+      'cnsa2-strict': { type: 'boolean', default: false },
       'kernel-policy': { type: 'string' },
       'kernel-principal': { type: 'string' },
       'kernel-store-id': { type: 'string' },
@@ -180,6 +183,11 @@ async function main() {
   if (values.help) {
     console.error(HELP);
     process.exit(0);
+  }
+
+  const cnsa2Strict = Boolean(values['cnsa2-strict'] || process.env.STATESET_CNSA2_STRICT === '1');
+  if (cnsa2Strict) {
+    process.env.STATESET_CNSA2_STRICT = '1';
   }
 
   // Validate the entire argument before loading the native engine or opening
@@ -393,6 +401,7 @@ async function main() {
           seeded: seed && ephemeralDb,
           writes: allowApply ? 'shared-store' : 'read-only',
           kernel: kernel ? (kernel.strict ? 'strict' : 'legacy-writes') : 'not-configured',
+          cnsa2Strict,
           uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
         });
         return;
@@ -683,6 +692,8 @@ async function main() {
       issuer: values['oauth-issuer'] || resolvedOrigin,
       audience: resolvedOrigin,
       allowApply,
+      cnsa2Strict,
+      requirePqDpop: cnsa2Strict || Boolean(values['require-dpop']),
       clients: [
         {
           clientId: values['oauth-client-id'],

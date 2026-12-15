@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1027,
+  "totalTools": 1094,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1009
+      "count": 1076
     },
     {
       "name": "stateset-scaffold",
@@ -43,11 +43,11 @@
     },
     {
       "name": "accounts_payable",
-      "count": 22
+      "count": 27
     },
     {
       "name": "accounts_receivable",
-      "count": 15
+      "count": 19
     },
     {
       "name": "activity_logs",
@@ -115,11 +115,11 @@
     },
     {
       "name": "cost_accounting",
-      "count": 5
+      "count": 14
     },
     {
       "name": "credit",
-      "count": 8
+      "count": 15
     },
     {
       "name": "currency",
@@ -159,11 +159,11 @@
     },
     {
       "name": "fulfillment",
-      "count": 14
+      "count": 20
     },
     {
       "name": "general_ledger",
-      "count": 26
+      "count": 28
     },
     {
       "name": "gift_cards",
@@ -187,7 +187,7 @@
     },
     {
       "name": "inventory",
-      "count": 7
+      "count": 12
     },
     {
       "name": "invoices",
@@ -195,7 +195,7 @@
     },
     {
       "name": "lots",
-      "count": 11
+      "count": 17
     },
     {
       "name": "loyalty",
@@ -207,7 +207,7 @@
     },
     {
       "name": "manufacturing",
-      "count": 12
+      "count": 14
     },
     {
       "name": "orders",
@@ -219,7 +219,7 @@
     },
     {
       "name": "payments",
-      "count": 20
+      "count": 21
     },
     {
       "name": "policies",
@@ -263,7 +263,7 @@
     },
     {
       "name": "quality",
-      "count": 15
+      "count": 17
     },
     {
       "name": "receiving",
@@ -295,11 +295,11 @@
     },
     {
       "name": "serials",
-      "count": 8
+      "count": 10
     },
     {
       "name": "shipments",
-      "count": 18
+      "count": 20
     },
     {
       "name": "shipping_zones",
@@ -371,11 +371,11 @@
     },
     {
       "name": "warehouse",
-      "count": 9
+      "count": 20
     },
     {
       "name": "warranties",
-      "count": 7
+      "count": 10
     },
     {
       "name": "wishlists",
@@ -397,7 +397,7 @@
     },
     {
       "name": "read",
-      "count": 494
+      "count": 561
     },
     {
       "name": "write",
@@ -407,7 +407,7 @@
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
-    "read": 494,
+    "read": 561,
     "write": 411
   },
   "tools": [
@@ -3004,6 +3004,15 @@
       "permission": "read"
     },
     {
+      "name": "check_cost_accounting_books_close",
+      "description": "Run pre-close cost accounting reconciliation checks before closing a fiscal period.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__check_cost_accounting_books_close",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
       "name": "check_currency_enabled",
       "description": "Check whether a currency is enabled for the store.",
       "serverName": "stateset-commerce",
@@ -4867,6 +4876,15 @@
       "permission": "admin"
     },
     {
+      "name": "generate_ar_statement",
+      "description": "Generate a customer accounts receivable statement for an optional date range.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__generate_ar_statement",
+      "policyDomain": "accounts_receivable",
+      "permission": "read"
+    },
+    {
       "name": "generate_depreciation_schedule",
       "description": "Generate the depreciation schedule for a fixed asset.",
       "serverName": "stateset-commerce",
@@ -4948,6 +4966,15 @@
       "permission": "read"
     },
     {
+      "name": "get_active_credit_holds",
+      "description": "List active credit holds for a specific customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_active_credit_holds",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
       "name": "get_active_promotions",
       "description": "Get all currently active promotions.",
       "serverName": "stateset-commerce",
@@ -4999,6 +5026,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_agent_wallet",
       "policyDomain": "stablecoin",
+      "permission": "read"
+    },
+    {
+      "name": "get_ap_supplier_summary",
+      "description": "Get accounts payable outstanding balance, overdue total, and payment summary for a supplier.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_ap_supplier_summary",
+      "policyDomain": "accounts_payable",
       "permission": "read"
     },
     {
@@ -5065,6 +5101,15 @@
       "permission": "read"
     },
     {
+      "name": "get_bill_payment_allocations",
+      "description": "List bill allocations showing how an AP payment was distributed across supplier bills.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_bill_payment_allocations",
+      "policyDomain": "accounts_payable",
+      "permission": "read"
+    },
+    {
       "name": "get_bill_payment_run",
       "description": "Get a supplier payment run",
       "serverName": "stateset-commerce",
@@ -5080,6 +5125,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_billing_cycle",
       "policyDomain": "subscriptions",
+      "permission": "read"
+    },
+    {
+      "name": "get_bin_levels",
+      "description": "List SKU stock quantities currently stored in a warehouse bin.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_bin_levels",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
+      "name": "get_bin_levels_for_sku",
+      "description": "List bin-level stock quantities for a SKU across a warehouse.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_bin_levels_for_sku",
+      "policyDomain": "warehouse",
       "permission": "read"
     },
     {
@@ -5110,12 +5173,57 @@
       "permission": "read"
     },
     {
+      "name": "get_claims_for_warranty",
+      "description": "List all claims filed against a specific warranty.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_claims_for_warranty",
+      "policyDomain": "warranties",
+      "permission": "read"
+    },
+    {
       "name": "get_company",
       "description": "Get a company by ID.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_company",
       "policyDomain": "companies",
+      "permission": "read"
+    },
+    {
+      "name": "get_cost_adjustment",
+      "description": "Get details of a single inventory cost adjustment by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_cost_adjustment",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "get_cost_layer",
+      "description": "Get details of a single FIFO/LIFO inventory cost layer by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_cost_layer",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "get_cost_rollup",
+      "description": "Get the latest BOM cost rollup (material, labor, overhead) for a manufactured SKU.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_cost_rollup",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "get_cost_variance_summary",
+      "description": "Get total cost variance summary over an ISO 8601 date range.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_cost_variance_summary",
+      "policyDomain": "cost_accounting",
       "permission": "read"
     },
     {
@@ -5133,6 +5241,33 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_credit_account",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
+      "name": "get_credit_aging_report",
+      "description": "Get credit accounts aging breakdown across aging buckets.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_credit_aging_report",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
+      "name": "get_credit_application",
+      "description": "Get details of a customer credit limit application by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_credit_application",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
+      "name": "get_credit_hold",
+      "description": "Get details of a single credit hold by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_credit_hold",
       "policyDomain": "credit",
       "permission": "read"
     },
@@ -5209,6 +5344,15 @@
       "permission": "read"
     },
     {
+      "name": "get_customer_ar_summary",
+      "description": "Get accounts receivable balance, overdue total, credit limit, and unapplied credits for a customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_customer_ar_summary",
+      "policyDomain": "accounts_receivable",
+      "permission": "read"
+    },
+    {
       "name": "get_customer_metrics",
       "description": "Get customer metrics including total customers, new customers, returning customers, and average lifetime value.",
       "serverName": "stateset-commerce",
@@ -5242,6 +5386,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_days_sales_outstanding",
       "policyDomain": "accounts_receivable",
+      "permission": "read"
+    },
+    {
+      "name": "get_defect_code",
+      "description": "Get details for a specific quality defect code.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_defect_code",
+      "policyDomain": "quality",
       "permission": "read"
     },
     {
@@ -5362,6 +5515,24 @@
       "permission": "read"
     },
     {
+      "name": "get_gl_account_hierarchy",
+      "description": "Get the hierarchical chart of accounts tree ordered by account number.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_gl_account_hierarchy",
+      "policyDomain": "general_ledger",
+      "permission": "read"
+    },
+    {
+      "name": "get_gl_account_transactions",
+      "description": "List posted journal entry lines for a general ledger account.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_gl_account_transactions",
+      "policyDomain": "general_ledger",
+      "permission": "read"
+    },
+    {
       "name": "get_gl_period",
       "description": "Get an accounting period.",
       "serverName": "stateset-commerce",
@@ -5452,12 +5623,48 @@
       "permission": "read"
     },
     {
+      "name": "get_inventory_reorder_needed",
+      "description": "List SKUs whose available stock is at or below their reorder point threshold.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_inventory_reorder_needed",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
+      "name": "get_inventory_reservation",
+      "description": "Get details of a single inventory reservation by reservation ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_inventory_reservation",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
+      "name": "get_inventory_transactions",
+      "description": "List stock adjustment and movement transactions for an inventory item ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_inventory_transactions",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
       "name": "get_invoice",
       "description": "Get an invoice by ID.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_invoice",
       "policyDomain": "invoices",
+      "permission": "read"
+    },
+    {
+      "name": "get_invoices_due_for_dunning",
+      "description": "List overdue invoices eligible for dunning reminders and collection follow-up.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_invoices_due_for_dunning",
+      "policyDomain": "accounts_receivable",
       "permission": "read"
     },
     {
@@ -5506,11 +5713,65 @@
       "permission": "read"
     },
     {
+      "name": "get_location_inventory",
+      "description": "List all SKU inventory rows stored at a specific warehouse location ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_location_inventory",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
       "name": "get_lot",
       "description": "Get a lot by ID or lot number.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_lot",
+      "policyDomain": "lots",
+      "permission": "read"
+    },
+    {
+      "name": "get_lot_certificates",
+      "description": "List quality and compliance certificates (COA, origin, organic) attached to a lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_lot_certificates",
+      "policyDomain": "lots",
+      "permission": "read"
+    },
+    {
+      "name": "get_lot_children",
+      "description": "List downstream child lots derived from a lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_lot_children",
+      "policyDomain": "lots",
+      "permission": "read"
+    },
+    {
+      "name": "get_lot_locations",
+      "description": "List warehouse locations currently holding stock of a lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_lot_locations",
+      "policyDomain": "lots",
+      "permission": "read"
+    },
+    {
+      "name": "get_lot_parents",
+      "description": "List upstream parent lots that fed into a split or manufactured lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_lot_parents",
+      "policyDomain": "lots",
+      "permission": "read"
+    },
+    {
+      "name": "get_lot_transactions",
+      "description": "List stock movement and consumption transactions recorded against a lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_lot_transactions",
       "policyDomain": "lots",
       "permission": "read"
     },
@@ -5578,6 +5839,15 @@
       "permission": "read"
     },
     {
+      "name": "get_pack_task",
+      "description": "Get details of a single fulfillment pack task by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_pack_task",
+      "policyDomain": "fulfillment",
+      "permission": "read"
+    },
+    {
       "name": "get_payment",
       "description": "Get a payment by ID.",
       "serverName": "stateset-commerce",
@@ -5620,6 +5890,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_payment_obligation_dashboard",
       "policyDomain": "payment-obligations",
+      "permission": "read"
+    },
+    {
+      "name": "get_payment_run_bills",
+      "description": "List supplier bills included in an AP payment run.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_payment_run_bills",
+      "policyDomain": "accounts_payable",
+      "permission": "read"
+    },
+    {
+      "name": "get_payments_for_bill",
+      "description": "List all AP payments applied to a specific supplier bill.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_payments_for_bill",
+      "policyDomain": "accounts_payable",
       "permission": "read"
     },
     {
@@ -5893,11 +6181,56 @@
       "permission": "read"
     },
     {
+      "name": "get_serial_history",
+      "description": "List lifecycle, custody, and location history events for a serial number.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_serial_history",
+      "policyDomain": "serials",
+      "permission": "read"
+    },
+    {
+      "name": "get_serial_reservation",
+      "description": "Get details of a serial number reservation by reservation ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_serial_reservation",
+      "policyDomain": "serials",
+      "permission": "read"
+    },
+    {
+      "name": "get_ship_task",
+      "description": "Get details of a single fulfillment ship task by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_ship_task",
+      "policyDomain": "fulfillment",
+      "permission": "read"
+    },
+    {
       "name": "get_shipment",
       "description": "Get a shipment by ID.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_shipment",
+      "policyDomain": "shipments",
+      "permission": "read"
+    },
+    {
+      "name": "get_shipment_events",
+      "description": "List carrier and lifecycle tracking events recorded for a shipment.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_shipment_events",
+      "policyDomain": "shipments",
+      "permission": "read"
+    },
+    {
+      "name": "get_shipment_items",
+      "description": "List line items packed into a shipment.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_shipment_items",
       "policyDomain": "shipments",
       "permission": "read"
     },
@@ -6172,6 +6505,15 @@
       "permission": "read"
     },
     {
+      "name": "get_warehouse_bin",
+      "description": "Get details of a warehouse storage bin by ID or by warehouseId + code.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_warehouse_bin",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
       "name": "get_warehouse_sku_available_quantity",
       "description": "Get total available quantity for a SKU in a warehouse.",
       "serverName": "stateset-commerce",
@@ -6181,11 +6523,47 @@
       "permission": "read"
     },
     {
+      "name": "get_warehouse_sku_inventory",
+      "description": "List location-by-location inventory breakdown for a SKU in a warehouse.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_warehouse_sku_inventory",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
+      "name": "get_warehouse_sku_on_hand",
+      "description": "Get total physical on-hand quantity for a SKU in a warehouse.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_warehouse_sku_on_hand",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
+      "name": "get_warehouse_zone",
+      "description": "Get details of a warehouse storage zone by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_warehouse_zone",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
       "name": "get_warranty",
       "description": "Get a warranty by ID.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_warranty",
+      "policyDomain": "warranties",
+      "permission": "read"
+    },
+    {
+      "name": "get_warranty_claim",
+      "description": "Get details of a single warranty claim by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_warranty_claim",
       "policyDomain": "warranties",
       "permission": "read"
     },
@@ -6204,6 +6582,24 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_work_order",
+      "policyDomain": "manufacturing",
+      "permission": "read"
+    },
+    {
+      "name": "get_work_order_materials",
+      "description": "List raw material allocations and consumption lines for a manufacturing work order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_work_order_materials",
+      "policyDomain": "manufacturing",
+      "permission": "read"
+    },
+    {
+      "name": "get_work_order_tasks",
+      "description": "List production routing tasks assigned to a manufacturing work order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_work_order_tasks",
       "policyDomain": "manufacturing",
       "permission": "read"
     },
@@ -6451,6 +6847,15 @@
       "permission": "read"
     },
     {
+      "name": "list_bill_payments",
+      "description": "List accounts payable bill payments with optional supplier, status, and date filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_bill_payments",
+      "policyDomain": "accounts_payable",
+      "permission": "read"
+    },
+    {
       "name": "list_billing_cycles",
       "description": "List billing cycles for a subscription.",
       "serverName": "stateset-commerce",
@@ -6496,6 +6901,15 @@
       "permission": "read"
     },
     {
+      "name": "list_carton_items",
+      "description": "List items packed inside a specific carton.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_carton_items",
+      "policyDomain": "fulfillment",
+      "permission": "read"
+    },
+    {
       "name": "list_carts",
       "description": "List all shopping carts. Shows cart status, customer, totals, and item count.",
       "serverName": "stateset-commerce",
@@ -6520,6 +6934,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_channels",
       "policyDomain": "channels",
+      "permission": "read"
+    },
+    {
+      "name": "list_collection_activities",
+      "description": "List AR collection and dunning activities with optional customer, invoice, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_collection_activities",
+      "policyDomain": "accounts_receivable",
       "permission": "read"
     },
     {
@@ -6559,6 +6982,42 @@
       "permission": "read"
     },
     {
+      "name": "list_cost_adjustments",
+      "description": "List inventory cost adjustments with optional SKU, status, and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_adjustments",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "list_cost_layers",
+      "description": "List FIFO/LIFO inventory cost layers with optional SKU and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_layers",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "list_cost_transactions",
+      "description": "List cost accounting transactions (receipts, issues, COGS, revaluations).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_transactions",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
+      "name": "list_cost_variances",
+      "description": "List standard vs. actual cost variances with optional SKU and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_cost_variances",
+      "policyDomain": "cost_accounting",
+      "permission": "read"
+    },
+    {
       "name": "list_coupons",
       "description": "List coupon codes with optional filters.",
       "serverName": "stateset-commerce",
@@ -6577,12 +7036,39 @@
       "permission": "read"
     },
     {
+      "name": "list_credit_applications",
+      "description": "List customer credit limit applications with optional customer and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_credit_applications",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
+      "name": "list_credit_holds",
+      "description": "List credit holds with optional customer, order, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_credit_holds",
+      "policyDomain": "credit",
+      "permission": "read"
+    },
+    {
       "name": "list_credit_memos",
       "description": "List credit memos.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_credit_memos",
       "policyDomain": "accounts_receivable",
+      "permission": "read"
+    },
+    {
+      "name": "list_credit_transactions",
+      "description": "List credit account transactions (charges, payments, reservations, releases).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_credit_transactions",
+      "policyDomain": "credit",
       "permission": "read"
     },
     {
@@ -6622,6 +7108,15 @@
       "permission": "read"
     },
     {
+      "name": "list_customer_payment_methods",
+      "description": "List saved payment methods on file for a customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_customer_payment_methods",
+      "policyDomain": "payments",
+      "permission": "read"
+    },
+    {
       "name": "list_customers",
       "description": "List all customers in the database. Returns customer details including email, name, and status.",
       "serverName": "stateset-commerce",
@@ -6637,6 +7132,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_cycle_counts",
       "policyDomain": "cycle_counts",
+      "permission": "read"
+    },
+    {
+      "name": "list_defect_codes",
+      "description": "List quality defect codes with an optional category filter.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_defect_codes",
+      "policyDomain": "quality",
       "permission": "read"
     },
     {
@@ -6793,6 +7297,24 @@
       "permission": "read"
     },
     {
+      "name": "list_inventory_items",
+      "description": "List inventory items with optional SKU, active status, and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_inventory_items",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
+      "name": "list_inventory_reservations_by_reference",
+      "description": "List inventory reservations associated with a reference (e.g., an order or cart).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_inventory_reservations_by_reference",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
       "name": "list_invoice_payment_applications",
       "description": "List allocations for a customer payment",
       "serverName": "stateset-commerce",
@@ -6826,6 +7348,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_journal_entries",
       "policyDomain": "general_ledger",
+      "permission": "read"
+    },
+    {
+      "name": "list_location_inventory",
+      "description": "List warehouse location inventory rows with optional warehouse, location, and SKU filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_location_inventory",
+      "policyDomain": "warehouse",
       "permission": "read"
     },
     {
@@ -6889,6 +7420,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_overdue_bills",
       "policyDomain": "accounts_payable",
+      "permission": "read"
+    },
+    {
+      "name": "list_pack_cartons",
+      "description": "List packed cartons belonging to a fulfillment pack task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_pack_cartons",
+      "policyDomain": "fulfillment",
+      "permission": "read"
+    },
+    {
+      "name": "list_pack_tasks",
+      "description": "List fulfillment pack tasks with optional warehouse, order, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_pack_tasks",
+      "policyDomain": "fulfillment",
       "permission": "read"
     },
     {
@@ -7243,6 +7792,15 @@
       "permission": "read"
     },
     {
+      "name": "list_ship_tasks",
+      "description": "List fulfillment ship tasks with optional warehouse, order, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_ship_tasks",
+      "policyDomain": "fulfillment",
+      "permission": "read"
+    },
+    {
       "name": "list_shipments",
       "description": "List all shipments.",
       "serverName": "stateset-commerce",
@@ -7468,6 +8026,33 @@
       "permission": "read"
     },
     {
+      "name": "list_warehouse_bins",
+      "description": "List storage bins with optional warehouse, zone, and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_warehouse_bins",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
+      "name": "list_warehouse_movements",
+      "description": "List inventory movement history across warehouse locations.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_warehouse_movements",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
+      "name": "list_warehouse_zones",
+      "description": "List storage zones configured for a warehouse.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_warehouse_zones",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
       "name": "list_warehouses",
       "description": "List warehouses.",
       "serverName": "stateset-commerce",
@@ -7482,6 +8067,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_warranties",
+      "policyDomain": "warranties",
+      "permission": "read"
+    },
+    {
+      "name": "list_warranty_claims",
+      "description": "List warranty claims with optional warranty, customer, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_warranty_claims",
       "policyDomain": "warranties",
       "permission": "read"
     },
@@ -8743,6 +9337,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__three_way_match_bill",
       "policyDomain": "accounts_payable",
+      "permission": "read"
+    },
+    {
+      "name": "trace_lot",
+      "description": "Run full upstream and downstream traceability graph for a lot (recall and genealogy audit).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__trace_lot",
+      "policyDomain": "lots",
       "permission": "read"
     },
     {

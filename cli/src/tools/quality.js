@@ -395,6 +395,33 @@ export const qualityTools = withPolicyDomain('quality', [
       return { success: true, count };
     },
   },
+  {
+    name: 'list_defect_codes',
+    description: 'List quality defect codes with an optional category filter.',
+    inputSchema: {
+      category: z.string().min(1).optional().describe('Optional defect category filter'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const defectCodes = await commerce.quality.listDefectCodes(params.category);
+      return { success: true, count: defectCodes.length, defectCodes };
+    },
+  },
+  {
+    name: 'get_defect_code',
+    description: 'Get details for a specific quality defect code.',
+    inputSchema: {
+      code: z.string().min(1).describe('Defect code'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const defectCode = await commerce.quality.getDefectCode(params.code);
+      if (!defectCode) {
+        return { success: false, error: `Defect code ${params.code} not found` };
+      }
+      return { success: true, defectCode };
+    },
+  },
 ]);
 
 export default qualityTools;

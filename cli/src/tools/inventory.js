@@ -258,6 +258,84 @@ export const inventoryTools = [
       };
     },
   },
+
+  {
+    name: 'list_inventory_items',
+    description: 'List inventory items with optional SKU, active status, and pagination filters.',
+    inputSchema: {
+      sku: z.string().min(1).optional().describe('Filter by exact SKU'),
+      isActive: z.boolean().optional().describe('Filter by active status'),
+      limit: z.number().int().min(1).max(200).optional().describe('Maximum items to return'),
+      offset: z.number().int().nonnegative().optional().describe('Pagination offset'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const items = await commerce.inventory.list(params);
+      return { success: true, count: items.length, items };
+    },
+  },
+
+  {
+    name: 'get_inventory_reorder_needed',
+    description: 'List SKUs whose available stock is at or below their reorder point threshold.',
+    inputSchema: {},
+    permission: 'read',
+    handler: async ({ commerce }) => {
+      const items = await commerce.inventory.getReorderNeeded();
+      return { success: true, count: items.length, items };
+    },
+  },
+
+  {
+    name: 'get_inventory_transactions',
+    description: 'List stock adjustment and movement transactions for an inventory item ID.',
+    inputSchema: {
+      itemId: z.number().int().positive().describe('Numeric inventory item ID'),
+      limit: z.number().int().min(1).max(200).optional().describe('Maximum transactions to return'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const transactions = await commerce.inventory.getTransactions(params.itemId, params.limit);
+      return { success: true, count: transactions.length, transactions };
+    },
+  },
+
+  {
+    name: 'get_inventory_reservation',
+    description: 'Get details of a single inventory reservation by reservation ID.',
+    inputSchema: {
+      reservationId: z.string().min(1).describe('Reservation ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const reservation = await commerce.inventory.getReservation(params.reservationId);
+      if (!reservation) {
+        return { success: false, error: `Reservation ${params.reservationId} not found` };
+      }
+      return { success: true, reservation };
+    },
+  },
+
+  {
+    name: 'list_inventory_reservations_by_reference',
+    description:
+      'List inventory reservations associated with a reference (e.g., an order or cart).',
+    inputSchema: {
+      referenceType: z
+        .string()
+        .min(1)
+        .describe('Reference type (e.g., "order", "cart", "transfer")'),
+      referenceId: z.string().min(1).describe('Reference ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const reservations = await commerce.inventory.listReservationsByReference(
+        params.referenceType,
+        params.referenceId,
+      );
+      return { success: true, count: reservations.length, reservations };
+    },
+  },
 ];
 
 export default inventoryTools;

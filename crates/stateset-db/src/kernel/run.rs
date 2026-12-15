@@ -251,13 +251,20 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "ap.bill.create"
             | "ap.payment.create"
             | "ap.run.create"
+            | "ar.write_off.create"
             | "invoices.create"
             | "invoices.payment.record"
             | "procurement.create"
             | "gift_cards.create"
+            | "gift_cards.charge"
             | "store_credits.create"
+            | "store_credits.apply"
             | "prepayments.create"
+            | "prepayments.apply"
             | "vendor_credits.create"
+            | "vendor_credits.apply"
+            | "payment_obligations.create"
+            | "payment_obligations.record_payment"
     )
 }
 
@@ -271,12 +278,18 @@ fn supports_observed_counterparty_binding(command_type: &str) -> bool {
             | "subscriptions.charge"
             | "ap.bill.create"
             | "ap.payment.create"
+            | "ar.write_off.create"
             | "invoices.create"
             | "invoices.payment.record"
             | "procurement.create"
             | "store_credits.create"
+            | "store_credits.apply"
             | "prepayments.create"
+            | "prepayments.apply"
             | "vendor_credits.create"
+            | "vendor_credits.apply"
+            | "payment_obligations.create"
+            | "payment_obligations.record_payment"
     )
 }
 
@@ -301,6 +314,10 @@ fn supports_observed_quantity_binding(command_type: &str) -> bool {
             | "inventory.reservation.confirm"
             | "checkout.commit"
             | "orders.ship"
+            | "receiving.items.receive"
+            | "receiving.put_away.create"
+            | "transfers.create"
+            | "transfers.receive_line"
     )
 }
 

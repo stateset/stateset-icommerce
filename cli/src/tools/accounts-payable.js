@@ -374,6 +374,77 @@ export const accountsPayableTools = withPolicyDomain('accounts_payable', [
       };
     },
   },
+  {
+    name: 'list_bill_payments',
+    description:
+      'List accounts payable bill payments with optional supplier, status, and date filters.',
+    permission: 'read',
+    inputSchema: {
+      supplierId: z.string().uuid().optional().describe('Filter by supplier ID'),
+      status: z.string().optional().describe('Filter by payment status'),
+      fromDate: z.string().datetime().optional().describe('Start date (ISO 8601)'),
+      toDate: z.string().datetime().optional().describe('End date (ISO 8601)'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    handler: async ({ commerce, params }) => {
+      const payments = await commerce.accountsPayable.listPayments(params);
+      return { success: true, count: payments.length, payments };
+    },
+  },
+  {
+    name: 'get_payments_for_bill',
+    description: 'List all AP payments applied to a specific supplier bill.',
+    permission: 'read',
+    inputSchema: {
+      billId: z.string().uuid().describe('Bill ID'),
+    },
+    handler: async ({ commerce, params }) => {
+      const payments = await commerce.accountsPayable.getPaymentsForBill(params.billId);
+      return { success: true, billId: params.billId, count: payments.length, payments };
+    },
+  },
+  {
+    name: 'get_ap_supplier_summary',
+    description:
+      'Get accounts payable outstanding balance, overdue total, and payment summary for a supplier.',
+    permission: 'read',
+    inputSchema: {
+      supplierId: z.string().uuid().describe('Supplier ID'),
+    },
+    handler: async ({ commerce, params }) => {
+      const summary = await commerce.accountsPayable.getSupplierSummary(params.supplierId);
+      if (!summary) {
+        return { success: false, error: `No AP summary found for supplier ${params.supplierId}` };
+      }
+      return { success: true, summary };
+    },
+  },
+  {
+    name: 'get_bill_payment_allocations',
+    description:
+      'List bill allocations showing how an AP payment was distributed across supplier bills.',
+    permission: 'read',
+    inputSchema: {
+      paymentId: z.string().uuid().describe('AP payment ID'),
+    },
+    handler: async ({ commerce, params }) => {
+      const allocations = await commerce.accountsPayable.getPaymentAllocations(params.paymentId);
+      return { success: true, paymentId: params.paymentId, count: allocations.length, allocations };
+    },
+  },
+  {
+    name: 'get_payment_run_bills',
+    description: 'List supplier bills included in an AP payment run.',
+    permission: 'read',
+    inputSchema: {
+      runId: z.string().uuid().describe('Payment run ID'),
+    },
+    handler: async ({ commerce, params }) => {
+      const bills = await commerce.accountsPayable.getPaymentRunBills(params.runId);
+      return { success: true, runId: params.runId, count: bills.length, bills };
+    },
+  },
 ]);
 
 export default accountsPayableTools;

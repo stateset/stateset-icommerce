@@ -88,6 +88,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
                              Inspect or operate on live commerce store data
   ${chalk.yellow('webhooks')} [ls|add|remove]   Manage verified inbound commerce webhook sources
   ${chalk.yellow('outbound')} [ls|add|test|replay|remove] Manage signed outbound event webhooks (Slack/n8n/3PL)
+  ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve] Manage multi-store & offline POS VES sync
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
   ${chalk.yellow('pos')} [shifts|current|open|cash-in|cash-out|close|z-report|refund|refunds|labels|pickups|pickup-complete]
@@ -798,6 +799,11 @@ async function cmdRun(values) {
     strict: Boolean(values.strict),
   });
 
+  const cnsa2Strict = Boolean(values['cnsa2-strict'] || process.env.STATESET_CNSA2_STRICT === '1');
+  if (cnsa2Strict) {
+    process.env.STATESET_CNSA2_STRICT = '1';
+  }
+
   const server = await createIcommerceServer({
     host,
     port,
@@ -806,6 +812,7 @@ async function cmdRun(values) {
     stateDbPath: paths.stateDbPath,
     serverName: values.name || null,
     allowApply: Boolean(values.apply),
+    cnsa2Strict,
     seedDemo: Boolean(values.seed || (isFreshStore && values.seed)),
     region: values.region || process.env.STATESET_REGION || null,
     demoGlobal: Boolean(values['demo-global']),
@@ -3147,6 +3154,119 @@ async function cmdMetrics(values) {
   console.log('');
 }
 
+async function cmdSync(positionals, values) {
+  const sub = positionals[1] || 'status';
+  const conn = resolveConnection(values);
+
+  if (sub === 'status') {
+    const data = await apiRequest(conn, '/api/ops/sync/status');
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    const s = data.sync;
+    console.log(chalk.bold(`VES Sync Status (${s.nodeId} / ${s.storeId})`));
+    console.log(`  ${chalk.dim('Profile:')}   ${s.securityProfile} (${s.hashAlgorithm})`);
+    console.log(`  ${chalk.dim('Hub URL:')}   ${s.hubUrl || '(not configured)'}`);
+    console.log(
+      `  ${chalk.dim('Outbox:')}    ${s.outbox.total} total (${s.outbox.pending} pending, ${s.outbox.pushed} pushed, ${s.outbox.failed} failed)`,
+    );
+    console.log(
+      `  ${chalk.dim('Inbox:')}     ${s.inbox.total} total (${s.inbox.applied} applied, ${s.inbox.conflicts} conflicts, ${s.inbox.resolved || 0} resolved)`,
+    );
+    return;
+  }
+
+  if (sub === 'events') {
+    const limit = values.limit ? Number(values.limit) : 50;
+    const statusQuery = values.status ? `&status=${encodeURIComponent(values.status)}` : '';
+    const data = await apiRequest(conn, `/api/ops/sync/events?limit=${limit}${statusQuery}`);
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    for (const evt of data.events || []) {
+      console.log(
+        `#${evt.seq} [${evt.status}] ${evt.event_type} ${evt.aggregate_type}:${evt.aggregate_id} (${evt.hash_algorithm})`,
+      );
+    }
+    return;
+  }
+
+  if (sub === 'verify') {
+    const data = await apiRequest(conn, '/api/ops/sync/verify', { method: 'POST', body: {} });
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    const v = data.verification;
+    console.log(
+      v.valid
+        ? chalk.green(`Outbox hash chain VALID (${v.entries} entries, ${v.hash_algorithm})`)
+        : chalk.red(`Outbox hash chain INVALID (${v.failures.length} failure(s))`),
+    );
+    return;
+  }
+
+  if (sub === 'push') {
+    const body = {
+      dryRun: !values.apply,
+      ...(positionals[2] ? { hubUrl: positionals[2] } : {}),
+    };
+    const data = await apiRequest(conn, '/api/ops/sync/push', { method: 'POST', body });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (sub === 'pull') {
+    const body = {
+      ...(positionals[2] ? { hubUrl: positionals[2] } : {}),
+    };
+    const data = await apiRequest(conn, '/api/ops/sync/pull', { method: 'POST', body });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (sub === 'conflicts') {
+    const data = await apiRequest(conn, '/api/ops/sync/conflicts');
+    if (values.json) {
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (!data.conflicts?.length) {
+      console.log(chalk.green('No unresolved VES sync conflicts.'));
+      return;
+    }
+    for (const c of data.conflicts) {
+      console.log(
+        `${chalk.yellow(c.event_id)} [${c.event_type}] ${c.aggregate_type}:${c.aggregate_id} — ${c.conflict_reason}`,
+      );
+    }
+    return;
+  }
+
+  if (sub === 'resolve') {
+    const eventId = positionals[2];
+    const resolution = positionals[3] || 'keep_local';
+    if (!eventId) {
+      throw new Error(
+        'Usage: stateset-server sync resolve <event-id> [keep_local|accept_remote|dismiss]',
+      );
+    }
+    const data = await apiRequest(conn, '/api/ops/sync/conflicts/resolve', {
+      method: 'POST',
+      body: { eventId, resolution },
+    });
+    if (values.json) console.log(JSON.stringify(data, null, 2));
+    else console.log(chalk.green(`Resolved conflict ${eventId} -> ${data.newStatus}`));
+    return;
+  }
+
+  throw new Error(
+    `Unknown sync subcommand "${sub}". Expected: status, events, verify, push, pull, conflicts, resolve`,
+  );
+}
+
 async function cmdOutbound(positionals, values) {
   const sub = positionals[1] || 'ls';
   const conn = resolveConnection(values);
@@ -4050,6 +4170,7 @@ async function main() {
       name: { type: 'string' },
       apply: { type: 'boolean', default: false },
       strict: { type: 'boolean', default: false },
+      'cnsa2-strict': { type: 'boolean', default: false },
       force: { type: 'boolean', default: false },
       'tenant-id': { type: 'string' },
       'agent-id': { type: 'string' },
@@ -4237,6 +4358,9 @@ async function main() {
       return;
     case 'outbound':
       await cmdOutbound(positionals, values);
+      return;
+    case 'sync':
+      await cmdSync(positionals, values);
       return;
     case 'playbooks':
     case 'playbook':

@@ -137,6 +137,36 @@ export const serialTools = withPolicyDomain('serials', [
       return { success: true, count };
     },
   },
+  {
+    name: 'get_serial_history',
+    description: 'List lifecycle, custody, and location history events for a serial number.',
+    inputSchema: {
+      serialId: z.string().uuid().describe('Serial ID'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const { serialId, ...filter } = params;
+      const history = await commerce.serials.getHistory(serialId, filter);
+      return { success: true, serialId, count: history.length, history };
+    },
+  },
+  {
+    name: 'get_serial_reservation',
+    description: 'Get details of a serial number reservation by reservation ID.',
+    inputSchema: {
+      reservationId: z.string().uuid().describe('Serial reservation ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const reservation = await commerce.serials.getReservation(params.reservationId);
+      if (!reservation) {
+        return { success: false, error: `Serial reservation ${params.reservationId} not found` };
+      }
+      return { success: true, reservation };
+    },
+  },
 ]);
 
 export default serialTools;

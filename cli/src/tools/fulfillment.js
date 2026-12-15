@@ -215,6 +215,88 @@ export const fulfillmentTools = withPolicyDomain('fulfillment', [
       return { success: true, count };
     },
   },
+  {
+    name: 'list_pack_tasks',
+    description: 'List fulfillment pack tasks with optional warehouse, order, and status filters.',
+    inputSchema: {
+      warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
+      orderId: z.string().uuid().optional().describe('Filter by order ID'),
+      status: z.string().optional().describe('Filter by pack task status'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const packs = await commerce.fulfillment.listPacks(params);
+      return { success: true, count: packs.length, packs };
+    },
+  },
+  {
+    name: 'get_pack_task',
+    description: 'Get details of a single fulfillment pack task by ID.',
+    inputSchema: {
+      packTaskId: z.string().uuid().describe('Pack task ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const pack = await commerce.fulfillment.getPack(params.packTaskId);
+      if (!pack) return { success: false, error: `Pack task ${params.packTaskId} not found` };
+      return { success: true, pack };
+    },
+  },
+  {
+    name: 'list_pack_cartons',
+    description: 'List packed cartons belonging to a fulfillment pack task.',
+    inputSchema: {
+      packTaskId: z.string().uuid().describe('Pack task ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const cartons = await commerce.fulfillment.getCartons(params.packTaskId);
+      return { success: true, packTaskId: params.packTaskId, count: cartons.length, cartons };
+    },
+  },
+  {
+    name: 'list_carton_items',
+    description: 'List items packed inside a specific carton.',
+    inputSchema: {
+      cartonId: z.string().uuid().describe('Carton ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const items = await commerce.fulfillment.getCartonItems(params.cartonId);
+      return { success: true, cartonId: params.cartonId, count: items.length, items };
+    },
+  },
+  {
+    name: 'list_ship_tasks',
+    description: 'List fulfillment ship tasks with optional warehouse, order, and status filters.',
+    inputSchema: {
+      warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
+      orderId: z.string().uuid().optional().describe('Filter by order ID'),
+      status: z.string().optional().describe('Filter by ship task status'),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const ships = await commerce.fulfillment.listShips(params);
+      return { success: true, count: ships.length, ships };
+    },
+  },
+  {
+    name: 'get_ship_task',
+    description: 'Get details of a single fulfillment ship task by ID.',
+    inputSchema: {
+      shipTaskId: z.string().uuid().describe('Ship task ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const ship = await commerce.fulfillment.getShip(params.shipTaskId);
+      if (!ship) return { success: false, error: `Ship task ${params.shipTaskId} not found` };
+      return { success: true, ship };
+    },
+  },
 ]);
 
 export default fulfillmentTools;

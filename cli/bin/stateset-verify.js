@@ -611,11 +611,12 @@ export function buildCryptoInventory(options = {}) {
   // only. NSA's December 2026 advisory (PP-26-4956) lists EdDSA and curves
   // other than P-384/P-521 among the algorithms to replace, so a surface that
   // still enables or defaults to them is not complete, whatever it prefers.
+  const cnsa2Strict = Boolean(options.cnsa2Strict || process.env.STATESET_CNSA2_STRICT === '1');
   const GAP_PENALTY = 2;
   const knownGaps = [
     [
       'Event & Receipt Signatures',
-      syncConfigJs?.includes('securityProfile: SECURITY_PROFILE_HYBRID'),
+      !cnsa2Strict && syncConfigJs?.includes('securityProfile: SECURITY_PROFILE_HYBRID'),
       'CLI sync defaults to the hybrid profile (Ed25519 + ML-DSA); cnsa-2.0 is opt-in',
     ],
     [
@@ -626,7 +627,7 @@ export function buildCryptoInventory(options = {}) {
     ],
     [
       'Payload Encryption',
-      syncConfigJs?.includes('securityProfile: SECURITY_PROFILE_HYBRID') ||
+      (!cnsa2Strict && syncConfigJs?.includes('securityProfile: SECURITY_PROFILE_HYBRID')) ||
         !syncOutboxJs?.includes('cnsa2: true'),
       syncOutboxJs?.includes('cnsa2: true')
         ? 'CLI sync defaults to the hybrid profile, which wraps payload keys with X25519 + ML-KEM and HKDF-SHA256; the ML-KEM-1024 + HKDF-SHA384 wrap is opt-in via cnsa-2.0'
@@ -654,7 +655,7 @@ export function buildCryptoInventory(options = {}) {
     ],
     [
       'Embedded OAuth 2.0',
-      hasPqOauth && oauthBrokerJs.includes('requirePqDpop = false'),
+      !cnsa2Strict && hasPqOauth && oauthBrokerJs.includes('requirePqDpop = cnsa2Strict'),
       'ML-DSA-87 DPoP is opt-in (requirePqDpop); EdDSA and ES256 are accepted by default',
     ],
   ];
@@ -686,6 +687,7 @@ export function buildCryptoInventory(options = {}) {
       ].includes(s.cnsa2Status),
     ).length,
     cnsa2Complete: surfaces.filter((s) => s.cnsa2Status === 'cnsa-2.0-complete').length,
+    cnsa2Strict,
     openCnsa2Gaps: openGaps.length,
     residualClassicalGaps: surfaces.filter((s) =>
       ['classical-gap', 'residual-classical-hard-finality'].includes(s.cnsa2Status),
@@ -882,7 +884,7 @@ export function verifyProofApprovals(bundle, { proofsDir, verifyProof }) {
 function usage() {
   return [
     'Usage: stateset-verify <bundle.json | -> [options]',
-    '       stateset-verify --crypto-inventory [--json | --markdown] [--root <dir>]',
+    '       stateset-verify --crypto-inventory [--json | --markdown] [--cnsa2-strict] [--root <dir>]',
     '',
     'Offline verifier for StateSet iCommerce Trust Kernel audit bundles',
     '(sha256-jcs-v1 & CNSA 2.0 sha384-jcs-v1; Ed25519 / ML-DSA-87 / hybrid checkpoints)',
@@ -892,6 +894,7 @@ function usage() {
     '  --json                         Emit machine-readable JSON verdict or CBOM',
     '  --markdown                     Emit Markdown table (with --crypto-inventory)',
     '  --crypto-inventory             Emit NSA / CNSA 2.0 Cryptographic Inventory (CBOM)',
+    '  --cnsa2-strict                 Evaluate CBOM under CNSA 2.0 strict mode (STATESET_CNSA2_STRICT=1)',
     '  --root <dir>                   Workspace root to inspect (with --crypto-inventory)',
     '  --checkpoint <file.json>       Cross-check against an externally pinned checkpoint',
     '  --signed-checkpoint <file>     Verify an Ed25519 or ML-DSA-87 signed checkpoint envelope',
@@ -916,6 +919,7 @@ export function runVerifyCli(argv) {
   let jsonOut = false;
   let markdownOut = false;
   let cryptoInventory = false;
+  let cnsa2Strict = false;
   let rootDir = null;
   let checkpointPath = null;
   let signedCheckpointPath = null;
@@ -936,6 +940,8 @@ export function runVerifyCli(argv) {
       markdownOut = true;
     } else if (arg === '--crypto-inventory') {
       cryptoInventory = true;
+    } else if (arg === '--cnsa2-strict') {
+      cnsa2Strict = true;
     } else if (arg === '--root') {
       rootDir = argv[++i];
     } else if (arg === '--checkpoint') {
@@ -960,7 +966,7 @@ export function runVerifyCli(argv) {
   }
 
   if (cryptoInventory) {
-    const inventory = buildCryptoInventory({ rootDir });
+    const inventory = buildCryptoInventory({ rootDir, cnsa2Strict });
     if (jsonOut) {
       return { exitCode: 0, stdout: `${JSON.stringify(inventory, null, 2)}\n`, stderr: '' };
     }

@@ -5,25 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**994 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1061 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
-| core | 210 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 533 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| core | 218 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
+| extended | 592 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1009 | every domain |
-| checkout | 162 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
-| core (default) | 210 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 214 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 162 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| all | 1076 | every domain |
+| checkout | 170 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
+| core (default) | 218 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
+| operations | 253 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| finance | 190 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 257 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -36,7 +36,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [customers](#customers) | core | 11 |
 | [orders](#orders) | core | 6 |
 | [products](#products) | core | 14 |
-| [inventory](#inventory) | core | 7 |
+| [inventory](#inventory) | core | 12 |
 | [custom-objects](#custom-objects) | extended | 12 |
 | [returns](#returns) | core | 12 |
 | [carts](#carts) | core | 30 |
@@ -46,8 +46,8 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [promotions](#promotions) | core | 17 |
 | [subscriptions](#subscriptions) | extended | 20 |
 | [sync](#sync) | experimental | 20 |
-| [manufacturing](#manufacturing) | extended | 12 |
-| [payments](#payments) | core | 20 |
+| [manufacturing](#manufacturing) | extended | 14 |
+| [payments](#payments) | core | 21 |
 | [stablecoin](#stablecoin) | experimental | 4 |
 | [treasury](#treasury) | experimental | 6 |
 | [erc8004](#erc8004) | experimental | 5 |
@@ -55,10 +55,10 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [agent-cards](#agent-cards) | experimental | 5 |
 | [a2a](#a2a) | experimental | 59 |
 | [agent-runtime](#agent-runtime) | experimental | 29 |
-| [shipments](#shipments) | core | 18 |
+| [shipments](#shipments) | core | 20 |
 | [suppliers](#suppliers) | extended | 12 |
 | [invoices](#invoices) | extended | 7 |
-| [warranties](#warranties) | extended | 7 |
+| [warranties](#warranties) | extended | 10 |
 | [import](#import) | experimental | 12 |
 | [policies](#policies) | extended | 5 |
 | [vector](#vector) | experimental | 16 |
@@ -90,19 +90,19 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [a2a-observability](#a2a-observability) | experimental | 15 |
 | [a2a-platform](#a2a-platform) | experimental | 16 |
 | [a2a-intelligence](#a2a-intelligence) | experimental | 17 |
-| [quality](#quality) | extended | 15 |
-| [lots](#lots) | extended | 11 |
+| [quality](#quality) | extended | 17 |
+| [lots](#lots) | extended | 17 |
 | [search-config](#search-config) | extended | 7 |
-| [serials](#serials) | extended | 8 |
-| [warehouse](#warehouse) | extended | 9 |
+| [serials](#serials) | extended | 10 |
+| [warehouse](#warehouse) | extended | 20 |
 | [receiving](#receiving) | extended | 16 |
-| [fulfillment](#fulfillment) | extended | 14 |
-| [accounts-payable](#accounts-payable) | extended | 22 |
-| [accounts-receivable](#accounts-receivable) | extended | 15 |
-| [cost-accounting](#cost-accounting) | extended | 5 |
-| [credit](#credit) | extended | 8 |
+| [fulfillment](#fulfillment) | extended | 20 |
+| [accounts-payable](#accounts-payable) | extended | 27 |
+| [accounts-receivable](#accounts-receivable) | extended | 19 |
+| [cost-accounting](#cost-accounting) | extended | 14 |
+| [credit](#credit) | extended | 15 |
 | [backorders](#backorders) | extended | 20 |
-| [general-ledger](#general-ledger) | extended | 26 |
+| [general-ledger](#general-ledger) | extended | 28 |
 | [agent-receipt](#agent-receipt) | experimental | 11 |
 | [fixed-assets](#fixed-assets) | extended | 9 |
 | [maintenance](#maintenance) | extended | 5 |
@@ -188,6 +188,11 @@ Tier: **core**
 | `reserve_inventory` | core | write | Reserve inventory for an order. Reserved stock is allocated but not yet deducted. |
 | `confirm_reservation` | core | write | Confirm an inventory reservation, deducting the reserved quantity from stock. |
 | `release_reservation` | core | write | Release an inventory reservation, returning the reserved quantity to available stock. |
+| `list_inventory_items` | core | read | List inventory items with optional SKU, active status, and pagination filters. |
+| `get_inventory_reorder_needed` | core | read | List SKUs whose available stock is at or below their reorder point threshold. |
+| `get_inventory_transactions` | core | read | List stock adjustment and movement transactions for an inventory item ID. |
+| `get_inventory_reservation` | core | read | Get details of a single inventory reservation by reservation ID. |
+| `list_inventory_reservations_by_reference` | core | read | List inventory reservations associated with a reference (e.g., an order or cart). |
 
 ## custom-objects
 
@@ -437,6 +442,8 @@ Tier: **extended**
 | `start_work_order` | extended | write | Start a work order (begin production). |
 | `complete_work_order` | extended | write | Complete a work order with the quantity produced. |
 | `cancel_work_order` | extended | delete | Cancel a work order. |
+| `get_work_order_tasks` | extended | read | List production routing tasks assigned to a manufacturing work order. |
+| `get_work_order_materials` | extended | read | List raw material allocations and consumption lines for a manufacturing work order. |
 
 ## payments
 
@@ -464,6 +471,7 @@ Tier: **core**
 | `cancel_payment_intent` | core | delete | Cancel an uncaptured provider-backed payment intent. |
 | `refund_payment_intent` | core | write | Refund all or part of a captured provider-backed payment intent. |
 | `ingest_payment_provider_webhook` | core | write | Ingest a payment provider webhook event and reconcile payment intent state in shadow or production mode. |
+| `list_customer_payment_methods` | core | read | List saved payment methods on file for a customer. |
 
 ## stablecoin
 
@@ -660,6 +668,8 @@ Tier: **core**
 | `list_shipping_labels` | core | read | List provider-backed shipping labels with optional filtering. |
 | `ingest_shipping_provider_webhook` | core | write | Ingest a shipping provider webhook event and reconcile label/tracking state for shadow mode operations. |
 | `handle_fulfillment_exception` | core | write | Plan or execute fulfillment exception workflows. Partial shipment returns a read-only reconciliation plan; automatic follow-up shipment creation is unavailable. |
+| `get_shipment_items` | core | read | List line items packed into a shipment. |
+| `get_shipment_events` | core | read | List carrier and lifecycle tracking events recorded for a shipment. |
 
 ## suppliers
 
@@ -707,6 +717,9 @@ Tier: **extended**
 | `approve_warranty_claim` | extended | write | Approve a warranty claim. |
 | `deny_warranty_claim` | extended | write | Deny a warranty claim with a reason. |
 | `complete_warranty_claim` | extended | write | Complete a warranty claim with a final resolution. |
+| `list_warranty_claims` | extended | read | List warranty claims with optional warranty, customer, and status filters. |
+| `get_warranty_claim` | extended | read | Get details of a single warranty claim by ID. |
+| `get_claims_for_warranty` | extended | read | List all claims filed against a specific warranty. |
 
 ## import
 
@@ -1222,6 +1235,8 @@ Tier: **extended**
 | `release_quality_hold` | extended | write | Release a quality hold. |
 | `list_active_quality_holds` | extended | read | List active quality holds. |
 | `count_active_quality_holds` | extended | read | Count active quality holds. |
+| `list_defect_codes` | extended | read | List quality defect codes with an optional category filter. |
+| `get_defect_code` | extended | read | Get details for a specific quality defect code. |
 
 ## lots
 
@@ -1240,6 +1255,12 @@ Tier: **extended**
 | `list_expired_lots` | extended | read | List expired lots. |
 | `list_quarantined_lots` | extended | read | List quarantined lots. |
 | `count_lots` | extended | read | Count lots. |
+| `trace_lot` | extended | read | Run full upstream and downstream traceability graph for a lot (recall and genealogy audit). |
+| `get_lot_certificates` | extended | read | List quality and compliance certificates (COA, origin, organic) attached to a lot. |
+| `get_lot_locations` | extended | read | List warehouse locations currently holding stock of a lot. |
+| `get_lot_parents` | extended | read | List upstream parent lots that fed into a split or manufactured lot. |
+| `get_lot_children` | extended | read | List downstream child lots derived from a lot. |
+| `get_lot_transactions` | extended | read | List stock movement and consumption transactions recorded against a lot. |
 
 ## search-config
 
@@ -1269,6 +1290,8 @@ Tier: **extended**
 | `quarantine_serial` | extended | write | Quarantine a serial number. |
 | `check_serial_availability` | extended | read | Check whether a serial string is available. |
 | `count_serials` | extended | read | Count serial numbers. |
+| `get_serial_history` | extended | read | List lifecycle, custody, and location history events for a serial number. |
+| `get_serial_reservation` | extended | read | Get details of a serial number reservation by reservation ID. |
 
 ## warehouse
 
@@ -1285,6 +1308,17 @@ Tier: **extended**
 | `list_pickable_locations` | extended | read | List pickable locations for a SKU in a warehouse. |
 | `get_warehouse_sku_available_quantity` | extended | read | Get total available quantity for a SKU in a warehouse. |
 | `count_warehouses` | extended | read | Count warehouses. |
+| `list_warehouse_zones` | extended | read | List storage zones configured for a warehouse. |
+| `list_warehouse_bins` | extended | read | List storage bins with optional warehouse, zone, and pagination filters. |
+| `get_bin_levels` | extended | read | List SKU stock quantities currently stored in a warehouse bin. |
+| `get_bin_levels_for_sku` | extended | read | List bin-level stock quantities for a SKU across a warehouse. |
+| `get_warehouse_sku_inventory` | extended | read | List location-by-location inventory breakdown for a SKU in a warehouse. |
+| `get_warehouse_sku_on_hand` | extended | read | Get total physical on-hand quantity for a SKU in a warehouse. |
+| `list_warehouse_movements` | extended | read | List inventory movement history across warehouse locations. |
+| `get_warehouse_zone` | extended | read | Get details of a warehouse storage zone by ID. |
+| `get_warehouse_bin` | extended | read | Get details of a warehouse storage bin by ID or by warehouseId + code. |
+| `get_location_inventory` | extended | read | List all SKU inventory rows stored at a specific warehouse location ID. |
+| `list_location_inventory` | extended | read | List warehouse location inventory rows with optional warehouse, location, and SKU filters. |
 
 ## receiving
 
@@ -1329,6 +1363,12 @@ Tier: **extended**
 | `check_order_ready_to_pack` | extended | read | Check whether an order is ready to pack. |
 | `check_order_ready_to_ship` | extended | read | Check whether an order is ready to ship. |
 | `count_fulfillment_waves` | extended | read | Count fulfillment waves. |
+| `list_pack_tasks` | extended | read | List fulfillment pack tasks with optional warehouse, order, and status filters. |
+| `get_pack_task` | extended | read | Get details of a single fulfillment pack task by ID. |
+| `list_pack_cartons` | extended | read | List packed cartons belonging to a fulfillment pack task. |
+| `list_carton_items` | extended | read | List items packed inside a specific carton. |
+| `list_ship_tasks` | extended | read | List fulfillment ship tasks with optional warehouse, order, and status filters. |
+| `get_ship_task` | extended | read | Get details of a single fulfillment ship task by ID. |
 
 ## accounts-payable
 
@@ -1358,6 +1398,11 @@ Tier: **extended**
 | `approve_bill_payment_run` | extended | admin | Approve a supplier payment run |
 | `process_bill_payment_run` | extended | admin | Process a supplier payment run |
 | `cancel_bill_payment_run` | extended | admin | Cancel a supplier payment run |
+| `list_bill_payments` | extended | read | List accounts payable bill payments with optional supplier, status, and date filters. |
+| `get_payments_for_bill` | extended | read | List all AP payments applied to a specific supplier bill. |
+| `get_ap_supplier_summary` | extended | read | Get accounts payable outstanding balance, overdue total, and payment summary for a supplier. |
+| `get_bill_payment_allocations` | extended | read | List bill allocations showing how an AP payment was distributed across supplier bills. |
+| `get_payment_run_bills` | extended | read | List supplier bills included in an AP payment run. |
 
 ## accounts-receivable
 
@@ -1380,6 +1425,10 @@ Tier: **extended**
 | `create_write_off` | extended | admin | Record a partial or full bad-debt write-off |
 | `reverse_write_off` | extended | admin | Reverse a bad-debt write-off |
 | `list_write_offs` | extended | read | List bad-debt write-offs and their reversals |
+| `get_customer_ar_summary` | extended | read | Get accounts receivable balance, overdue total, credit limit, and unapplied credits for a customer. |
+| `get_invoices_due_for_dunning` | extended | read | List overdue invoices eligible for dunning reminders and collection follow-up. |
+| `list_collection_activities` | extended | read | List AR collection and dunning activities with optional customer, invoice, and status filters. |
+| `generate_ar_statement` | extended | read | Generate a customer accounts receivable statement for an optional date range. |
 
 ## cost-accounting
 
@@ -1392,6 +1441,15 @@ Tier: **extended**
 | `set_item_cost` | extended | admin | Set item cost inputs for a SKU. |
 | `update_average_item_cost` | extended | admin | Update average cost for a SKU from a quantity and unit cost. |
 | `get_total_inventory_value` | extended | read | Get total inventory value. |
+| `list_cost_layers` | extended | read | List FIFO/LIFO inventory cost layers with optional SKU and pagination filters. |
+| `list_cost_transactions` | extended | read | List cost accounting transactions (receipts, issues, COGS, revaluations). |
+| `list_cost_variances` | extended | read | List standard vs. actual cost variances with optional SKU and pagination filters. |
+| `get_cost_variance_summary` | extended | read | Get total cost variance summary over an ISO 8601 date range. |
+| `list_cost_adjustments` | extended | read | List inventory cost adjustments with optional SKU, status, and pagination filters. |
+| `get_cost_layer` | extended | read | Get details of a single FIFO/LIFO inventory cost layer by ID. |
+| `get_cost_adjustment` | extended | read | Get details of a single inventory cost adjustment by ID. |
+| `get_cost_rollup` | extended | read | Get the latest BOM cost rollup (material, labor, overhead) for a manufactured SKU. |
+| `check_cost_accounting_books_close` | extended | read | Run pre-close cost accounting reconciliation checks before closing a fiscal period. |
 
 ## credit
 
@@ -1407,6 +1465,13 @@ Tier: **extended**
 | `suspend_credit_account` | extended | admin | Suspend a customer credit account. |
 | `reactivate_credit_account` | extended | admin | Reactivate a customer credit account. |
 | `list_over_limit_credit_accounts` | extended | read | List over-limit credit accounts. |
+| `get_credit_aging_report` | extended | read | Get credit accounts aging breakdown across aging buckets. |
+| `list_credit_holds` | extended | read | List credit holds with optional customer, order, and status filters. |
+| `get_active_credit_holds` | extended | read | List active credit holds for a specific customer. |
+| `list_credit_applications` | extended | read | List customer credit limit applications with optional customer and status filters. |
+| `list_credit_transactions` | extended | read | List credit account transactions (charges, payments, reservations, releases). |
+| `get_credit_hold` | extended | read | Get details of a single credit hold by ID. |
+| `get_credit_application` | extended | read | Get details of a customer credit limit application by ID. |
 
 ## backorders
 
@@ -1467,6 +1532,8 @@ Tier: **extended**
 | `lock_gl_period` | extended | admin | Lock an accounting period. |
 | `reopen_gl_period` | extended | admin | Reopen an accounting period. |
 | `reclose_gl_period` | extended | admin | Reclose an accounting period. |
+| `get_gl_account_hierarchy` | extended | read | Get the hierarchical chart of accounts tree ordered by account number. |
+| `get_gl_account_transactions` | extended | read | List posted journal entry lines for a general ledger account. |
 
 ## agent-receipt
 

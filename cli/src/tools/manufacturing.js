@@ -430,6 +430,36 @@ export const manufacturingTools = [
       };
     },
   },
+  {
+    name: 'get_work_order_tasks',
+    description: 'List production routing tasks assigned to a manufacturing work order.',
+    inputSchema: {
+      workOrderId: z.string().uuid().describe('Work order ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const tasks = await commerce.workOrders.getTasks(params.workOrderId);
+      return { success: true, workOrderId: params.workOrderId, count: tasks.length, tasks };
+    },
+  },
+  {
+    name: 'get_work_order_materials',
+    description:
+      'List raw material allocations and consumption lines for a manufacturing work order.',
+    inputSchema: {
+      workOrderId: z.string().uuid().describe('Work order ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const materials = await commerce.workOrders.getMaterials(params.workOrderId);
+      return {
+        success: true,
+        workOrderId: params.workOrderId,
+        count: materials.length,
+        materials,
+      };
+    },
+  },
 ];
 
 export default manufacturingTools;

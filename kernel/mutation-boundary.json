@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:7663fa0bf971a84691658595a4abae34830139f648e240a82e370d799005606f",
+  "digest": "sha256:f331885cffa3cdec373dbb5dabf0eaba62f9623c4509f1c11691582921786ceb",
   "counts": {
-    "total": 1009,
-    "readOnly": 485,
+    "total": 1076,
+    "readOnly": 552,
     "mutations": 524,
     "governed": 522,
     "governedComposite": 2,
@@ -2215,6 +2215,13 @@
       "commandType": null
     },
     {
+      "name": "check_cost_accounting_books_close",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "check_currency_enabled",
       "permission": "read",
       "mutation": false,
@@ -3708,6 +3715,13 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "generate_ar_statement",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "generate_depreciation_schedule",
       "permission": "write",
       "mutation": true,
@@ -3771,6 +3785,13 @@
       "commandType": null
     },
     {
+      "name": "get_active_credit_holds",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_active_promotions",
       "permission": "read",
       "mutation": false,
@@ -3807,6 +3828,13 @@
     },
     {
       "name": "get_agent_wallet",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_ap_supplier_summary",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -3862,6 +3890,13 @@
       "commandType": null
     },
     {
+      "name": "get_bill_payment_allocations",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_bill_payment_run",
       "permission": "read",
       "mutation": false,
@@ -3870,6 +3905,20 @@
     },
     {
       "name": "get_billing_cycle",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_bin_levels",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_bin_levels_for_sku",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -3897,7 +3946,42 @@
       "commandType": null
     },
     {
+      "name": "get_claims_for_warranty",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_company",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_cost_adjustment",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_cost_layer",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_cost_rollup",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_cost_variance_summary",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -3912,6 +3996,27 @@
     },
     {
       "name": "get_credit_account",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_credit_aging_report",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_credit_application",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_credit_hold",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -3974,6 +4079,13 @@
       "commandType": null
     },
     {
+      "name": "get_customer_ar_summary",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_customer_metrics",
       "permission": "read",
       "mutation": false,
@@ -3996,6 +4108,13 @@
     },
     {
       "name": "get_days_sales_outstanding",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_defect_code",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4093,6 +4212,20 @@
       "commandType": null
     },
     {
+      "name": "get_gl_account_hierarchy",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_gl_account_transactions",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_gl_period",
       "permission": "read",
       "mutation": false,
@@ -4163,7 +4296,35 @@
       "commandType": null
     },
     {
+      "name": "get_inventory_reorder_needed",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_inventory_reservation",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_inventory_transactions",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_invoice",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_invoices_due_for_dunning",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4205,7 +4366,49 @@
       "commandType": null
     },
     {
+      "name": "get_location_inventory",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_lot",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_lot_certificates",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_lot_children",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_lot_locations",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_lot_parents",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_lot_transactions",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4261,6 +4464,13 @@
       "commandType": null
     },
     {
+      "name": "get_pack_task",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_payment",
       "permission": "read",
       "mutation": false,
@@ -4290,6 +4500,20 @@
     },
     {
       "name": "get_payment_obligation_dashboard",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_payment_run_bills",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_payments_for_bill",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4506,7 +4730,42 @@
       "commandType": null
     },
     {
+      "name": "get_serial_history",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_serial_reservation",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_ship_task",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_shipment",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_shipment_events",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_shipment_items",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4723,6 +4982,13 @@
       "commandType": null
     },
     {
+      "name": "get_warehouse_bin",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_warehouse_sku_available_quantity",
       "permission": "read",
       "mutation": false,
@@ -4730,7 +4996,35 @@
       "commandType": null
     },
     {
+      "name": "get_warehouse_sku_inventory",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_warehouse_sku_on_hand",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_warehouse_zone",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_warranty",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_warranty_claim",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4745,6 +5039,20 @@
     },
     {
       "name": "get_work_order",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_work_order_materials",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_work_order_tasks",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4962,6 +5270,13 @@
       "commandType": null
     },
     {
+      "name": "list_bill_payments",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_billing_cycles",
       "permission": "read",
       "mutation": false,
@@ -4997,6 +5312,13 @@
       "commandType": null
     },
     {
+      "name": "list_carton_items",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_carts",
       "permission": "read",
       "mutation": false,
@@ -5012,6 +5334,13 @@
     },
     {
       "name": "list_channels",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_collection_activities",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5046,6 +5375,34 @@
       "commandType": null
     },
     {
+      "name": "list_cost_adjustments",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_cost_layers",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_cost_transactions",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_cost_variances",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_coupons",
       "permission": "read",
       "mutation": false,
@@ -5060,7 +5417,28 @@
       "commandType": null
     },
     {
+      "name": "list_credit_applications",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_credit_holds",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_credit_memos",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_credit_transactions",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5095,6 +5473,13 @@
       "commandType": null
     },
     {
+      "name": "list_customer_payment_methods",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_customers",
       "permission": "read",
       "mutation": false,
@@ -5103,6 +5488,13 @@
     },
     {
       "name": "list_cycle_counts",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_defect_codes",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5228,6 +5620,20 @@
       "commandType": null
     },
     {
+      "name": "list_inventory_items",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_inventory_reservations_by_reference",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_invoice_payment_applications",
       "permission": "read",
       "mutation": false,
@@ -5250,6 +5656,13 @@
     },
     {
       "name": "list_journal_entries",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_location_inventory",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5299,6 +5712,20 @@
     },
     {
       "name": "list_overdue_bills",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_pack_cartons",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_pack_tasks",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5578,6 +6005,13 @@
       "commandType": null
     },
     {
+      "name": "list_ship_tasks",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_shipments",
       "permission": "read",
       "mutation": false,
@@ -5753,6 +6187,27 @@
       "commandType": null
     },
     {
+      "name": "list_warehouse_bins",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_warehouse_movements",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_warehouse_zones",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_warehouses",
       "permission": "read",
       "mutation": false,
@@ -5761,6 +6216,13 @@
     },
     {
       "name": "list_warranties",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_warranty_claims",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -6773,6 +7235,13 @@
     },
     {
       "name": "three_way_match_bill",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "trace_lot",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

@@ -30,7 +30,8 @@ function resolveDriver() {
     if (
       err?.code !== 'ERR_DLOPEN_FAILED' &&
       err?.code !== 'MODULE_NOT_FOUND' &&
-      !String(err?.message || '').includes('NODE_MODULE_VERSION')
+      !String(err?.message || '').includes('NODE_MODULE_VERSION') &&
+      !String(err?.message || '').includes('Could not locate the bindings file')
     ) {
       throw err;
     }
