@@ -1,0 +1,53 @@
+{
+  "schema_version": "stateset.state_proof.v1",
+  "hash_algorithm": "sha384-jcs-v1",
+  "store_id": "store:conformance-vector-v1",
+  "generated_at": "2026-12-15T00:00:00Z",
+  "audit_chain_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "audit_chain_entries": 7,
+  "audit_chain_valid": true,
+  "leaves": [
+    {
+      "domain": "gl_trial_balance",
+      "record_count": 2,
+      "summary": {
+        "total_credits": "199.95",
+        "total_debits": "199.95"
+      },
+      "checksum_sha384": "2fb7b1209c1f72de0e687913dca24fc97a2e7aa79e055757ccec5661b56d76b901651050ab39dec5a45818979d7f78ec"
+    },
+    {
+      "domain": "inventory_on_hand",
+      "record_count": 2,
+      "summary": {
+        "on_hand_by_sku": {
+          "CAP-NVY-OS": "15",
+          "TEE-BLK-M": "42"
+        }
+      },
+      "checksum_sha384": "563ce908d09584389178e090cf3d5a57e056c2912e004470dfb32ef4d24378e8121525b3d596a98b0cf52b30479106ad"
+    },
+    {
+      "domain": "kernel_audit_chain",
+      "record_count": 7,
+      "summary": {
+        "entries": 7,
+        "head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "valid": true
+      },
+      "checksum_sha384": "94225b9f937b9ff129aa02cabf13332dc856f9119364aac620c3d9795a6af470069c50608c93196252eb4ef1de18278d"
+    },
+    {
+      "domain": "orders_ledger",
+      "record_count": 3,
+      "summary": {
+        "totals_by_currency": {
+          "EUR": "49.95",
+          "USD": "150.00"
+        }
+      },
+      "checksum_sha384": "8b60f9571aad0651c77b14bc77bb56ea0a65c6eaee18214e453677c7216dbc6506b12f61e8dfe372ad282e96db61576e"
+    }
+  ],
+  "merkle_root_sha384": "200b50f0eeaa31d3c50bb1caad557f58ee052e67abc1594e80fc4bd6eb852307c818ac3f5c19b1e9dd163f90cbb90a48"
+}

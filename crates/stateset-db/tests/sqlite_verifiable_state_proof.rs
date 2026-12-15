@@ -77,3 +77,19 @@ fn sqlite_store_exports_offline_verifiable_sha384_state_proof_and_detects_tamper
     assert!(!tampered_check.valid);
     assert!(tampered_check.errors.iter().any(|e| e.contains("checksum mismatch")));
 }
+
+#[test]
+fn rust_and_node_share_byte_identical_cnsa2_state_proof_conformance_vector() {
+    let vector_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bindings/test-vectors/state-proof-cnsa2-v1.json");
+    let raw = std::fs::read_to_string(&vector_path).expect("read conformance vector");
+    let proof: stateset_db::kernel::VerifiableStateProof =
+        serde_json::from_str(&raw).expect("parse conformance vector");
+    let check = verify_state_proof_offline(&proof);
+    assert!(
+        check.valid,
+        "Rust verifier must accept golden Node-generated CNSA 2.0 state proof vector byte-for-byte; errors={:?}",
+        check.errors
+    );
+    assert_eq!(check.actual_root, proof.merkle_root_sha384);
+}

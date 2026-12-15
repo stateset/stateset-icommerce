@@ -129,4 +129,16 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     const check = verifyStateProofOffline(proof);
     assert.equal(check.valid, true, `unexpected errors: ${check.errors.join(', ')}`);
   });
+
+  it('verifies the shared cross-language Rust/Node golden conformance vector', () => {
+    const vectorPath = path.resolve(
+      process.cwd(),
+      'bindings/test-vectors/state-proof-cnsa2-v1.json',
+    );
+    const cliRes = runVerifyCli(['--verify-state-proof', vectorPath, '--json']);
+    assert.equal(cliRes.exitCode, 0, cliRes.stderr || cliRes.stdout);
+    const parsed = JSON.parse(cliRes.stdout);
+    assert.equal(parsed.valid, true);
+    assert.equal(parsed.actual_root.length, 96);
+  });
 });
