@@ -161,14 +161,18 @@ export function verifyStateProofOffline(proof) {
   const leaves = Array.isArray(proof.leaves) ? proof.leaves : [];
   for (let i = 1; i < leaves.length; i++) {
     if (leaves[i - 1].domain >= leaves[i].domain) {
-      errors.push(`leaves must be strictly sorted by domain (${leaves[i - 1].domain} >= ${leaves[i].domain})`);
+      errors.push(
+        `leaves must be strictly sorted by domain (${leaves[i - 1].domain} >= ${leaves[i].domain})`,
+      );
     }
   }
 
   for (const leaf of leaves) {
     const recomputed = computeStateProofLeafSha384(leaf.domain, leaf.record_count, leaf.summary);
     if (recomputed !== leaf.checksum_sha384) {
-      errors.push(`leaf ${leaf.domain} checksum mismatch: expected ${recomputed}, got ${leaf.checksum_sha384}`);
+      errors.push(
+        `leaf ${leaf.domain} checksum mismatch: expected ${recomputed}, got ${leaf.checksum_sha384}`,
+      );
     }
     if (leaf.domain === 'gl_trial_balance') {
       const debits = normalizeDecimalForCompare(leaf.summary?.total_debits);
@@ -255,16 +259,26 @@ export function signStateProofEd25519(
  */
 export function verifySignedStateProofOffline(signed, publicKeyHex) {
   if (!signed || typeof signed !== 'object' || !signed.proof) {
-    return { valid: false, expected_root: '', actual_root: '', errors: ['Invalid signed state proof object'] };
+    return {
+      valid: false,
+      expected_root: '',
+      actual_root: '',
+      errors: ['Invalid signed state proof object'],
+    };
   }
   const report = verifyStateProofOffline(signed.proof);
   const errors = [...report.errors];
 
   if (signed.signature_algorithm !== 'ed25519') {
-    errors.push(`unsupported signature_algorithm: expected ed25519, got ${signed.signature_algorithm}`);
+    errors.push(
+      `unsupported signature_algorithm: expected ed25519, got ${signed.signature_algorithm}`,
+    );
   } else if (typeof publicKeyHex !== 'string' || !/^[0-9a-f]{64}$/i.test(publicKeyHex)) {
     errors.push('publicKeyHex must be 64-char hex Ed25519 verifying key');
-  } else if (typeof signed.signature_hex !== 'string' || !/^[0-9a-f]{128}$/i.test(signed.signature_hex)) {
+  } else if (
+    typeof signed.signature_hex !== 'string' ||
+    !/^[0-9a-f]{128}$/i.test(signed.signature_hex)
+  ) {
     errors.push('signature_hex must be 128-char hex Ed25519 signature');
   } else if (typeof signed.signer_id !== 'string' || !signed.signer_id.trim()) {
     errors.push('signed state proof missing signer_id');
@@ -287,7 +301,9 @@ export function verifySignedStateProofOffline(signed, publicKeyHex) {
         errors.push('ed25519 state proof signature verification failed');
       }
     } catch (err) {
-      errors.push(`ed25519 verification error: ${err instanceof Error ? err.message : String(err)}`);
+      errors.push(
+        `ed25519 verification error: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -314,7 +330,9 @@ export function signStateProofQuorumEd25519(
     throw new Error('quorum threshold must be a positive integer');
   }
   if (!Array.isArray(signers) || signers.length < threshold) {
-    throw new Error(`quorum threshold ${threshold} exceeds provided signers (${signers?.length ?? 0})`);
+    throw new Error(
+      `quorum threshold ${threshold} exceeds provided signers (${signers?.length ?? 0})`,
+    );
   }
   const seen = new Set();
   const publicKeys = {};
@@ -375,7 +393,9 @@ export function verifyQuorumStateProofOffline(quorum, trustedKeys, requiredThres
     errors.push('requiredThreshold must be a positive integer');
   }
   if ((quorum.threshold ?? 0) < requiredThreshold) {
-    errors.push(`proof threshold ${quorum.threshold ?? 0} is below required threshold ${requiredThreshold}`);
+    errors.push(
+      `proof threshold ${quorum.threshold ?? 0} is below required threshold ${requiredThreshold}`,
+    );
   }
 
   const sigs = Array.isArray(quorum.signatures) ? quorum.signatures : [];
@@ -1369,16 +1389,24 @@ export function runVerifyCli(argv) {
       return {
         exitCode: 2,
         stdout: '',
-        stderr: '--verify-quorum-state-proof requires both --pubkeys <id=hex,...> and --threshold <M>.\n',
+        stderr:
+          '--verify-quorum-state-proof requires both --pubkeys <id=hex,...> and --threshold <M>.\n',
       };
     }
     try {
       const quorum = readJsonFileOrStdin(verifyQuorumStateProofPath);
       const trustedKeys = {};
-      for (const pair of pubkeysArg.split(',').map((s) => s.trim()).filter(Boolean)) {
+      for (const pair of pubkeysArg
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)) {
         const eq = pair.indexOf('=');
         if (eq <= 0) {
-          return { exitCode: 2, stdout: '', stderr: `Invalid --pubkeys entry "${pair}" (expected id=hex).\n` };
+          return {
+            exitCode: 2,
+            stdout: '',
+            stderr: `Invalid --pubkeys entry "${pair}" (expected id=hex).\n`,
+          };
         }
         trustedKeys[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
       }

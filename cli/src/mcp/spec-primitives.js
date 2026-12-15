@@ -60,7 +60,31 @@ export function humanizeToolTitle(name) {
     .filter(Boolean)
     .map((word) => {
       const upper = word.toUpperCase();
-      if (['SKU', 'SKUS', 'ID', 'IDS', 'API', 'MCP', 'GL', 'AP', 'AR', 'PO', 'POS', 'BOM', 'EDI', 'NCR', 'RMA', 'ASN', 'A2A', 'X402', 'VES', 'PQC', 'TAX'].includes(upper)) {
+      if (
+        [
+          'SKU',
+          'SKUS',
+          'ID',
+          'IDS',
+          'API',
+          'MCP',
+          'GL',
+          'AP',
+          'AR',
+          'PO',
+          'POS',
+          'BOM',
+          'EDI',
+          'NCR',
+          'RMA',
+          'ASN',
+          'A2A',
+          'X402',
+          'VES',
+          'PQC',
+          'TAX',
+        ].includes(upper)
+      ) {
         return upper;
       }
       return word.charAt(0).toUpperCase() + word.slice(1);
@@ -89,8 +113,7 @@ export function buildToolAnnotations(toolDef) {
     (readOnlyHint ? false : perm === 'delete' || DESTRUCTIVE_NAME_PATTERN.test(name));
 
   const idempotentHint =
-    toolDef?.annotations?.idempotentHint ??
-    (readOnlyHint || IDEMPOTENT_WRITE_PATTERN.test(name));
+    toolDef?.annotations?.idempotentHint ?? (readOnlyHint || IDEMPOTENT_WRITE_PATTERN.test(name));
 
   const openWorldHint =
     toolDef?.annotations?.openWorldHint ??
