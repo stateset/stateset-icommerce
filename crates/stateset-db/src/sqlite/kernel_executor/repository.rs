@@ -298,7 +298,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<ApproveBill>,
     ) -> Result<ExecutionReceipt<Bill>> {
-        self.repository_step(command, "ap.bill.approve", "bill", "ap.bill.approve.v1", |tx| {
+        self.repository_money_step(command, "ap.bill.approve", "bill", "ap.bill.approve.v1", |tx| {
             let p = &command.payload;
             let result = ApRepo::approve_bill_tx(
                 tx,
@@ -307,7 +307,10 @@ impl SqliteKernelExecutor {
                 Some(&command.principal.id),
             )
             .map_err(db::map_db_error)?;
-            Ok((result.id.to_string(), result))
+            let amount = result.total_amount;
+            let currency = result.currency;
+            let counterparty = Some(format!("supplier:{}", result.supplier_id));
+            Ok((result.id.to_string(), result, amount, currency, counterparty))
         })
     }
 
@@ -1230,7 +1233,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::BillRunTarget>,
     ) -> Result<ExecutionReceipt<stateset_core::PaymentRun>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ap.run.approve",
             "ap_payment_run",
@@ -1239,7 +1242,9 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = ApRepo::approve_payment_run_tx(tx, p.run_id, &command.principal.id)
                     .map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let amount = result.total_amount;
+                let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
     }
@@ -1249,7 +1254,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::BillRunTarget>,
     ) -> Result<ExecutionReceipt<stateset_core::PaymentRun>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ap.run.process",
             "ap_payment_run",
@@ -1258,7 +1263,9 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result =
                     ApRepo::process_payment_run_tx(tx, p.run_id).map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let amount = result.total_amount;
+                let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
     }
