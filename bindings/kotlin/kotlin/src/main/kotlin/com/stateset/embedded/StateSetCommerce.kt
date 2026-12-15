@@ -103,6 +103,30 @@ class StateSetCommerce(dbPath: String) : Closeable {
 
     internal fun getPtr(): Long = nativePtr
 
+    /** Execute a versioned commerce kernel command under operator-supplied policy and return receipt JSON. */
+    fun executeKernelCommand(commandJson: String, policyJson: String): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeExecuteKernelCommand(nativePtr, commandJson, policyJson)
+    }
+
+    /** Authorize and claim a typed external host effect under operator-supplied policy. */
+    fun beginKernelHostEffect(commandJson: String, policyJson: String): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeBeginKernelHostEffect(nativePtr, commandJson, policyJson)
+    }
+
+    /** Seal verified evidence obtained by the worker holding the original dispatch token. */
+    fun finishKernelHostEffect(commandJson: String, policyJson: String, confirmationJson: String): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeFinishKernelHostEffect(nativePtr, commandJson, policyJson, confirmationJson)
+    }
+
+    /** Record independently verified operator evidence after an ambiguous host outcome. */
+    fun reconcileKernelHostEffect(commandJson: String, policyJson: String): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeReconcileKernelHostEffect(nativePtr, commandJson, policyJson)
+    }
+
     override fun close() {
         if (nativePtr != 0L) {
             nativeDestroy(nativePtr)
@@ -113,6 +137,15 @@ class StateSetCommerce(dbPath: String) : Closeable {
     // Native methods
     private external fun nativeCreate(dbPath: String): Long
     private external fun nativeDestroy(ptr: Long)
+    private external fun nativeExecuteKernelCommand(ptr: Long, commandJson: String, policyJson: String): String
+    private external fun nativeBeginKernelHostEffect(ptr: Long, commandJson: String, policyJson: String): String
+    private external fun nativeFinishKernelHostEffect(
+        ptr: Long,
+        commandJson: String,
+        policyJson: String,
+        confirmationJson: String
+    ): String
+    private external fun nativeReconcileKernelHostEffect(ptr: Long, commandJson: String, policyJson: String): String
 
     // Customer natives
     @JvmName("nativeCustomerCreate")
