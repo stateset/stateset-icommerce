@@ -28,6 +28,7 @@ fi
 #   cargo metadata --locked --format-version 1 --no-deps
 CRATES=(
   stateset-primitives
+  stateset-icp-client
   stateset-crypto
   stateset-observability
   stateset-macros
@@ -40,6 +41,7 @@ CRATES=(
   stateset-authz
   stateset-core
   stateset-db
+  stateset-saga
   stateset-embedded
   stateset-http
   stateset-sdk
