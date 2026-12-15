@@ -236,6 +236,48 @@ export const accountsReceivableTools = withPolicyDomain('accounts_receivable', [
       return { success: true, result: await commerce.accountsReceivable.listWriteOffs(params) };
     },
   },
+  {
+    name: 'get_customer_ar_summary',
+    description:
+      'Get accounts receivable balance, overdue total, credit limit, and unapplied credits for a customer.',
+    permission: 'read',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+    },
+    handler: async ({ commerce, params }) => {
+      const summary = await commerce.accountsReceivable.getCustomerSummary(params.customerId);
+      if (!summary) {
+        return { success: false, error: `No AR summary found for customer ${params.customerId}` };
+      }
+      return { success: true, summary };
+    },
+  },
+  {
+    name: 'get_invoices_due_for_dunning',
+    description: 'List overdue invoices eligible for dunning reminders and collection follow-up.',
+    permission: 'read',
+    inputSchema: {},
+    handler: async ({ commerce }) => {
+      const invoices = await commerce.accountsReceivable.getInvoicesDueForDunning();
+      return { success: true, count: invoices.length, invoices };
+    },
+  },
+  {
+    name: 'list_collection_activities',
+    description:
+      'List AR collection and dunning activities with optional customer, invoice, and status filters.',
+    permission: 'read',
+    inputSchema: {
+      customerId: z.string().uuid().optional().describe('Filter by customer ID'),
+      invoiceId: z.string().uuid().optional().describe('Filter by invoice ID'),
+      limit: z.number().int().min(1).max(200).optional().describe('Maximum activities to return'),
+      offset: z.number().int().nonnegative().optional().describe('Pagination offset'),
+    },
+    handler: async ({ commerce, params }) => {
+      const activities = await commerce.accountsReceivable.listCollectionActivities(params);
+      return { success: true, count: activities.length, activities };
+    },
+  },
 ]);
 
 export default accountsReceivableTools;

@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1027,
+  "totalTools": 1037,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1009
+      "count": 1019
     },
     {
       "name": "stateset-scaffold",
@@ -47,7 +47,7 @@
     },
     {
       "name": "accounts_receivable",
-      "count": 15
+      "count": 18
     },
     {
       "name": "activity_logs",
@@ -187,7 +187,7 @@
     },
     {
       "name": "inventory",
-      "count": 7
+      "count": 12
     },
     {
       "name": "invoices",
@@ -299,7 +299,7 @@
     },
     {
       "name": "shipments",
-      "count": 18
+      "count": 20
     },
     {
       "name": "shipping_zones",
@@ -397,7 +397,7 @@
     },
     {
       "name": "read",
-      "count": 494
+      "count": 504
     },
     {
       "name": "write",
@@ -407,7 +407,7 @@
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
-    "read": 494,
+    "read": 504,
     "write": 411
   },
   "tools": [
@@ -5209,6 +5209,15 @@
       "permission": "read"
     },
     {
+      "name": "get_customer_ar_summary",
+      "description": "Get accounts receivable balance, overdue total, credit limit, and unapplied credits for a customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_customer_ar_summary",
+      "policyDomain": "accounts_receivable",
+      "permission": "read"
+    },
+    {
       "name": "get_customer_metrics",
       "description": "Get customer metrics including total customers, new customers, returning customers, and average lifetime value.",
       "serverName": "stateset-commerce",
@@ -5452,12 +5461,48 @@
       "permission": "read"
     },
     {
+      "name": "get_inventory_reorder_needed",
+      "description": "List SKUs whose available stock is at or below their reorder point threshold.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_inventory_reorder_needed",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
+      "name": "get_inventory_reservation",
+      "description": "Get details of a single inventory reservation by reservation ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_inventory_reservation",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
+      "name": "get_inventory_transactions",
+      "description": "List stock adjustment and movement transactions for an inventory item ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_inventory_transactions",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
       "name": "get_invoice",
       "description": "Get an invoice by ID.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_invoice",
       "policyDomain": "invoices",
+      "permission": "read"
+    },
+    {
+      "name": "get_invoices_due_for_dunning",
+      "description": "List overdue invoices eligible for dunning reminders and collection follow-up.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_invoices_due_for_dunning",
+      "policyDomain": "accounts_receivable",
       "permission": "read"
     },
     {
@@ -5898,6 +5943,24 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_shipment",
+      "policyDomain": "shipments",
+      "permission": "read"
+    },
+    {
+      "name": "get_shipment_events",
+      "description": "List carrier and lifecycle tracking events recorded for a shipment.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_shipment_events",
+      "policyDomain": "shipments",
+      "permission": "read"
+    },
+    {
+      "name": "get_shipment_items",
+      "description": "List line items packed into a shipment.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__get_shipment_items",
       "policyDomain": "shipments",
       "permission": "read"
     },
@@ -6523,6 +6586,15 @@
       "permission": "read"
     },
     {
+      "name": "list_collection_activities",
+      "description": "List AR collection and dunning activities with optional customer, invoice, and status filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_collection_activities",
+      "policyDomain": "accounts_receivable",
+      "permission": "read"
+    },
+    {
       "name": "list_companies",
       "description": "List B2B companies with optional filtering.",
       "serverName": "stateset-commerce",
@@ -6790,6 +6862,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_integration_mappings",
       "policyDomain": "integration-mappings",
+      "permission": "read"
+    },
+    {
+      "name": "list_inventory_items",
+      "description": "List inventory items with optional SKU, active status, and pagination filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_inventory_items",
+      "policyDomain": "inventory",
+      "permission": "read"
+    },
+    {
+      "name": "list_inventory_reservations_by_reference",
+      "description": "List inventory reservations associated with a reference (e.g., an order or cart).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__list_inventory_reservations_by_reference",
+      "policyDomain": "inventory",
       "permission": "read"
     },
     {

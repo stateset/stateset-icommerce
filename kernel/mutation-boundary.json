@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:7663fa0bf971a84691658595a4abae34830139f648e240a82e370d799005606f",
+  "digest": "sha256:ada25995c412a84e053ab39c69949eb4b9097d492812bd80a1dae22f3f431c18",
   "counts": {
-    "total": 1009,
-    "readOnly": 485,
+    "total": 1019,
+    "readOnly": 495,
     "mutations": 524,
     "governed": 522,
     "governedComposite": 2,
@@ -3974,6 +3974,13 @@
       "commandType": null
     },
     {
+      "name": "get_customer_ar_summary",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_customer_metrics",
       "permission": "read",
       "mutation": false,
@@ -4163,7 +4170,35 @@
       "commandType": null
     },
     {
+      "name": "get_inventory_reorder_needed",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_inventory_reservation",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_inventory_transactions",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "get_invoice",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_invoices_due_for_dunning",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -4507,6 +4542,20 @@
     },
     {
       "name": "get_shipment",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_shipment_events",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "get_shipment_items",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -5018,6 +5067,13 @@
       "commandType": null
     },
     {
+      "name": "list_collection_activities",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "list_companies",
       "permission": "read",
       "mutation": false,
@@ -5222,6 +5278,20 @@
     },
     {
       "name": "list_integration_mappings",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_inventory_items",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "list_inventory_reservations_by_reference",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

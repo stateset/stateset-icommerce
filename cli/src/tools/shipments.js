@@ -853,6 +853,32 @@ export const shipmentTools = [
       };
     },
   },
+
+  {
+    name: 'get_shipment_items',
+    description: 'List line items packed into a shipment.',
+    inputSchema: {
+      shipmentId: z.string().min(1).describe('Shipment ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const items = await commerce.shipments.getItems(params.shipmentId);
+      return { success: true, shipmentId: params.shipmentId, count: items.length, items };
+    },
+  },
+
+  {
+    name: 'get_shipment_events',
+    description: 'List carrier and lifecycle tracking events recorded for a shipment.',
+    inputSchema: {
+      shipmentId: z.string().min(1).describe('Shipment ID'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const events = await commerce.shipments.getEvents(params.shipmentId);
+      return { success: true, shipmentId: params.shipmentId, count: events.length, events };
+    },
+  },
 ];
 
 export default shipmentTools;

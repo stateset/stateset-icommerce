@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 994,
+  "totalDomainTools": 1004,
   "totalCommerceGetters": 68,
   "mappedCommerceGetters": 68,
   "uncoveredCommerceGetters": [],
@@ -18,7 +18,7 @@
     {
       "getter": "accountsReceivable",
       "module": "accounts-receivable",
-      "toolCount": 15
+      "toolCount": 18
     },
     {
       "getter": "activityLogs",
@@ -143,7 +143,7 @@
     {
       "getter": "inventory",
       "module": "inventory",
-      "toolCount": 7
+      "toolCount": 12
     },
     {
       "getter": "invoices",
@@ -268,7 +268,7 @@
     {
       "getter": "shipments",
       "module": "shipments",
-      "toolCount": 18
+      "toolCount": 20
     },
     {
       "getter": "shippingZones",
@@ -353,7 +353,7 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 837,
-  "mappedAuditedMethods": 590,
+  "mappedAuditedMethods": 600,
   "uncoveredAuditedMethods": [
     "AccountsPayable.addBillItem",
     "AccountsPayable.clearPayment",
@@ -367,9 +367,6 @@
     "AccountsPayable.removeBillItem",
     "AccountsPayable.updateBill",
     "AccountsReceivable.generateStatement",
-    "AccountsReceivable.getCustomerSummary",
-    "AccountsReceivable.getInvoicesDueForDunning",
-    "AccountsReceivable.listCollectionActivities",
     "AccountsReceivable.logCollectionActivity",
     "AccountsReceivable.sendDunningLetter",
     "AccountsReceivable.updateCollectionStatus",
@@ -446,11 +443,6 @@
     "GeneralLedger.getAccountHierarchy",
     "GeneralLedger.getAccountTransactions",
     "GeneralLedger.updateAccount",
-    "Inventory.getReorderNeeded",
-    "Inventory.getReservation",
-    "Inventory.getTransactions",
-    "Inventory.list",
-    "Inventory.listReservationsByReference",
     "Invoices.addItem",
     "Invoices.dispute",
     "Invoices.markViewed",
@@ -527,8 +519,6 @@
     "Serials.update",
     "Serials.validate",
     "Shipments.addEvent",
-    "Shipments.getEvents",
-    "Shipments.getItems",
     "Subscriptions.createBillingCycle",
     "Subscriptions.markCycleFailed",
     "Subscriptions.updateBillingCycleStatus",
@@ -629,12 +619,9 @@
     {
       "className": "AccountsReceivable",
       "methodCount": 27,
-      "mappedMethodCount": 20,
+      "mappedMethodCount": 23,
       "uncoveredMethods": [
         "generateStatement",
-        "getCustomerSummary",
-        "getInvoicesDueForDunning",
-        "listCollectionActivities",
         "logCollectionActivity",
         "sendDunningLetter",
         "updateCollectionStatus"
@@ -811,14 +798,8 @@
     {
       "className": "Inventory",
       "methodCount": 16,
-      "mappedMethodCount": 11,
-      "uncoveredMethods": [
-        "getReorderNeeded",
-        "getReservation",
-        "getTransactions",
-        "list",
-        "listReservationsByReference"
-      ],
+      "mappedMethodCount": 16,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -997,11 +978,9 @@
     {
       "className": "Shipments",
       "methodCount": 23,
-      "mappedMethodCount": 20,
+      "mappedMethodCount": 22,
       "uncoveredMethods": [
-        "addEvent",
-        "getEvents",
-        "getItems"
+        "addEvent"
       ],
       "staleMappedMethods": [],
       "invalidToolReferences": []

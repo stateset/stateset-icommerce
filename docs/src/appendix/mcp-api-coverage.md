@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 994 |
+| Domain tools | 1004 |
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
 | Audited methods | 837 |
-| Mapped audited methods | 590 |
+| Mapped audited methods | 600 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -28,7 +28,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Getter | Mapped module | Tools |
 | --- | --- | --- |
 | `accountsPayable` | `accounts-payable` | 22 |
-| `accountsReceivable` | `accounts-receivable` | 15 |
+| `accountsReceivable` | `accounts-receivable` | 18 |
 | `activityLogs` | `activity-logs` | 5 |
 | `analytics` | `analytics` | 14 |
 | `backorder` | `backorders` | 20 |
@@ -53,7 +53,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `inboundShipments` | `inbound-shipments` | 8 |
 | `integrationFieldMappings` | `integration-field-mappings` | 8 |
 | `integrationMappings` | `integration-mappings` | 7 |
-| `inventory` | `inventory` | 7 |
+| `inventory` | `inventory` | 12 |
 | `invoices` | `invoices` | 7 |
 | `lots` | `lots` | 11 |
 | `loyalty` | `loyalty` | 8 |
@@ -78,7 +78,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `searchConfig` | `search-config` | 7 |
 | `segments` | `segments` | 5 |
 | `serials` | `serials` | 8 |
-| `shipments` | `shipments` | 18 |
+| `shipments` | `shipments` | 20 |
 | `shippingZones` | `shipping-zones` | 7 |
 | `stockSnapshots` | `stock-snapshots` | 5 |
 | `storeCredits` | `store-credits` | 5 |
@@ -101,7 +101,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Class | Methods | Mapped | Uncovered | Stale mappings | Invalid tool refs |
 | --- | --- | --- | --- | --- | --- |
 | `AccountsPayable` | 37 | 26 | 11 | 0 | 0 |
-| `AccountsReceivable` | 27 | 20 | 7 | 0 | 0 |
+| `AccountsReceivable` | 27 | 23 | 4 | 0 | 0 |
 | `Analytics` | 14 | 14 | 0 | 0 | 0 |
 | `Backorders` | 21 | 21 | 0 | 0 | 0 |
 | `Bom` | 13 | 9 | 4 | 0 | 0 |
@@ -113,7 +113,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
 | `Fulfillment` | 44 | 19 | 25 | 0 | 0 |
 | `GeneralLedger` | 37 | 33 | 4 | 0 | 0 |
-| `Inventory` | 16 | 11 | 5 | 0 | 0 |
+| `Inventory` | 16 | 16 | 0 | 0 | 0 |
 | `Invoices` | 22 | 14 | 8 | 0 | 0 |
 | `Lots` | 31 | 12 | 19 | 0 | 0 |
 | `Orders` | 18 | 15 | 3 | 0 | 0 |
@@ -125,7 +125,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Receiving` | 22 | 20 | 2 | 0 | 0 |
 | `Returns` | 15 | 13 | 2 | 0 | 0 |
 | `Serials` | 31 | 13 | 18 | 0 | 0 |
-| `Shipments` | 23 | 20 | 3 | 0 | 0 |
+| `Shipments` | 23 | 22 | 1 | 0 | 0 |
 | `Subscriptions` | 33 | 30 | 3 | 0 | 0 |
 | `Tax` | 21 | 21 | 0 | 0 | 0 |
 | `Warehouse` | 43 | 14 | 29 | 0 | 0 |
@@ -155,9 +155,6 @@ None.
 - `AccountsPayable.removeBillItem`
 - `AccountsPayable.updateBill`
 - `AccountsReceivable.generateStatement`
-- `AccountsReceivable.getCustomerSummary`
-- `AccountsReceivable.getInvoicesDueForDunning`
-- `AccountsReceivable.listCollectionActivities`
 - `AccountsReceivable.logCollectionActivity`
 - `AccountsReceivable.sendDunningLetter`
 - `AccountsReceivable.updateCollectionStatus`
@@ -234,11 +231,6 @@ None.
 - `GeneralLedger.getAccountHierarchy`
 - `GeneralLedger.getAccountTransactions`
 - `GeneralLedger.updateAccount`
-- `Inventory.getReorderNeeded`
-- `Inventory.getReservation`
-- `Inventory.getTransactions`
-- `Inventory.list`
-- `Inventory.listReservationsByReference`
 - `Invoices.addItem`
 - `Invoices.dispute`
 - `Invoices.markViewed`
@@ -315,8 +307,6 @@ None.
 - `Serials.update`
 - `Serials.validate`
 - `Shipments.addEvent`
-- `Shipments.getEvents`
-- `Shipments.getItems`
 - `Subscriptions.createBillingCycle`
 - `Subscriptions.markCycleFailed`
 - `Subscriptions.updateBillingCycleStatus`

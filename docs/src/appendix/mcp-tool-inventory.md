@@ -13,10 +13,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1027 |
+| Total tools | 1037 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 494 |
+| Read tools | 504 |
 | Write tools | 411 |
 | Delete tools | 20 |
 | Admin tools | 102 |
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1009 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1019 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -40,7 +40,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | a2a_observability | 15 |
 | a2a_platform | 16 |
 | accounts_payable | 22 |
-| accounts_receivable | 15 |
+| accounts_receivable | 18 |
 | activity_logs | 5 |
 | agent_cards | 5 |
 | agent_receipt | 11 |
@@ -75,7 +75,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | inbound_shipments | 8 |
 | integration-field-mappings | 8 |
 | integration-mappings | 7 |
-| inventory | 7 |
+| inventory | 12 |
 | invoices | 7 |
 | lots | 11 |
 | loyalty | 8 |
@@ -103,7 +103,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | search-config | 7 |
 | segments | 5 |
 | serials | 8 |
-| shipments | 18 |
+| shipments | 20 |
 | shipping_zones | 7 |
 | simulations | 6 |
 | stablecoin | 4 |
@@ -132,7 +132,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | --- | --- |
 | admin | 102 |
 | delete | 20 |
-| read | 494 |
+| read | 504 |
 | write | 411 |
 
 ## Tool Registry
@@ -672,6 +672,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_custom_object_type` | `stateset-commerce` | `custom_objects` | `read` |
 | `get_custom_object_type_by_handle` | `stateset-commerce` | `custom_objects` | `read` |
 | `get_customer` | `stateset-commerce` | `customers` | `read` |
+| `get_customer_ar_summary` | `stateset-commerce` | `accounts_receivable` | `read` |
 | `get_customer_metrics` | `stateset-commerce` | `analytics` | `read` |
 | `get_customer_tax_exemptions` | `stateset-commerce` | `tax` | `read` |
 | `get_cycle_count` | `stateset-commerce` | `cycle_counts` | `read` |
@@ -699,7 +700,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_integration_mapping` | `stateset-commerce` | `integration-mappings` | `read` |
 | `get_inventory_health` | `stateset-commerce` | `analytics` | `read` |
 | `get_inventory_movement` | `stateset-commerce` | `analytics` | `read` |
+| `get_inventory_reorder_needed` | `stateset-commerce` | `inventory` | `read` |
+| `get_inventory_reservation` | `stateset-commerce` | `inventory` | `read` |
+| `get_inventory_transactions` | `stateset-commerce` | `inventory` | `read` |
 | `get_invoice` | `stateset-commerce` | `invoices` | `read` |
+| `get_invoices_due_for_dunning` | `stateset-commerce` | `accounts_receivable` | `read` |
 | `get_item_cost` | `stateset-commerce` | `cost_accounting` | `read` |
 | `get_journal_entry` | `stateset-commerce` | `general_ledger` | `read` |
 | `get_latest_stock_snapshot` | `stateset-commerce` | `stock-snapshots` | `read` |
@@ -749,6 +754,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `get_segment` | `stateset-commerce` | `segments` | `read` |
 | `get_serial` | `stateset-commerce` | `serials` | `read` |
 | `get_shipment` | `stateset-commerce` | `shipments` | `read` |
+| `get_shipment_events` | `stateset-commerce` | `shipments` | `read` |
+| `get_shipment_items` | `stateset-commerce` | `shipments` | `read` |
 | `get_shipping_rates` | `stateset-commerce` | `carts` | `read` |
 | `get_shipping_zone` | `stateset-commerce` | `shipping_zones` | `read` |
 | `get_simulation_kernel_contract` | `stateset-commerce` | `simulations` | `read` |
@@ -818,6 +825,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `list_carts` | `stateset-commerce` | `carts` | `read` |
 | `list_channel_product_mappings` | `stateset-commerce` | `channels` | `read` |
 | `list_channels` | `stateset-commerce` | `channels` | `read` |
+| `list_collection_activities` | `stateset-commerce` | `accounts_receivable` | `read` |
 | `list_companies` | `stateset-commerce` | `companies` | `read` |
 | `list_company_addresses` | `stateset-commerce` | `companies` | `read` |
 | `list_company_contacts` | `stateset-commerce` | `companies` | `read` |
@@ -848,6 +856,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `list_integration_field_mappings` | `stateset-commerce` | `integration-field-mappings` | `read` |
 | `list_integration_mapping_groups` | `stateset-commerce` | `integration-field-mappings` | `read` |
 | `list_integration_mappings` | `stateset-commerce` | `integration-mappings` | `read` |
+| `list_inventory_items` | `stateset-commerce` | `inventory` | `read` |
+| `list_inventory_reservations_by_reference` | `stateset-commerce` | `inventory` | `read` |
 | `list_invoice_payment_applications` | `stateset-commerce` | `accounts_receivable` | `read` |
 | `list_invoices` | `stateset-commerce` | `invoices` | `read` |
 | `list_item_costs` | `stateset-commerce` | `cost_accounting` | `read` |

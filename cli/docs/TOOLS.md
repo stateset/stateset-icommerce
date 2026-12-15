@@ -5,25 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**994 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1004 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
-| core | 210 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 533 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| core | 217 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
+| extended | 536 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1009 | every domain |
-| checkout | 162 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
-| core (default) | 210 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 214 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 162 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| all | 1019 | every domain |
+| checkout | 169 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
+| core (default) | 217 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
+| operations | 221 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| finance | 165 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 257 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -36,7 +36,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [customers](#customers) | core | 11 |
 | [orders](#orders) | core | 6 |
 | [products](#products) | core | 14 |
-| [inventory](#inventory) | core | 7 |
+| [inventory](#inventory) | core | 12 |
 | [custom-objects](#custom-objects) | extended | 12 |
 | [returns](#returns) | core | 12 |
 | [carts](#carts) | core | 30 |
@@ -55,7 +55,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [agent-cards](#agent-cards) | experimental | 5 |
 | [a2a](#a2a) | experimental | 59 |
 | [agent-runtime](#agent-runtime) | experimental | 29 |
-| [shipments](#shipments) | core | 18 |
+| [shipments](#shipments) | core | 20 |
 | [suppliers](#suppliers) | extended | 12 |
 | [invoices](#invoices) | extended | 7 |
 | [warranties](#warranties) | extended | 7 |
@@ -98,7 +98,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [receiving](#receiving) | extended | 16 |
 | [fulfillment](#fulfillment) | extended | 14 |
 | [accounts-payable](#accounts-payable) | extended | 22 |
-| [accounts-receivable](#accounts-receivable) | extended | 15 |
+| [accounts-receivable](#accounts-receivable) | extended | 18 |
 | [cost-accounting](#cost-accounting) | extended | 5 |
 | [credit](#credit) | extended | 8 |
 | [backorders](#backorders) | extended | 20 |
@@ -188,6 +188,11 @@ Tier: **core**
 | `reserve_inventory` | core | write | Reserve inventory for an order. Reserved stock is allocated but not yet deducted. |
 | `confirm_reservation` | core | write | Confirm an inventory reservation, deducting the reserved quantity from stock. |
 | `release_reservation` | core | write | Release an inventory reservation, returning the reserved quantity to available stock. |
+| `list_inventory_items` | core | read | List inventory items with optional SKU, active status, and pagination filters. |
+| `get_inventory_reorder_needed` | core | read | List SKUs whose available stock is at or below their reorder point threshold. |
+| `get_inventory_transactions` | core | read | List stock adjustment and movement transactions for an inventory item ID. |
+| `get_inventory_reservation` | core | read | Get details of a single inventory reservation by reservation ID. |
+| `list_inventory_reservations_by_reference` | core | read | List inventory reservations associated with a reference (e.g., an order or cart). |
 
 ## custom-objects
 
@@ -660,6 +665,8 @@ Tier: **core**
 | `list_shipping_labels` | core | read | List provider-backed shipping labels with optional filtering. |
 | `ingest_shipping_provider_webhook` | core | write | Ingest a shipping provider webhook event and reconcile label/tracking state for shadow mode operations. |
 | `handle_fulfillment_exception` | core | write | Plan or execute fulfillment exception workflows. Partial shipment returns a read-only reconciliation plan; automatic follow-up shipment creation is unavailable. |
+| `get_shipment_items` | core | read | List line items packed into a shipment. |
+| `get_shipment_events` | core | read | List carrier and lifecycle tracking events recorded for a shipment. |
 
 ## suppliers
 
@@ -1380,6 +1387,9 @@ Tier: **extended**
 | `create_write_off` | extended | admin | Record a partial or full bad-debt write-off |
 | `reverse_write_off` | extended | admin | Reverse a bad-debt write-off |
 | `list_write_offs` | extended | read | List bad-debt write-offs and their reversals |
+| `get_customer_ar_summary` | extended | read | Get accounts receivable balance, overdue total, credit limit, and unapplied credits for a customer. |
+| `get_invoices_due_for_dunning` | extended | read | List overdue invoices eligible for dunning reminders and collection follow-up. |
+| `list_collection_activities` | extended | read | List AR collection and dunning activities with optional customer, invoice, and status filters. |
 
 ## cost-accounting
 
