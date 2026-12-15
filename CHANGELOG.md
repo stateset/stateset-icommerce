@@ -18,6 +18,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Node N-API & Python PyO3 State Proof Export & Offline Verification**
+  (`bindings/node/src/domains/kernel_audit.rs`,
+  `bindings/python/src/domains/kernel_audit.rs`,
+  `crates/stateset-embedded/src/commerce/kernel.rs`): added
+  `export_state_proof`, `export_signed_state_proof`, `verify_state_proof`, and
+  `verify_signed_state_proof` on `KernelAudit` across both `@stateset/embedded`
+  (Node) and `stateset-embedded` (Python) native bindings.
 - **Rust HTTP Signed State Proof Export (`GET /api/v1/kernel/state-proof?sign=true`)**
   (`crates/stateset-http/src/routes/kernel.rs`,
   `crates/stateset-embedded/src/commerce/kernel.rs`,

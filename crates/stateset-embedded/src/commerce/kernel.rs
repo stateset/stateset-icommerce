@@ -192,6 +192,23 @@ impl KernelAudit {
         verify_audit_bundle(bundle)
     }
 
+    /// Verify a CNSA 2.0 (`SHA-384`) store state proof completely offline.
+    #[must_use]
+    pub fn verify_state_proof(
+        proof: &stateset_db::kernel::VerifiableStateProof,
+    ) -> stateset_db::kernel::StateProofVerification {
+        stateset_db::kernel::verify_state_proof_offline(proof)
+    }
+
+    /// Verify an Ed25519-attested `SignedStateProof` completely offline using a 64-char hex public key.
+    pub fn verify_signed_state_proof_hex(
+        signed: &stateset_db::kernel::SignedStateProof,
+        public_key_hex: &str,
+    ) -> Result<stateset_db::kernel::StateProofVerification, CommerceError> {
+        let pk_bytes = stateset_db::kernel::parse_ed25519_seed_hex(public_key_hex)?;
+        Ok(stateset_db::kernel::verify_signed_state_proof_ed25519_bytes(signed, &pk_bytes))
+    }
+
     /// Mint a checkpoint and sign it with an operator-owned Ed25519 seed.
     ///
     /// The signing key is host configuration. It must never be accepted
