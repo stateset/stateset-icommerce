@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Live Multi-Node HTTP State Proof & Quorum E2E Suite**
+  (`cli/test/integration/state-proof-quorum-e2e.test.js`,
+  `scripts/ci/verify_local_release.sh`): added a live two-node loopback HTTP
+  E2E test exercising `GET /api/ops/fleet/summary`, `GET /api/ops/state-proof`,
+  `GET /api/ops/state-proof?sign=true`, two-node CFO + Auditor
+  `POST /api/ops/state-proof/cosign`, `POST /api/ops/state-proof/verify-quorum`,
+  and offline `stateset-verify --verify-quorum-state-proof` verification, wired
+  into the local release gate.
 - **Observed Money Binding for `costs.item.set` & `costs.item.average` +
   `stateset-server proof verify-quorum`** (`crates/stateset-db/src/kernel/run.rs`,
   `crates/stateset-db/src/sqlite/kernel_executor/catalog.rs`,

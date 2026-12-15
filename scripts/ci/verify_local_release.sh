@@ -111,6 +111,7 @@ node --test \
   cli/test/unit/autonomous-swarm.test.js \
   cli/test/integration/kernel-host-effects-reconcile.test.js \
   cli/test/unit/state-proof-verify.test.js \
+  cli/test/integration/state-proof-quorum-e2e.test.js \
   cli/test/unit/kernel-v23-approvers.test.js \
   cli/test/unit/cnsa2-strict-mode.test.js \
   cli/test/unit/mcp-v23-read-tools.test.js \
