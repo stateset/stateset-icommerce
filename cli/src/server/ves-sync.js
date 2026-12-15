@@ -326,6 +326,63 @@ export function createServerVesSync({
       .all(Math.min(Math.max(Number(limit) || 100, 1), 1000));
   }
 
+  function listConflicts({ limit = 100 } = {}) {
+    return db
+      .prepare("SELECT * FROM server_ves_inbox WHERE status = 'conflict' ORDER BY seq DESC LIMIT ?")
+      .all(Math.min(Math.max(Number(limit) || 100, 1), 1000));
+  }
+
+  function resolveConflict({ eventId, resolution, actor = null, note = null } = {}) {
+    if (typeof eventId !== 'string' || !eventId.trim()) {
+      throw new TypeError('eventId is required');
+    }
+    const validResolutions = {
+      keep_local: 'kept_local',
+      accept_remote: 'applied',
+      dismiss: 'dismissed',
+    };
+    const newStatus = validResolutions[resolution];
+    if (!newStatus) {
+      throw new TypeError(
+        `Unsupported conflict resolution "${resolution}" (expected keep_local, accept_remote, or dismiss)`,
+      );
+    }
+    const existing = db
+      .prepare('SELECT * FROM server_ves_inbox WHERE event_id = ?')
+      .get(eventId.trim());
+    if (!existing) {
+      return { resolved: false, error: `Inbox event not found: ${eventId}` };
+    }
+    if (existing.status !== 'conflict') {
+      return {
+        resolved: false,
+        error: `Inbox event ${eventId} is not in conflict state (status=${existing.status})`,
+      };
+    }
+    const resolvedAt = new Date().toISOString();
+    const auditNote = [
+      existing.conflict_reason || 'conflict',
+      `resolved:${resolution}`,
+      actor ? `by:${actor}` : null,
+      note ? `note:${note}` : null,
+      `at:${resolvedAt}`,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    db.prepare(
+      'UPDATE server_ves_inbox SET status = ?, conflict_reason = ? WHERE event_id = ?',
+    ).run(newStatus, auditNote, eventId.trim());
+    return {
+      resolved: true,
+      eventId: eventId.trim(),
+      resolution,
+      previousStatus: existing.status,
+      newStatus,
+      resolvedAt,
+      actor: actor || null,
+    };
+  }
+
   function getStatus() {
     const counts = db
       .prepare(
@@ -342,6 +399,7 @@ export function createServerVesSync({
         `SELECT
           SUM(CASE WHEN status = 'applied' THEN 1 ELSE 0 END) AS applied,
           SUM(CASE WHEN status = 'conflict' THEN 1 ELSE 0 END) AS conflicts,
+          SUM(CASE WHEN status IN ('kept_local', 'dismissed') THEN 1 ELSE 0 END) AS resolved,
           COUNT(*) AS total
          FROM server_ves_inbox`,
       )
@@ -365,6 +423,7 @@ export function createServerVesSync({
         total: Number(inboxCounts?.total || 0),
         applied: Number(inboxCounts?.applied || 0),
         conflicts: Number(inboxCounts?.conflicts || 0),
+        resolved: Number(inboxCounts?.resolved || 0),
       },
       lastPushedSeq: Number(getState('last_pushed_seq') || 0),
       lastPulledSeq: Number(getState('last_pulled_seq') || 0),
@@ -624,6 +683,8 @@ export function createServerVesSync({
     verifyOutboxChain,
     listOutbox,
     listInbox,
+    listConflicts,
+    resolveConflict,
     getStatus,
     ingestRemoteEvents,
     pushPending,

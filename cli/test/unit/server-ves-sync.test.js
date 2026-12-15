@@ -194,5 +194,84 @@ describe('server VES multi-store & offline POS sync', () => {
     assert.equal(dryPush.status, 200);
     assert.equal(dryPush.payload.dryRun, true);
     assert.equal(dryPush.payload.pendingCount, 1);
+
+    // Seed a remote event and then a divergent payload for the same event_id to trigger a conflict.
+    const remoteDb = openSqlite(':memory:');
+    const remoteSync = createServerVesSync({
+      db: remoteDb,
+      nodeId: 'pos-remote',
+      storeId: 'store:remote',
+    });
+    const remoteEvt = remoteSync.recordEvent({
+      eventType: 'bopis.pickup.completed',
+      aggregateType: 'order',
+      aggregateId: 'ord-77',
+      payload: { code: 'PK-999999' },
+    });
+    const firstIngest = await invoke('POST', '/api/ops/sync/ingest', {
+      events: [remoteEvt],
+      sourceNodeId: 'pos-remote',
+    });
+    assert.equal(firstIngest.status, 200);
+    assert.equal(firstIngest.payload.accepted, 1);
+
+    const divergentEvt = remoteSync.recordEvent({
+      eventType: 'bopis.pickup.completed',
+      aggregateType: 'order',
+      aggregateId: 'ord-77',
+      payload: { code: 'PK-DIVERGENT' },
+    });
+    const ingested = await invoke('POST', '/api/ops/sync/ingest', {
+      events: [{ ...divergentEvt, event_id: remoteEvt.event_id }],
+      sourceNodeId: 'pos-remote',
+    });
+    assert.equal(ingested.status, 200);
+    assert.equal(ingested.payload.conflicts, 1);
+
+    const conflictsRes = await invoke('GET', '/api/ops/sync/conflicts');
+    assert.equal(conflictsRes.status, 200);
+    assert.equal(conflictsRes.payload.count, 1);
+    assert.equal(conflictsRes.payload.conflicts[0].event_id, remoteEvt.event_id);
+
+    let publishedEvent = null;
+    const resolveRes = await (async () => {
+      let captured = null;
+      const ctx = {
+        vesSync,
+        allowApply: true,
+        eventBus: {
+          publish: (type, payload) => {
+            publishedEvent = { type, payload };
+          },
+        },
+        requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
+        readJsonBody: async () => ({
+          eventId: remoteEvt.event_id,
+          resolution: 'keep_local',
+          note: 'local pickup verified',
+        }),
+        sendJson: (_res, status, payload) => {
+          captured = { status, payload };
+        },
+        parseIntParam: (val, def) => (val ? Number(val) : def),
+      };
+      await handleOpsRoutes(
+        {},
+        {},
+        '/api/ops/sync/conflicts/resolve',
+        'POST',
+        new URL('http://localhost/api/ops/sync/conflicts/resolve'),
+        ctx,
+      );
+      return captured;
+    })();
+    assert.equal(resolveRes.status, 200);
+    assert.equal(resolveRes.payload.resolved, true);
+    assert.equal(resolveRes.payload.newStatus, 'kept_local');
+    assert.equal(publishedEvent?.type, 'sync.conflict.resolved');
+
+    const afterConflicts = await invoke('GET', '/api/ops/sync/conflicts');
+    assert.equal(afterConflicts.payload.count, 0);
+    assert.equal(vesSync.getStatus().inbox.resolved, 1);
   });
 });

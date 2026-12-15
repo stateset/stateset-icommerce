@@ -799,5 +799,50 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
     return true;
   }
 
+  if (method === 'GET' && pathname === '/api/ops/sync/conflicts') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    const limit = parseIntParam(url.searchParams.get('limit'), 100, { min: 1, max: 1000 });
+    const conflicts = vesSync.listConflicts({ limit });
+    sendJson(res, 200, { success: true, count: conflicts.length, conflicts });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/sync/conflicts/resolve') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!vesSync) {
+      sendJson(res, 503, { error: 'VES sync bridge is not initialized.' });
+      return true;
+    }
+    const body = (await readJsonBody(req)) || {};
+    try {
+      const result = vesSync.resolveConflict({
+        eventId: body.eventId || body.event_id,
+        resolution: body.resolution,
+        actor: auth.principal.id || auth.principal.name,
+        note: body.note || null,
+      });
+      if (!result.resolved) {
+        sendJson(res, 404, { success: false, ...result });
+        return true;
+      }
+      eventBus.publish('sync.conflict.resolved', {
+        eventId: result.eventId,
+        resolution: result.resolution,
+        newStatus: result.newStatus,
+        actor: auth.principal.name,
+      });
+      sendJson(res, 200, { success: true, ...result });
+    } catch (err) {
+      sendJson(res, 400, { success: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
   return false;
 }
