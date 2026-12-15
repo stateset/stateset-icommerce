@@ -8,18 +8,43 @@ set -euo pipefail
 
 export RUSTC_WRAPPER=""
 
-echo "==> 1/7 Rust formatting & kernel checks"
-cargo fmt -p stateset-db -p stateset-core -p stateset-sync -- --check
+echo "==> 1/7 Rust formatting, panic-free audit & kernel checks"
+cargo fmt -p stateset-db -p stateset-core -p stateset-sync -p stateset-icp-client -- --check
+python3 -c '
+import glob, re, sys
+bad = []
+for crate in ("stateset-db", "stateset-policy", "stateset-a2a", "stateset-icp-client", "stateset-sync"):
+    for path in sorted(glob.glob(f"crates/{crate}/src/**/*.rs", recursive=True)):
+        if "/tests/" in path or path.endswith("_test.rs") or path.endswith("tests.rs"):
+            continue
+        lines = open(path).read().split("#[cfg(test)]")[0].splitlines()
+        for i, line in enumerate(lines, 1):
+            s = line.strip()
+            if s.startswith("//") or s.startswith("*"):
+                continue
+            for pat in (r"\.unwrap\(", r"\.expect\(", r"\bpanic!\(", r"\btodo!\("):
+                if re.search(pat, s):
+                    bad.append(f"{path}:{i}: {s}")
+if bad:
+    print("Production panic-free audit failed:", *bad, sep="\n", file=sys.stderr)
+    sys.exit(1)
+print("Production panic-free audit passed across 5 core crates (0 unwrap/expect/panic/todo)")
+'
 cargo check -p stateset-core -p stateset-sync --lib
 cargo check -p stateset-db --all-features --lib
+cargo test -p stateset-icp-client --lib
 cargo test -p stateset-db --lib kernel::run::tests
 cargo test -p stateset-db --test sqlite_kernel_finance_money_binding
+if [[ -n "${POSTGRES_URL:-${DATABASE_URL:-}}" ]]; then
+  echo "==> 1b/7 Live PostgreSQL kernel parity suites"
+  cargo test -p stateset-db --features postgres --test postgres_kernel_finance_money_binding --test postgres_kernel_round8
+fi
 
-echo "==> 2/7 CNSA 2.0 CBOM strict mode check"
+echo "==> 2/7 CNSA 2.0 CBOM strict mode check (100/100 A+)"
 node cli/bin/stateset-verify.js --crypto-inventory --cnsa2-strict --json | node -e '
 const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
-if (d.summary.score < 95) {
-  console.error("CBOM strict score below A+ threshold:", d.summary);
+if (d.summary.score < 100) {
+  console.error("CBOM strict score below 100/100 A+ threshold:", d.summary);
   process.exit(1);
 }
 console.log("CBOM strict passed:", d.summary.score + "/100 (" + d.summary.grade + ")");
