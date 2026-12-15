@@ -54,6 +54,104 @@ impl PgKernelExecutor {
         Ok(receipt)
     }
 
+    pub(super) async fn repository_money_step<C: Serialize, T: Serialize + DeserializeOwned>(
+        &self,
+        command: &CommandEnvelope<C>,
+        name: &'static str,
+        aggregate: &'static str,
+        event_type: &'static str,
+        step: impl AsyncFnOnce(
+            &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ) -> Result<(
+            String,
+            T,
+            rust_decimal::Decimal,
+            stateset_core::CurrencyCode,
+            Option<String>,
+        )>,
+    ) -> Result<ExecutionReceipt<T>> {
+        let mut tx = self.pool.begin().await.map_err(pg_err)?;
+        lock_kernel_idempotency_pg(tx.as_mut(), &command.idempotency_key).await?;
+        let run = CommandRun::prepare(
+            command,
+            &command.payload,
+            &self.policy,
+            EnvelopeGuard::unversioned(name, "this operation does not accept an expected version"),
+            aggregate,
+        )?
+        .require_tenant_scope();
+        if let Some(receipt) =
+            settled_receipt_tx(tx.as_mut(), command, &run, &run.request_hash, aggregate).await?
+        {
+            tx.commit().await.map_err(pg_err)?;
+            return Ok(receipt);
+        }
+        let mut savepoint = sqlx::Acquire::begin(&mut tx).await.map_err(pg_err)?;
+        let (id, result, observed_amount, observed_currency, observed_counterparty) =
+            match step(&mut savepoint).await {
+                Ok(values) => values,
+                Err(error) => {
+                    let mut receipt = finish_storefront_step_pg::<C, T>(
+                        savepoint,
+                        &run,
+                        StorefrontAggregate::Repository(aggregate),
+                        None,
+                        Err(error),
+                    )
+                    .await?;
+                    append_receipt(tx.as_mut(), &run.request_hash, &mut receipt).await?;
+                    tx.commit().await.map_err(pg_err)?;
+                    return Ok(receipt);
+                }
+            };
+        if let Some(rejection) =
+            economic_money_guard(command.commitment.as_ref(), observed_amount, observed_currency)
+        {
+            savepoint.rollback().await.map_err(pg_err)?;
+            let mut receipt = run.rejected_by(&rejection);
+            append_receipt(tx.as_mut(), &run.request_hash, &mut receipt).await?;
+            tx.commit().await.map_err(pg_err)?;
+            return Ok(receipt);
+        }
+        if let Some(rejection) = economic_counterparty_guard(
+            command.commitment.as_ref(),
+            observed_counterparty.as_deref(),
+        ) {
+            savepoint.rollback().await.map_err(pg_err)?;
+            let mut receipt = run.rejected_by(&rejection);
+            append_receipt(tx.as_mut(), &run.request_hash, &mut receipt).await?;
+            tx.commit().await.map_err(pg_err)?;
+            return Ok(receipt);
+        }
+        if let Some(rejection) = enforce_budget_pg(
+            savepoint.as_mut(),
+            command,
+            observed_amount,
+            observed_currency,
+            !run.is_preview(),
+        )
+        .await?
+        {
+            savepoint.rollback().await.map_err(pg_err)?;
+            let mut receipt = run.rejected_by(&rejection);
+            append_receipt(tx.as_mut(), &run.request_hash, &mut receipt).await?;
+            tx.commit().await.map_err(pg_err)?;
+            return Ok(receipt);
+        }
+        let attempted = outcome(result, &id, event_type, serde_json::json!({"id": &id}));
+        let mut receipt = finish_storefront_step_pg(
+            savepoint,
+            &run,
+            StorefrontAggregate::Repository(aggregate),
+            None,
+            attempted,
+        )
+        .await?;
+        append_receipt(tx.as_mut(), &run.request_hash, &mut receipt).await?;
+        tx.commit().await.map_err(pg_err)?;
+        Ok(receipt)
+    }
+
     /// Execute `ledger.reverse` under the configured kernel policy.
     pub async fn execute_reverse_journal_entry_async(
         &self,
@@ -958,15 +1056,23 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateBill>,
     ) -> Result<ExecutionReceipt<stateset_core::Bill>> {
-        self.repository_step(command, "ap.bill.create", "bill", "ap.bill.create.v1", async |tx| {
-            let p = &command.payload;
-            let request = stateset_core::CreateBill {
-                created_by: Some(command.principal.id.clone()),
-                ..p.clone()
-            };
-            let result = ApRepo::create_bill_tx(tx, request).await?;
-            Ok((result.id.to_string(), result))
-        })
+        self.repository_money_step(
+            command,
+            "ap.bill.create",
+            "bill",
+            "ap.bill.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                let request = stateset_core::CreateBill {
+                    created_by: Some(command.principal.id.clone()),
+                    ..p.clone()
+                };
+                let result = ApRepo::create_bill_tx(tx, request).await?;
+                let (amount, currency) = (result.total_amount, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
         .await
     }
 
@@ -1001,7 +1107,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateBillPayment>,
     ) -> Result<ExecutionReceipt<stateset_core::BillPayment>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ap.payment.create",
             "ap_payment",
@@ -1009,7 +1115,9 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = ApRepo::create_payment_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.amount, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -1040,7 +1148,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreatePaymentRun>,
     ) -> Result<ExecutionReceipt<stateset_core::PaymentRun>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ap.run.create",
             "ap_payment_run",
@@ -1052,7 +1160,9 @@ impl PgKernelExecutor {
                     ..p.clone()
                 };
                 let result = ApRepo::create_payment_run_tx(tx, request).await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.total_amount;
+                let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
         .await
@@ -1226,7 +1336,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateInvoice>,
     ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "invoices.create",
             "invoice",
@@ -1234,7 +1344,9 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = db::PgInvoiceRepository::create_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.total, result.currency);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -1275,7 +1387,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::RecordInvoicePaymentCommand>,
     ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "invoices.payment.record",
             "invoice",
@@ -1288,7 +1400,9 @@ impl PgKernelExecutor {
                     p.payment.clone(),
                 )
                 .await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (p.payment.amount, result.currency);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -2592,7 +2706,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreatePurchaseOrder>,
     ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "procurement.create",
             "purchase_order",
@@ -2600,7 +2714,9 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = db::PgPurchaseOrderRepository::create_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.total, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -3647,7 +3763,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateGiftCard>,
     ) -> Result<ExecutionReceipt<stateset_core::GiftCard>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "gift_cards.create",
             "gift_card",
@@ -3655,7 +3771,8 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = db::PgGiftCardRepository::create_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.initial_balance, result.currency);
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
         .await
@@ -3752,7 +3869,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateStoreCredit>,
     ) -> Result<ExecutionReceipt<stateset_core::StoreCredit>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "store_credits.create",
             "store_credit",
@@ -3760,7 +3877,9 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = db::PgStoreCreditRepository::create_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.original_balance, result.currency);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -4037,7 +4156,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreatePrepayment>,
     ) -> Result<ExecutionReceipt<stateset_core::Prepayment>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "prepayments.create",
             "prepayment",
@@ -4045,7 +4164,9 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = db::PgPrepaymentRepository::create_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.amount, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await
@@ -4116,7 +4237,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateVendorCredit>,
     ) -> Result<ExecutionReceipt<stateset_core::VendorCredit>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "vendor_credits.create",
             "vendor_credit",
@@ -4124,7 +4245,9 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let result = db::PgVendorCreditRepository::create_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.amount, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
         .await

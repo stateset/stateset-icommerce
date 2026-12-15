@@ -113,6 +113,107 @@ impl Commerce {
         Ok(Self { inner: Arc::new(Mutex::new(commerce)) })
     }
 
+    pub fn execute_kernel_command(
+        &self,
+        command_json: String,
+        policy_json: String,
+    ) -> PhpResult<String> {
+        let command: serde_json::Value = serde_json::from_str(&command_json).map_err(|e| {
+            PhpException::from_message(format!("Invalid kernel command JSON: {}", e))
+        })?;
+        let policy: stateset_core::KernelPolicy =
+            serde_json::from_str(&policy_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid kernel policy JSON: {}", e))
+            })?;
+        let commerce = self
+            .inner
+            .lock()
+            .map_err(|e| PhpException::from_message(format!("Lock error: {}", e)))?;
+        let receipt = commerce
+            .execute_kernel_command(command, policy)
+            .map_err(|e| PhpException::from_message(format!("Kernel execution failed: {}", e)))?;
+        serde_json::to_string(&receipt)
+            .map_err(|e| PhpException::from_message(format!("Failed to serialize receipt: {}", e)))
+    }
+
+    pub fn begin_kernel_host_effect(
+        &self,
+        command_json: String,
+        policy_json: String,
+    ) -> PhpResult<String> {
+        let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+            serde_json::from_str(&command_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid host-effect command JSON: {}", e))
+            })?;
+        let policy: stateset_core::KernelPolicy =
+            serde_json::from_str(&policy_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid kernel policy JSON: {}", e))
+            })?;
+        let commerce = self
+            .inner
+            .lock()
+            .map_err(|e| PhpException::from_message(format!("Lock error: {}", e)))?;
+        let begun = commerce
+            .begin_kernel_host_effect(&command, policy)
+            .map_err(|e| PhpException::from_message(format!("Host-effect begin failed: {}", e)))?;
+        serde_json::to_string(&begun).map_err(|e| {
+            PhpException::from_message(format!("Failed to serialize begin response: {}", e))
+        })
+    }
+
+    pub fn finish_kernel_host_effect(
+        &self,
+        command_json: String,
+        policy_json: String,
+        confirmation_json: String,
+    ) -> PhpResult<String> {
+        let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+            serde_json::from_str(&command_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid host-effect command JSON: {}", e))
+            })?;
+        let policy: stateset_core::KernelPolicy =
+            serde_json::from_str(&policy_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid kernel policy JSON: {}", e))
+            })?;
+        let confirmation: stateset_core::HostEffectFinish =
+            serde_json::from_str(&confirmation_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid host-effect finish JSON: {}", e))
+            })?;
+        let commerce = self
+            .inner
+            .lock()
+            .map_err(|e| PhpException::from_message(format!("Lock error: {}", e)))?;
+        let receipt = commerce
+            .finish_kernel_host_effect(&command, policy, &confirmation)
+            .map_err(|e| PhpException::from_message(format!("Host-effect finish failed: {}", e)))?;
+        serde_json::to_string(&receipt)
+            .map_err(|e| PhpException::from_message(format!("Failed to serialize receipt: {}", e)))
+    }
+
+    pub fn reconcile_kernel_host_effect(
+        &self,
+        command_json: String,
+        policy_json: String,
+    ) -> PhpResult<String> {
+        let command: stateset_core::CommandEnvelope<stateset_core::ReconcileHostEffect> =
+            serde_json::from_str(&command_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid host-effect reconcile JSON: {}", e))
+            })?;
+        let policy: stateset_core::KernelPolicy =
+            serde_json::from_str(&policy_json).map_err(|e| {
+                PhpException::from_message(format!("Invalid kernel policy JSON: {}", e))
+            })?;
+        let commerce = self
+            .inner
+            .lock()
+            .map_err(|e| PhpException::from_message(format!("Lock error: {}", e)))?;
+        let receipt = commerce.reconcile_kernel_host_effect(&command, policy).map_err(|e| {
+            PhpException::from_message(format!("Host-effect reconcile failed: {}", e))
+        })?;
+        serde_json::to_string(&receipt)
+            .map_err(|e| PhpException::from_message(format!("Failed to serialize receipt: {}", e)))
+    }
+
     pub fn customers(&self) -> Customers {
         Customers { commerce: self.inner.clone() }
     }

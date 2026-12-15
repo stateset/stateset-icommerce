@@ -54,6 +54,119 @@ impl SqliteKernelExecutor {
         })
     }
 
+    pub(super) fn repository_money_step<C: Serialize, T: Serialize + DeserializeOwned>(
+        &self,
+        command: &CommandEnvelope<C>,
+        name: &'static str,
+        aggregate: &'static str,
+        event_type: &'static str,
+        step: impl Fn(
+            &rusqlite::Transaction<'_>,
+        )
+            -> Result<(String, T, Decimal, stateset_core::CurrencyCode, Option<String>)>,
+    ) -> Result<ExecutionReceipt<T>> {
+        with_immediate_transaction(&self.pool, |tx| {
+            let run = CommandRun::prepare(
+                command,
+                &command.payload,
+                &self.policy,
+                EnvelopeGuard::unversioned(
+                    name,
+                    "this operation does not accept an expected version",
+                ),
+                aggregate,
+            )
+            .map_err(to_sql_err)?
+            .require_tenant_scope();
+            if let Some(receipt) =
+                settled_receipt_tx(tx, command, &run, &run.request_hash, aggregate)?
+            {
+                return Ok(receipt);
+            }
+            tx.execute_batch("SAVEPOINT kernel_storefront_step")?;
+            let (id, result, observed_amount, observed_currency, observed_counterparty) = match step(
+                tx,
+            ) {
+                Ok(values) => values,
+                Err(error) => {
+                    tx.execute_batch(
+                            "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
+                        )?;
+                    let decision = seal_decision::<T>(
+                        StorefrontAggregate::Repository(aggregate),
+                        Err(error),
+                        run.is_preview(),
+                    )
+                    .map_err(to_sql_err)?;
+                    let mut receipt = match decision {
+                        SealDecision::Reject(rejection) => run.rejected_by(&rejection),
+                        SealDecision::Preview(_) | SealDecision::Apply(_) => {
+                            unreachable!("Err always maps to Reject")
+                        }
+                    };
+                    append_receipt(tx, &run.request_hash, &mut receipt)?;
+                    return Ok(receipt);
+                }
+            };
+            if let Some(rejection) = economic_money_guard(
+                command.commitment.as_ref(),
+                observed_amount,
+                observed_currency,
+            ) {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
+                )?;
+                let mut receipt = run.rejected_by(&rejection);
+                append_receipt(tx, &run.request_hash, &mut receipt)?;
+                return Ok(receipt);
+            }
+            if let Some(rejection) = economic_counterparty_guard(
+                command.commitment.as_ref(),
+                observed_counterparty.as_deref(),
+            ) {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
+                )?;
+                let mut receipt = run.rejected_by(&rejection);
+                append_receipt(tx, &run.request_hash, &mut receipt)?;
+                return Ok(receipt);
+            }
+            if let Some(rejection) = enforce_budget_tx(
+                tx,
+                command,
+                observed_amount,
+                observed_currency,
+                !run.is_preview(),
+            )? {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
+                )?;
+                let mut receipt = run.rejected_by(&rejection);
+                append_receipt(tx, &run.request_hash, &mut receipt)?;
+                return Ok(receipt);
+            }
+            if run.is_preview() {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT kernel_storefront_step; RELEASE SAVEPOINT kernel_storefront_step",
+                )?;
+                let mut receipt = run.previewed();
+                append_receipt(tx, &run.request_hash, &mut receipt)?;
+                return Ok(receipt);
+            }
+            tx.execute_batch("RELEASE SAVEPOINT kernel_storefront_step")?;
+            let event = run.event(
+                event_type,
+                StorefrontAggregate::Repository(aggregate).label(),
+                id.clone(),
+                serde_json::json!({"id": &id}),
+            );
+            append_kernel_event_tx(tx, &event)?;
+            let mut receipt = run.succeeded(result, Some(id), None, None, vec![event.id]);
+            append_receipt(tx, &run.request_hash, &mut receipt)?;
+            Ok(receipt)
+        })
+    }
+
     /// Execute `ledger.reverse` under the configured kernel policy.
     pub fn execute_reverse_journal_entry(
         &self,
@@ -912,14 +1025,16 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateBill>,
     ) -> Result<ExecutionReceipt<stateset_core::Bill>> {
-        self.repository_step(command, "ap.bill.create", "bill", "ap.bill.create.v1", |tx| {
+        self.repository_money_step(command, "ap.bill.create", "bill", "ap.bill.create.v1", |tx| {
             let p = &command.payload;
             let request = stateset_core::CreateBill {
                 created_by: Some(command.principal.id.clone()),
                 ..p.clone()
             };
             let result = ApRepo::create_bill_tx(tx, &request).map_err(db::map_db_error)?;
-            Ok((result.id.to_string(), result))
+            let (amount, currency) = (result.total_amount, result.currency);
+            let counterparty = Some(format!("supplier:{}", result.supplier_id));
+            Ok((result.id.to_string(), result, amount, currency, counterparty))
         })
     }
 
@@ -952,7 +1067,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateBillPayment>,
     ) -> Result<ExecutionReceipt<stateset_core::BillPayment>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ap.payment.create",
             "ap_payment",
@@ -960,7 +1075,9 @@ impl SqliteKernelExecutor {
             |tx| {
                 let p = &command.payload;
                 let result = ApRepo::create_payment_tx(tx, p).map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.amount, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -982,15 +1099,24 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreatePaymentRun>,
     ) -> Result<ExecutionReceipt<stateset_core::PaymentRun>> {
-        self.repository_step(command, "ap.run.create", "ap_payment_run", "ap.run.create.v1", |tx| {
-            let p = &command.payload;
-            let request = stateset_core::CreatePaymentRun {
-                created_by: Some(command.principal.id.clone()),
-                ..p.clone()
-            };
-            let result = ApRepo::create_payment_run_tx(tx, &request).map_err(db::map_db_error)?;
-            Ok((result.id.to_string(), result))
-        })
+        self.repository_money_step(
+            command,
+            "ap.run.create",
+            "ap_payment_run",
+            "ap.run.create.v1",
+            |tx| {
+                let p = &command.payload;
+                let request = stateset_core::CreatePaymentRun {
+                    created_by: Some(command.principal.id.clone()),
+                    ..p.clone()
+                };
+                let result =
+                    ApRepo::create_payment_run_tx(tx, &request).map_err(db::map_db_error)?;
+                let amount = result.total_amount;
+                let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
     }
 
     /// Execute `ap.run.approve` under the configured kernel policy.
@@ -1151,11 +1277,19 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateInvoice>,
     ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
-        self.repository_step(command, "invoices.create", "invoice", "invoices.create.v1", |tx| {
-            let p = &command.payload;
-            let result = db::SqliteInvoiceRepository::create_tx(tx, p)?;
-            Ok((result.id.to_string(), result))
-        })
+        self.repository_money_step(
+            command,
+            "invoices.create",
+            "invoice",
+            "invoices.create.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteInvoiceRepository::create_tx(tx, p)?;
+                let (amount, currency) = (result.total, result.currency);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
     }
 
     /// Execute `invoices.send` under the configured kernel policy.
@@ -1189,7 +1323,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::RecordInvoicePaymentCommand>,
     ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "invoices.payment.record",
             "invoice",
@@ -1199,7 +1333,9 @@ impl SqliteKernelExecutor {
                 let result =
                     db::SqliteInvoiceRepository::record_payment_tx(tx, p.invoice_id, &p.payment)
                         .map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (p.payment.amount, result.currency);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -2407,7 +2543,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreatePurchaseOrder>,
     ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "procurement.create",
             "purchase_order",
@@ -2415,7 +2551,9 @@ impl SqliteKernelExecutor {
             |tx| {
                 let p = &command.payload;
                 let result = db::SqlitePurchaseOrderRepository::create_tx(tx, p.clone())?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.total, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -3392,7 +3530,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateGiftCard>,
     ) -> Result<ExecutionReceipt<stateset_core::GiftCard>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "gift_cards.create",
             "gift_card",
@@ -3401,7 +3539,8 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::SqliteGiftCardRepository::create_tx(tx, p).map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.initial_balance, result.currency);
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
     }
@@ -3490,7 +3629,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateStoreCredit>,
     ) -> Result<ExecutionReceipt<stateset_core::StoreCredit>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "store_credits.create",
             "store_credit",
@@ -3499,7 +3638,9 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::SqliteStoreCreditRepository::create_tx(tx, p).map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.original_balance, result.currency);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -3755,7 +3896,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreatePrepayment>,
     ) -> Result<ExecutionReceipt<stateset_core::Prepayment>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "prepayments.create",
             "prepayment",
@@ -3764,7 +3905,9 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::SqlitePrepaymentRepository::create_tx(tx, p).map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.amount, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -3835,7 +3978,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateVendorCredit>,
     ) -> Result<ExecutionReceipt<stateset_core::VendorCredit>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "vendor_credits.create",
             "vendor_credit",
@@ -3844,7 +3987,9 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::SqliteVendorCreditRepository::create_tx(tx, p).map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let (amount, currency) = (result.amount, result.currency);
+                let counterparty = Some(format!("supplier:{}", result.supplier_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }

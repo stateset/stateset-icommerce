@@ -209,17 +209,25 @@ a successful command does not debit twice. `economic_budget_status` exposes
 exact committed and available decimal-string balances.
 
 Budget debits currently bind to `checkout.commit`, `payments.create`,
-`payments.create_refund`, and `subscriptions.charge`. A policy that configures `with_budget()`,
+`payments.create_refund`, `subscriptions.charge`, `ap.bill.create`,
+`ap.payment.create`, `ap.run.create`, `invoices.create`,
+`invoices.payment.record`, `procurement.create`, `gift_cards.create`,
+`store_credits.create`, `prepayments.create`, and `vendor_credits.create`.
+A policy that configures `with_budget()`,
 `max_amount`, or `approval_above` for another command fails closed with
 `policy.money_binding_unsupported` until that command has a domain-specific
 observed-amount binding. A signed declaration alone is not treated as proof of
 what the underlying mutation commits.
 
-The same distinction applies to counterparties. Payments, refunds, and
-subscription charges map their customer to the canonical economic identity
-`customer:<uuid>` and compare it with the signed declaration. A mismatch or an
-unresolvable declared target is rejected before mutation. Other executor
-policies with a non-empty `allowed_counterparty_ids` reject with
+The same distinction applies to counterparties. Payments, refunds,
+subscription charges, invoices (`invoices.create`, `invoices.payment.record`),
+and store credits (`store_credits.create`) map their customer to
+`customer:<uuid>`, while AP bills (`ap.bill.create`), AP payments
+(`ap.payment.create`), purchase orders (`procurement.create`), prepayments
+(`prepayments.create`), and vendor credits (`vendor_credits.create`) map their
+supplier to `supplier:<uuid>` and compare it with the signed declaration. A
+mismatch or an unresolvable declared target is rejected before mutation. Other
+executor policies with a non-empty `allowed_counterparty_ids` reject with
 `policy.counterparty_binding_unsupported` until they define an equivalent
 observed identity mapping.
 

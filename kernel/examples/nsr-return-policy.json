@@ -1,0 +1,95 @@
+{
+  "description": "Return transitions an agent may make without a person: approving a requested return of up to $100.00 on a delivered order placed within 30 days, by a customer with at most three other returns on record; and the routine steps after it: receiving a return that is in transit, and completing one that was received. Rejections and cancellations have no rule, so they wait for a person. Amounts are in the order currency's minor unit. Facts come from the store: return_transition, return_status, return_reason, return_amount, return_currency, order_delivered, days_since_order, prior_returns.",
+  "goal": "may_transition_return",
+  "action": "transition_return",
+  "rules": [
+    {
+      "name": "approve_recent_delivered_return_under_cap",
+      "effect": "permit",
+      "if": [
+        {
+          "name": "return_transition",
+          "args": ["?r", "approved"]
+        },
+        {
+          "name": "return_status",
+          "args": ["?r", "requested"]
+        },
+        {
+          "name": "order_delivered",
+          "args": ["?r"]
+        },
+        {
+          "name": "days_since_order",
+          "args": ["?r", "?d"]
+        },
+        {
+          "name": "leq",
+          "args": ["?d", 30]
+        },
+        {
+          "name": "return_amount",
+          "args": ["?r", "?a"]
+        },
+        {
+          "name": "leq",
+          "args": ["?a", 10000]
+        },
+        {
+          "name": "prior_returns",
+          "args": ["?r", "?n"]
+        },
+        {
+          "name": "leq",
+          "args": ["?n", 3]
+        }
+      ],
+      "then": [
+        {
+          "name": "may_transition_return",
+          "args": ["?r"]
+        }
+      ]
+    },
+    {
+      "name": "receive_a_return_in_transit",
+      "effect": "permit",
+      "if": [
+        {
+          "name": "return_transition",
+          "args": ["?r", "received"]
+        },
+        {
+          "name": "return_status",
+          "args": ["?r", "in_transit"]
+        }
+      ],
+      "then": [
+        {
+          "name": "may_transition_return",
+          "args": ["?r"]
+        }
+      ]
+    },
+    {
+      "name": "complete_a_received_return",
+      "effect": "permit",
+      "if": [
+        {
+          "name": "return_transition",
+          "args": ["?r", "completed"]
+        },
+        {
+          "name": "return_status",
+          "args": ["?r", "received"]
+        }
+      ],
+      "then": [
+        {
+          "name": "may_transition_return",
+          "args": ["?r"]
+        }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,8 @@ import { HOST_CAPABILITY_BY_TOOL, prepareHostEffect } from './kernel-host-catalo
 import { executeHostEffect } from './kernel-host-effects.js';
 import { repositoryCommands } from './kernel-repository-commands.js';
 
+import { createConfiguredProofApprover } from './kernel-proof-approver.js';
+
 export const KERNEL_CAPABILITY_BY_TOOL = Object.freeze({
   __proto__: null,
   ...HOST_CAPABILITY_BY_TOOL,
@@ -483,6 +485,13 @@ export function createKernelToolExecutor({
   getToolDefinition,
 }) {
   const kernelConfig = isPlainObject(kernel) ? kernel : null;
+  if (kernelConfig?.approver && kernelConfig.approval) {
+    throw new Error('kernel.approval and kernel.approver are alternatives; configure one.');
+  }
+  // An operator's approver file, bound to this store.
+  const configuredApproval = kernelConfig?.approver
+    ? createConfiguredProofApprover({ config: kernelConfig.approver, commerce })
+    : null;
   return async (toolName, params = {}, executionOptions = {}) => {
     const issuedAt = new Date();
     const commandType = kernelCapabilityForCall(toolName, params);
@@ -658,9 +667,14 @@ export function createKernelToolExecutor({
       typeof commitmentSource === 'function'
         ? await commitmentSource(command)
         : commitmentSource || null;
-    const approvalSource = executionOptions.approval ?? kernelConfig.approval;
+    const approvalSource = executionOptions.approval ?? kernelConfig.approval ?? configuredApproval;
     command.approval =
       typeof approvalSource === 'function' ? await approvalSource(command) : approvalSource || null;
+    // Why an approver did or did not vouch, when it can say.
+    const approvalDecision =
+      typeof approvalSource?.outcomeFor === 'function'
+        ? approvalSource.outcomeFor(command.command_id)
+        : null;
     const authoritySource = executionOptions.authorize ?? kernelConfig.authorize;
     command.authority =
       typeof authoritySource === 'function'
@@ -668,13 +682,15 @@ export function createKernelToolExecutor({
         : executionOptions.authority || null;
 
     if (prepared) {
-      return executeHostEffect({
+      const result = await executeHostEffect({
         commerce,
         command,
         policy: kernelConfig.policy,
         prepared,
         replayOf,
       });
+      if (approvalDecision) result.approvalDecision = approvalDecision;
+      return result;
     }
     const wire = await commerce.executeKernelCommand(command, kernelConfig.policy);
     const { one_time_token: pairingToken, ...receipt } = wire;
@@ -703,6 +719,7 @@ export function createKernelToolExecutor({
       preview: receipt?.status === 'previewed',
       receipt,
       result: copyResult(),
+      ...(approvalDecision ? { approvalDecision } : {}),
     };
     if (toolName === 'pair_print_station' && receipt.status === 'succeeded' && pairingToken)
       response.token = pairingToken;

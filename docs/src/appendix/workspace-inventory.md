@@ -80,7 +80,7 @@ workspace membership because they require host runtimes or headers.
 
 | Metric | Value |
 | --- | --- |
-| Top-level source groups | 122 |
+| Top-level source groups | 123 |
 | Tool modules | 100 |
 | A2A modules | 78 |
 | JS dependencies | 14 |
@@ -96,8 +96,8 @@ workspace membership because they require host runtimes or headers.
 | `server` | 49 |
 | `mcp` | 39 |
 | `channels` | 29 |
+| `kernel-host` | 27 |
 | `adapters` | 26 |
-| `kernel-host` | 26 |
 | `sync` | 26 |
 | `simulation` | 22 |
 | `utils` | 17 |
@@ -171,6 +171,7 @@ workspace membership because they require host runtimes or headers.
 | `kernel-host-catalog.js` | 1 |
 | `kernel-host-digest.js` | 1 |
 | `kernel-host-effects.js` | 1 |
+| `kernel-proof-approver.js` | 1 |
 | `kernel-repository-commands.js` | 1 |
 | `kernel-tool-execution.js` | 1 |
 | `load-env.js` | 1 |

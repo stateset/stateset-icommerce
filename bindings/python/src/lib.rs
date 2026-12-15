@@ -438,6 +438,83 @@ impl Commerce {
         serialize_json(&receipt, "kernel receipt")
     }
 
+    /// Authorize and claim a typed external host effect under host-supplied policy.
+    fn begin_kernel_host_effect(
+        &self,
+        command_json: String,
+        policy_json: String,
+    ) -> PyResult<String> {
+        let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+            serde_json::from_str(&command_json).map_err(|error| {
+                PyValueError::new_err(format!("Invalid host-effect command JSON: {error}"))
+            })?;
+        let policy: stateset_core::KernelPolicy =
+            serde_json::from_str(&policy_json).map_err(|error| {
+                PyValueError::new_err(format!("Invalid kernel policy JSON: {error}"))
+            })?;
+        let commerce = self
+            .inner
+            .lock()
+            .map_err(|error| PyRuntimeError::new_err(format!("Lock error: {error}")))?;
+        let begun = commerce.begin_kernel_host_effect(&command, policy).map_err(|error| {
+            PyRuntimeError::new_err(format!("Host-effect begin failed: {error}"))
+        })?;
+        serialize_json(&begun, "host-effect begin")
+    }
+
+    /// Seal verified evidence obtained by the holder of the original dispatch token.
+    fn finish_kernel_host_effect(
+        &self,
+        command_json: String,
+        policy_json: String,
+        confirmation_json: String,
+    ) -> PyResult<String> {
+        let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+            serde_json::from_str(&command_json).map_err(|error| {
+                PyValueError::new_err(format!("Invalid host-effect command JSON: {error}"))
+            })?;
+        let policy: stateset_core::KernelPolicy =
+            serde_json::from_str(&policy_json).map_err(|error| {
+                PyValueError::new_err(format!("Invalid kernel policy JSON: {error}"))
+            })?;
+        let confirmation: stateset_core::HostEffectFinish =
+            serde_json::from_str(&confirmation_json).map_err(|error| {
+                PyValueError::new_err(format!("Invalid host-effect finish JSON: {error}"))
+            })?;
+        let commerce = self
+            .inner
+            .lock()
+            .map_err(|error| PyRuntimeError::new_err(format!("Lock error: {error}")))?;
+        let receipt = commerce.finish_kernel_host_effect(&command, policy, &confirmation).map_err(
+            |error| PyRuntimeError::new_err(format!("Host-effect finish failed: {error}")),
+        )?;
+        serialize_json(&receipt, "host-effect receipt")
+    }
+
+    /// Record independently verified operator evidence after an ambiguous host outcome.
+    fn reconcile_kernel_host_effect(
+        &self,
+        command_json: String,
+        policy_json: String,
+    ) -> PyResult<String> {
+        let command: stateset_core::CommandEnvelope<stateset_core::ReconcileHostEffect> =
+            serde_json::from_str(&command_json).map_err(|error| {
+                PyValueError::new_err(format!("Invalid host-effect reconcile JSON: {error}"))
+            })?;
+        let policy: stateset_core::KernelPolicy =
+            serde_json::from_str(&policy_json).map_err(|error| {
+                PyValueError::new_err(format!("Invalid kernel policy JSON: {error}"))
+            })?;
+        let commerce = self
+            .inner
+            .lock()
+            .map_err(|error| PyRuntimeError::new_err(format!("Lock error: {error}")))?;
+        let receipt = commerce.reconcile_kernel_host_effect(&command, policy).map_err(|error| {
+            PyRuntimeError::new_err(format!("Host-effect reconcile failed: {error}"))
+        })?;
+        serialize_json(&receipt, "host-effect reconcile receipt")
+    }
+
     /// Provision immutable, durable monetary authority for governed commands.
     /// This is an operator API and must not be exposed as a model tool.
     fn provision_economic_budget(&self, budget_json: String) -> PyResult<String> {

@@ -126,6 +126,51 @@ public class Commerce implements AutoCloseable {
     }
 
     /**
+     * Execute a versioned commerce kernel command under operator-supplied policy.
+     *
+     * @param commandJson CommandEnvelope JSON
+     * @param policyJson KernelPolicy JSON
+     * @return Durable ExecutionReceipt JSON
+     */
+    public String executeKernelCommand(String commandJson, String policyJson) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeExecuteKernelCommand(nativePtr, commandJson, policyJson);
+    }
+
+    /**
+     * Authorize and claim a typed external host effect under operator-supplied policy.
+     */
+    public String beginKernelHostEffect(String commandJson, String policyJson) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeBeginKernelHostEffect(nativePtr, commandJson, policyJson);
+    }
+
+    /**
+     * Seal verified evidence obtained by the worker holding the original dispatch token.
+     */
+    public String finishKernelHostEffect(
+            String commandJson, String policyJson, String confirmationJson) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeFinishKernelHostEffect(nativePtr, commandJson, policyJson, confirmationJson);
+    }
+
+    /**
+     * Record independently verified operator evidence after an ambiguous host outcome.
+     */
+    public String reconcileKernelHostEffect(String commandJson, String policyJson) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeReconcileKernelHostEffect(nativePtr, commandJson, policyJson);
+    }
+
+    /**
      * Close the commerce instance and release native resources.
      */
     @Override
@@ -139,4 +184,9 @@ public class Commerce implements AutoCloseable {
     // Native methods
     private static native long nativeCreate(String dbPath);
     private static native void nativeDestroy(long ptr);
+    private static native String nativeExecuteKernelCommand(long ptr, String commandJson, String policyJson);
+    private static native String nativeBeginKernelHostEffect(long ptr, String commandJson, String policyJson);
+    private static native String nativeFinishKernelHostEffect(
+            long ptr, String commandJson, String policyJson, String confirmationJson);
+    private static native String nativeReconcileKernelHostEffect(long ptr, String commandJson, String policyJson);
 }

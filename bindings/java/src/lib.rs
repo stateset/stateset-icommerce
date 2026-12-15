@@ -3469,9 +3469,198 @@ pub extern "system" fn Java_com_stateset_embedded_Crypto_nativeMerkleRoot<'local
     }
 }
 
+// =============================================================================
+// Governed Trust Kernel & Host Effects (JNI)
+// =============================================================================
+
+fn execute_kernel_command_json(
+    ptr: jlong,
+    command_json: &str,
+    policy_json: &str,
+) -> Result<String, String> {
+    let command: serde_json::Value = serde_json::from_str(command_json)
+        .map_err(|e| format!("Invalid kernel command JSON: {e}"))?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json)
+        .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+    let receipt = use_handle(ptr, |commerce| {
+        commerce
+            .execute_kernel_command(command, policy)
+            .map_err(|e| format!("Kernel execution failed: {e}"))
+    })?;
+    serde_json::to_string(&receipt).map_err(|e| format!("Failed to serialize receipt: {e}"))
+}
+
+fn begin_kernel_host_effect_json(
+    ptr: jlong,
+    command_json: &str,
+    policy_json: &str,
+) -> Result<String, String> {
+    let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+        serde_json::from_str(command_json)
+            .map_err(|e| format!("Invalid host-effect command JSON: {e}"))?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json)
+        .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+    let begun = use_handle(ptr, |commerce| {
+        commerce
+            .begin_kernel_host_effect(&command, policy)
+            .map_err(|e| format!("Host-effect begin failed: {e}"))
+    })?;
+    serde_json::to_string(&begun).map_err(|e| format!("Failed to serialize begin response: {e}"))
+}
+
+fn finish_kernel_host_effect_json(
+    ptr: jlong,
+    command_json: &str,
+    policy_json: &str,
+    confirmation_json: &str,
+) -> Result<String, String> {
+    let command: stateset_core::CommandEnvelope<stateset_core::HostEffectIntent> =
+        serde_json::from_str(command_json)
+            .map_err(|e| format!("Invalid host-effect command JSON: {e}"))?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json)
+        .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+    let confirmation: stateset_core::HostEffectFinish = serde_json::from_str(confirmation_json)
+        .map_err(|e| format!("Invalid host-effect finish JSON: {e}"))?;
+    let receipt = use_handle(ptr, |commerce| {
+        commerce
+            .finish_kernel_host_effect(&command, policy, &confirmation)
+            .map_err(|e| format!("Host-effect finish failed: {e}"))
+    })?;
+    serde_json::to_string(&receipt).map_err(|e| format!("Failed to serialize receipt: {e}"))
+}
+
+fn reconcile_kernel_host_effect_json(
+    ptr: jlong,
+    command_json: &str,
+    policy_json: &str,
+) -> Result<String, String> {
+    let command: stateset_core::CommandEnvelope<stateset_core::ReconcileHostEffect> =
+        serde_json::from_str(command_json)
+            .map_err(|e| format!("Invalid host-effect reconcile JSON: {e}"))?;
+    let policy: stateset_core::KernelPolicy = serde_json::from_str(policy_json)
+        .map_err(|e| format!("Invalid kernel policy JSON: {e}"))?;
+    let receipt = use_handle(ptr, |commerce| {
+        commerce
+            .reconcile_kernel_host_effect(&command, policy)
+            .map_err(|e| format!("Host-effect reconcile failed: {e}"))
+    })?;
+    serde_json::to_string(&receipt).map_err(|e| format!("Failed to serialize receipt: {e}"))
+}
+
+fn jstring_result<'local>(
+    env: &mut JNIEnv<'local>,
+    result: Result<String, String>,
+) -> JString<'local> {
+    match result {
+        Ok(json) => match env.new_string(json) {
+            Ok(s) => s,
+            Err(e) => {
+                throw_exception(env, &format!("new_string: {e}"));
+                JString::default()
+            }
+        },
+        Err(msg) => {
+            throw_exception(env, &msg);
+            JString::default()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeExecuteKernelCommand<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    command_json: JString<'local>,
+    policy_json: JString<'local>,
+) -> JString<'local> {
+    let cmd = get_string(&mut env, &command_json);
+    let pol = get_string(&mut env, &policy_json);
+    jstring_result(&mut env, execute_kernel_command_json(ptr, &cmd, &pol))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeBeginKernelHostEffect<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    command_json: JString<'local>,
+    policy_json: JString<'local>,
+) -> JString<'local> {
+    let cmd = get_string(&mut env, &command_json);
+    let pol = get_string(&mut env, &policy_json);
+    jstring_result(&mut env, begin_kernel_host_effect_json(ptr, &cmd, &pol))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeFinishKernelHostEffect<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    command_json: JString<'local>,
+    policy_json: JString<'local>,
+    confirmation_json: JString<'local>,
+) -> JString<'local> {
+    let cmd = get_string(&mut env, &command_json);
+    let pol = get_string(&mut env, &policy_json);
+    let conf = get_string(&mut env, &confirmation_json);
+    jstring_result(&mut env, finish_kernel_host_effect_json(ptr, &cmd, &pol, &conf))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeReconcileKernelHostEffect<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    command_json: JString<'local>,
+    policy_json: JString<'local>,
+) -> JString<'local> {
+    let cmd = get_string(&mut env, &command_json);
+    let pol = get_string(&mut env, &policy_json);
+    jstring_result(&mut env, reconcile_kernel_host_effect_json(ptr, &cmd, &pol))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_execute_command_previews_via_jni_helper() {
+        let handle = create_handle(RustCommerce::new(":memory:").expect("in-memory commerce"));
+        let policy = stateset_core::KernelPolicy::new("java-policy-1").allow(
+            "customers.create",
+            stateset_core::KernelCommandPolicy::requiring(["customers.create"]),
+        );
+        let mut cmd = stateset_core::CommandEnvelope::preview(
+            "customers.create",
+            "java-cust-1",
+            stateset_core::KernelPrincipal {
+                id: "agent:java".into(),
+                kind: stateset_core::PrincipalKind::Agent,
+                tenant_id: Some("tenant:java".into()),
+                delegated_by: Some("user:op".into()),
+                capabilities: vec!["customers.create".into()],
+            },
+            serde_json::json!({
+                "email": "java@example.com",
+                "first_name": "Ada",
+                "last_name": "Lovelace"
+            }),
+        );
+        cmd.store_id = Some("store:java".into());
+        cmd.policy_version = Some("java-policy-1".into());
+        let json = execute_kernel_command_json(
+            handle,
+            &serde_json::to_string(&cmd).unwrap(),
+            &serde_json::to_string(&policy).unwrap(),
+        )
+        .expect("kernel preview");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["status"], "previewed");
+        destroy_handle(handle);
+    }
 
     #[test]
     fn destroyed_handle_becomes_unusable_and_new_handles_do_not_alias() {

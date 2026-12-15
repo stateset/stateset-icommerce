@@ -5,6 +5,10 @@ import { hostEffectDigest } from '../kernel-host-digest.js';
 import { stripeReconciliationOperations } from './stripe-reconciliation.js';
 export { webhookHostOperations } from './webhooks.js';
 export { WebhookServer } from '../webhooks/server.js';
+export {
+  a2aAutomationHostOperations,
+  A2A_AUTOMATION_PROVIDER_COMMANDS,
+} from './a2a-automation-provider.js';
 import { prepareFiles } from './files.js';
 import { prepareBackupProof } from './backup-proof.js';
 import { hostToolDomains, requiresEndpoint } from './tools.js';

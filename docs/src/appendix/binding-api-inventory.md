@@ -68,7 +68,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | --- | --- |
 | Exported types | 727 |
 | API types | 70 |
-| Root accessors | 81 |
+| Root accessors | 84 |
 | API methods | 1240 |
 
 ## Go Exported Types
@@ -815,6 +815,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `ApplyCartPromotions` |
 | `Backend` |
 | `Backorder` |
+| `BeginKernelHostEffect` |
 | `BOM` |
 | `CalculateCartTax` |
 | `Carts` |
@@ -830,6 +831,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `Erc8004` |
 | `Events` |
 | `ExecuteKernelCommand` |
+| `FinishKernelHostEffect` |
 | `FixedAssets` |
 | `Fraud` |
 | `Fulfillment` |
@@ -863,6 +865,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `Purgatory` |
 | `Quality` |
 | `Receiving` |
+| `ReconcileKernelHostEffect` |
 | `Returns` |
 | `RevenueRecognition` |
 | `Reviews` |

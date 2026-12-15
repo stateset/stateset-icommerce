@@ -1,0 +1,19 @@
+{
+  "description": "Refunds of up to $50.00 against a captured payment that can still cover them. Amounts are in the payment currency's minor unit (cents for USD). Facts come from the store: payment_captured, payment_currency, refund_requested, refundable_balance, prior_refunds.",
+  "goal": "may_refund",
+  "action": "issue_refund",
+  "rules": [
+    {
+      "name": "refund_within_auto_limit",
+      "effect": "permit",
+      "if": [
+        { "name": "payment_captured", "args": ["?p"] },
+        { "name": "refund_requested", "args": ["?p", "?a"] },
+        { "name": "refundable_balance", "args": ["?p", "?b"] },
+        { "name": "leq", "args": ["?a", "?b"] },
+        { "name": "leq", "args": ["?a", 5000] }
+      ],
+      "then": [{ "name": "may_refund", "args": ["?p"] }]
+    }
+  ]
+}

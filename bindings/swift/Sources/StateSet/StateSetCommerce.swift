@@ -180,6 +180,44 @@ public final class StateSetCommerce {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try? decoder.decode(T.self, from: data)
     }
+
+    private func readRawJSON(_ ptr: UnsafeMutablePointer<CChar>?) throws -> String {
+        guard let ptr = ptr else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Execute a versioned commerce kernel command under operator-supplied policy and return receipt JSON.
+    public func executeKernelCommand(commandJSON: String, policyJSON: String) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(stateset_execute_kernel_command(h, commandJSON, policyJSON))
+    }
+
+    /// Authorize and claim a typed external host effect under operator-supplied policy.
+    public func beginKernelHostEffect(commandJSON: String, policyJSON: String) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(stateset_begin_kernel_host_effect(h, commandJSON, policyJSON))
+    }
+
+    /// Seal verified evidence obtained by the worker holding the original dispatch token.
+    public func finishKernelHostEffect(
+        commandJSON: String,
+        policyJSON: String,
+        confirmationJSON: String
+    ) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(
+            stateset_finish_kernel_host_effect(h, commandJSON, policyJSON, confirmationJSON)
+        )
+    }
+
+    /// Record independently verified operator evidence after an ambiguous host outcome.
+    public func reconcileKernelHostEffect(commandJSON: String, policyJSON: String) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(stateset_reconcile_kernel_host_effect(h, commandJSON, policyJSON))
+    }
 }
 
 /// StateSet error types

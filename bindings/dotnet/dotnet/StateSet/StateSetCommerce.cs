@@ -297,6 +297,66 @@ public sealed class StateSetCommerce : IDisposable
         }
     }
 
+    private static string ReadRawJsonRequired(IntPtr ptr, string operation)
+    {
+        if (ptr == IntPtr.Zero)
+            throw new StateSetException($"{operation} failed");
+
+        try
+        {
+            return Marshal.PtrToStringUTF8(ptr)
+                ?? throw new StateSetException($"{operation} returned empty response");
+        }
+        finally
+        {
+            NativeMethods.stateset_string_free(ptr);
+        }
+    }
+
+    /// <summary>
+    /// Execute a versioned commerce kernel command under operator-supplied policy and return receipt JSON.
+    /// </summary>
+    public string ExecuteKernelCommand(string commandJson, string policyJson)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_execute_kernel_command(handle, commandJson, policyJson),
+            nameof(ExecuteKernelCommand));
+    }
+
+    /// <summary>
+    /// Authorize and claim a typed external host effect under operator-supplied policy.
+    /// </summary>
+    public string BeginKernelHostEffect(string commandJson, string policyJson)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_begin_kernel_host_effect(handle, commandJson, policyJson),
+            nameof(BeginKernelHostEffect));
+    }
+
+    /// <summary>
+    /// Seal verified evidence obtained by the worker holding the original dispatch token.
+    /// </summary>
+    public string FinishKernelHostEffect(string commandJson, string policyJson, string confirmationJson)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_finish_kernel_host_effect(handle, commandJson, policyJson, confirmationJson),
+            nameof(FinishKernelHostEffect));
+    }
+
+    /// <summary>
+    /// Record independently verified operator evidence after an ambiguous host outcome.
+    /// </summary>
+    public string ReconcileKernelHostEffect(string commandJson, string policyJson)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_reconcile_kernel_host_effect(handle, commandJson, policyJson),
+            nameof(ReconcileKernelHostEffect));
+    }
+
     /// <summary>
     /// Dispose of the commerce instance and release native resources
     /// </summary>

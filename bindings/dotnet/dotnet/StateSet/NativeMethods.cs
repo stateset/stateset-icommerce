@@ -562,4 +562,33 @@ internal static partial class NativeMethods
         IntPtr leavesIn,
         nuint leafCount,
         IntPtr outBuf32);
+
+    // =============================================================================
+    // Governed Trust Kernel & Host Effects
+    // =============================================================================
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_execute_kernel_command(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string commandJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_begin_kernel_host_effect(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string commandJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_finish_kernel_host_effect(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string commandJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string confirmationJson);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_reconcile_kernel_host_effect(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string commandJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson);
 }

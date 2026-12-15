@@ -99,6 +99,11 @@ typedef struct FfiResult_FfiUuid {
     FfiUuid value;
 } FfiResult_FfiUuid;
 
+typedef struct FfiResult_String {
+    FfiErrorCode code;
+    char *value;
+} FfiResult_String;
+
 uint32_t stateset_abi_version(void);
 const char *stateset_version(void);
 
@@ -121,6 +126,28 @@ void stateset_product_free(FfiProduct product);
 
 FfiResult_FfiInventoryLevel stateset_inventory_get(void *engine, const char *sku);
 FfiResult_FfiInventoryLevel stateset_inventory_adjust(void *engine, const char *sku, int64_t delta);
+
+FfiResult_String stateset_kernel_execute_command(
+    void *engine,
+    const char *command_json,
+    const char *policy_json
+);
+FfiResult_String stateset_kernel_host_effect_begin(
+    void *engine,
+    const char *command_json,
+    const char *policy_json
+);
+FfiResult_String stateset_kernel_host_effect_finish(
+    void *engine,
+    const char *command_json,
+    const char *policy_json,
+    const char *confirmation_json
+);
+FfiResult_String stateset_kernel_host_effect_reconcile(
+    void *engine,
+    const char *command_json,
+    const char *policy_json
+);
 
 char *stateset_uuid_to_string(FfiUuid uuid);
 FfiResult_FfiUuid stateset_uuid_from_string(const char *s);

@@ -89,6 +89,20 @@ class Commerce:
         """
         ...
 
+    def begin_kernel_host_effect(self, command_json: str, policy_json: str) -> str:
+        """Authorize and claim a typed external host effect and return the begin response as JSON."""
+        ...
+
+    def finish_kernel_host_effect(
+        self, command_json: str, policy_json: str, confirmation_json: str
+    ) -> str:
+        """Seal verified evidence for a claimed host effect and return the durable receipt as JSON."""
+        ...
+
+    def reconcile_kernel_host_effect(self, command_json: str, policy_json: str) -> str:
+        """Record independently verified operator evidence after an ambiguous host outcome."""
+        ...
+
     def provision_economic_budget(self, budget_json: str) -> str:
         """Provision an immutable budget and return its exact status as JSON.
 

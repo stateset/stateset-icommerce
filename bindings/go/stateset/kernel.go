@@ -12,6 +12,9 @@ extern char* stateset_last_error(void);
 
 // Governed kernel commands & economic budgets
 extern char* stateset_execute_kernel_command(StateSetHandle handle, const char* command_json, const char* policy_json);
+extern char* stateset_begin_kernel_host_effect(StateSetHandle handle, const char* command_json, const char* policy_json);
+extern char* stateset_finish_kernel_host_effect(StateSetHandle handle, const char* command_json, const char* policy_json, const char* confirmation_json);
+extern char* stateset_reconcile_kernel_host_effect(StateSetHandle handle, const char* command_json, const char* policy_json);
 extern char* stateset_provision_economic_budget(StateSetHandle handle, const char* budget_json);
 extern char* stateset_economic_budget_status(StateSetHandle handle, const char* budget_id);
 extern char* stateset_list_economic_budgets(StateSetHandle handle, const char* filter_json);
@@ -133,6 +136,50 @@ func (c *Commerce) ExecuteKernelCommand(commandJSON, policyJSON string) (string,
 	defer C.free(unsafe.Pointer(cPol))
 
 	return rawJSONResult(C.stateset_execute_kernel_command(c.handle, cCmd, cPol))
+}
+
+// BeginKernelHostEffect authorizes and claims a typed external host effect
+// under operator-supplied policy and returns the HostEffectBegin JSON.
+func (c *Commerce) BeginKernelHostEffect(commandJSON, policyJSON string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cCmd := C.CString(commandJSON)
+	cPol := C.CString(policyJSON)
+	defer C.free(unsafe.Pointer(cCmd))
+	defer C.free(unsafe.Pointer(cPol))
+
+	return rawJSONResult(C.stateset_begin_kernel_host_effect(c.handle, cCmd, cPol))
+}
+
+// FinishKernelHostEffect seals verified evidence obtained by the worker holding
+// the original dispatch token and returns the durable receipt JSON.
+func (c *Commerce) FinishKernelHostEffect(commandJSON, policyJSON, confirmationJSON string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cCmd := C.CString(commandJSON)
+	cPol := C.CString(policyJSON)
+	cConf := C.CString(confirmationJSON)
+	defer C.free(unsafe.Pointer(cCmd))
+	defer C.free(unsafe.Pointer(cPol))
+	defer C.free(unsafe.Pointer(cConf))
+
+	return rawJSONResult(C.stateset_finish_kernel_host_effect(c.handle, cCmd, cPol, cConf))
+}
+
+// ReconcileKernelHostEffect records independently verified operator evidence
+// after an ambiguous host outcome and returns the durable receipt JSON.
+func (c *Commerce) ReconcileKernelHostEffect(commandJSON, policyJSON string) (string, error) {
+	if c.handle == nil {
+		return "", ErrNullHandle
+	}
+	cCmd := C.CString(commandJSON)
+	cPol := C.CString(policyJSON)
+	defer C.free(unsafe.Pointer(cCmd))
+	defer C.free(unsafe.Pointer(cPol))
+
+	return rawJSONResult(C.stateset_reconcile_kernel_host_effect(c.handle, cCmd, cPol))
 }
 
 // ProvisionEconomicBudget provisions an immutable, durable monetary authority
