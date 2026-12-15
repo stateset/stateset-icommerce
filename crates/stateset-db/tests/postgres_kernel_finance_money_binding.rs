@@ -670,3 +670,23 @@ async fn pg_inventory_adjust_and_ar_credit_memo_binding_parity() {
         .expect("ok pg cm apply");
     assert_eq!(apply_ok.status, ExecutionStatus::Succeeded);
 }
+
+#[tokio::test]
+async fn pg_export_verifiable_sha384_state_proof_offline_parity() {
+    use stateset_db::kernel::{
+        STATE_PROOF_HASH_ALGORITHM, STATE_PROOF_SCHEMA_VERSION, verify_state_proof_offline,
+    };
+
+    let db = require_db!();
+    let proof = db
+        .export_verifiable_state_proof_async(Some("store:pg-parity"))
+        .await
+        .expect("pg verifiable state proof");
+    assert_eq!(proof.schema_version, STATE_PROOF_SCHEMA_VERSION);
+    assert_eq!(proof.hash_algorithm, STATE_PROOF_HASH_ALGORITHM);
+    assert_eq!(proof.leaves.len(), 4);
+    assert_eq!(proof.merkle_root_sha384.len(), 96);
+
+    let verified = verify_state_proof_offline(&proof);
+    assert!(verified.valid, "pg state proof failed offline verify: {:?}", verified.errors);
+}

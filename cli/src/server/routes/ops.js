@@ -15,13 +15,17 @@ import {
   listPlaybooksWithState,
 } from '../playbooks.js';
 import { recoverAbandonedCarts } from '../email-mailer.js';
+import { handleFederationRoutes } from '../b2b-federation.js';
+import { createAutonomousSwarm, SWARM_PLAYBOOKS } from '../autonomous-swarm.js';
 
 export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
-  const {
+    const {
     store,
     commerce,
     eventBus,
     vesSync,
+    federation,
+    swarmPolicy,
     loopRunner,
     pushDispatcher,
     emailService,
@@ -885,6 +889,52 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       sendJson(res, 200, { success: true, ...result });
     } catch (err) {
       sendJson(res, 500, { success: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (pathname.startsWith('/api/ops/federation/')) {
+    if (!federation) {
+      sendJson(res, 503, { error: 'B2B federation node is not configured on this server.' });
+      return true;
+    }
+    if (pathname !== '/api/ops/federation/receive') {
+      const auth = requireAuth(req, res, 'operator');
+      if (!auth) return true;
+    }
+    return handleFederationRoutes(req, res, pathname, method, {
+      federation,
+      readJsonBody,
+      sendJson,
+    });
+  }
+
+  if (method === 'GET' && pathname === '/api/ops/swarm/playbooks') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    sendJson(res, 200, { playbooks: SWARM_PLAYBOOKS });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/swarm/run') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!commerce) {
+      sendJson(res, 503, { error: 'Commerce engine is not initialized.' });
+      return true;
+    }
+    const body = (await readJsonBody(req)) || {};
+    const effectiveApply = allowApply && body.apply === true && body.dryRun !== true;
+    try {
+      const swarm = createAutonomousSwarm({
+        storeId: meta?.serverName || 'store:default',
+        policy: swarmPolicy || {},
+        commerce,
+      });
+      const result = await swarm.runPlaybook(body.playbook, { apply: effectiveApply });
+      sendJson(res, result.status === 'denied' ? 403 : 200, result);
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
     }
     return true;
   }

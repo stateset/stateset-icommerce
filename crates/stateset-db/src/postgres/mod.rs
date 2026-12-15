@@ -857,6 +857,107 @@ impl PostgresDatabase {
         PgKernelExecutor::new(self.pool.clone(), policy)
     }
 
+    /// Export an offline-verifiable CNSA 2.0 (`SHA-384`) cryptographic state proof
+    /// over this PostgreSQL store's kernel audit chain, orders ledger, inventory
+    /// on-hand snapshot, and General Ledger trial balance.
+    pub async fn export_verifiable_state_proof_async(
+        &self,
+        store_id: Option<&str>,
+    ) -> stateset_core::Result<crate::kernel::VerifiableStateProof> {
+        use rust_decimal::Decimal;
+        use std::collections::BTreeMap;
+
+        let audit = self.kernel_outbox().verify_audit_chain_async().await?;
+        let audit_leaf = crate::kernel::build_state_leaf(
+            "kernel_audit_chain",
+            audit.entries as u64,
+            serde_json::json!({
+                "valid": audit.valid,
+                "head_hash": audit.head_hash,
+                "entries": audit.entries,
+            }),
+        )?;
+
+        // Orders ledger totals grouped deterministically by currency.
+        let order_rows: Vec<(String, Decimal)> =
+            sqlx::query_as("SELECT currency, total_amount FROM orders")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_db_error)?;
+        let order_count = order_rows.len() as u64;
+        let mut order_totals: BTreeMap<String, Decimal> = BTreeMap::new();
+        for (currency, amount) in order_rows {
+            *order_totals.entry(currency).or_insert(Decimal::ZERO) += amount;
+        }
+        let order_totals_json: serde_json::Map<String, serde_json::Value> = order_totals
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v.normalize().to_string())))
+            .collect();
+        let orders_leaf = crate::kernel::build_state_leaf(
+            "orders_ledger",
+            order_count,
+            serde_json::json!({ "totals_by_currency": order_totals_json }),
+        )?;
+
+        // Inventory on-hand snapshot grouped deterministically by SKU.
+        let inv_rows: Vec<(String, Decimal)> = sqlx::query_as(
+            "SELECT i.sku, b.quantity_on_hand
+             FROM inventory_balances b
+             JOIN inventory_items i ON i.id = b.item_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+        let balance_rows = inv_rows.len() as u64;
+        let mut sku_on_hand: BTreeMap<String, Decimal> = BTreeMap::new();
+        for (sku, qty) in inv_rows {
+            *sku_on_hand.entry(sku).or_insert(Decimal::ZERO) += qty;
+        }
+        let sku_json: serde_json::Map<String, serde_json::Value> = sku_on_hand
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v.normalize().to_string())))
+            .collect();
+        let inventory_leaf = crate::kernel::build_state_leaf(
+            "inventory_on_hand",
+            balance_rows,
+            serde_json::json!({ "on_hand_by_sku": sku_json }),
+        )?;
+
+        // Double-entry GL trial balance (posted journal lines).
+        let gl_rows: Vec<(Decimal, Decimal)> = sqlx::query_as(
+            "SELECT l.debit_amount, l.credit_amount
+             FROM gl_journal_entry_lines l
+             JOIN gl_journal_entries e ON e.id = l.journal_entry_id
+             WHERE e.status = 'posted'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+        let gl_lines = gl_rows.len() as u64;
+        let mut total_debits = Decimal::ZERO;
+        let mut total_credits = Decimal::ZERO;
+        for (debit, credit) in gl_rows {
+            total_debits += debit;
+            total_credits += credit;
+        }
+        let gl_leaf = crate::kernel::build_state_leaf(
+            "gl_trial_balance",
+            gl_lines,
+            serde_json::json!({
+                "total_debits": total_debits.normalize().to_string(),
+                "total_credits": total_credits.normalize().to_string(),
+            }),
+        )?;
+
+        crate::kernel::assemble_state_proof(
+            store_id.map(str::to_string),
+            audit.head_hash,
+            audit.entries as u64,
+            audit.valid,
+            vec![audit_leaf, orders_leaf, inventory_leaf, gl_leaf],
+        )
+    }
+
     /// Get warranty repository
     pub fn warranties(&self) -> PgWarrantyRepository {
         PgWarrantyRepository::new(self.pool.clone())

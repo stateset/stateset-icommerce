@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createAutonomousSwarm } from '../../src/server/autonomous-swarm.js';
+import { handleOpsRoutes } from '../../src/server/routes/ops.js';
 
 describe('Governed Autonomous Back-Office Swarm Orchestrator', () => {
   it('enforces preview-first, spending escalations, capability isolation, and SHA-384 receipts', async () => {
@@ -75,5 +76,36 @@ describe('Governed Autonomous Back-Office Swarm Orchestrator', () => {
     // 5. Missing capability fails closed
     const denied = await swarm.runPlaybook('ap_ar_reconciliation', { apply: true });
     assert.equal(denied.status, 'denied');
+  });
+
+  it('exposes /api/ops/swarm/playbooks and /api/ops/swarm/run via handleOpsRoutes with preview-first default', async () => {
+    const responses = [];
+    const ctx = {
+      allowApply: true,
+      meta: { serverName: 'store:ops-test' },
+      commerce: {
+        gl: {
+          trialBalance: async () => ({
+            totalDebits: '500.00',
+            totalCredits: '500.00',
+            unpostedEntries: 0,
+          }),
+        },
+      },
+      requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
+      readJsonBody: async () => ({ playbook: 'month_end_close_readiness' }),
+      sendJson: (_res, status, payload) => responses.push({ status, payload }),
+    };
+
+    const handledList = await handleOpsRoutes({}, {}, '/api/ops/swarm/playbooks', 'GET', new URL('http://localhost/api/ops/swarm/playbooks'), ctx);
+    assert.equal(handledList, true);
+    assert.equal(responses[0].status, 200);
+    assert.equal(responses[0].payload.playbooks.length, 4);
+
+    const handledRun = await handleOpsRoutes({}, {}, '/api/ops/swarm/run', 'POST', new URL('http://localhost/api/ops/swarm/run'), ctx);
+    assert.equal(handledRun, true);
+    assert.equal(responses[1].status, 200);
+    assert.equal(responses[1].payload.mode, 'preview');
+    assert.equal(responses[1].payload.actions[0].ready, true);
   });
 });
