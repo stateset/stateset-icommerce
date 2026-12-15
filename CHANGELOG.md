@@ -6,6 +6,17 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Trust Kernel Observed Money & Counterparty Binding for `orders.create` (24 →
+  25 Commands, SQLite + PostgreSQL)** (`crates/stateset-db/src/kernel/run.rs`,
+  `crates/stateset-db/src/sqlite/kernel_executor/repository.rs`,
+  `crates/stateset-db/src/postgres/kernel_executor/repository.rs`,
+  `crates/stateset-db/tests/sqlite_kernel_finance_money_binding.rs`): upgraded
+  `orders.create` to `repository_money_step` with authoritative `total_amount`,
+  `currency`, and `customer:<id>` counterparty verification and savepoint
+  rollback on commitment mismatch.
+
 ## [2.5.0] - 2026-12-14
 
 [Release notes](docs/releases/2.5.0.md)

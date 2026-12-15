@@ -245,6 +245,7 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
     matches!(
         command_type,
         "checkout.commit"
+            | "orders.create"
             | "payments.create"
             | "payments.create_refund"
             | "subscriptions.charge"
@@ -276,7 +277,8 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
 fn supports_observed_counterparty_binding(command_type: &str) -> bool {
     matches!(
         command_type,
-        "payments.create"
+        "orders.create"
+            | "payments.create"
             | "payments.create_refund"
             | "subscriptions.charge"
             | "ap.bill.create"
@@ -383,6 +385,7 @@ mod tests {
     #[test]
     fn erp_finance_commands_support_observed_money_binding() {
         for command_type in [
+            "orders.create",
             "ap.bill.create",
             "ap.payment.create",
             "ap.run.create",
@@ -404,6 +407,7 @@ mod tests {
             );
         }
         for command_type in [
+            "orders.create",
             "ap.bill.create",
             "ap.payment.create",
             "ar.write_off.create",

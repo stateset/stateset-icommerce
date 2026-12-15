@@ -5993,48 +5993,58 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateQuotedOrder>,
     ) -> Result<ExecutionReceipt<stateset_core::Order>> {
-        self.repository_step(command, "orders.create", "order", "orders.create.v1", async |tx| {
-            let p = &command.payload;
-            let mut input = p.order_input()?;
-            for item in &mut input.items {
-                if let Some((product, variant)) = sqlx::query_as::<_, (Uuid, Uuid)>(
-                    "SELECT product_id,id FROM product_variants WHERE sku=$1 FOR SHARE",
-                )
-                .bind(&item.sku)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(db::map_db_error)?
-                {
-                    item.product_id = product.into();
-                    item.variant_id = Some(variant);
+        self.repository_money_step(
+            command,
+            "orders.create",
+            "order",
+            "orders.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                let mut input = p.order_input()?;
+                for item in &mut input.items {
+                    if let Some((product, variant)) = sqlx::query_as::<_, (Uuid, Uuid)>(
+                        "SELECT product_id,id FROM product_variants WHERE sku=$1 FOR SHARE",
+                    )
+                    .bind(&item.sku)
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(db::map_db_error)?
+                    {
+                        item.product_id = product.into();
+                        item.variant_id = Some(variant);
+                    }
                 }
-            }
-            db::PgOrderRepository::validate_order_input(&input)?;
-            let repo = db::PgOrderRepository::new(self.pool.clone());
-            let order = if let Some(cart) = p.cart_id {
-                let owner: Option<Uuid> =
-                    sqlx::query_scalar("SELECT customer_id FROM carts WHERE id=$1 FOR UPDATE")
-                        .bind(cart)
-                        .fetch_optional(tx.as_mut())
-                        .await
-                        .map_err(db::map_db_error)?
-                        .ok_or(CommerceError::NotFound)?;
-                if owner.is_some_and(|owner| owner != p.customer_id.into_uuid()) {
-                    return Err(CommerceError::Conflict(
-                        "Cart belongs to a different customer".into(),
-                    ));
-                }
-                if let Some(coupon) = &p.coupon_code {
-                    repo.create_order_with_coupon_tx(tx, cart.into_uuid(), input, coupon).await?
+                db::PgOrderRepository::validate_order_input(&input)?;
+                let repo = db::PgOrderRepository::new(self.pool.clone());
+                let order = if let Some(cart) = p.cart_id {
+                    let owner: Option<Uuid> =
+                        sqlx::query_scalar("SELECT customer_id FROM carts WHERE id=$1 FOR UPDATE")
+                            .bind(cart)
+                            .fetch_optional(tx.as_mut())
+                            .await
+                            .map_err(db::map_db_error)?
+                            .ok_or(CommerceError::NotFound)?;
+                    if owner.is_some_and(|owner| owner != p.customer_id.into_uuid()) {
+                        return Err(CommerceError::Conflict(
+                            "Cart belongs to a different customer".into(),
+                        ));
+                    }
+                    if let Some(coupon) = &p.coupon_code {
+                        repo.create_order_with_coupon_tx(tx, cart.into_uuid(), input, coupon)
+                            .await?
+                    } else {
+                        repo.create_from_cart_in_tx(tx, cart.into_uuid(), input).await?
+                    }
                 } else {
-                    repo.create_from_cart_in_tx(tx, cart.into_uuid(), input).await?
-                }
-            } else {
-                repo.create_in_tx(tx, None, false, input).await?
-            };
-            let result = p.confirm_order(order)?;
-            Ok((result.id.to_string(), result))
-        })
+                    repo.create_in_tx(tx, None, false, input).await?
+                };
+                let result = p.confirm_order(order)?;
+                let amount = result.total_amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
         .await
     }
 }
