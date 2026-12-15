@@ -77,8 +77,9 @@ pub use state_proof::{
     ed25519_public_key_hex_from_seed, parse_ed25519_seed_hex, sign_state_proof_ed25519,
     sign_state_proof_ed25519_at, sign_state_proof_ed25519_from_seed,
     sign_state_proof_quorum_ed25519, state_proof_signing_bytes,
-    verify_quorum_signed_state_proof_ed25519, verify_signed_state_proof_ed25519,
-    verify_signed_state_proof_ed25519_bytes, verify_state_proof_offline,
+    verify_quorum_signed_state_proof_ed25519, verify_quorum_signed_state_proof_ed25519_hex,
+    verify_signed_state_proof_ed25519, verify_signed_state_proof_ed25519_bytes,
+    verify_state_proof_offline,
 };
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]

@@ -555,6 +555,26 @@ pub fn verify_quorum_signed_state_proof_ed25519(
     }
 }
 
+/// Verify a [`QuorumSignedStateProof`] completely offline using a map of
+/// `signer_id -> 64-char hex Ed25519 verifying key`.
+pub fn verify_quorum_signed_state_proof_ed25519_hex(
+    quorum: &QuorumSignedStateProof,
+    trusted_keys_hex: &BTreeMap<String, String>,
+    required_threshold: usize,
+) -> Result<QuorumStateProofVerification> {
+    let mut trusted = BTreeMap::new();
+    for (signer_id, hex_key) in trusted_keys_hex {
+        let bytes = parse_ed25519_seed_hex(hex_key)?;
+        let vk = VerifyingKey::from_bytes(&bytes).map_err(|err| {
+            CommerceError::ValidationError(format!(
+                "invalid ed25519 public key for signer {signer_id}: {err}"
+            ))
+        })?;
+        trusted.insert(signer_id.clone(), vk);
+    }
+    Ok(verify_quorum_signed_state_proof_ed25519(quorum, &trusted, required_threshold))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

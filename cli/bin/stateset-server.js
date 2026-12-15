@@ -91,7 +91,7 @@ ${chalk.dim('OPERATIONS (SHARED WITH IPHONE):')}
   ${chalk.yellow('sync')} [status|events|verify|push|pull|conflicts|resolve|replay] Manage multi-store & offline POS VES sync
   ${chalk.yellow('swarm')} [list|run <playbook> [--apply]]              Run governed autonomous back-office swarm playbooks
   ${chalk.yellow('federation')} [verify <trade-id>]                     Verify cross-org B2B ICP/VES SHA-384 federation threads
-  ${chalk.yellow('proof')} [--sign] [--out <file.json>] [--verify]      Export & offline-verify CNSA 2.0 SHA-384 store state proof
+  ${chalk.yellow('proof')} [cosign <file.json>] [--sign] [--threshold <M>] [--out <file.json>] [--verify] Export, cosign, or verify CNSA 2.0 state proof
   ${chalk.yellow('fleet')} [--json]                                     Show unified CNSA 2.0, VES sync, B2B federation & swarm summary
   ${chalk.yellow('playbooks')} [ls|enable|disable|run] Manage scheduled autonomous store ops playbooks
   ${chalk.yellow('storefront')} [show|set]      Inspect or configure the public /shop storefront, currency, tax & shipping
@@ -3322,8 +3322,41 @@ async function cmdFederation(positionals, values) {
   throw new Error(`Unknown federation subcommand "${sub}". Expected: verify`);
 }
 
-async function cmdProof(values) {
+async function cmdProof(positionals, values) {
   const conn = resolveConnection(values);
+  const sub = (positionals[1] || '').toLowerCase();
+  if (sub === 'cosign') {
+    const filePath = positionals[2];
+    if (!filePath) {
+      throw new Error(
+        'Usage: stateset-server proof cosign <proof-or-quorum.json> [--threshold <M>] [--out <file.json>]',
+      );
+    }
+    const raw = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8'));
+    const threshold = values.threshold ? Number.parseInt(values.threshold, 10) : undefined;
+    const body = raw.quorum_state_proof
+      ? { quorum_state_proof: raw.quorum_state_proof, ...(threshold ? { threshold } : {}) }
+      : raw.signatures
+        ? { quorum_state_proof: raw, ...(threshold ? { threshold } : {}) }
+        : { proof: raw.signed_state_proof?.proof || raw.proof || raw, ...(threshold ? { threshold } : {}) };
+    const result = await apiRequest(conn, '/api/ops/state-proof/cosign', {
+      method: 'POST',
+      body,
+    });
+    if (values.out) {
+      fs.writeFileSync(path.resolve(values.out), `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+    }
+    if (values.json || !values.out) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        chalk.green(
+          `PASS: Cosigned state proof as ${result.signer_id} (${result.quorum_state_proof.signatures.length}/${result.quorum_state_proof.threshold} signatures) -> ${values.out}`,
+        ),
+      );
+    }
+    return;
+  }
   const endpoint = values.sign ? '/api/ops/state-proof?sign=true' : '/api/ops/state-proof';
   const payload = await apiRequest(conn, endpoint);
   if (values.out) {
@@ -4322,6 +4355,7 @@ async function main() {
       out: { type: 'string' },
       sign: { type: 'boolean', default: false },
       verify: { type: 'boolean', default: false },
+      threshold: { type: 'string' },
       'api-key': { type: 'string' },
       'min-age': { type: 'string' },
       countries: { type: 'string' },
@@ -4483,7 +4517,7 @@ async function main() {
       await cmdFederation(positionals, values);
       return;
     case 'proof':
-      await cmdProof(values);
+      await cmdProof(positionals, values);
       return;
     case 'fleet':
       await cmdFleet(values);

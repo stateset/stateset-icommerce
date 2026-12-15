@@ -209,6 +209,19 @@ impl KernelAudit {
         Ok(stateset_db::kernel::verify_signed_state_proof_ed25519_bytes(signed, &pk_bytes))
     }
 
+    /// Verify an M-of-N Ed25519 `QuorumSignedStateProof` completely offline using hex public keys.
+    pub fn verify_quorum_state_proof_hex(
+        quorum: &stateset_db::kernel::QuorumSignedStateProof,
+        trusted_keys_hex: &std::collections::BTreeMap<String, String>,
+        required_threshold: usize,
+    ) -> Result<stateset_db::kernel::QuorumStateProofVerification, CommerceError> {
+        stateset_db::kernel::verify_quorum_signed_state_proof_ed25519_hex(
+            quorum,
+            trusted_keys_hex,
+            required_threshold,
+        )
+    }
+
     /// Mint a checkpoint and sign it with an operator-owned Ed25519 seed.
     ///
     /// The signing key is host configuration. It must never be accepted
