@@ -1,0 +1,316 @@
+//! Offline-verifiable CNSA 2.0 (`SHA-384`) store state root & audit proof bundles.
+//!
+//! Exports a compact, self-contained cryptographic commitment over a store's:
+//! - Kernel audit chain head and verification status
+//! - Double-entry General Ledger trial balance (debits vs. credits)
+//! - Orders ledger totals by currency
+//! - Inventory on-hand totals by SKU
+//!
+//! Third-party auditors, regulators, or counterparties can verify the resulting
+//! [`VerifiableStateProof`] completely offline via [`verify_state_proof_offline`]
+//! without database access.
+
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha384};
+use stateset_core::{CommerceError, Result};
+
+/// Schema identifier for verifiable store state proofs.
+pub const STATE_PROOF_SCHEMA_VERSION: &str = "stateset.state_proof.v1";
+
+/// Hash & canonicalization suite identifier (CNSA 2.0 SHA-384 + RFC 8785 JCS).
+pub const STATE_PROOF_HASH_ALGORITHM: &str = "sha384-jcs-v1";
+
+const LEAF_DOMAIN_SEP: &[u8] = b"stateset.state_proof.leaf.v1:";
+const NODE_DOMAIN_SEP: &[u8] = b"stateset.state_proof.node.v1:";
+
+/// A single domain leaf commitment inside a [`VerifiableStateProof`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoreStateLeaf {
+    /// Logical domain name (e.g., `gl_trial_balance`, `inventory_on_hand`,
+    /// `kernel_audit_chain`, `orders_ledger`).
+    pub domain: String,
+    /// Number of domain records covered by this leaf.
+    pub record_count: u64,
+    /// Canonical `SHA-384` hex digest (96 lowercase hex chars) over
+    /// `LEAF_DOMAIN_SEP || jcs(domain, record_count, summary)`.
+    pub checksum_sha384: String,
+    /// Canonical domain summary committed into `checksum_sha384`.
+    pub summary: serde_json::Value,
+}
+
+/// Self-contained, offline-verifiable cryptographic state proof bundle.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerifiableStateProof {
+    pub schema_version: String,
+    pub hash_algorithm: String,
+    pub store_id: Option<String>,
+    pub generated_at: DateTime<Utc>,
+    pub audit_chain_head: Option<String>,
+    pub audit_chain_entries: u64,
+    pub audit_chain_valid: bool,
+    pub leaves: Vec<StoreStateLeaf>,
+    pub merkle_root_sha384: String,
+}
+
+/// Result of offline verification of a [`VerifiableStateProof`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StateProofVerification {
+    pub valid: bool,
+    pub expected_root: String,
+    pub actual_root: String,
+    pub errors: Vec<String>,
+}
+
+/// Compute the canonical `SHA-384` leaf checksum for a domain summary.
+pub fn compute_leaf_checksum_sha384(
+    domain: &str,
+    record_count: u64,
+    summary: &serde_json::Value,
+) -> Result<String> {
+    let canonical_payload = serde_json::json!({
+        "domain": domain,
+        "record_count": record_count,
+        "summary": summary,
+    });
+    let canonical_bytes = serde_jcs::to_vec(&canonical_payload).map_err(|err| {
+        CommerceError::ValidationError(format!("JCS canonicalization failed: {err}"))
+    })?;
+    let mut hasher = Sha384::new();
+    hasher.update(LEAF_DOMAIN_SEP);
+    hasher.update(&canonical_bytes);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Build a [`StoreStateLeaf`] with a freshly computed `SHA-384` digest.
+pub fn build_state_leaf(
+    domain: impl Into<String>,
+    record_count: u64,
+    summary: serde_json::Value,
+) -> Result<StoreStateLeaf> {
+    let domain = domain.into();
+    let checksum_sha384 = compute_leaf_checksum_sha384(&domain, record_count, &summary)?;
+    Ok(StoreStateLeaf { domain, record_count, checksum_sha384, summary })
+}
+
+/// Compute the deterministic binary `SHA-384` Merkle root over sorted domain leaves.
+pub fn compute_sha384_merkle_root(leaves: &[StoreStateLeaf]) -> Result<String> {
+    if leaves.is_empty() {
+        let mut hasher = Sha384::new();
+        hasher.update(NODE_DOMAIN_SEP);
+        hasher.update(b"empty");
+        return Ok(hex::encode(hasher.finalize()));
+    }
+
+    let mut level: Vec<Vec<u8>> = Vec::with_capacity(leaves.len());
+    for leaf in leaves {
+        let bytes = hex::decode(&leaf.checksum_sha384).map_err(|err| {
+            CommerceError::ValidationError(format!(
+                "invalid hex leaf digest for {}: {err}",
+                leaf.domain
+            ))
+        })?;
+        if bytes.len() != 48 {
+            return Err(CommerceError::ValidationError(format!(
+                "leaf {} checksum must be 48-byte SHA-384 (got {} bytes)",
+                leaf.domain,
+                bytes.len()
+            )));
+        }
+        level.push(bytes);
+    }
+
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        for pair in level.chunks(2) {
+            let left = &pair[0];
+            let right = pair.get(1).unwrap_or(left);
+            let mut hasher = Sha384::new();
+            hasher.update(NODE_DOMAIN_SEP);
+            hasher.update(left);
+            hasher.update(right);
+            next.push(hasher.finalize().to_vec());
+        }
+        level = next;
+    }
+
+    Ok(hex::encode(&level[0]))
+}
+
+/// Assemble a [`VerifiableStateProof`] from domain leaves and audit chain metadata.
+pub fn assemble_state_proof(
+    store_id: Option<String>,
+    audit_chain_head: Option<String>,
+    audit_chain_entries: u64,
+    audit_chain_valid: bool,
+    mut leaves: Vec<StoreStateLeaf>,
+) -> Result<VerifiableStateProof> {
+    leaves.sort_by(|a, b| a.domain.cmp(&b.domain));
+    let merkle_root_sha384 = compute_sha384_merkle_root(&leaves)?;
+    Ok(VerifiableStateProof {
+        schema_version: STATE_PROOF_SCHEMA_VERSION.to_string(),
+        hash_algorithm: STATE_PROOF_HASH_ALGORITHM.to_string(),
+        store_id,
+        generated_at: Utc::now(),
+        audit_chain_head,
+        audit_chain_entries,
+        audit_chain_valid,
+        leaves,
+        merkle_root_sha384,
+    })
+}
+
+/// Verify a [`VerifiableStateProof`] completely offline without database access.
+///
+/// Checks:
+/// 1. Schema version and CNSA 2.0 `sha384-jcs-v1` algorithm identifier.
+/// 2. Kernel audit chain validity flag.
+/// 3. Deterministic leaf sorting and no duplicate domains.
+/// 4. Exact `SHA-384` checksum recomputation for every leaf.
+/// 5. Exact double-entry GL balance (`total_debits == total_credits`) when `gl_trial_balance` leaf is present.
+/// 6. Exact `SHA-384` Merkle root recomputation.
+#[must_use]
+pub fn verify_state_proof_offline(proof: &VerifiableStateProof) -> StateProofVerification {
+    let mut errors = Vec::new();
+
+    if proof.schema_version != STATE_PROOF_SCHEMA_VERSION {
+        errors.push(format!(
+            "unsupported schema_version: expected {STATE_PROOF_SCHEMA_VERSION}, got {}",
+            proof.schema_version
+        ));
+    }
+    if proof.hash_algorithm != STATE_PROOF_HASH_ALGORITHM {
+        errors.push(format!(
+            "unsupported hash_algorithm: expected {STATE_PROOF_HASH_ALGORITHM}, got {}",
+            proof.hash_algorithm
+        ));
+    }
+    if !proof.audit_chain_valid {
+        errors.push("kernel audit chain reported invalid".to_string());
+    }
+
+    for pair in proof.leaves.windows(2) {
+        if pair[0].domain >= pair[1].domain {
+            errors.push(format!(
+                "leaves must be strictly sorted by domain ({} >= {})",
+                pair[0].domain, pair[1].domain
+            ));
+        }
+    }
+
+    for leaf in &proof.leaves {
+        match compute_leaf_checksum_sha384(&leaf.domain, leaf.record_count, &leaf.summary) {
+            Ok(recomputed) if recomputed != leaf.checksum_sha384 => {
+                errors.push(format!(
+                    "leaf {} checksum mismatch: expected {recomputed}, got {}",
+                    leaf.domain, leaf.checksum_sha384
+                ));
+            }
+            Err(err) => {
+                errors.push(format!("leaf {} checksum error: {err}", leaf.domain));
+            }
+            Ok(_) => {}
+        }
+
+        if leaf.domain == "gl_trial_balance" {
+            let debits_str = leaf.summary.get("total_debits").and_then(|v| v.as_str());
+            let credits_str = leaf.summary.get("total_credits").and_then(|v| v.as_str());
+            match (
+                debits_str.and_then(|s| s.parse::<Decimal>().ok()),
+                credits_str.and_then(|s| s.parse::<Decimal>().ok()),
+            ) {
+                (Some(debits), Some(credits)) if debits != credits => {
+                    errors.push(format!(
+                        "gl_trial_balance out of balance: debits {debits} != credits {credits}"
+                    ));
+                }
+                (None, _) | (_, None) => {
+                    errors.push(
+                        "gl_trial_balance leaf missing valid decimal total_debits/total_credits"
+                            .to_string(),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let actual_root = match compute_sha384_merkle_root(&proof.leaves) {
+        Ok(root) => root,
+        Err(err) => {
+            errors.push(format!("merkle root computation failed: {err}"));
+            String::new()
+        }
+    };
+    if actual_root != proof.merkle_root_sha384 {
+        errors.push(format!(
+            "merkle root mismatch: expected {}, got {actual_root}",
+            proof.merkle_root_sha384
+        ));
+    }
+
+    StateProofVerification {
+        valid: errors.is_empty(),
+        expected_root: proof.merkle_root_sha384.clone(),
+        actual_root,
+        errors,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_state_proof_verifies_and_detects_tampering() {
+        let leaves = vec![
+            build_state_leaf(
+                "gl_trial_balance",
+                4,
+                serde_json::json!({ "total_debits": "250.00", "total_credits": "250.00" }),
+            )
+            .expect("gl leaf"),
+            build_state_leaf(
+                "orders_ledger",
+                2,
+                serde_json::json!({ "totals_by_currency": { "USD": "250.00" } }),
+            )
+            .expect("orders leaf"),
+        ];
+        let proof = assemble_state_proof(
+            Some("store:prod".into()),
+            Some("head-sha384".into()),
+            12,
+            true,
+            leaves,
+        )
+        .expect("assemble proof");
+
+        assert_eq!(proof.merkle_root_sha384.len(), 96);
+        let verified = verify_state_proof_offline(&proof);
+        assert!(verified.valid, "errors: {:?}", verified.errors);
+
+        // Tamper with orders total and verify offline verifier catches it.
+        let mut tampered = proof.clone();
+        tampered.leaves[1].summary =
+            serde_json::json!({ "totals_by_currency": { "USD": "999.00" } });
+        let tampered_check = verify_state_proof_offline(&tampered);
+        assert!(!tampered_check.valid);
+        assert!(tampered_check.errors.iter().any(|e| e.contains("checksum mismatch")));
+
+        // Tamper with GL balance and recompute checksum -> balance check still fails closed.
+        let mut unbalanced = proof;
+        unbalanced.leaves[0] = build_state_leaf(
+            "gl_trial_balance",
+            4,
+            serde_json::json!({ "total_debits": "250.00", "total_credits": "200.00" }),
+        )
+        .expect("unbalanced");
+        unbalanced.merkle_root_sha384 =
+            compute_sha384_merkle_root(&unbalanced.leaves).expect("root");
+        let unbalanced_check = verify_state_proof_offline(&unbalanced);
+        assert!(!unbalanced_check.valid);
+        assert!(unbalanced_check.errors.iter().any(|e| e.contains("out of balance")));
+    }
+}

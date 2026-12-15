@@ -559,6 +559,130 @@ impl SqliteDatabase {
         SqliteKernelExecutor::new(self.pool.clone(), policy)
     }
 
+    /// Export an offline-verifiable CNSA 2.0 (`SHA-384`) cryptographic state proof
+    /// over this store's kernel audit chain, orders ledger, inventory on-hand snapshot,
+    /// and General Ledger trial balance.
+    pub fn export_verifiable_state_proof(
+        &self,
+        store_id: Option<&str>,
+    ) -> stateset_core::Result<crate::kernel::VerifiableStateProof> {
+        use rust_decimal::Decimal;
+        use std::collections::BTreeMap;
+
+        let audit = self.kernel_outbox().verify_audit_chain()?;
+        let audit_leaf = crate::kernel::build_state_leaf(
+            "kernel_audit_chain",
+            audit.entries as u64,
+            serde_json::json!({
+                "valid": audit.valid,
+                "head_hash": audit.head_hash,
+                "entries": audit.entries,
+            }),
+        )?;
+
+        let conn = self.conn()?;
+
+        // Orders ledger totals grouped deterministically by currency.
+        let mut order_totals: BTreeMap<String, Decimal> = BTreeMap::new();
+        let mut order_count: u64 = 0;
+        {
+            let mut stmt =
+                conn.prepare("SELECT currency, total_amount FROM orders").map_err(map_db_error)?;
+            let mut rows = stmt.query([]).map_err(map_db_error)?;
+            while let Some(row) = rows.next().map_err(map_db_error)? {
+                let currency: String = row.get(0).map_err(map_db_error)?;
+                let amount_str: String = row.get(1).map_err(map_db_error)?;
+                let amount = parse_decimal_row(&amount_str, "orders", "total_amount")
+                    .map_err(map_db_error)?;
+                *order_totals.entry(currency).or_insert(Decimal::ZERO) += amount;
+                order_count += 1;
+            }
+        }
+        let order_totals_json: serde_json::Map<String, serde_json::Value> = order_totals
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v.normalize().to_string())))
+            .collect();
+        let orders_leaf = crate::kernel::build_state_leaf(
+            "orders_ledger",
+            order_count,
+            serde_json::json!({ "totals_by_currency": order_totals_json }),
+        )?;
+
+        // Inventory on-hand snapshot grouped deterministically by SKU.
+        let mut sku_on_hand: BTreeMap<String, Decimal> = BTreeMap::new();
+        let mut balance_rows: u64 = 0;
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT i.sku, b.quantity_on_hand
+                     FROM inventory_balances b
+                     JOIN inventory_items i ON i.id = b.item_id",
+                )
+                .map_err(map_db_error)?;
+            let mut rows = stmt.query([]).map_err(map_db_error)?;
+            while let Some(row) = rows.next().map_err(map_db_error)? {
+                let sku: String = row.get(0).map_err(map_db_error)?;
+                let qty_str: String = row.get(1).map_err(map_db_error)?;
+                let qty = parse_decimal_row(&qty_str, "inventory_balances", "quantity_on_hand")
+                    .map_err(map_db_error)?;
+                *sku_on_hand.entry(sku).or_insert(Decimal::ZERO) += qty;
+                balance_rows += 1;
+            }
+        }
+        let sku_json: serde_json::Map<String, serde_json::Value> = sku_on_hand
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v.normalize().to_string())))
+            .collect();
+        let inventory_leaf = crate::kernel::build_state_leaf(
+            "inventory_on_hand",
+            balance_rows,
+            serde_json::json!({ "on_hand_by_sku": sku_json }),
+        )?;
+
+        // Double-entry GL trial balance (posted journal lines).
+        let mut total_debits = Decimal::ZERO;
+        let mut total_credits = Decimal::ZERO;
+        let mut gl_lines: u64 = 0;
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT l.debit_amount, l.credit_amount
+                     FROM gl_journal_entry_lines l
+                     JOIN gl_journal_entries e ON e.id = l.journal_entry_id
+                     WHERE e.status = 'posted'",
+                )
+                .map_err(map_db_error)?;
+            let mut rows = stmt.query([]).map_err(map_db_error)?;
+            while let Some(row) = rows.next().map_err(map_db_error)? {
+                let debit_str: String = row.get(0).map_err(map_db_error)?;
+                let credit_str: String = row.get(1).map_err(map_db_error)?;
+                total_debits +=
+                    parse_decimal_row(&debit_str, "gl_journal_entry_lines", "debit_amount")
+                        .map_err(map_db_error)?;
+                total_credits +=
+                    parse_decimal_row(&credit_str, "gl_journal_entry_lines", "credit_amount")
+                        .map_err(map_db_error)?;
+                gl_lines += 1;
+            }
+        }
+        let gl_leaf = crate::kernel::build_state_leaf(
+            "gl_trial_balance",
+            gl_lines,
+            serde_json::json!({
+                "total_debits": total_debits.normalize().to_string(),
+                "total_credits": total_credits.normalize().to_string(),
+            }),
+        )?;
+
+        crate::kernel::assemble_state_proof(
+            store_id.map(str::to_string),
+            audit.head_hash,
+            audit.entries as u64,
+            audit.valid,
+            vec![audit_leaf, orders_leaf, inventory_leaf, gl_leaf],
+        )
+    }
+
     /// Get warranty repository
     #[must_use]
     pub fn warranties(&self) -> SqliteWarrantyRepository {

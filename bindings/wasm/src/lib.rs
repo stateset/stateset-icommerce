@@ -18,6 +18,8 @@
 
 #![allow(dead_code)]
 
+pub mod ves_outbox;
+
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};

@@ -218,18 +218,120 @@ export function emitPythonStubs(ir) {
   return lines.join('\n');
 }
 
+/**
+ * Emit Go typed client interfaces from parsed IR.
+ */
+export function emitGoInterfaces(ir) {
+  const mapRustTypeToGo = (t) => {
+    const s = t.trim();
+    if (s === '()') return 'error';
+    if (s === 'i32' || s === 'u32') return 'int32';
+    if (s === 'i64' || s === 'u64' || s === 'usize') return 'int64';
+    if (s === 'f64') return 'float64';
+    if (s === 'bool') return 'bool';
+    if (s === 'String' || s === 'str' || s === 'id' || s === 'sku' || s === 'Decimal') {
+      return 'string';
+    }
+    const opt = s.match(/^Option<(.+)>$/);
+    if (opt) return `*${mapRustTypeToGo(opt[1])}`;
+    const vec = s.match(/^Vec<(.+)>$/);
+    if (vec) return `[]${mapRustTypeToGo(vec[1])}`;
+    return 'map[string]any';
+  };
+  const parseParamsGo = (input) => {
+    const s = input.trim();
+    if (s === '()') return 'ctx context.Context';
+    if (s.startsWith('(') && s.endsWith(')')) {
+      const args = s
+        .slice(1, -1)
+        .split(',')
+        .map((part, idx) => {
+          const clean = part.trim().replace(/\?$/, '');
+          const name = /^[a-z]/.test(clean) ? toCamel(clean) : `arg${idx + 1}`;
+          return `${name} ${mapRustTypeToGo(clean)}`;
+        });
+      return `ctx context.Context, ${args.join(', ')}`;
+    }
+    const name = /^[a-z]/.test(s) ? toCamel(s) : 'input';
+    return `ctx context.Context, ${name} ${mapRustTypeToGo(s)}`;
+  };
+
+  const lines = [
+    `// Code generated from bindings/generator/spec.yaml (v${ir.version}); DO NOT EDIT.`,
+    'package stateset',
+    '',
+    'import "context"',
+    '',
+  ];
+  for (const domain of ir.domains) {
+    lines.push(`type ${toPascal(domain.name)}Client interface {`);
+    for (const m of domain.methods) {
+      const ret = m.output.trim() === '()' ? 'error' : `(${mapRustTypeToGo(m.output)}, error)`;
+      lines.push(`\t${toPascal(m.name)}(${parseParamsGo(m.input)}) ${ret}`);
+    }
+    lines.push('}', '');
+  }
+  lines.push('type GeneratedCommerceClient interface {');
+  for (const domain of ir.domains) {
+    lines.push(`\t${toPascal(domain.name)}() ${toPascal(domain.name)}Client`);
+  }
+  lines.push('}', '');
+  return lines.join('\n');
+}
+
+/**
+ * Emit OpenAPI 3.1 JSON document from parsed IR.
+ */
+export function emitOpenApiSpec(ir) {
+  const paths = {};
+  for (const domain of ir.domains) {
+    for (const m of domain.methods) {
+      const isRead = /^(get|list|count|search|find|check|verify)/i.test(m.name);
+      const opPath = `/api/v1/${domain.name}/${m.name}`;
+      paths[opPath] = {
+        [isRead ? 'get' : 'post']: {
+          operationId: `${domain.name}_${m.name}`,
+          tags: [domain.name],
+          summary: `${domain.name}.${m.name}`,
+          responses: {
+            200: {
+              description: `${m.output}`,
+            },
+          },
+        },
+      };
+    }
+  }
+  return `${JSON.stringify(
+    {
+      openapi: '3.1.0',
+      info: {
+        title: `${ir.name} API`,
+        version: ir.version,
+      },
+      paths,
+    },
+    null,
+    2,
+  )}\n`;
+}
+
 export function generateBindings({ specPath = DEFAULT_SPEC, outDir = null } = {}) {
   const ir = parseBindingSpec(fs.readFileSync(specPath, 'utf8'));
   const ts = emitTypeScriptDeclarations(ir);
   const pyi = emitPythonStubs(ir);
+  const go = emitGoInterfaces(ir);
+  const openapi = emitOpenApiSpec(ir);
 
   if (outDir) {
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, 'commerce.generated.d.ts'), ts, 'utf8');
     fs.writeFileSync(path.join(outDir, 'commerce_generated.pyi'), pyi, 'utf8');
+    fs.writeFileSync(path.join(outDir, 'commerce_generated.go'), go, 'utf8');
+    fs.writeFileSync(path.join(outDir, 'openapi.generated.json'), openapi, 'utf8');
     fs.writeFileSync(path.join(outDir, 'ir.json'), `${JSON.stringify(ir, null, 2)}\n`, 'utf8');
   }
-  return { ir, ts, pyi };
+  return { ir, ts, pyi, go, openapi };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

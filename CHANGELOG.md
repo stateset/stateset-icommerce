@@ -6,6 +6,40 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Verifiable CNSA 2.0 (`SHA-384`) Store State Root & Offline Audit Proofs**
+  (`crates/stateset-db/src/kernel/state_proof.rs`,
+  `crates/stateset-db/src/sqlite/mod.rs`,
+  `crates/stateset-db/tests/sqlite_verifiable_state_proof.rs`): exports a
+  self-contained `SHA-384` Merkle proof bundle over a store's kernel audit
+  chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
+  balance, verifiable completely offline via `verify_state_proof_offline()`.
+- **Cross-Organization B2B ICP/VES Federation Engine**
+  (`cli/src/server/b2b-federation.js`,
+  `cli/test/integration/b2b-federation-e2e.test.js`): enables two live
+  StateSet iCommerce org nodes to exchange HMAC-SHA384 signed, `sha384-jcs-v1`
+  hash-chained trade envelopes across `po.issued` → `po.acknowledged` →
+  `asn.shipped` → `invoice.issued` → `settlement.recorded` with idempotent
+  replay and tamper rejection.
+- **Governed Autonomous Back-Office Swarm Orchestrator**
+  (`cli/src/server/autonomous-swarm.js`,
+  `cli/test/unit/autonomous-swarm.test.js`): capability-isolated, preview-first
+  back-office playbooks (`auto_replenishment`, `ap_ar_reconciliation`,
+  `fraud_return_defense`, `month_end_close_readiness`) with spending/refund
+  escalation thresholds and SHA-384 audit receipts.
+- **WASM Local-First Checkout & `SHA-384` VES Outbox**
+  (`bindings/wasm/src/ves_outbox.rs`): exact decimal cart quoting and
+  `sha384-jcs-v1` hash-chained VES outbox generation for browser and edge WASM
+  runtimes.
+- **Multi-Language Binding Generator (Go + OpenAPI 3.1) & Host-Effect
+  Reconciliation E2E** (`bindings/generator/generate.mjs`,
+  `bindings/generator/generate.test.mjs`,
+  `cli/test/integration/kernel-host-effects-reconcile.test.js`): emits typed Go
+  interfaces (`commerce_generated.go`) and OpenAPI 3.1 specs
+  (`openapi.generated.json`) alongside TypeScript `.d.ts`, Python `.pyi`, and
+  IR, plus an E2E test for single-shot idempotent kernel host-effect dispatch.
+
 ## [2.6.0] - 2026-12-15
 
 [Release notes](docs/releases/2.6.0.md)

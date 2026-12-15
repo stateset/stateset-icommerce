@@ -84,7 +84,10 @@ cargo check -p stateset-core -p stateset-sync --lib
 cargo check -p stateset-db --all-features --lib
 cargo test -p stateset-icp-client --lib
 cargo test -p stateset-db --lib kernel::run::tests
+cargo test -p stateset-db --lib kernel::state_proof::tests
 cargo test -p stateset-db --test sqlite_kernel_finance_money_binding
+cargo test -p stateset-db --test sqlite_verifiable_state_proof
+cargo test --manifest-path bindings/wasm/Cargo.toml --lib ves_outbox::tests
 if [[ -n "${POSTGRES_URL:-${DATABASE_URL:-}}" ]]; then
   echo "==> 1b/7 Live PostgreSQL kernel parity suites"
   cargo test -p stateset-db --features postgres --test postgres_kernel_finance_money_binding --test postgres_kernel_round8
@@ -100,13 +103,17 @@ if (d.summary.score < 100) {
 console.log("CBOM strict passed:", d.summary.score + "/100 (" + d.summary.grade + ")");
 '
 
-echo "==> 3/7 Core CLI unit & E2E suites (VES sync, live edge-to-hub E2E, NSR approvers, CNSA 2.0, read tools)"
+echo "==> 3/7 Core CLI unit & E2E suites (VES sync, live edge-to-hub E2E, B2B federation, autonomous swarm, host-effects, NSR approvers, CNSA 2.0, read tools, binding codegen)"
 node --test \
   cli/test/unit/server-ves-sync.test.js \
   cli/test/integration/server-ves-sync-e2e.test.js \
+  cli/test/integration/b2b-federation-e2e.test.js \
+  cli/test/unit/autonomous-swarm.test.js \
+  cli/test/integration/kernel-host-effects-reconcile.test.js \
   cli/test/unit/kernel-v23-approvers.test.js \
   cli/test/unit/cnsa2-strict-mode.test.js \
-  cli/test/unit/mcp-v23-read-tools.test.js
+  cli/test/unit/mcp-v23-read-tools.test.js \
+  bindings/generator/generate.test.mjs
 
 echo "==> 4/7 MCP API coverage & tool registry suite"
 npm --prefix cli run test:api-coverage
