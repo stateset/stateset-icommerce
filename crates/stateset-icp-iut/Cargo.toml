@@ -8,6 +8,9 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "ICP-1.0 conformance Implementation-Under-Test adapter (Rust). Reads JSON test inputs on stdin, runs the canonical Rust ICP path through stateset-crypto, writes outputs JSON on stdout."
+readme = "README.md"
+keywords = ["commerce", "icp", "conformance", "testing"]
+categories = ["development-tools::testing"]
 
 [lints]
 workspace = true

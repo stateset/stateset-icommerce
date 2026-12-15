@@ -27,7 +27,9 @@ engine.
 - **Error taxonomy**: `CommerceError` with `is_not_found()`, `is_retryable()`,
   `suggested_status_code()`, and domain-specific sub-errors
 - **Agent-to-agent commerce**: A2A quotes, purchases, subscriptions, split payments, escrow
-- **Crypto primitives**: x402 payment intents, ERC-8004 identity, Merkle proofs
+- **Crypto primitives & CNSA 2.0 strict mode**: x402 payment intents, ERC-8004 identity,
+  Merkle proofs, and Trust Kernel economic authority — with fail-closed rejection of
+  classical Ed25519 and Ed25519-hybrid signatures when `STATESET_CNSA2_STRICT=1`.
 
 ## Usage
 
