@@ -690,3 +690,205 @@ async fn pg_export_verifiable_sha384_state_proof_offline_parity() {
     let verified = verify_state_proof_offline(&proof);
     assert!(verified.valid, "pg state proof failed offline verify: {:?}", verified.errors);
 }
+
+#[tokio::test]
+async fn pg_credit_account_and_item_cost_enforce_money_and_counterparty_binding() {
+    use stateset_core::{
+        AdjustCustomerCreditLimit, CreateCreditAccount, CreateCustomer, SetItemCost,
+        UpdateAverageItemCost,
+    };
+
+    let db = require_db!();
+    let suffix = Uuid::new_v4();
+    let now = Utc::now();
+
+    let customer = db
+        .customers()
+        .create_async(CreateCustomer {
+            email: format!("pg-credit-{suffix}@example.com"),
+            first_name: "Grace".into(),
+            last_name: "Postgres".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("pg customer");
+    let customer_cp = format!("customer:{}", customer.id);
+
+    let policy = KernelPolicy::new("pg-finance-money-policy-1")
+        .allow(
+            "credit.account.create",
+            KernelCommandPolicy::requiring(["credit.account.create"])
+                .with_max_amount(Money::new(dec!(5000.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "credit.account.adjust_limit",
+            KernelCommandPolicy::requiring(["credit.account.adjust_limit"])
+                .with_max_amount(Money::new(dec!(10000.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "costs.item.set",
+            KernelCommandPolicy::requiring(["costs.item.set"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .with_budget(),
+        )
+        .allow(
+            "costs.item.average",
+            KernelCommandPolicy::requiring(["costs.item.average"])
+                .with_max_amount(Money::new(dec!(500.00), CurrencyCode::USD))
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    let budget_id = format!("budget:pg-credit-cost-{suffix}");
+    let budget = EconomicBudget::new(
+        budget_id.clone(),
+        "agent:pg-finance-bot",
+        Money::new(dec!(20000.00), CurrencyCode::USD),
+        now - Duration::minutes(1),
+        now + Duration::days(1),
+    )
+    .for_scope("tenant:pg-1", "store:pg-1");
+    executor.provision_economic_budget(&budget).await.expect("provision budget");
+
+    // 1. credit.account.create mismatch rejects & rolls back
+    let create_payload = CreateCreditAccount {
+        customer_id: customer.id,
+        credit_limit: dec!(2500.00),
+        currency: Some(CurrencyCode::USD),
+        payment_terms: Some("Net 30".into()),
+        risk_rating: None,
+        notes: None,
+    };
+    let bad_credit = executor
+        .execute_create_credit_account_async(&envelope(
+            "credit.account.create",
+            format!("pg-credit-mismatch-{suffix}"),
+            ExecutionMode::Apply,
+            create_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(100.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("bad pg credit");
+    assert_eq!(bad_credit.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_credit.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+
+    // 2. credit.account.create exact match succeeds
+    let ok_credit = executor
+        .execute_create_credit_account_async(&envelope(
+            "credit.account.create",
+            format!("pg-credit-ok-{suffix}"),
+            ExecutionMode::Apply,
+            create_payload,
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(2500.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok pg credit");
+    assert_eq!(ok_credit.status, ExecutionStatus::Succeeded);
+
+    // 3. credit.account.adjust_limit exact match succeeds
+    let ok_adjust = executor
+        .execute_adjust_credit_limit_async(&envelope(
+            "credit.account.adjust_limit",
+            format!("pg-credit-adjust-ok-{suffix}"),
+            ExecutionMode::Apply,
+            AdjustCustomerCreditLimit {
+                customer_id: customer.id,
+                new_limit: dec!(4000.00),
+                reason: "PG B2B credit review".into(),
+            },
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(4000.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok pg credit adjust");
+    assert_eq!(ok_adjust.status, ExecutionStatus::Succeeded);
+
+    // 4. costs.item.set mismatch rejects, exact succeeds, costs.item.average succeeds
+    let sku = format!("PG-COST-{suffix}");
+    let set_payload = SetItemCost {
+        sku: sku.clone(),
+        standard_cost: Some(dec!(45.00)),
+        currency: Some(CurrencyCode::USD),
+        ..Default::default()
+    };
+    let bad_cost = executor
+        .execute_set_item_cost_async(&envelope(
+            "costs.item.set",
+            format!("pg-cost-mismatch-{suffix}"),
+            ExecutionMode::Apply,
+            set_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(5.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("bad pg cost");
+    assert_eq!(bad_cost.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_cost.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+
+    let ok_cost = executor
+        .execute_set_item_cost_async(&envelope(
+            "costs.item.set",
+            format!("pg-cost-ok-{suffix}"),
+            ExecutionMode::Apply,
+            set_payload,
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id.clone()),
+                amount: Some(Money::new(dec!(45.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok pg cost");
+    assert_eq!(ok_cost.status, ExecutionStatus::Succeeded);
+
+    let ok_avg = executor
+        .execute_update_average_item_cost_async(&envelope(
+            "costs.item.average",
+            format!("pg-cost-avg-ok-{suffix}"),
+            ExecutionMode::Apply,
+            UpdateAverageItemCost { sku, quantity: dec!(10), unit_cost: dec!(50.00) },
+            Some(EconomicCommitment {
+                budget_id: Some(budget_id),
+                amount: Some(Money::new(dec!(50.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: None,
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .await
+        .expect("ok pg cost avg");
+    assert_eq!(ok_avg.status, ExecutionStatus::Succeeded);
+}
