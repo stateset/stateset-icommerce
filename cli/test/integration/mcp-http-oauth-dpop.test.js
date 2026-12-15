@@ -133,7 +133,7 @@ describe('stateset-mcp-http embedded OAuth 2.0 PKCE + DPoP authorization (Instin
       // 4. Exchange code + PKCE + EdDSA DPoP at /oauth/token
       const agentKp = generateKeyPairSync('ed25519');
       const agentJwk = agentKp.publicKey.export({ format: 'jwk' });
-      const tokenBody = await fetch(`${origin}/oauth/token`, {
+      const tokenRes = await fetch(`${origin}/oauth/token`, {
         method: 'POST',
         headers: {
           'content-type': 'application/x-www-form-urlencoded',
@@ -146,7 +146,10 @@ describe('stateset-mcp-http embedded OAuth 2.0 PKCE + DPoP authorization (Instin
           redirect_uri: 'https://app.instinct.com/oauth/callback',
           code_verifier: verifier,
         }),
-      }).then((r) => r.json());
+      });
+      assert.equal(tokenRes.headers.get('cache-control'), 'no-store');
+      assert.equal(tokenRes.headers.get('x-content-type-options'), 'nosniff');
+      const tokenBody = await tokenRes.json();
       assert.equal(tokenBody.token_type, 'DPoP');
 
       // 5. Call POST /mcp with DPoP-bound OAuth JWT -> 200
@@ -175,7 +178,50 @@ describe('stateset-mcp-http embedded OAuth 2.0 PKCE + DPoP authorization (Instin
         body: mcpReqBody,
       });
       assert.equal(mcpOk.status, 200);
+      assert.equal(mcpOk.headers.get('x-content-type-options'), 'nosniff');
       assert.match(await mcpOk.text(), /list_products/);
+
+      // 5b. Read-only OAuth token (`poppy:read`) is attenuated to preview-only on a write-enabled server
+      const writeAttemptBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'create_customer',
+          arguments: { email: 'readonly-probe@example.com', firstName: 'Read', lastName: 'Only' },
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientInfo': { name: 'instinct-agent', version: '1.0' },
+            'io.modelcontextprotocol/clientCapabilities': {},
+          },
+        },
+      });
+      const writeAttempt = await fetch(`${origin}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `DPoP ${tokenBody.access_token}`,
+          dpop: makeEdDpop(agentKp.privateKey, agentJwk, 'POST', `${origin}/mcp`),
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'tools/call',
+          'mcp-name': 'create_customer',
+        },
+        body: writeAttemptBody,
+      });
+      assert.equal(writeAttempt.status, 200);
+      const writeText = await writeAttempt.text();
+      assert.match(writeText, /"preview":\s*true|requires --apply/i);
+
+      // 5c. Oversized /mcp body (>1 MiB default) rejected with 413 Payload Too Large
+      const oversized = await fetch(`${origin}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+        },
+        body: 'x'.repeat(1024 * 1024 + 128),
+      });
+      assert.equal(oversized.status, 413);
 
       // 6. Stolen-token replay with another key -> 401
       const attackerKp = generateKeyPairSync('ed25519');
