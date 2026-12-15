@@ -12,7 +12,7 @@ iCommerce follows [Semantic Versioning](https://semver.org/):
 
 ## Current Line
 
-The current workspace release is `v2.1.0`. Within the `v2.x` line, new
+The current workspace release is `v2.2.0`. Within the `v2.x` line, new
 capabilities ship in minor releases. Breaking changes to documented stable
 surfaces require a new major release.
 
@@ -36,7 +36,7 @@ The `v1.0.0` contract is active for the published `v1.x` line:
 
 ## Current Release
 
-**v2.1.0** extends Trust Kernel governance to every MCP write tool. See
+**v2.2.0** extends Trust Kernel governance to every MCP write tool. See
 the [changelog](https://github.com/stateset/stateset-icommerce/blob/master/CHANGELOG.md)
 for the release notes.
 

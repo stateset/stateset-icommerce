@@ -44,12 +44,12 @@ described as supported for production. A binding moves up a tier by being added 
 | Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1243/1254 | 99.1% | reference |
 | Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1246/1254 | 99.4% | 100% |
 | Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1246/1254 | 99.4% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 48/1254 | 3.8% | 3.9% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 77/1254 | 6.1% | 6.2% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 61/1254 | 4.9% | 4.9% |
-| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 178/1254 | 14.2% | 14.3% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 52/1254 | 4.1% | 3.9% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 81/1254 | 6.5% | 6.3% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 65/1254 | 5.2% | 5% |
+| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 182/1254 | 14.5% | 14.4% |
 | Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1254 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 51/1254 | 4.1% | 4.1% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 55/1254 | 4.4% | 4.2% |
 | WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1254 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
@@ -69,7 +69,7 @@ Cells are exposed / applicable engine methods.
 
 | Domain | Engine methods | Exempt | Node.js | Python | Go | .NET | Java | Kotlin | PHP | Ruby | Swift | WASM |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `commerce` | 26 | 4 | 18/22 | 21/22 | 21/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 | 0/22 |
+| `commerce` | 26 | 4 | 18/22 | 21/22 | 21/22 | 4/22 | 4/22 | 4/22 | 4/22 | 0/22 | 4/22 | 0/22 |
 | `accounts_payable` | 41 | 0 | 41/41 | 41/41 | 41/41 | 2/41 | 3/41 | 3/41 | 4/41 | 0/41 | 3/41 | 0/41 |
 | `accounts_receivable` | 28 | 0 | 28/28 | 28/28 | 28/28 | 2/28 | 3/28 | 2/28 | 3/28 | 0/28 | 2/28 | 0/28 |
 | `activity_logs` | 5 | 0 | 5/5 | 5/5 | 5/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |

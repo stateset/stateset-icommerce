@@ -6,6 +6,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-14
+
+[Release notes](docs/releases/2.2.0.md)
+
 ### Added
 
 - **Proof-carrying kernel approvals from an NSR decision policy**
