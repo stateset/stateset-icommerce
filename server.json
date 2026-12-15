@@ -2,18 +2,24 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.stateset/icommerce",
   "title": "StateSet iCommerce",
-  "description": "The SQLite of Commerce — embedded commerce engine for AI agents & global merchants: 1,009 MCP tools across 89 domains, 12 global regions, local QR rails, accounting exports, POS, and exact decimal math. Local SQLite, no API keys.",
+  "description": "The SQLite of Commerce — 1,009 MCP tools across 89 domains on local SQLite, zero API keys.",
   "repository": {
     "url": "https://github.com/stateset/stateset-icommerce",
     "source": "github"
   },
   "version": "2.6.0",
   "websiteUrl": "https://stateset.com",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://simulation.stateset.com/api/network/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@stateset/cli",
-      "version": "2.6.0",
+      "version": "1.40.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -48,7 +54,7 @@
     {
       "registryType": "npm",
       "identifier": "@stateset/cli",
-      "version": "2.6.0",
+      "version": "1.40.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "streamable-http",

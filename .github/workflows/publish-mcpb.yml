@@ -1,0 +1,39 @@
+name: Build & Attach Claude Desktop MCPB Bundle
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-mcpb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build and verify .mcpb bundle
+        run: |
+          node scripts/launch/build-mcpb.mjs --self-test
+          node scripts/launch/build-mcpb.mjs --out dist/stateset-icommerce.mcpb
+          ls -lh dist/stateset-icommerce.mcpb
+
+      - name: Upload .mcpb build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stateset-icommerce-mcpb
+          path: dist/stateset-icommerce.mcpb
+
+      - name: Attach .mcpb to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/stateset-icommerce.mcpb --clobber
