@@ -18,6 +18,10 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Live PostgreSQL Parity Tests for `credit.account.*` & `costs.item.*` Money Bindings**
+  (`crates/stateset-db/tests/postgres_kernel_finance_money_binding.rs`): added
+  `pg_credit_account_and_item_cost_enforce_money_and_counterparty_binding`,
+  verified live against PostgreSQL 16 (5/5 passing).
 - **MCP State Proof Tools (`audit_export_state_proof` & `audit_verify_state_proof`)**
   (`cli/src/tools/audit.js`, `cli/docs/TOOLS.md`,
   `cli/test/unit/state-proof-verify.test.js`): added read-only MCP tools so
