@@ -5,26 +5,26 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1061 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1063 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 218 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 592 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 594 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1076 | every domain |
+| all | 1078 | every domain |
 | checkout | 170 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 218 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 253 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 190 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
-| agents | 257 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
+| agents | 259 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
 expose every tool in their domains, whatever its tier, plus the agentic runtime tools.
@@ -80,7 +80,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [loyalty](#loyalty) | extended | 8 |
 | [fraud](#fraud) | extended | 6 |
 | [connectors](#connectors) | extended | 11 |
-| [audit](#audit) | extended | 4 |
+| [audit](#audit) | extended | 6 |
 | [proofs](#proofs) | extended | 7 |
 | [circuit-breaker](#circuit-breaker) | experimental | 8 |
 | [checkout](#checkout) | experimental | 8 |
@@ -1035,6 +1035,8 @@ Tier: **extended**
 | `audit_summary` | extended | read | Get a summary of audit activity including total entries, breakdown by result type, and most active tools. |
 | `audit_export` | extended | admin | Export the full audit log for compliance purposes. Returns all entries with metadata for external archival. |
 | `audit_retention` | extended | admin | Run audit log retention cleanup. Removes entries older than the configured retention period (default: 90 days). |
+| `audit_export_state_proof` | extended | read | Export an offline-verifiable CNSA 2.0 (SHA-384) cryptographic Merkle state proof bundle over the live store (orders ledger, inventory on-hand, GL trial balance, and audit chain). |
+| `audit_verify_state_proof` | extended | read | Verify a CNSA 2.0 (SHA-384) store state proof, an Ed25519-signed state proof, or an M-of-N Ed25519 quorum state proof completely offline. |
 
 ## proofs
 
