@@ -223,12 +223,20 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::SetItemCost>,
     ) -> Result<ExecutionReceipt<stateset_core::ItemCost>> {
-        self.repository_step(command, "costs.item.set", "item_cost", "costs.item.set.v1", |tx| {
-            let p = &command.payload;
-            let result = db::SqliteCostAccountingRepository::new(self.pool.clone())
-                .set_item_cost_in_tx(tx, p.clone())?;
-            Ok((result.id.to_string(), result))
-        })
+        self.repository_money_step(
+            command,
+            "costs.item.set",
+            "item_cost",
+            "costs.item.set.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCostAccountingRepository::new(self.pool.clone())
+                    .set_item_cost_in_tx(tx, p.clone())?;
+                let amount = result.standard_cost;
+                let currency = result.currency;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
     }
 
     /// Apply `costs.item.average` with the caller's kernel policy and receipt transaction.
@@ -236,7 +244,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::UpdateAverageItemCost>,
     ) -> Result<ExecutionReceipt<stateset_core::ItemCost>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "costs.item.average",
             "item_cost",
@@ -250,7 +258,9 @@ impl SqliteKernelExecutor {
                 }
                 let result = db::SqliteCostAccountingRepository::new(self.pool.clone())
                     .update_average_cost_in_tx(tx, &p.sku, p.quantity, p.unit_cost)?;
-                Ok((result.id.to_string(), result))
+                let amount = result.average_cost;
+                let currency = result.currency;
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
     }

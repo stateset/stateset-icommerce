@@ -278,6 +278,8 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "payment_obligations.record_payment"
             | "credit.account.create"
             | "credit.account.adjust_limit"
+            | "costs.item.set"
+            | "costs.item.average"
     )
 }
 
@@ -425,6 +427,8 @@ mod tests {
             "vendor_credits.create",
             "credit.account.create",
             "credit.account.adjust_limit",
+            "costs.item.set",
+            "costs.item.average",
         ] {
             assert!(
                 supports_observed_money_binding(command_type),

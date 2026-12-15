@@ -18,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Observed Money Binding for `costs.item.set` & `costs.item.average` +
+  `stateset-server proof verify-quorum`** (`crates/stateset-db/src/kernel/run.rs`,
+  `crates/stateset-db/src/sqlite/kernel_executor/catalog.rs`,
+  `crates/stateset-db/src/postgres/kernel_executor/catalog.rs`,
+  `crates/stateset-db/tests/sqlite_kernel_finance_money_binding.rs`,
+  `cli/bin/stateset-server.js`): bound exact `standard_cost` / `average_cost`
+  and `currency` across both SQLite and PostgreSQL (36 money-bound governed
+  commands) and added `stateset-server proof verify-quorum <file.json> --pubkeys <id=hex,...> --threshold <M>`.
 - **Cross-Language 2-of-3 Quorum Conformance Vector & Native Binding Verifiers**
   (`bindings/test-vectors/quorum-state-proof-ed25519-v1.json`,
   `crates/stateset-db/tests/sqlite_verifiable_state_proof.rs`,

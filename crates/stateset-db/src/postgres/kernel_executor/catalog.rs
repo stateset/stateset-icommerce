@@ -238,7 +238,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::SetItemCost>,
     ) -> Result<ExecutionReceipt<stateset_core::ItemCost>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "costs.item.set",
             "item_cost",
@@ -247,7 +247,9 @@ impl PgKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::PgCostAccountingRepository::set_item_cost_in_tx(tx, p.clone()).await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.standard_cost;
+                let currency = result.currency;
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
         .await
@@ -258,7 +260,7 @@ impl PgKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::UpdateAverageItemCost>,
     ) -> Result<ExecutionReceipt<stateset_core::ItemCost>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "costs.item.average",
             "item_cost",
@@ -277,7 +279,9 @@ impl PgKernelExecutor {
                     p.unit_cost,
                 )
                 .await?;
-                Ok((result.id.to_string(), result))
+                let amount = result.average_cost;
+                let currency = result.currency;
+                Ok((result.id.to_string(), result, amount, currency, None))
             },
         )
         .await
