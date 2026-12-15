@@ -6,6 +6,48 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-Store & Offline POS Edge-to-Hub VES Sync (`stateset-server` × VES)**
+  (`cli/src/server/ves-sync.js`, `cli/src/server/routes/ops.js`,
+  `cli/src/server/console-server.js`): persistent SQLite outbox/inbox tables
+  (`server_ves_outbox`, `server_ves_inbox`, `server_ves_state`), JCS-canonical
+  hash-chaining (`sha256-jcs-v1` and CNSA 2.0 `sha384-jcs-v1`), offline chain
+  verification (`verifyOutboxChain`), idempotent remote ingest with conflict
+  detection, automatic `EventBus` replication for POS/BOPIS/transfer/wholesale
+  events, and `/api/ops/sync/{status,events,verify,push,pull,ingest}` routes.
+- **Expanded Trust Kernel Economic & Quantity Controls (SQLite + PostgreSQL
+  parity)** (`crates/stateset-db`):
+  - Observed money + budget + counterparty binding expanded from 14 → 21
+    commands (11 → 17 counterparty-bound), adding `ar.write_off.create`,
+    `gift_cards.charge`, `store_credits.apply`, `prepayments.apply`,
+    `vendor_credits.apply`, `payment_obligations.create`, and
+    `payment_obligations.record_payment`.
+  - Observed quantity binding (`repository_quantity_step` with savepoint
+    rollback) expanded from 5 → 9 commands, adding `receiving.items.receive`,
+    `receiving.put_away.create`, `transfers.create`, and
+    `transfers.receive_line`.
+  - Expanded NSR proof-carrying approvers in `@stateset/cli/kernel-proof-approver`
+    with built-in store fact gatherers for `ar.write_off.create` and
+    `procurement.create`, plus `kernel/examples/nsr-write-off-policy.json` and
+    `kernel/examples/nsr-po-policy.json`.
+- **CNSA 2.0 Strict Mode (`--cnsa2-strict` / `STATESET_CNSA2_STRICT=1`)**
+  (`stateset-server`, `stateset-mcp-http`, `stateset-verify`,
+  `cli/src/sync/config.js`, `cli/src/connectors/oauth-broker.js`): single
+  operator switch locking VES sync to `cnsa-2.0` (`ML-DSA-87` + `ML-KEM-1024` +
+  `SHA-384`), forbidding profile downgrades, requiring `ML-DSA-87` OAuth/DPoP,
+  switching server VES outbox chains to `sha384-jcs-v1`, and evaluating strict
+  posture in `stateset-verify --crypto-inventory --cnsa2-strict`.
+
+### Changed
+
+- **SDK-to-MCP API parity burn-down** (`cli/src/coverage/mcp-api-coverage.js`,
+  `artifacts/compatibility/mcp-api-coverage.json`): reduced uncovered audited
+  SDK methods from **409 → 247** (590 / 837 mapped, 70.5%), bringing 9 domains
+  to 100% coverage (`Analytics`, `Backorders`, `Carts`, `CurrencyOperations`,
+  `Customers`, `CustomObjects`, `Products`, `Promotions`, `Tax`) while keeping
+  100% kernel mutation governance (524 / 524).
+
 ## [2.2.0] - 2026-12-14
 
 [Release notes](docs/releases/2.2.0.md)

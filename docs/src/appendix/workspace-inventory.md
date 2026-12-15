@@ -93,7 +93,7 @@ workspace membership because they require host runtimes or headers.
 | `tools` | 100 |
 | `commands` | 90 |
 | `a2a` | 78 |
-| `server` | 49 |
+| `server` | 50 |
 | `mcp` | 39 |
 | `channels` | 29 |
 | `kernel-host` | 27 |
