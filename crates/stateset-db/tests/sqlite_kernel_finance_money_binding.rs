@@ -1006,3 +1006,230 @@ fn inventory_adjust_and_lot_create_enforce_observed_quantity_binding() {
         dec!(25)
     );
 }
+
+#[test]
+fn ar_credit_memo_and_payment_apply_enforce_money_and_counterparty_binding() {
+    use stateset_core::{
+        AccountsReceivableRepository, ApplyCreditMemo, ApplyPaymentToInvoices, CreateCreditMemo,
+        CreatePayment, CreditMemoReason, PaymentApplicationLine, PaymentMethodType,
+        PaymentRepository,
+    };
+
+    let db = SqliteDatabase::in_memory().expect("in-memory db");
+    let customer = db
+        .customers()
+        .create(CreateCustomer {
+            email: "ar-cm@example.com".into(),
+            first_name: "Credit".into(),
+            last_name: "Customer".into(),
+            ..Default::default()
+        })
+        .expect("customer");
+    let invoice = db
+        .invoices()
+        .create(CreateInvoice {
+            customer_id: customer.id,
+            currency: Some(CurrencyCode::USD),
+            items: vec![CreateInvoiceItem {
+                description: "Annual Plan".into(),
+                quantity: dec!(1),
+                unit_price: dec!(300.00),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("invoice");
+    db.invoices().send(invoice.id).expect("send invoice");
+
+    let payment = db
+        .payments()
+        .create(CreatePayment {
+            customer_id: Some(customer.id),
+            payment_method: PaymentMethodType::BankTransfer,
+            amount: dec!(150.00),
+            currency: Some(CurrencyCode::USD),
+            ..Default::default()
+        })
+        .expect("payment");
+    db.payments().mark_completed(payment.id).expect("complete payment");
+
+    let customer_cp = format!("customer:{}", customer.id);
+    let policy = KernelPolicy::new("finance-money-policy-1")
+        .allow(
+            "ar.credit_memo.create",
+            KernelCommandPolicy::requiring(["ar.credit_memo.create"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "ar.credit_memo.apply",
+            KernelCommandPolicy::requiring(["ar.credit_memo.apply"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        )
+        .allow(
+            "ar.payment.apply",
+            KernelCommandPolicy::requiring(["ar.payment.apply"])
+                .with_max_amount(Money::new(dec!(200.00), CurrencyCode::USD))
+                .for_counterparties([customer_cp.clone()])
+                .with_budget(),
+        );
+    let executor = db.kernel_executor(policy);
+    provision_budget(&db, &executor, "budget:ar-cm-1", dec!(500.00));
+
+    let cm_payload = CreateCreditMemo {
+        customer_id: customer.id.into_uuid(),
+        original_invoice_id: Some(invoice.id.into_uuid()),
+        reason: CreditMemoReason::PricingError,
+        amount: dec!(50.00),
+        notes: Some("billing adjustment".into()),
+    };
+
+    // 1. ar.credit_memo.create mismatch rejects and rolls back.
+    let bad_cm = executor
+        .execute_create_credit_memo(&envelope(
+            "ar.credit_memo.create",
+            "cm-create-mismatch",
+            ExecutionMode::Apply,
+            cm_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-cm-1".into()),
+                amount: Some(Money::new(dec!(10.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad cm create");
+    assert_eq!(bad_cm.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_cm.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert!(
+        db.accounts_receivable()
+            .list_credit_memos(Default::default())
+            .expect("list cms")
+            .is_empty()
+    );
+
+    // 2. ar.credit_memo.create truthful commitment succeeds.
+    let ok_cm = executor
+        .execute_create_credit_memo(&envelope(
+            "ar.credit_memo.create",
+            "cm-create-ok",
+            ExecutionMode::Apply,
+            cm_payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-cm-1".into()),
+                amount: Some(Money::new(dec!(50.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok cm create");
+    assert_eq!(ok_cm.status, ExecutionStatus::Succeeded);
+    let cm = ok_cm.result.expect("credit memo");
+
+    // 3. ar.credit_memo.apply mismatch rejects and rolls back.
+    let apply_cm_payload = ApplyCreditMemo {
+        credit_memo_id: cm.id,
+        invoice_id: invoice.id.into_uuid(),
+        amount: dec!(50.00),
+    };
+    let bad_apply_cm = executor
+        .execute_apply_credit_memo(&envelope(
+            "ar.credit_memo.apply",
+            "cm-apply-mismatch",
+            ExecutionMode::Apply,
+            apply_cm_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-cm-1".into()),
+                amount: Some(Money::new(dec!(5.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad cm apply");
+    assert_eq!(bad_apply_cm.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_apply_cm.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+    assert_eq!(
+        db.accounts_receivable().get_credit_memo(cm.id).expect("cm").unwrap().applied_amount,
+        dec!(0)
+    );
+
+    // 4. ar.credit_memo.apply truthful commitment succeeds.
+    let ok_apply_cm = executor
+        .execute_apply_credit_memo(&envelope(
+            "ar.credit_memo.apply",
+            "cm-apply-ok",
+            ExecutionMode::Apply,
+            apply_cm_payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-cm-1".into()),
+                amount: Some(Money::new(dec!(50.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok cm apply");
+    assert_eq!(ok_apply_cm.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        db.accounts_receivable().get_credit_memo(cm.id).expect("cm").unwrap().applied_amount,
+        dec!(50.00)
+    );
+
+    // 5. ar.payment.apply mismatch rejects and rolls back.
+    let apply_pmt_payload = ApplyPaymentToInvoices {
+        payment_id: payment.id.into_uuid(),
+        applications: vec![PaymentApplicationLine {
+            invoice_id: invoice.id.into_uuid(),
+            amount: dec!(150.00),
+        }],
+    };
+    let bad_apply_pmt = executor
+        .execute_apply_payment_to_invoices(&envelope(
+            "ar.payment.apply",
+            "pmt-apply-mismatch",
+            ExecutionMode::Apply,
+            apply_pmt_payload.clone(),
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-cm-1".into()),
+                amount: Some(Money::new(dec!(10.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp.clone()),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("bad pmt apply");
+    assert_eq!(bad_apply_pmt.status, ExecutionStatus::Rejected);
+    assert_eq!(bad_apply_pmt.error_code.as_deref(), Some("kernel.commitment_amount_mismatch"));
+
+    // 6. ar.payment.apply truthful commitment succeeds and debits total $250 from budget ($50 + $50 + $150).
+    let ok_apply_pmt = executor
+        .execute_apply_payment_to_invoices(&envelope(
+            "ar.payment.apply",
+            "pmt-apply-ok",
+            ExecutionMode::Apply,
+            apply_pmt_payload,
+            Some(EconomicCommitment {
+                budget_id: Some("budget:ar-cm-1".into()),
+                amount: Some(Money::new(dec!(150.00), CurrencyCode::USD).to_wire()),
+                asset_amount: None,
+                counterparty_id: Some(customer_cp),
+                quantity: None,
+                evidence: vec![],
+            }),
+        ))
+        .expect("ok pmt apply");
+    assert_eq!(ok_apply_pmt.status, ExecutionStatus::Succeeded);
+    let status = executor.economic_budget_status("budget:ar-cm-1").expect("status").unwrap();
+    assert_eq!(status.committed.amount.parse::<Decimal>().unwrap(), dec!(250.00));
+}

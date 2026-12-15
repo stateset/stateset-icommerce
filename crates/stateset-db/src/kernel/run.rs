@@ -252,6 +252,9 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "ap.payment.create"
             | "ap.run.create"
             | "ar.write_off.create"
+            | "ar.credit_memo.create"
+            | "ar.credit_memo.apply"
+            | "ar.payment.apply"
             | "invoices.create"
             | "invoices.payment.record"
             | "procurement.create"
@@ -279,6 +282,9 @@ fn supports_observed_counterparty_binding(command_type: &str) -> bool {
             | "ap.bill.create"
             | "ap.payment.create"
             | "ar.write_off.create"
+            | "ar.credit_memo.create"
+            | "ar.credit_memo.apply"
+            | "ar.payment.apply"
             | "invoices.create"
             | "invoices.payment.record"
             | "procurement.create"
@@ -380,6 +386,10 @@ mod tests {
             "ap.bill.create",
             "ap.payment.create",
             "ap.run.create",
+            "ar.write_off.create",
+            "ar.credit_memo.create",
+            "ar.credit_memo.apply",
+            "ar.payment.apply",
             "invoices.create",
             "invoices.payment.record",
             "procurement.create",
@@ -396,6 +406,10 @@ mod tests {
         for command_type in [
             "ap.bill.create",
             "ap.payment.create",
+            "ar.write_off.create",
+            "ar.credit_memo.create",
+            "ar.credit_memo.apply",
+            "ar.payment.apply",
             "invoices.create",
             "invoices.payment.record",
             "procurement.create",

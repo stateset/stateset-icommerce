@@ -334,11 +334,31 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<ApplyPaymentToInvoices>,
     ) -> Result<ExecutionReceipt<Vec<ArPaymentApplication>>> {
-        self.repository_step(command, "ar.payment.apply", "payment", "ar.payment.apply.v1", |tx| {
-            let p = &command.payload;
-            let result = db::ar_settlement::apply_payment(tx, p).map_err(db::map_db_error)?;
-            Ok((p.payment_id.to_string(), result))
-        })
+        self.repository_money_step(
+            command,
+            "ar.payment.apply",
+            "payment",
+            "ar.payment.apply.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::ar_settlement::apply_payment(tx, p).map_err(db::map_db_error)?;
+                let (customer_id, currency_str): (Option<String>, String) = tx
+                    .query_row(
+                        "SELECT customer_id, currency FROM payments WHERE id = ?1",
+                        rusqlite::params![p.payment_id.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .map_err(db::map_db_error)?;
+                let currency: stateset_core::CurrencyCode = currency_str.parse().map_err(|_| {
+                    CommerceError::DatabaseError(format!(
+                        "invalid payment currency: {currency_str}"
+                    ))
+                })?;
+                let amount = result.iter().fold(Decimal::ZERO, |acc, app| acc + app.applied_amount);
+                let counterparty = customer_id.map(|cid| format!("customer:{cid}"));
+                Ok((p.payment_id.to_string(), result, amount, currency, counterparty))
+            },
+        )
     }
 
     /// Execute `ar.payment.unapply` under the configured kernel policy.
@@ -1319,7 +1339,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::CreateCreditMemo>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditMemo>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ar.credit_memo.create",
             "ar_credit_memo",
@@ -1327,7 +1347,25 @@ impl SqliteKernelExecutor {
             |tx| {
                 let p = &command.payload;
                 let result = db::SqliteAccountsReceivableRepository::create_credit_memo_tx(tx, p)?;
-                Ok((result.id.to_string(), result))
+                let currency = if let Some(invoice_id) = result.original_invoice_id {
+                    let currency_str: String = tx
+                        .query_row(
+                            "SELECT currency FROM invoices WHERE id = ?1",
+                            rusqlite::params![invoice_id.to_string()],
+                            |row| row.get(0),
+                        )
+                        .map_err(db::map_db_error)?;
+                    currency_str.parse().map_err(|_| {
+                        CommerceError::DatabaseError(format!(
+                            "invalid invoice currency: {currency_str}"
+                        ))
+                    })?
+                } else {
+                    stateset_core::CurrencyCode::USD
+                };
+                let amount = result.amount;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
@@ -1337,7 +1375,7 @@ impl SqliteKernelExecutor {
         &self,
         command: &CommandEnvelope<stateset_core::ApplyCreditMemo>,
     ) -> Result<ExecutionReceipt<stateset_core::CreditMemo>> {
-        self.repository_step(
+        self.repository_money_step(
             command,
             "ar.credit_memo.apply",
             "ar_credit_memo",
@@ -1346,7 +1384,21 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteAccountsReceivableRepository::apply_credit_memo_tx(tx, p)
                     .map_err(db::map_db_error)?;
-                Ok((result.id.to_string(), result))
+                let currency_str: String = tx
+                    .query_row(
+                        "SELECT currency FROM invoices WHERE id = ?1",
+                        rusqlite::params![p.invoice_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .map_err(db::map_db_error)?;
+                let currency: stateset_core::CurrencyCode = currency_str.parse().map_err(|_| {
+                    CommerceError::DatabaseError(format!(
+                        "invalid invoice currency: {currency_str}"
+                    ))
+                })?;
+                let amount = p.amount;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
             },
         )
     }
