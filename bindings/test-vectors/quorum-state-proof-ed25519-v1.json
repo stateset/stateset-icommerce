@@ -1,0 +1,78 @@
+{
+  "required_threshold": 2,
+  "trusted_keys": {
+    "cfo@stateset.example": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+    "auditor@stateset.example": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+    "controller@stateset.example": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+  },
+  "quorum_state_proof": {
+    "proof": {
+      "schema_version": "stateset.state_proof.v1",
+      "hash_algorithm": "sha384-jcs-v1",
+      "store_id": "store:conformance-vector-v1",
+      "generated_at": "2026-12-15T00:00:00Z",
+      "audit_chain_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "audit_chain_entries": 7,
+      "audit_chain_valid": true,
+      "leaves": [
+        {
+          "domain": "gl_trial_balance",
+          "record_count": 2,
+          "summary": {
+            "total_credits": "199.95",
+            "total_debits": "199.95"
+          },
+          "checksum_sha384": "2fb7b1209c1f72de0e687913dca24fc97a2e7aa79e055757ccec5661b56d76b901651050ab39dec5a45818979d7f78ec"
+        },
+        {
+          "domain": "inventory_on_hand",
+          "record_count": 2,
+          "summary": {
+            "on_hand_by_sku": {
+              "CAP-NVY-OS": "15",
+              "TEE-BLK-M": "42"
+            }
+          },
+          "checksum_sha384": "563ce908d09584389178e090cf3d5a57e056c2912e004470dfb32ef4d24378e8121525b3d596a98b0cf52b30479106ad"
+        },
+        {
+          "domain": "kernel_audit_chain",
+          "record_count": 7,
+          "summary": {
+            "entries": 7,
+            "head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "valid": true
+          },
+          "checksum_sha384": "94225b9f937b9ff129aa02cabf13332dc856f9119364aac620c3d9795a6af470069c50608c93196252eb4ef1de18278d"
+        },
+        {
+          "domain": "orders_ledger",
+          "record_count": 3,
+          "summary": {
+            "totals_by_currency": {
+              "EUR": "49.95",
+              "USD": "150.00"
+            }
+          },
+          "checksum_sha384": "8b60f9571aad0651c77b14bc77bb56ea0a65c6eaee18214e453677c7216dbc6506b12f61e8dfe372ad282e96db61576e"
+        }
+      ],
+      "merkle_root_sha384": "200b50f0eeaa31d3c50bb1caad557f58ee052e67abc1594e80fc4bd6eb852307c818ac3f5c19b1e9dd163f90cbb90a48"
+    },
+    "threshold": 2,
+    "signatures": [
+      {
+        "signer_id": "cfo@stateset.example",
+        "signature_algorithm": "ed25519",
+        "signature_hex": "0998ecb790a9b2ec92efbfd2abd9183163790d49d6125fd44c8840c66a3ada8e2856b3f4cb8b7c4b5b4ba08d19a26cfaf735301a938593268f31c39183cfc20c",
+        "signed_at": "2026-12-15T00:10:00Z"
+      },
+      {
+        "signer_id": "auditor@stateset.example",
+        "signature_algorithm": "ed25519",
+        "signature_hex": "6e98d6a957472d5d777c3a1957a4bcbed5da12ae9eae695fc7566ecfbfb10477b828c250adc871c6ac754695184e4490cc14f625ba520f05420f7cb2d32b3803",
+        "signed_at": "2026-12-15T00:10:00Z"
+      }
+    ]
+  }
+}

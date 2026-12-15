@@ -18,6 +18,15 @@ This project follows Keep a Changelog and Semantic Versioning.
   chain, orders ledger, inventory on-hand snapshot, and double-entry GL trial
   balance across **both** SQLite and PostgreSQL, verifiable completely offline
   via `verify_state_proof_offline()`.
+- **Cross-Language 2-of-3 Quorum Conformance Vector & Native Binding Verifiers**
+  (`bindings/test-vectors/quorum-state-proof-ed25519-v1.json`,
+  `crates/stateset-db/tests/sqlite_verifiable_state_proof.rs`,
+  `cli/test/unit/state-proof-verify.test.js`,
+  `bindings/node/src/domains/kernel_audit.rs`,
+  `bindings/python/src/domains/kernel_audit.rs`): added a golden 2-of-3 Ed25519
+  quorum state proof conformance vector verified byte-for-byte in both Rust and
+  Node, and exposed `KernelAudit::verify_quorum_state_proof` in both Node N-API
+  and Python PyO3 bindings.
 - **Rust HTTP Quorum State Proof Verification (`POST /api/v1/kernel/state-proof/verify-quorum`)
   & `stateset-server proof cosign` CLI** (`crates/stateset-http/src/routes/kernel.rs`,
   `crates/stateset-http/src/route_policy.rs`,

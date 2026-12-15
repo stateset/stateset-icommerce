@@ -124,4 +124,26 @@ impl KernelAudit {
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         serialize_json(&result, "signed state proof verification")
     }
+
+    /// Verify an M-of-N Ed25519 quorum state proof completely offline.
+    /// `trusted_keys_json` is a JSON object mapping `signer_id -> 64-char hex Ed25519 public key`.
+    #[staticmethod]
+    fn verify_quorum_state_proof(
+        quorum_json: String,
+        trusted_keys_json: String,
+        required_threshold: usize,
+    ) -> PyResult<String> {
+        let quorum = serde_json::from_str(&quorum_json)
+            .map_err(|e| PyValueError::new_err(format!("Invalid quorum state proof JSON: {e}")))?;
+        let trusted_keys: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&trusted_keys_json)
+                .map_err(|e| PyValueError::new_err(format!("Invalid trusted keys JSON: {e}")))?;
+        let result = ::stateset_embedded::KernelAudit::verify_quorum_state_proof_hex(
+            &quorum,
+            &trusted_keys,
+            required_threshold,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(&result, "quorum state proof verification")
+    }
 }

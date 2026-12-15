@@ -167,4 +167,29 @@ impl KernelAudit {
         })
         .await
     }
+
+    /// Verify an M-of-N Ed25519 quorum state proof completely offline.
+    /// `trusted_keys_json` is a JSON object mapping `signer_id -> 64-char hex Ed25519 public key`.
+    #[napi]
+    pub async fn verify_quorum_state_proof(
+        quorum_json: String,
+        trusted_keys_json: String,
+        required_threshold: u32,
+    ) -> Result<String> {
+        guard_async(async move {
+            let quorum = serde_json::from_str(&quorum_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid quorum state proof JSON", e))?;
+            let trusted_keys: std::collections::BTreeMap<String, String> =
+                serde_json::from_str(&trusted_keys_json)
+                    .map_err(|e| wrap(ErrCode::Validation, "Invalid trusted keys JSON", e))?;
+            let result = stateset_embedded::KernelAudit::verify_quorum_state_proof_hex(
+                &quorum,
+                &trusted_keys,
+                required_threshold as usize,
+            )
+            .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&result)
+        })
+        .await
+    }
 }
