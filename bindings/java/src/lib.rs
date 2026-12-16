@@ -3622,6 +3622,210 @@ pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeReconcileKernel
     jstring_result(&mut env, reconcile_kernel_host_effect_json(ptr, &cmd, &pol))
 }
 
+fn export_state_proof_json(ptr: jlong, store_id: Option<&str>) -> Result<String, String> {
+    let proof = use_handle(ptr, |commerce| {
+        commerce.export_verifiable_state_proof(store_id).map_err(|e| e.to_string())
+    })?;
+    serde_json::to_string(&proof).map_err(|e| format!("State proof serialization failed: {e}"))
+}
+
+fn export_signed_state_proof_json(
+    ptr: jlong,
+    signer_id: &str,
+    signing_key_seed_hex: &str,
+    store_id: Option<&str>,
+) -> Result<String, String> {
+    let (public_key_hex, signed_state_proof) = use_handle(ptr, |commerce| {
+        commerce
+            .export_signed_state_proof_ed25519_hex(
+                store_id,
+                signer_id.to_owned(),
+                signing_key_seed_hex,
+            )
+            .map_err(|e| e.to_string())
+    })?;
+    serde_json::to_string(&serde_json::json!({
+        "public_key_hex": public_key_hex,
+        "signed_state_proof": signed_state_proof,
+    }))
+    .map_err(|e| format!("Signed state proof serialization failed: {e}"))
+}
+
+fn export_signed_state_proof_mldsa87_json(
+    ptr: jlong,
+    signer_id: &str,
+    mldsa87_seed_hex: &str,
+    store_id: Option<&str>,
+) -> Result<String, String> {
+    let (public_key_hex, signed_state_proof) = use_handle(ptr, |commerce| {
+        commerce
+            .export_signed_state_proof_mldsa87_hex(store_id, signer_id.to_owned(), mldsa87_seed_hex)
+            .map_err(|e| e.to_string())
+    })?;
+    serde_json::to_string(&serde_json::json!({
+        "public_key_hex": public_key_hex,
+        "signed_state_proof": signed_state_proof,
+    }))
+    .map_err(|e| format!("ML-DSA-87 state proof serialization failed: {e}"))
+}
+
+fn verify_state_proof_json(proof_json: &str) -> Result<String, String> {
+    let proof =
+        serde_json::from_str(proof_json).map_err(|e| format!("Invalid state proof JSON: {e}"))?;
+    let report = stateset_embedded::KernelAudit::verify_state_proof(&proof);
+    serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
+}
+
+fn verify_signed_state_proof_json(
+    signed_json: &str,
+    public_key_hex: &str,
+) -> Result<String, String> {
+    let signed = serde_json::from_str(signed_json)
+        .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+    let report =
+        stateset_embedded::KernelAudit::verify_signed_state_proof_hex(&signed, public_key_hex)
+            .map_err(|e| e.to_string())?;
+    serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
+}
+
+fn verify_signed_state_proof_mldsa87_json(
+    signed_json: &str,
+    mldsa87_public_key_hex: &str,
+) -> Result<String, String> {
+    let signed = serde_json::from_str(signed_json)
+        .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+    let report = stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex(
+        &signed,
+        mldsa87_public_key_hex,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
+}
+
+fn verify_quorum_state_proof_json(
+    quorum_json: &str,
+    trusted_keys_json: &str,
+    required_threshold: jint,
+) -> Result<String, String> {
+    let threshold = usize::try_from(required_threshold)
+        .map_err(|_| "required_threshold must be non-negative".to_owned())?;
+    let quorum = serde_json::from_str(quorum_json)
+        .map_err(|e| format!("Invalid quorum state proof JSON: {e}"))?;
+    let trusted_keys: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(trusted_keys_json)
+            .map_err(|e| format!("Invalid trusted keys JSON: {e}"))?;
+    let report = stateset_embedded::KernelAudit::verify_quorum_state_proof_hex(
+        &quorum,
+        &trusted_keys,
+        threshold,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
+}
+
+fn optional_jstring(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    let s = get_string(env, value);
+    if s.trim().is_empty() { None } else { Some(s) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeExportStateProof<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    store_id: JString<'local>,
+) -> JString<'local> {
+    let store = optional_jstring(&mut env, &store_id);
+    jstring_result(&mut env, export_state_proof_json(ptr, store.as_deref()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeExportSignedStateProof<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    signer_id: JString<'local>,
+    signing_key_seed_hex: JString<'local>,
+    store_id: JString<'local>,
+) -> JString<'local> {
+    let signer = get_string(&mut env, &signer_id);
+    let seed = get_string(&mut env, &signing_key_seed_hex);
+    let store = optional_jstring(&mut env, &store_id);
+    jstring_result(&mut env, export_signed_state_proof_json(ptr, &signer, &seed, store.as_deref()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeExportSignedStateProofMlDsa87<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    signer_id: JString<'local>,
+    mldsa87_seed_hex: JString<'local>,
+    store_id: JString<'local>,
+) -> JString<'local> {
+    let signer = get_string(&mut env, &signer_id);
+    let seed = get_string(&mut env, &mldsa87_seed_hex);
+    let store = optional_jstring(&mut env, &store_id);
+    jstring_result(
+        &mut env,
+        export_signed_state_proof_mldsa87_json(ptr, &signer, &seed, store.as_deref()),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeVerifyStateProof<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    proof_json: JString<'local>,
+) -> JString<'local> {
+    let raw = get_string(&mut env, &proof_json);
+    jstring_result(&mut env, verify_state_proof_json(&raw))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeVerifySignedStateProof<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    signed_json: JString<'local>,
+    public_key_hex: JString<'local>,
+) -> JString<'local> {
+    let raw = get_string(&mut env, &signed_json);
+    let pk = get_string(&mut env, &public_key_hex);
+    jstring_result(&mut env, verify_signed_state_proof_json(&raw, &pk))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeVerifySignedStateProofMlDsa87<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    signed_json: JString<'local>,
+    mldsa87_public_key_hex: JString<'local>,
+) -> JString<'local> {
+    let raw = get_string(&mut env, &signed_json);
+    let pk = get_string(&mut env, &mldsa87_public_key_hex);
+    jstring_result(&mut env, verify_signed_state_proof_mldsa87_json(&raw, &pk))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeVerifyQuorumStateProof<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    quorum_json: JString<'local>,
+    trusted_keys_json: JString<'local>,
+    required_threshold: jint,
+) -> JString<'local> {
+    let quorum = get_string(&mut env, &quorum_json);
+    let keys = get_string(&mut env, &trusted_keys_json);
+    jstring_result(&mut env, verify_quorum_state_proof_json(&quorum, &keys, required_threshold))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3677,5 +3881,76 @@ mod tests {
         assert!(get_handle(second).is_some());
 
         destroy_handle(second);
+    }
+
+    #[test]
+    fn kernel_state_proofs_export_and_verify_offline_via_jni_helpers() {
+        let handle = create_handle(RustCommerce::new(":memory:").expect("in-memory commerce"));
+
+        let proof_raw = export_state_proof_json(handle, Some("store:java-proof")).unwrap();
+        let proof: serde_json::Value = serde_json::from_str(&proof_raw).unwrap();
+        assert_eq!(proof["schema_version"], "stateset.state_proof.v1");
+        assert_eq!(proof["hash_algorithm"], "sha384-jcs-v1");
+        let verify: serde_json::Value =
+            serde_json::from_str(&verify_state_proof_json(&proof_raw).unwrap()).unwrap();
+        assert_eq!(verify["valid"], true);
+
+        let ed_env: serde_json::Value = serde_json::from_str(
+            &export_signed_state_proof_json(
+                handle,
+                "operator:java-node",
+                &"42".repeat(32),
+                Some("store:java-proof"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let ed_verify: serde_json::Value = serde_json::from_str(
+            &verify_signed_state_proof_json(
+                &serde_json::to_string(&ed_env["signed_state_proof"]).unwrap(),
+                ed_env["public_key_hex"].as_str().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ed_verify["valid"], true);
+
+        let pqc_env: serde_json::Value = serde_json::from_str(
+            &export_signed_state_proof_mldsa87_json(
+                handle,
+                "operator:java-cnsa2",
+                &"55".repeat(32),
+                Some("store:java-proof"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let pqc_verify: serde_json::Value = serde_json::from_str(
+            &verify_signed_state_proof_mldsa87_json(
+                &serde_json::to_string(&pqc_env["signed_state_proof"]).unwrap(),
+                pqc_env["public_key_hex"].as_str().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pqc_verify["valid"], true);
+
+        let vec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-vectors/quorum-state-proof-ed25519-v1.json");
+        let vec_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(vec_path).unwrap()).unwrap();
+        let q_raw = serde_json::to_string(&vec_json["quorum_state_proof"]).unwrap();
+        let k_raw = serde_json::to_string(&vec_json["trusted_keys"]).unwrap();
+        let q_ok: serde_json::Value =
+            serde_json::from_str(&verify_quorum_state_proof_json(&q_raw, &k_raw, 2).unwrap())
+                .unwrap();
+        assert_eq!(q_ok["valid"], true);
+        let q_short: serde_json::Value =
+            serde_json::from_str(&verify_quorum_state_proof_json(&q_raw, &k_raw, 3).unwrap())
+                .unwrap();
+        assert_eq!(q_short["valid"], false);
+        assert!(verify_quorum_state_proof_json(&q_raw, &k_raw, -1).is_err());
+
+        destroy_handle(handle);
     }
 }

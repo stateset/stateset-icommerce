@@ -591,4 +591,43 @@ internal static partial class NativeMethods
         IntPtr handle,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string commandJson,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_export_state_proof(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? storeId);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_export_signed_state_proof(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string signerId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string signingKeySeedHex,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? storeId);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_export_signed_state_proof_mldsa87(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string signerId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string mldsa87SeedHex,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? storeId);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_verify_state_proof(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string proofJson);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_verify_signed_state_proof(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string signedJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string publicKeyHex);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_verify_signed_state_proof_mldsa87(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string signedJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string mldsa87PublicKeyHex);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_verify_quorum_state_proof(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string quorumJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string trustedKeysJson,
+        nuint requiredThreshold);
 }

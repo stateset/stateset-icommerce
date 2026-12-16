@@ -218,6 +218,89 @@ public final class StateSetCommerce {
         let h = try getHandle()
         return try readRawJSON(stateset_reconcile_kernel_host_effect(h, commandJSON, policyJSON))
     }
+
+    /// Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.
+    public func exportStateProof(storeID: String? = nil) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(stateset_kernel_audit_export_state_proof(h, storeID))
+    }
+
+    /// Export an Ed25519-signed state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON.
+    public func exportSignedStateProof(
+        signerID: String,
+        signingKeySeedHex: String,
+        storeID: String? = nil
+    ) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(
+            stateset_kernel_audit_export_signed_state_proof(h, signerID, signingKeySeedHex, storeID)
+        )
+    }
+
+    /// Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON.
+    public func exportSignedStateProofMlDsa87(
+        signerID: String,
+        mldsa87SeedHex: String,
+        storeID: String? = nil
+    ) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(
+            stateset_kernel_audit_export_signed_state_proof_mldsa87(h, signerID, mldsa87SeedHex, storeID)
+        )
+    }
+
+    /// Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
+    public static func verifyStateProof(_ proofJSON: String) throws -> String {
+        guard let ptr = stateset_kernel_audit_verify_state_proof(proofJSON) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Verify an Ed25519-signed store state proof completely offline using a 64-char hex public key.
+    public static func verifySignedStateProof(_ signedJSON: String, publicKeyHex: String) throws -> String {
+        guard let ptr = stateset_kernel_audit_verify_signed_state_proof(signedJSON, publicKeyHex) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Verify a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof completely offline.
+    public static func verifySignedStateProofMlDsa87(
+        _ signedJSON: String,
+        mldsa87PublicKeyHex: String
+    ) throws -> String {
+        guard let ptr = stateset_kernel_audit_verify_signed_state_proof_mldsa87(
+            signedJSON,
+            mldsa87PublicKeyHex
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Verify an M-of-N Ed25519 quorum state proof completely offline.
+    public static func verifyQuorumStateProof(
+        _ quorumJSON: String,
+        trustedKeysJSON: String,
+        requiredThreshold: Int
+    ) throws -> String {
+        guard requiredThreshold >= 0 else {
+            throw StateSetError.operationFailed("requiredThreshold must be non-negative")
+        }
+        guard let ptr = stateset_kernel_audit_verify_quorum_state_proof(
+            quorumJSON,
+            trustedKeysJSON,
+            requiredThreshold
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
 }
 
 /// StateSet error types

@@ -358,6 +358,82 @@ public sealed class StateSetCommerce : IDisposable
     }
 
     /// <summary>
+    /// Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.
+    /// </summary>
+    public string ExportStateProof(string? storeId = null)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_export_state_proof(handle, storeId),
+            nameof(ExportStateProof));
+    }
+
+    /// <summary>
+    /// Export an Ed25519-signed state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON.
+    /// </summary>
+    public string ExportSignedStateProof(string signerId, string signingKeySeedHex, string? storeId = null)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_export_signed_state_proof(handle, signerId, signingKeySeedHex, storeId),
+            nameof(ExportSignedStateProof));
+    }
+
+    /// <summary>
+    /// Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON.
+    /// </summary>
+    public string ExportSignedStateProofMlDsa87(string signerId, string mldsa87SeedHex, string? storeId = null)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_export_signed_state_proof_mldsa87(handle, signerId, mldsa87SeedHex, storeId),
+            nameof(ExportSignedStateProofMlDsa87));
+    }
+
+    /// <summary>
+    /// Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
+    /// </summary>
+    public static string VerifyStateProof(string proofJson)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_state_proof(proofJson),
+            nameof(VerifyStateProof));
+    }
+
+    /// <summary>
+    /// Verify an Ed25519-signed store state proof completely offline using a 64-char hex public key.
+    /// </summary>
+    public static string VerifySignedStateProof(string signedJson, string publicKeyHex)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_signed_state_proof(signedJson, publicKeyHex),
+            nameof(VerifySignedStateProof));
+    }
+
+    /// <summary>
+    /// Verify a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof completely offline.
+    /// </summary>
+    public static string VerifySignedStateProofMlDsa87(string signedJson, string mldsa87PublicKeyHex)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_signed_state_proof_mldsa87(signedJson, mldsa87PublicKeyHex),
+            nameof(VerifySignedStateProofMlDsa87));
+    }
+
+    /// <summary>
+    /// Verify an M-of-N Ed25519 quorum state proof completely offline.
+    /// </summary>
+    public static string VerifyQuorumStateProof(string quorumJson, string trustedKeysJson, int requiredThreshold)
+    {
+        if (requiredThreshold < 0)
+            throw new ArgumentOutOfRangeException(nameof(requiredThreshold), "requiredThreshold must be non-negative");
+
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_quorum_state_proof(quorumJson, trustedKeysJson, (nuint)requiredThreshold),
+            nameof(VerifyQuorumStateProof));
+    }
+
+    /// <summary>
     /// Dispose of the commerce instance and release native resources
     /// </summary>
     public void Dispose()
