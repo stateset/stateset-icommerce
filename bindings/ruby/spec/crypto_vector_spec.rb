@@ -60,4 +60,130 @@ RSpec.describe StateSet::Crypto do
         "merkle_root/#{v['id']}: root mismatch"
     end
   end
+
+  context 'CNSA 2.0 state proof and post-quantum quorum vectors' do
+    let(:vectors_dir) { File.expand_path('../../test-vectors', __dir__) }
+
+    it 'verifies state-proof-cnsa2-v1 and detects leaf tampering' do
+      raw = File.read(File.join(vectors_dir, 'state-proof-cnsa2-v1.json'))
+      report = JSON.parse(StateSet::Crypto.verify_state_proof(raw))
+      expect(report['valid']).to be(true), "unexpected errors: #{report['errors']}"
+      expect(report['actual_root'].length).to eq(96)
+
+      tampered = JSON.parse(raw)
+      tampered['leaves'][3]['summary']['totals_by_currency']['USD'] = '999.00'
+      bad = JSON.parse(StateSet::Crypto.verify_state_proof(tampered.to_json))
+      expect(bad['valid']).to be(false)
+    end
+
+    it 'verifies signed-state-proof-ed25519-v1 and rejects wrong keys' do
+      vec = JSON.parse(File.read(File.join(vectors_dir, 'signed-state-proof-ed25519-v1.json')))
+      signed_json = vec['signed_state_proof'].to_json
+
+      ok = JSON.parse(StateSet::Crypto.verify_signed_state_proof(signed_json, vec['public_key_hex']))
+      expect(ok['valid']).to be(true), "unexpected errors: #{ok['errors']}"
+
+      bad = JSON.parse(StateSet::Crypto.verify_signed_state_proof(signed_json, '00' * 32))
+      expect(bad['valid']).to be(false)
+    end
+
+    it 'verifies quorum-state-proof-ed25519-v1 and enforces threshold' do
+      vec = JSON.parse(File.read(File.join(vectors_dir, 'quorum-state-proof-ed25519-v1.json')))
+      quorum_json = vec['quorum_state_proof'].to_json
+      trusted_json = vec['trusted_keys'].to_json
+
+      ok = JSON.parse(
+        StateSet::Crypto.verify_quorum_state_proof(quorum_json, trusted_json, vec['required_threshold'])
+      )
+      expect(ok['valid']).to be(true), "unexpected errors: #{ok['errors']}"
+      expect(ok['valid_signers']).to eq(['cfo@stateset.example', 'auditor@stateset.example'])
+
+      short = JSON.parse(StateSet::Crypto.verify_quorum_state_proof(quorum_json, trusted_json, 3))
+      expect(short['valid']).to be(false)
+    end
+
+    it 'verifies pure CNSA 2.0 Level 5 ML-DSA-87 2-of-3 quorum under cnsa2_strict' do
+      vec = JSON.parse(
+        File.read(File.join(vectors_dir, 'quorum-state-proof-mldsa87-cnsa2-v1.json'))
+      )
+      quorum_json = vec['quorum_state_proof'].to_json
+      trusted_json = vec['trusted_pqc_keys'].to_json
+
+      ok = JSON.parse(
+        StateSet::Crypto.verify_quorum_state_proof_with_policy(
+          quorum_json,
+          trusted_json,
+          vec['required_threshold'],
+          vec['security_policy']
+        )
+      )
+      expect(ok['valid']).to be(true), "unexpected errors: #{ok['errors']}"
+      expect(ok['valid_signers']).to eq(['cfo@stateset.example', 'auditor@stateset.example'])
+
+      short = JSON.parse(
+        StateSet::Crypto.verify_quorum_state_proof_with_policy(
+          quorum_json,
+          trusted_json,
+          3,
+          'cnsa2_strict'
+        )
+      )
+      expect(short['valid']).to be(false)
+
+      # Classical Ed25519 quorum must fail under cnsa2_strict
+      ed_vec = JSON.parse(File.read(File.join(vectors_dir, 'quorum-state-proof-ed25519-v1.json')))
+      ed_trusted_pqc = ed_vec['trusted_keys'].transform_values do |pk|
+        { 'algorithm' => 'ed25519', 'public_key_hex' => pk }
+      end
+      rejected = JSON.parse(
+        StateSet::Crypto.verify_quorum_state_proof_with_policy(
+          ed_vec['quorum_state_proof'].to_json,
+          ed_trusted_pqc.to_json,
+          2,
+          'cnsa2_strict'
+        )
+      )
+      expect(rejected['valid']).to be(false)
+    end
+
+    it 'round-trips full 48-byte SHA-384 ML-DSA-87 and hybrid signing under cnsa2_strict' do
+      proof_json = File.read(File.join(vectors_dir, 'state-proof-cnsa2-v1.json'))
+      pq_seed = '55' * 32
+      ed_seed = '77' * 32
+      ts = '2026-12-15T00:25:00Z'
+
+      pq_env = JSON.parse(
+        StateSet::Crypto.sign_state_proof_mldsa87_sha384(proof_json, 'ruby:cnsa2-node', pq_seed, ts)
+      )
+      expect(pq_env['signed_state_proof']['signature_algorithm']).to eq('mldsa87-sha384')
+      pq_ok = JSON.parse(
+        StateSet::Crypto.verify_signed_state_proof_mldsa87_with_policy(
+          pq_env['signed_state_proof'].to_json,
+          pq_env['public_key_hex'],
+          'cnsa2_strict'
+        )
+      )
+      expect(pq_ok['valid']).to be(true), "unexpected errors: #{pq_ok['errors']}"
+
+      hyb_env = JSON.parse(
+        StateSet::Crypto.sign_state_proof_hybrid_sha384(
+          proof_json,
+          'ruby:hybrid-node',
+          ed_seed,
+          pq_seed,
+          ts
+        )
+      )
+      expect(hyb_env['signed_state_proof']['signature_algorithm']).to eq('ed25519+mldsa87-sha384')
+      hyb_ok = JSON.parse(
+        StateSet::Crypto.verify_signed_state_proof_hybrid_with_policy(
+          hyb_env['signed_state_proof'].to_json,
+          hyb_env['ed25519_public_key_hex'],
+          hyb_env['mldsa87_public_key_hex'],
+          'cnsa2_strict'
+        )
+      )
+      expect(hyb_ok['valid']).to be(true), "unexpected errors: #{hyb_ok['errors']}"
+    end
+  end
 end

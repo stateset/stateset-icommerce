@@ -214,6 +214,129 @@ impl Commerce {
             .map_err(|e| PhpException::from_message(format!("Failed to serialize receipt: {}", e)))
     }
 
+    pub fn export_state_proof(&self, store_id: Option<String>) -> PhpResult<String> {
+        let commerce = lock_commerce!(self.commerce);
+        let proof = commerce.export_verifiable_state_proof(store_id.as_deref()).map_err(|e| {
+            PhpException::from_message(format!("Failed to export state proof: {}", e))
+        })?;
+        serde_json::to_string(&proof).map_err(|e| {
+            PhpException::from_message(format!("Failed to serialize state proof: {}", e)).into()
+        })
+    }
+
+    pub fn export_signed_state_proof(
+        &self,
+        signer_id: String,
+        signing_key_seed_hex: String,
+        store_id: Option<String>,
+    ) -> PhpResult<String> {
+        let commerce = lock_commerce!(self.commerce);
+        let (public_key_hex, signed_state_proof) = commerce
+            .export_signed_state_proof_ed25519_hex(
+                store_id.as_deref(),
+                signer_id,
+                &signing_key_seed_hex,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!("Failed to export signed state proof: {}", e))
+            })?;
+        serde_json::to_string(&serde_json::json!({
+            "public_key_hex": public_key_hex,
+            "signed_state_proof": signed_state_proof,
+        }))
+        .map_err(|e| {
+            PhpException::from_message(format!("Failed to serialize signed state proof: {}", e))
+                .into()
+        })
+    }
+
+    pub fn export_signed_state_proof_mldsa87(
+        &self,
+        signer_id: String,
+        mldsa87_seed_hex: String,
+        store_id: Option<String>,
+    ) -> PhpResult<String> {
+        let commerce = lock_commerce!(self.commerce);
+        let (public_key_hex, signed_state_proof) = commerce
+            .export_signed_state_proof_mldsa87_hex(
+                store_id.as_deref(),
+                signer_id,
+                &mldsa87_seed_hex,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!("Failed to export ML-DSA-87 state proof: {}", e))
+            })?;
+        serde_json::to_string(&serde_json::json!({
+            "public_key_hex": public_key_hex,
+            "signed_state_proof": signed_state_proof,
+        }))
+        .map_err(|e| {
+            PhpException::from_message(format!("Failed to serialize signed state proof: {}", e))
+                .into()
+        })
+    }
+
+    pub fn export_signed_state_proof_mldsa87_sha384(
+        &self,
+        signer_id: String,
+        mldsa87_seed_hex: String,
+        store_id: Option<String>,
+    ) -> PhpResult<String> {
+        let commerce = lock_commerce!(self.commerce);
+        let (public_key_hex, signed_state_proof) = commerce
+            .export_signed_state_proof_mldsa87_sha384_hex(
+                store_id.as_deref(),
+                signer_id,
+                &mldsa87_seed_hex,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!(
+                    "Failed to export CNSA 2.0 ML-DSA-87 SHA-384 state proof: {}",
+                    e
+                ))
+            })?;
+        serde_json::to_string(&serde_json::json!({
+            "public_key_hex": public_key_hex,
+            "signed_state_proof": signed_state_proof,
+        }))
+        .map_err(|e| {
+            PhpException::from_message(format!("Failed to serialize signed state proof: {}", e))
+                .into()
+        })
+    }
+
+    pub fn export_signed_state_proof_hybrid_sha384(
+        &self,
+        signer_id: String,
+        ed25519_seed_hex: String,
+        mldsa87_seed_hex: String,
+        store_id: Option<String>,
+    ) -> PhpResult<String> {
+        let commerce = lock_commerce!(self.commerce);
+        let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof) = commerce
+            .export_signed_state_proof_hybrid_sha384_hex(
+                store_id.as_deref(),
+                signer_id,
+                &ed25519_seed_hex,
+                &mldsa87_seed_hex,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!(
+                    "Failed to export hybrid SHA-384 state proof: {}",
+                    e
+                ))
+            })?;
+        serde_json::to_string(&serde_json::json!({
+            "ed25519_public_key_hex": ed25519_public_key_hex,
+            "mldsa87_public_key_hex": mldsa87_public_key_hex,
+            "signed_state_proof": signed_state_proof,
+        }))
+        .map_err(|e| {
+            PhpException::from_message(format!("Failed to serialize signed state proof: {}", e))
+                .into()
+        })
+    }
+
     pub fn customers(&self) -> Customers {
         Customers { commerce: self.inner.clone() }
     }
@@ -5455,6 +5578,260 @@ impl Crypto {
             typed.push(buf);
         }
         Ok(Binary::from(::stateset_crypto::merkle::compute_merkle_root(&typed).to_vec()))
+    }
+
+    /// Verify an unsigned CNSA 2.0 (`SHA-384`) store state proof JSON completely offline.
+    pub fn verify_state_proof(proof_json: String) -> PhpResult<String> {
+        let proof: ::stateset_crypto::state_proof::VerifiableStateProof =
+            serde_json::from_str(&proof_json).map_err(|e| {
+                PhpException::from_message(format!("invalid state proof JSON: {e}"))
+            })?;
+        let report = ::stateset_crypto::state_proof::verify_state_proof_offline(&proof);
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Verify a classical Ed25519 signed state proof JSON offline.
+    pub fn verify_signed_state_proof(
+        signed_json: String,
+        public_key_hex: String,
+    ) -> PhpResult<String> {
+        let signed: ::stateset_crypto::state_proof::SignedStateProof =
+            serde_json::from_str(&signed_json).map_err(|e| {
+                PhpException::from_message(format!("invalid signed state proof JSON: {e}"))
+            })?;
+        let report = ::stateset_crypto::state_proof::verify_signed_state_proof_ed25519_hex(
+            &signed,
+            &public_key_hex,
+        )
+        .map_err(|e| PhpException::from_message(format!("verify_signed_state_proof: {e}")))?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Verify a pure FIPS 204 Level 5 ML-DSA-87 signed state proof JSON offline.
+    pub fn verify_signed_state_proof_mldsa87(
+        signed_json: String,
+        mldsa87_public_key_hex: String,
+    ) -> PhpResult<String> {
+        let signed: ::stateset_crypto::state_proof::SignedStateProof =
+            serde_json::from_str(&signed_json).map_err(|e| {
+                PhpException::from_message(format!("invalid signed state proof JSON: {e}"))
+            })?;
+        let report = ::stateset_crypto::state_proof::verify_signed_state_proof_mldsa87_hex(
+            &signed,
+            &mldsa87_public_key_hex,
+        )
+        .map_err(|e| {
+            PhpException::from_message(format!("verify_signed_state_proof_mldsa87: {e}"))
+        })?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Verify a pure ML-DSA-87 signed state proof under an explicit security policy
+    /// (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+    pub fn verify_signed_state_proof_mldsa87_with_policy(
+        signed_json: String,
+        mldsa87_public_key_hex: String,
+        policy: String,
+    ) -> PhpResult<String> {
+        let signed: ::stateset_crypto::state_proof::SignedStateProof =
+            serde_json::from_str(&signed_json).map_err(|e| {
+                PhpException::from_message(format!("invalid signed state proof JSON: {e}"))
+            })?;
+        let parsed_policy: ::stateset_crypto::state_proof::StateProofSecurityPolicy = policy
+            .parse()
+            .map_err(|e| PhpException::from_message(format!("invalid security policy: {e}")))?;
+        let report =
+            ::stateset_crypto::state_proof::verify_signed_state_proof_mldsa87_hex_with_policy(
+                &signed,
+                &mldsa87_public_key_hex,
+                parsed_policy,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!(
+                    "verify_signed_state_proof_mldsa87_with_policy: {e}"
+                ))
+            })?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Verify a hybrid `ed25519+mldsa87` or `ed25519+mldsa87-sha384` signed state proof offline.
+    pub fn verify_signed_state_proof_hybrid(
+        signed_json: String,
+        ed25519_public_key_hex: String,
+        mldsa87_public_key_hex: String,
+    ) -> PhpResult<String> {
+        let signed: ::stateset_crypto::state_proof::SignedStateProof =
+            serde_json::from_str(&signed_json).map_err(|e| {
+                PhpException::from_message(format!("invalid signed state proof JSON: {e}"))
+            })?;
+        let report =
+            ::stateset_crypto::state_proof::verify_signed_state_proof_hybrid_ed25519_mldsa87_hex(
+                &signed,
+                &ed25519_public_key_hex,
+                &mldsa87_public_key_hex,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!("verify_signed_state_proof_hybrid: {e}"))
+            })?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Verify a hybrid signed state proof under an explicit security policy.
+    pub fn verify_signed_state_proof_hybrid_with_policy(
+        signed_json: String,
+        ed25519_public_key_hex: String,
+        mldsa87_public_key_hex: String,
+        policy: String,
+    ) -> PhpResult<String> {
+        let signed: ::stateset_crypto::state_proof::SignedStateProof =
+            serde_json::from_str(&signed_json).map_err(|e| {
+                PhpException::from_message(format!("invalid signed state proof JSON: {e}"))
+            })?;
+        let parsed_policy: ::stateset_crypto::state_proof::StateProofSecurityPolicy = policy
+            .parse()
+            .map_err(|e| PhpException::from_message(format!("invalid security policy: {e}")))?;
+        let report =
+            ::stateset_crypto::state_proof::verify_signed_state_proof_hybrid_hex_with_policy(
+                &signed,
+                &ed25519_public_key_hex,
+                &mldsa87_public_key_hex,
+                parsed_policy,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!(
+                    "verify_signed_state_proof_hybrid_with_policy: {e}"
+                ))
+            })?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Verify an M-of-N Ed25519 quorum state proof offline.
+    pub fn verify_quorum_state_proof(
+        quorum_json: String,
+        trusted_keys_json: String,
+        required_threshold: i64,
+    ) -> PhpResult<String> {
+        let quorum: ::stateset_crypto::state_proof::QuorumSignedStateProof =
+            serde_json::from_str(&quorum_json).map_err(|e| {
+                PhpException::from_message(format!("invalid quorum state proof JSON: {e}"))
+            })?;
+        let trusted_keys: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&trusted_keys_json).map_err(|e| {
+                PhpException::from_message(format!("invalid trusted keys JSON: {e}"))
+            })?;
+        let threshold = usize::try_from(required_threshold).map_err(|_| {
+            PhpException::from_message("required_threshold must be a non-negative integer")
+        })?;
+        let report = ::stateset_crypto::state_proof::verify_quorum_signed_state_proof_ed25519_hex(
+            &quorum,
+            &trusted_keys,
+            threshold,
+        )
+        .map_err(|e| PhpException::from_message(format!("verify_quorum_state_proof: {e}")))?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Verify an algorithm-agile M-of-N quorum state proof (Ed25519, ML-DSA-87, or Hybrid)
+    /// under an explicit security policy (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+    pub fn verify_quorum_state_proof_with_policy(
+        quorum_json: String,
+        trusted_pqc_keys_json: String,
+        required_threshold: i64,
+        policy: String,
+    ) -> PhpResult<String> {
+        let quorum: ::stateset_crypto::state_proof::QuorumSignedStateProof =
+            serde_json::from_str(&quorum_json).map_err(|e| {
+                PhpException::from_message(format!("invalid quorum state proof JSON: {e}"))
+            })?;
+        let trusted_keys: std::collections::BTreeMap<
+            String,
+            ::stateset_crypto::state_proof::QuorumTrustedKey,
+        > = serde_json::from_str(&trusted_pqc_keys_json).map_err(|e| {
+            PhpException::from_message(format!("invalid trusted_pqc_keys JSON: {e}"))
+        })?;
+        let threshold = usize::try_from(required_threshold).map_err(|_| {
+            PhpException::from_message("required_threshold must be a non-negative integer")
+        })?;
+        let parsed_policy: ::stateset_crypto::state_proof::StateProofSecurityPolicy = policy
+            .parse()
+            .map_err(|e| PhpException::from_message(format!("invalid security policy: {e}")))?;
+        let report = ::stateset_crypto::state_proof::verify_quorum_state_proof_with_policy(
+            &quorum,
+            &trusted_keys,
+            threshold,
+            parsed_policy,
+        )
+        .map_err(|e| {
+            PhpException::from_message(format!("verify_quorum_state_proof_with_policy: {e}"))
+        })?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
+    /// Sign a verifiable state proof JSON with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
+    pub fn sign_state_proof_mldsa87_sha384(
+        proof_json: String,
+        signer_id: String,
+        mldsa87_seed_hex: String,
+        signed_at: String,
+    ) -> PhpResult<String> {
+        let proof: ::stateset_crypto::state_proof::VerifiableStateProof =
+            serde_json::from_str(&proof_json).map_err(|e| {
+                PhpException::from_message(format!("invalid state proof JSON: {e}"))
+            })?;
+        let (public_key_hex, signed_state_proof) =
+            ::stateset_crypto::state_proof::sign_state_proof_mldsa87_sha384_hex(
+                proof,
+                signer_id,
+                &mldsa87_seed_hex,
+                signed_at,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!("sign_state_proof_mldsa87_sha384: {e}"))
+            })?;
+        serde_json::to_string(&serde_json::json!({
+            "public_key_hex": public_key_hex,
+            "signed_state_proof": signed_state_proof,
+        }))
+        .map_err(|e| PhpException::from_message(format!("serialize signed proof: {e}")).into())
+    }
+
+    /// Sign a verifiable state proof JSON with hybrid CNSA 2.0 Level 5 `ed25519+mldsa87-sha384`.
+    pub fn sign_state_proof_hybrid_sha384(
+        proof_json: String,
+        signer_id: String,
+        ed25519_seed_hex: String,
+        mldsa87_seed_hex: String,
+        signed_at: String,
+    ) -> PhpResult<String> {
+        let proof: ::stateset_crypto::state_proof::VerifiableStateProof =
+            serde_json::from_str(&proof_json).map_err(|e| {
+                PhpException::from_message(format!("invalid state proof JSON: {e}"))
+            })?;
+        let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof) =
+            ::stateset_crypto::state_proof::sign_state_proof_hybrid_sha384_hex(
+                proof,
+                signer_id,
+                &ed25519_seed_hex,
+                &mldsa87_seed_hex,
+                signed_at,
+            )
+            .map_err(|e| {
+                PhpException::from_message(format!("sign_state_proof_hybrid_sha384: {e}"))
+            })?;
+        serde_json::to_string(&serde_json::json!({
+            "ed25519_public_key_hex": ed25519_public_key_hex,
+            "mldsa87_public_key_hex": mldsa87_public_key_hex,
+            "signed_state_proof": signed_state_proof,
+        }))
+        .map_err(|e| PhpException::from_message(format!("serialize signed proof: {e}")).into())
     }
 }
 

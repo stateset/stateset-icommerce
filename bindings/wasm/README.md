@@ -324,9 +324,10 @@ const count = commerce.returns.count();
 Verify cryptographic store state proofs exported from `stateset-embedded`,
 `stateset-http` (`GET /api/v1/kernel/state-proof`), or any native SDK
 completely offline in browsers, Cloudflare Workers, Deno, Bun, or Node.js —
-including CNSA 2.0 `SHA-384` Merkle roots, classical `Ed25519`, post-quantum
-FIPS 204 Level 5 `ML-DSA-87`, hybrid `ed25519+mldsa87`, and institutional
-`M-of-N` quorum attestations:
+including CNSA 2.0 `SHA-384` Merkle roots, full 48-byte `SHA-384` FIPS 204
+Level 5 `ML-DSA-87` (`mldsa87-sha384`), hybrid `ed25519+mldsa87-sha384`,
+algorithm-agile `M-of-N` post-quantum quorums, and strict `cnsa2_strict`
+security policy enforcement:
 
 ```javascript
 import init, {
@@ -334,7 +335,12 @@ import init, {
   verifySignedStateProof,
   verifySignedStateProofMlDsa87,
   verifySignedStateProofHybrid,
+  verifySignedStateProofWithPolicy,
   verifyQuorumStateProof,
+  verifyQuorumStateProofWithPolicy,
+  signStateProofMlDsa87Sha384,
+  signStateProofHybridSha384,
+  signStateProofQuorumWithSeeds,
   WasmCheckoutOutbox,
   verifyVesOutboxChain,
 } from '@stateset/embedded-wasm';
@@ -348,18 +354,27 @@ if (!base.valid) throw new Error(base.errors.join('; '));
 // 2. Ed25519 signed state proof
 const ed = verifySignedStateProof(signedProofJson, ed25519PublicKeyHex);
 
-// 3. Post-quantum CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof
-const pqc = verifySignedStateProofMlDsa87(pqcSignedProofJson, mldsa87PublicKeyHex);
+// 3. Pure CNSA 2.0 Level 5 full 48-byte SHA-384 ML-DSA-87 (`mldsa87-sha384`) under `cnsa2_strict`
+const pqc = verifySignedStateProofWithPolicy(
+  pqcSignedProofJson,
+  JSON.stringify({ algorithm: 'mldsa87', public_key_hex: mldsa87PublicKeyHex }),
+  'cnsa2_strict',
+);
 
-// 4. Hybrid classical Ed25519 + post-quantum ML-DSA-87 signed state proof
+// 4. Hybrid classical Ed25519 + post-quantum ML-DSA-87 (`ed25519+mldsa87-sha384`)
 const hybrid = verifySignedStateProofHybrid(
   hybridSignedProofJson,
   ed25519PublicKeyHex,
   mldsa87PublicKeyHex,
 );
 
-// 5. M-of-N Ed25519 quorum attestation
-const quorum = verifyQuorumStateProof(quorumProofJson, JSON.stringify(trustedKeys), 2);
+// 5. Algorithm-agile M-of-N post-quantum quorum under `cnsa2_strict`
+const pqQuorum = verifyQuorumStateProofWithPolicy(
+  pqQuorumProofJson,
+  JSON.stringify(trustedPqcKeys),
+  2,
+  'cnsa2_strict',
+);
 
 // 6. Local-first SHA-384 JCS VES checkout outbox
 const outbox = new WasmCheckoutOutbox('edge-browser-1', 'store:web-flagship');

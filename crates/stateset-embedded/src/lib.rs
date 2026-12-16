@@ -367,6 +367,14 @@ pub use async_commerce::{
 
 // Re-export Database trait for advanced users who want to bring their own database
 pub use stateset_db::Database;
+// Re-export CNSA 2.0 / post-quantum state proof & kernel checkpoint policy types
+#[cfg(feature = "sqlite")]
+pub use stateset_db::kernel::{QuorumSignerSeed, QuorumTrustedKey, StateProofSecurityPolicy};
+pub use stateset_db::{
+    CHECKPOINT_ALG_ED25519, CHECKPOINT_ALG_HYBRID_SHA384, CHECKPOINT_ALG_MLDSA87_SHA384,
+    CheckpointVerificationKey, PqcCheckpointKey, PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry,
+    parse_pqc_checkpoint_key_registry,
+};
 // Re-export the durable HTTP idempotency store types for the HTTP layer
 pub use stateset_db::{HttpIdempotencyRecord, HttpIdempotencyRepository};
 // Re-export observability primitives used by Commerce diagnostics/metrics APIs

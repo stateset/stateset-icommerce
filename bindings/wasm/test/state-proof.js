@@ -17,12 +17,17 @@ const {
   verifySignedStateProof,
   verifySignedStateProofMlDsa87,
   verifySignedStateProofHybrid,
+  verifySignedStateProofWithPolicy,
   verifyQuorumStateProof,
+  verifyQuorumStateProofWithPolicy,
   buildStateProof,
   signStateProofEd25519,
   signStateProofMlDsa87,
+  signStateProofMlDsa87Sha384,
   signStateProofHybrid,
+  signStateProofHybridSha384,
   signStateProofQuorumEd25519,
+  signStateProofQuorumWithSeeds,
   WasmCheckoutOutbox,
   verifyVesOutboxChain,
 } = require('../pkg-node/stateset_embedded_wasm.js');
@@ -105,6 +110,65 @@ test('golden quorum-state-proof-ed25519-v1 2-of-3 vector verifies and rejects 3-
   const dupRes = verifyQuorumStateProof(JSON.stringify(dup), trustedJson, 2);
   assert.equal(dupRes.valid, false);
   assert.ok(dupRes.errors.some((e) => e.includes('duplicate signer')));
+
+  // Classical Ed25519 quorum is rejected under cnsa2_strict
+  const edTrustedPqc = Object.fromEntries(
+    Object.entries(vec.trusted_keys).map(([signer, pk]) => [
+      signer,
+      { algorithm: 'ed25519', public_key_hex: pk },
+    ]),
+  );
+  const strictRejected = verifyQuorumStateProofWithPolicy(
+    quorumJson,
+    JSON.stringify(edTrustedPqc),
+    2,
+    'cnsa2_strict',
+  );
+  assert.equal(strictRejected.valid, false);
+  assert.ok(strictRejected.errors.some((e) => e.includes('violates security policy')));
+});
+
+test('golden quorum-state-proof-mldsa87-cnsa2-v1 2-of-3 PQ vector verifies under cnsa2_strict', () => {
+  const vec = readVector('quorum-state-proof-mldsa87-cnsa2-v1.json');
+  const quorumJson = JSON.stringify(vec.quorum_state_proof);
+  const trustedJson = JSON.stringify(vec.trusted_pqc_keys);
+
+  const ok = verifyQuorumStateProofWithPolicy(
+    quorumJson,
+    trustedJson,
+    vec.required_threshold,
+    vec.security_policy,
+  );
+  assert.equal(ok.valid, true, `unexpected errors: ${JSON.stringify(ok.errors)}`);
+  assert.deepEqual(ok.valid_signers, ['cfo@stateset.example', 'auditor@stateset.example']);
+
+  // 3-of-3 threshold must fail
+  const short = verifyQuorumStateProofWithPolicy(quorumJson, trustedJson, 3, 'cnsa2_strict');
+  assert.equal(short.valid, false);
+  assert.ok(short.errors.some((e) => e.includes('quorum not met')));
+
+  // Duplicate signer attack must fail
+  const dup = structuredClone(vec.quorum_state_proof);
+  dup.signatures[1] = structuredClone(dup.signatures[0]);
+  const dupRes = verifyQuorumStateProofWithPolicy(
+    JSON.stringify(dup),
+    trustedJson,
+    2,
+    'cnsa2_strict',
+  );
+  assert.equal(dupRes.valid, false);
+  assert.ok(dupRes.errors.some((e) => e.includes('duplicate signer')));
+
+  // Tampered proof fails closed
+  const tampered = structuredClone(vec.quorum_state_proof);
+  tampered.proof.store_id = 'store:tampered';
+  const bad = verifyQuorumStateProofWithPolicy(
+    JSON.stringify(tampered),
+    trustedJson,
+    2,
+    'cnsa2_strict',
+  );
+  assert.equal(bad.valid, false);
 });
 
 test('live WASM build, Ed25519, FIPS 204 Level 5 ML-DSA-87, hybrid, and quorum roundtrips', () => {
@@ -204,6 +268,73 @@ test('live WASM build, Ed25519, FIPS 204 Level 5 ML-DSA-87, hybrid, and quorum r
   );
   assert.equal(qRes.valid, true);
   assert.deepEqual(qRes.valid_signers, ['cfo@edge', 'auditor@edge']);
+
+  // 5. Full 48-byte SHA-384 CNSA 2.0 Level 5 ML-DSA-87 + Hybrid + PQ Quorum under cnsa2_strict
+  const fullPqEnv = JSON.parse(signStateProofMlDsa87Sha384(proofJson, 'edge:cnsa2-full', pqSeed));
+  assert.equal(fullPqEnv.signed_state_proof.signature_algorithm, 'mldsa87-sha384');
+  assert.equal(
+    verifySignedStateProofWithPolicy(
+      JSON.stringify(fullPqEnv.signed_state_proof),
+      JSON.stringify({ algorithm: 'mldsa87', public_key_hex: fullPqEnv.public_key_hex }),
+      'cnsa2_strict',
+    ).valid,
+    true,
+  );
+  // Legacy 32-byte truncated mldsa87 must be rejected under cnsa2_strict
+  assert.equal(
+    verifySignedStateProofWithPolicy(
+      JSON.stringify(pqEnv.signed_state_proof),
+      JSON.stringify({ algorithm: 'mldsa87', public_key_hex: pqEnv.public_key_hex }),
+      'cnsa2_strict',
+    ).valid,
+    false,
+  );
+
+  const fullHybEnv = JSON.parse(
+    signStateProofHybridSha384(proofJson, 'edge:hybrid-full', edSeed, pqSeed),
+  );
+  assert.equal(fullHybEnv.signed_state_proof.signature_algorithm, 'ed25519+mldsa87-sha384');
+  assert.equal(
+    verifySignedStateProofWithPolicy(
+      JSON.stringify(fullHybEnv.signed_state_proof),
+      JSON.stringify({
+        algorithm: 'ed25519+mldsa87',
+        ed25519_public_key_hex: fullHybEnv.ed25519_public_key_hex,
+        mldsa87_public_key_hex: fullHybEnv.mldsa87_public_key_hex,
+      }),
+      'cnsa2_strict',
+    ).valid,
+    true,
+  );
+
+  const pqQuorumJson = signStateProofQuorumWithSeeds(
+    proofJson,
+    2,
+    JSON.stringify([
+      { algorithm: 'mldsa87-sha384', signer_id: 'cfo@cnsa2', seed_hex: pqSeed },
+      {
+        algorithm: 'ed25519+mldsa87-sha384',
+        signer_id: 'auditor@cnsa2',
+        ed25519_seed_hex: edSeed,
+        mldsa87_seed_hex: wrongPqSeed,
+      },
+    ]),
+  );
+  const pqQRes = verifyQuorumStateProofWithPolicy(
+    pqQuorumJson,
+    JSON.stringify({
+      'cfo@cnsa2': { algorithm: 'mldsa87', public_key_hex: fullPqEnv.public_key_hex },
+      'auditor@cnsa2': {
+        algorithm: 'ed25519+mldsa87',
+        ed25519_public_key_hex: fullHybEnv.ed25519_public_key_hex,
+        mldsa87_public_key_hex: wrongPqEnv.public_key_hex,
+      },
+    }),
+    2,
+    'cnsa2_strict',
+  );
+  assert.equal(pqQRes.valid, true, `unexpected errors: ${JSON.stringify(pqQRes.errors)}`);
+  assert.deepEqual(pqQRes.valid_signers, ['cfo@cnsa2', 'auditor@cnsa2']);
 });
 
 test('WasmCheckoutOutbox recomputes SHA-384 JCS digests and detects payload tampering', () => {

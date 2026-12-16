@@ -42,7 +42,7 @@ use crate::pqc_backend::{
     MlKem768DecapsulationKey, MlKem768EncapsulationKey, MlKem1024DecapsulationKey,
     MlKem1024EncapsulationKey, SlhDsaSha2_128sSigningKey, SlhDsaSha2_128sVerifyingKey,
 };
-use crate::sign::{generate_keypair, sign_event_hash, verify_event_signature};
+use crate::sign::{generate_keypair, sign_message, verify_message_signature};
 
 const NONCE_SIZE: usize = 12;
 const SALT_SIZE: usize = 16;
@@ -840,14 +840,18 @@ pub fn generate_agile_signing_keypair(
     }
 }
 
-/// Sign a 32-byte event-signing hash using an algorithm-tagged private key.
+/// Sign an arbitrary message slice using an algorithm-tagged private key.
+///
+/// Unlike [`agile_sign_event_hash`], this does not restrict messages to 32 bytes,
+/// allowing CNSA 2.0 Level 5 callers to sign full 48-byte `SHA-384` digests or
+/// domain-separated preimages directly without truncation.
 ///
 /// # Errors
 ///
 /// Returns [`CryptoError::SignatureError`] if required key components are missing
 /// or if signing fails.
-pub fn agile_sign_event_hash(
-    event_signing_hash: &[u8; 32],
+pub fn agile_sign_message(
+    message: &[u8],
     private_key: &AgileSigningPrivateKey,
 ) -> Result<AgileSignatureBundle, CryptoError> {
     match private_key.algorithm {
@@ -855,7 +859,7 @@ pub fn agile_sign_event_hash(
             let ed_priv = private_key.ed25519_private_key.as_ref().ok_or_else(|| {
                 CryptoError::SignatureError("Missing Ed25519 private key".to_string())
             })?;
-            let ed_sig = sign_event_hash(event_signing_hash, ed_priv)?;
+            let ed_sig = sign_message(message, ed_priv)?;
             Ok(AgileSignatureBundle {
                 algorithm: SignatureAlgorithm::Ed25519,
                 ed25519_signature: Some(ed_sig),
@@ -868,7 +872,7 @@ pub fn agile_sign_event_hash(
             Ok(AgileSignatureBundle {
                 algorithm: SignatureAlgorithm::MlDsa65,
                 ed25519_signature: None,
-                pq_signature: sk.sign(event_signing_hash)?,
+                pq_signature: sk.sign(message)?,
             })
         }
         SignatureAlgorithm::Ed25519MlDsa65 => {
@@ -876,12 +880,12 @@ pub fn agile_sign_event_hash(
                 CryptoError::SignatureError("Missing Ed25519 private key".to_string())
             })?;
             let seed = Zeroizing::new(seed_32(&private_key.pq_seed, "ML-DSA-65")?);
-            let ed_sig = sign_event_hash(event_signing_hash, ed_priv)?;
+            let ed_sig = sign_message(message, ed_priv)?;
             let sk = MlDsa65SigningKey::from_seed(&seed);
             Ok(AgileSignatureBundle {
                 algorithm: SignatureAlgorithm::Ed25519MlDsa65,
                 ed25519_signature: Some(ed_sig),
-                pq_signature: sk.sign(event_signing_hash)?,
+                pq_signature: sk.sign(message)?,
             })
         }
         SignatureAlgorithm::MlDsa87 => {
@@ -890,7 +894,7 @@ pub fn agile_sign_event_hash(
             Ok(AgileSignatureBundle {
                 algorithm: SignatureAlgorithm::MlDsa87,
                 ed25519_signature: None,
-                pq_signature: sk.sign(event_signing_hash)?,
+                pq_signature: sk.sign(message)?,
             })
         }
         SignatureAlgorithm::Ed25519MlDsa87 => {
@@ -898,12 +902,12 @@ pub fn agile_sign_event_hash(
                 CryptoError::SignatureError("Missing Ed25519 private key".to_string())
             })?;
             let seed = Zeroizing::new(seed_32(&private_key.pq_seed, "ML-DSA-87")?);
-            let ed_sig = sign_event_hash(event_signing_hash, ed_priv)?;
+            let ed_sig = sign_message(message, ed_priv)?;
             let sk = MlDsa87SigningKey::from_seed(&seed);
             Ok(AgileSignatureBundle {
                 algorithm: SignatureAlgorithm::Ed25519MlDsa87,
                 ed25519_signature: Some(ed_sig),
-                pq_signature: sk.sign(event_signing_hash)?,
+                pq_signature: sk.sign(message)?,
             })
         }
         SignatureAlgorithm::SlhDsaSha2_128s => {
@@ -911,31 +915,57 @@ pub fn agile_sign_event_hash(
             Ok(AgileSignatureBundle {
                 algorithm: SignatureAlgorithm::SlhDsaSha2_128s,
                 ed25519_signature: None,
-                pq_signature: sk.sign(event_signing_hash)?,
+                pq_signature: sk.sign(message)?,
             })
         }
         SignatureAlgorithm::Ed25519SlhDsaSha2_128s => {
             let ed_priv = private_key.ed25519_private_key.as_ref().ok_or_else(|| {
                 CryptoError::SignatureError("Missing Ed25519 private key".to_string())
             })?;
-            let ed_sig = sign_event_hash(event_signing_hash, ed_priv)?;
+            let ed_sig = sign_message(message, ed_priv)?;
             let sk = slh_dsa_signing_key_from_slice(&private_key.pq_seed)?;
             Ok(AgileSignatureBundle {
                 algorithm: SignatureAlgorithm::Ed25519SlhDsaSha2_128s,
                 ed25519_signature: Some(ed_sig),
-                pq_signature: sk.sign(event_signing_hash)?,
+                pq_signature: sk.sign(message)?,
             })
         }
     }
 }
 
-/// Verify an algorithm-tagged signature bundle against an algorithm-tagged public key.
+/// Sign a full 48-byte CNSA 2.0 `SHA-384` digest without truncation.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::SignatureError`] if required key components are missing
+/// or if signing fails.
+pub fn agile_sign_sha384_digest(
+    digest: &[u8; 48],
+    private_key: &AgileSigningPrivateKey,
+) -> Result<AgileSignatureBundle, CryptoError> {
+    agile_sign_message(digest, private_key)
+}
+
+/// Sign a 32-byte event-signing hash using an algorithm-tagged private key.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::SignatureError`] if required key components are missing
+/// or if signing fails.
+pub fn agile_sign_event_hash(
+    event_signing_hash: &[u8; 32],
+    private_key: &AgileSigningPrivateKey,
+) -> Result<AgileSignatureBundle, CryptoError> {
+    agile_sign_message(event_signing_hash, private_key)
+}
+
+/// Verify an algorithm-tagged signature bundle over an arbitrary message slice.
 ///
 /// Rejects algorithm mismatches, missing required components, and extraneous
 /// classical material on strict-PQC signatures.
 #[must_use]
-pub fn agile_verify_event_signature(
-    event_signing_hash: &[u8; 32],
+pub fn agile_verify_message_signature(
+    message: &[u8],
     signature: &AgileSignatureBundle,
     public_key: &AgileSigningPublicKey,
 ) -> bool {
@@ -953,7 +983,7 @@ pub fn agile_verify_event_signature(
             else {
                 return false;
             };
-            verify_event_signature(event_signing_hash, sig, pk)
+            verify_message_signature(message, sig, pk)
         }
         SignatureAlgorithm::MlDsa65 => {
             if signature.ed25519_signature.is_some() || public_key.ed25519_public_key.is_some() {
@@ -962,7 +992,7 @@ pub fn agile_verify_event_signature(
             let Ok(vk) = MlDsa65VerifyingKey::from_bytes(&public_key.pq_public_key) else {
                 return false;
             };
-            vk.verify(event_signing_hash, &signature.pq_signature).is_ok()
+            vk.verify(message, &signature.pq_signature).is_ok()
         }
         SignatureAlgorithm::Ed25519MlDsa65 => {
             let (Some(ed_sig), Some(ed_pk)) =
@@ -970,13 +1000,13 @@ pub fn agile_verify_event_signature(
             else {
                 return false;
             };
-            if !verify_event_signature(event_signing_hash, ed_sig, ed_pk) {
+            if !verify_message_signature(message, ed_sig, ed_pk) {
                 return false;
             }
             let Ok(vk) = MlDsa65VerifyingKey::from_bytes(&public_key.pq_public_key) else {
                 return false;
             };
-            vk.verify(event_signing_hash, &signature.pq_signature).is_ok()
+            vk.verify(message, &signature.pq_signature).is_ok()
         }
         SignatureAlgorithm::MlDsa87 => {
             if signature.ed25519_signature.is_some() || public_key.ed25519_public_key.is_some() {
@@ -985,7 +1015,7 @@ pub fn agile_verify_event_signature(
             let Ok(vk) = MlDsa87VerifyingKey::from_bytes(&public_key.pq_public_key) else {
                 return false;
             };
-            vk.verify(event_signing_hash, &signature.pq_signature).is_ok()
+            vk.verify(message, &signature.pq_signature).is_ok()
         }
         SignatureAlgorithm::Ed25519MlDsa87 => {
             let (Some(ed_sig), Some(ed_pk)) =
@@ -993,13 +1023,13 @@ pub fn agile_verify_event_signature(
             else {
                 return false;
             };
-            if !verify_event_signature(event_signing_hash, ed_sig, ed_pk) {
+            if !verify_message_signature(message, ed_sig, ed_pk) {
                 return false;
             }
             let Ok(vk) = MlDsa87VerifyingKey::from_bytes(&public_key.pq_public_key) else {
                 return false;
             };
-            vk.verify(event_signing_hash, &signature.pq_signature).is_ok()
+            vk.verify(message, &signature.pq_signature).is_ok()
         }
         SignatureAlgorithm::SlhDsaSha2_128s => {
             if signature.ed25519_signature.is_some() || public_key.ed25519_public_key.is_some() {
@@ -1008,7 +1038,7 @@ pub fn agile_verify_event_signature(
             let Ok(vk) = SlhDsaSha2_128sVerifyingKey::from_bytes(&public_key.pq_public_key) else {
                 return false;
             };
-            vk.verify(event_signing_hash, &signature.pq_signature).is_ok()
+            vk.verify(message, &signature.pq_signature).is_ok()
         }
         SignatureAlgorithm::Ed25519SlhDsaSha2_128s => {
             let (Some(ed_sig), Some(ed_pk)) =
@@ -1016,15 +1046,38 @@ pub fn agile_verify_event_signature(
             else {
                 return false;
             };
-            if !verify_event_signature(event_signing_hash, ed_sig, ed_pk) {
+            if !verify_message_signature(message, ed_sig, ed_pk) {
                 return false;
             }
             let Ok(vk) = SlhDsaSha2_128sVerifyingKey::from_bytes(&public_key.pq_public_key) else {
                 return false;
             };
-            vk.verify(event_signing_hash, &signature.pq_signature).is_ok()
+            vk.verify(message, &signature.pq_signature).is_ok()
         }
     }
+}
+
+/// Verify an algorithm-tagged signature bundle over a full 48-byte CNSA 2.0 `SHA-384` digest.
+#[must_use]
+pub fn agile_verify_sha384_digest(
+    digest: &[u8; 48],
+    signature: &AgileSignatureBundle,
+    public_key: &AgileSigningPublicKey,
+) -> bool {
+    agile_verify_message_signature(digest, signature, public_key)
+}
+
+/// Verify an algorithm-tagged signature bundle against an algorithm-tagged public key.
+///
+/// Rejects algorithm mismatches, missing required components, and extraneous
+/// classical material on strict-PQC signatures.
+#[must_use]
+pub fn agile_verify_event_signature(
+    event_signing_hash: &[u8; 32],
+    signature: &AgileSignatureBundle,
+    public_key: &AgileSigningPublicKey,
+) -> bool {
+    agile_verify_message_signature(event_signing_hash, signature, public_key)
 }
 
 fn agile_pop_challenge(public_key: &AgileSigningPublicKey) -> Result<[u8; 32], CryptoError> {

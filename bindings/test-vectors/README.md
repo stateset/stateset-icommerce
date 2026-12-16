@@ -24,6 +24,15 @@ diverge bindings from each other. With it, any divergence is a CI failure.
 - `audit-bundle-v1.json` — trust-kernel audit-bundle and signed-checkpoint
   vectors. The Rust verifier and the independent JavaScript verifier at
   `scripts/ci/audit_bundle_verifier.mjs` consume the same cases.
+- `state-proof-cnsa2-v1.json` — unsigned CNSA 2.0 `SHA-384` + RFC 8785 JCS
+  store state proof Merkle tree vector (including GL trial balance checks).
+- `signed-state-proof-ed25519-v1.json` — classical Ed25519 signed state proof
+  vector.
+- `quorum-state-proof-ed25519-v1.json` — classical 2-of-3 Ed25519 quorum state
+  proof vector.
+- `quorum-state-proof-mldsa87-cnsa2-v1.json` — pure CNSA 2.0 Level 5 FIPS 204
+  `ML-DSA-87` over full 48-byte `SHA-384` (`mldsa87-sha384`) 2-of-3 quorum state
+  proof vector verified under `cnsa2_strict`.
 
 ## Format
 

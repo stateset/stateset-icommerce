@@ -55,6 +55,9 @@ critical fix target), supported-versions table, and historical advisories.
 The Verifiable Encrypted Signatures protocol underpins the audit log,
 event sync, and agent commerce primitives.
 
+- [Post-Quantum Cryptography (CNSA 2.0)](post-quantum.md) — algorithm matrix,
+  full 48-byte `SHA-384` state proofs, PQ quorums, PQ audit checkpoints, strict
+  policy enforcement, and deployment caveats.
 - [VES v1.0 Specification](ves.md) — full protocol spec, hashing
   domains, signing scheme, encryption AAD construction.
 - [Security Architecture](architecture.md) — broader security model.

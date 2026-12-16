@@ -222,23 +222,38 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ExportStateProofQuery {
-    /// Optional signing mode: `"true"` / `"1"` / `"ed25519"` signs with Ed25519
-    /// (`STATESET_STATE_PROOF_SIGNING_KEY_HEX`), or `"mldsa87"` signs with pure
-    /// CNSA 2.0 FIPS 204 Level 5 ML-DSA-87 (`STATESET_STATE_PROOF_MLDSA87_SEED_HEX`).
+    /// Optional signing mode:
+    /// - `"mldsa87-sha384"`: full 48-byte `SHA-384` CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` (`STATESET_STATE_PROOF_MLDSA87_SEED_HEX`)
+    /// - `"ed25519+mldsa87-sha384"` / `"hybrid-sha384"`: full 48-byte `SHA-384` hybrid Ed25519 + ML-DSA-87
+    /// - `"mldsa87"`: legacy 32-byte-truncated ML-DSA-87 (rejected when `STATESET_SECURITY_PROFILE=cnsa-2.0`)
+    /// - `"true"` / `"1"` / `"ed25519"`: classical Ed25519 (rejected when `STATESET_SECURITY_PROFILE=cnsa-2.0`)
     #[serde(default)]
     pub sign: Option<String>,
+}
+
+fn is_http_cnsa2_strict_enabled() -> bool {
+    let profile_strict = std::env::var("STATESET_SECURITY_PROFILE")
+        .map(|v| {
+            let norm = v.trim().to_ascii_lowercase();
+            norm == "cnsa-2.0" || norm == "cnsa2" || norm == "cnsa2_strict"
+        })
+        .unwrap_or(false);
+    let flag_strict = std::env::var("STATESET_KERNEL_CNSA2_STRICT")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    profile_strict || flag_strict
 }
 
 /// `GET /api/v1/kernel/state-proof` — export an offline-verifiable CNSA 2.0
 /// (`SHA-384`) Merkle state proof bundle over the store's audit chain, orders,
 /// inventory, and General Ledger trial balance.
 ///
-/// Pass `?sign=true` / `?sign=ed25519` for Ed25519 attestation or
-/// `?sign=mldsa87` for pure CNSA 2.0 FIPS 204 Level 5 ML-DSA-87 attestation
-/// (`{ public_key_hex, signed_state_proof }`; fails closed with `400` if key unset).
+/// Pass `?sign=mldsa87-sha384` or `?sign=ed25519+mldsa87-sha384` for strict CNSA 2.0
+/// Level 5 attestation over the full 48-byte `SHA-384` digest (or legacy `?sign=mldsa87`
+/// / `?sign=ed25519` when strict CNSA 2.0 mode is not enabled).
 #[utoipa::path(get, operation_id = "kernel_export_state_proof", path = "/api/v1/kernel/state-proof", tag = "kernel",
     params(ExportStateProofQuery),
-    responses((status = 200, description = "Verifiable CNSA 2.0 (SHA-384) store state proof or signed envelope (Ed25519 / ML-DSA-87)"),
+    responses((status = 200, description = "Verifiable CNSA 2.0 (SHA-384) store state proof or signed envelope (ML-DSA-87 / Hybrid / Ed25519)"),
         (status = 400, body = ErrorBody), (status = 500, body = ErrorBody)))]
 #[tracing::instrument(skip(state, headers))]
 pub(crate) async fn export_state_proof(
@@ -247,19 +262,18 @@ pub(crate) async fn export_state_proof(
     Query(query): Query<ExportStateProofQuery>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
     let tenant_id = tenant_id_from_headers(&headers);
-    let sign_mode = query.sign.as_deref().map(str::trim).unwrap_or("");
-    let seed_hex = if sign_mode.eq_ignore_ascii_case("mldsa87") {
-        std::env::var("STATESET_STATE_PROOF_MLDSA87_SEED_HEX").ok()
-    } else {
-        std::env::var("STATESET_STATE_PROOF_SIGNING_KEY_HEX").ok()
-    };
+    let ed_seed_hex = std::env::var("STATESET_STATE_PROOF_SIGNING_KEY_HEX").ok();
+    let pqc_seed_hex = std::env::var("STATESET_STATE_PROOF_MLDSA87_SEED_HEX").ok();
     let signer_id = std::env::var("STATESET_STATE_PROOF_SIGNER_ID").ok();
-    let value = export_state_proof_with_signing(
+    let strict_cnsa2 = is_http_cnsa2_strict_enabled();
+    let value = export_state_proof_with_signing_opts(
         &state,
         tenant_id,
         query.sign.as_deref(),
-        seed_hex,
+        ed_seed_hex,
+        pqc_seed_hex,
         signer_id,
+        strict_cnsa2,
     )
     .await?;
     Ok(Json(value))
@@ -271,14 +285,23 @@ pub struct VerifyQuorumStateProofRequest {
     /// Quorum-signed CNSA 2.0 (`SHA-384`) state proof bundle (`QuorumSignedStateProof`).
     #[schema(value_type = Object)]
     pub quorum_state_proof: serde_json::Value,
-    /// Map of trusted `signer_id` to 64-character hex Ed25519 public key.
+    /// Legacy map of trusted `signer_id` to 64-character hex Ed25519 public key.
+    #[serde(default)]
     pub trusted_keys: std::collections::BTreeMap<String, String>,
+    /// Optional algorithm-agile trusted key registry (`{ [signer_id]: { algorithm: "mldsa87" | "ed25519+mldsa87" | "ed25519", ... } }`).
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub trusted_pqc_keys: Option<serde_json::Value>,
+    /// Optional minimum security policy: `"legacy_compatible"`, `"post_quantum_required"`, or `"cnsa2_strict"`.
+    #[serde(default)]
+    pub security_policy: Option<String>,
     /// Minimum number of distinct valid trusted signer attestations required (defaults to `2`).
     pub required_threshold: Option<usize>,
 }
 
-/// `POST /api/v1/kernel/state-proof/verify-quorum` — verify an M-of-N Ed25519
-/// quorum-signed CNSA 2.0 (`SHA-384`) store state proof completely offline.
+/// `POST /api/v1/kernel/state-proof/verify-quorum` — verify an algorithm-agile M-of-N
+/// (Ed25519, pure CNSA 2.0 Level 5 ML-DSA-87, or Hybrid) quorum-signed state proof
+/// completely offline with optional CNSA 2.0 strict policy enforcement.
 #[utoipa::path(post, operation_id = "kernel_verify_quorum_state_proof", path = "/api/v1/kernel/state-proof/verify-quorum", tag = "kernel",
     request_body = VerifyQuorumStateProofRequest,
     responses((status = 200, description = "Quorum state proof verified valid"),
@@ -292,10 +315,34 @@ pub(crate) async fn verify_quorum_state_proof(
     let quorum = serde_json::from_value(req.quorum_state_proof)
         .map_err(|err| HttpError::BadRequest(format!("invalid quorum_state_proof JSON: {err}")))?;
     let required_threshold = req.required_threshold.unwrap_or(2);
-    let report = stateset_embedded::KernelAudit::verify_quorum_state_proof_hex(
+    let policy = match req.security_policy.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => raw
+            .parse::<stateset_embedded::StateProofSecurityPolicy>()
+            .map_err(|err| HttpError::BadRequest(err.to_string()))?,
+        _ if is_http_cnsa2_strict_enabled() => {
+            stateset_embedded::StateProofSecurityPolicy::Cnsa2Strict
+        }
+        _ => stateset_embedded::StateProofSecurityPolicy::LegacyCompatible,
+    };
+
+    let mut trusted: std::collections::BTreeMap<String, stateset_embedded::QuorumTrustedKey> = req
+        .trusted_keys
+        .into_iter()
+        .map(|(k, v)| (k, stateset_embedded::QuorumTrustedKey::Ed25519 { public_key_hex: v }))
+        .collect();
+    if let Some(pqc_val) = req.trusted_pqc_keys {
+        let parsed: std::collections::BTreeMap<String, stateset_embedded::QuorumTrustedKey> =
+            serde_json::from_value(pqc_val).map_err(|err| {
+                HttpError::BadRequest(format!("invalid trusted_pqc_keys JSON: {err}"))
+            })?;
+        trusted.extend(parsed);
+    }
+
+    let report = stateset_embedded::KernelAudit::verify_quorum_state_proof_with_policy(
         &quorum,
-        &req.trusted_keys,
+        &trusted,
         required_threshold,
+        policy,
     )
     .map_err(|err| HttpError::BadRequest(err.to_string()))?;
     let status = if report.valid { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
@@ -305,6 +352,7 @@ pub(crate) async fn verify_quorum_state_proof(
     Ok((status, Json(body)))
 }
 
+#[cfg(test)]
 async fn export_state_proof_with_signing(
     state: &AppState,
     tenant_id: Option<String>,
@@ -312,12 +360,35 @@ async fn export_state_proof_with_signing(
     seed_hex: Option<String>,
     signer_id: Option<String>,
 ) -> Result<serde_json::Value, HttpError> {
+    let is_pqc = sign.is_some_and(|s| s.trim().to_ascii_lowercase().contains("mldsa87"));
+    let (ed_seed, pqc_seed) = if is_pqc { (None, seed_hex) } else { (seed_hex, None) };
+    export_state_proof_with_signing_opts(
+        state, tenant_id, sign, ed_seed, pqc_seed, signer_id, false,
+    )
+    .await
+}
+
+async fn export_state_proof_with_signing_opts(
+    state: &AppState,
+    tenant_id: Option<String>,
+    sign: Option<&str>,
+    ed_seed_hex: Option<String>,
+    pqc_seed_hex: Option<String>,
+    signer_id: Option<String>,
+    strict_cnsa2: bool,
+) -> Result<serde_json::Value, HttpError> {
     let store_id = tenant_id.clone();
     let sign_norm = sign.map(|s| s.trim().to_ascii_lowercase());
     match sign_norm.as_deref() {
         None | Some("" | "false" | "0") => {}
         Some("true" | "1" | "ed25519") => {
-            let seed_hex = seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            if strict_cnsa2 {
+                return Err(HttpError::BadRequest(
+                    "CNSA 2.0 strict mode rejects classical-only Ed25519 state proof signing; use sign=mldsa87-sha384 or sign=ed25519+mldsa87-sha384"
+                        .into(),
+                ));
+            }
+            let seed_hex = ed_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
                 HttpError::BadRequest(
                     "Ed25519 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_SIGNING_KEY_HEX"
                         .into(),
@@ -348,7 +419,13 @@ async fn export_state_proof_with_signing(
                 .await;
         }
         Some("mldsa87") => {
-            let seed_hex = seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            if strict_cnsa2 {
+                return Err(HttpError::BadRequest(
+                    "CNSA 2.0 strict mode rejects legacy truncated 'mldsa87'; use sign=mldsa87-sha384 or sign=ed25519+mldsa87-sha384"
+                        .into(),
+                ));
+            }
+            let seed_hex = pqc_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
                 HttpError::BadRequest(
                     "ML-DSA-87 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_MLDSA87_SEED_HEX"
                         .into(),
@@ -378,9 +455,80 @@ async fn export_state_proof_with_signing(
                 })
                 .await;
         }
+        Some("mldsa87-sha384" | "cnsa2") => {
+            let seed_hex = pqc_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "ML-DSA-87 SHA-384 state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_MLDSA87_SEED_HEX"
+                        .into(),
+                )
+            })?;
+            let signer = signer_id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("node:{}", store_id.as_deref().unwrap_or("default")));
+            return state
+                .run_blocking(tenant_id.as_deref(), move |commerce| {
+                    let (public_key_hex, signed_state_proof) = commerce
+                        .export_signed_state_proof_mldsa87_sha384_hex(
+                            store_id.as_deref(),
+                            signer,
+                            &seed_hex,
+                        )
+                        .map_err(|err| match err {
+                            stateset_core::CommerceError::ValidationError(msg) => {
+                                HttpError::BadRequest(msg)
+                            }
+                            other => HttpError::from(other),
+                        })?;
+                    Ok(serde_json::json!({
+                        "public_key_hex": public_key_hex,
+                        "signed_state_proof": signed_state_proof,
+                    }))
+                })
+                .await;
+        }
+        Some("ed25519+mldsa87-sha384" | "hybrid-sha384") => {
+            let ed_seed = ed_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "Hybrid state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_SIGNING_KEY_HEX"
+                        .into(),
+                )
+            })?;
+            let pq_seed = pqc_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "Hybrid state proof signing requires a 64-char hex seed in STATESET_STATE_PROOF_MLDSA87_SEED_HEX"
+                        .into(),
+                )
+            })?;
+            let signer = signer_id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("node:{}", store_id.as_deref().unwrap_or("default")));
+            return state
+                .run_blocking(tenant_id.as_deref(), move |commerce| {
+                    let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof) =
+                        commerce
+                            .export_signed_state_proof_hybrid_sha384_hex(
+                                store_id.as_deref(),
+                                signer,
+                                &ed_seed,
+                                &pq_seed,
+                            )
+                            .map_err(|err| match err {
+                                stateset_core::CommerceError::ValidationError(msg) => {
+                                    HttpError::BadRequest(msg)
+                                }
+                                other => HttpError::from(other),
+                            })?;
+                    Ok(serde_json::json!({
+                        "ed25519_public_key_hex": ed25519_public_key_hex,
+                        "mldsa87_public_key_hex": mldsa87_public_key_hex,
+                        "signed_state_proof": signed_state_proof,
+                    }))
+                })
+                .await;
+        }
         Some(other) => {
             return Err(HttpError::BadRequest(format!(
-                "unsupported state proof sign mode '{other}' (expected true, ed25519, or mldsa87)"
+                "unsupported state proof sign mode '{other}' (expected mldsa87-sha384, ed25519+mldsa87-sha384, mldsa87, ed25519, or true)"
             )));
         }
     }
@@ -895,5 +1043,135 @@ mod tests {
         .await;
         assert_eq!(short_status, StatusCode::UNPROCESSABLE_ENTITY, "short: {short_body}");
         assert_eq!(short_body["valid"], false);
+
+        // 5. CNSA 2.0 strict mode rejects classical ed25519 and legacy truncated mldsa87 signing
+        let strict_ed_err = export_state_proof_with_signing_opts(
+            &state,
+            None,
+            Some("ed25519"),
+            Some("42".repeat(32)),
+            None,
+            Some("operator:strict".into()),
+            true,
+        )
+        .await
+        .expect_err("strict mode must reject ed25519");
+        assert!(matches!(strict_ed_err, HttpError::BadRequest(_)));
+
+        let strict_legacy_pqc_err = export_state_proof_with_signing_opts(
+            &state,
+            None,
+            Some("mldsa87"),
+            None,
+            Some("55".repeat(32)),
+            Some("operator:strict".into()),
+            true,
+        )
+        .await
+        .expect_err("strict mode must reject legacy truncated mldsa87");
+        assert!(matches!(strict_legacy_pqc_err, HttpError::BadRequest(_)));
+
+        // 6. Full 48-byte SHA-384 ML-DSA-87 + Hybrid export pass CNSA 2.0 strict mode
+        let full_pqc_payload = export_state_proof_with_signing_opts(
+            &state,
+            None,
+            Some("mldsa87-sha384"),
+            None,
+            Some("55".repeat(32)),
+            Some("operator:cnsa2-l5".into()),
+            true,
+        )
+        .await
+        .expect("mldsa87-sha384 export");
+        assert_eq!(full_pqc_payload["signed_state_proof"]["signature_algorithm"], "mldsa87-sha384");
+
+        let full_hybrid_payload = export_state_proof_with_signing_opts(
+            &state,
+            None,
+            Some("ed25519+mldsa87-sha384"),
+            Some("42".repeat(32)),
+            Some("55".repeat(32)),
+            Some("operator:hybrid-l5".into()),
+            true,
+        )
+        .await
+        .expect("hybrid-sha384 export");
+        assert_eq!(
+            full_hybrid_payload["signed_state_proof"]["signature_algorithm"],
+            "ed25519+mldsa87-sha384"
+        );
+
+        // 7. POST /api/v1/kernel/state-proof/verify-quorum with pure ML-DSA-87 under cnsa2_strict -> 200 OK
+        let pq_sig = &full_pqc_payload["signed_state_proof"];
+        let pq_quorum_req = json!({
+            "quorum_state_proof": {
+                "proof": pq_sig["proof"],
+                "threshold": 1,
+                "signatures": [{
+                    "signer_id": pq_sig["signer_id"],
+                    "signature_algorithm": pq_sig["signature_algorithm"],
+                    "signature_hex": pq_sig["signature_hex"],
+                    "signed_at": pq_sig["signed_at"]
+                }]
+            },
+            "trusted_pqc_keys": {
+                "operator:cnsa2-l5": {
+                    "algorithm": "mldsa87",
+                    "public_key_hex": full_pqc_payload["public_key_hex"]
+                }
+            },
+            "security_policy": "cnsa2_strict",
+            "required_threshold": 1
+        });
+        let (pq_q_status, pq_q_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/state-proof/verify-quorum")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(pq_quorum_req.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(pq_q_status, StatusCode::OK, "pq quorum verify: {pq_q_body}");
+        assert_eq!(pq_q_body["valid"], true);
+
+        // Classical Ed25519 quorum is rejected with 422 when security_policy = cnsa2_strict
+        let mut strict_classical_req = json!({
+            "quorum_state_proof": {
+                "proof": sig_entry["proof"],
+                "threshold": 1,
+                "signatures": [{
+                    "signer_id": sig_entry["signer_id"],
+                    "signature_algorithm": sig_entry["signature_algorithm"],
+                    "signature_hex": sig_entry["signature_hex"],
+                    "signed_at": sig_entry["signed_at"]
+                }]
+            },
+            "trusted_keys": {
+                "operator:http-node": signed_payload["public_key_hex"]
+            },
+            "security_policy": "cnsa2_strict",
+            "required_threshold": 1
+        });
+        let (strict_c_status, strict_c_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/state-proof/verify-quorum")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(strict_classical_req.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            strict_c_status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "cnsa2_strict must reject classical quorum: {strict_c_body}"
+        );
+        assert_eq!(strict_c_body["valid"], false);
+        let _ = &mut strict_classical_req;
     }
 }

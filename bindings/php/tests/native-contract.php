@@ -67,6 +67,59 @@ try {
     check($reopened->customers()->get($id)->first_name === 'Ada', 'Committed data was not durable');
     check($reopened->inventory()->getBySku('NATIVE-CONTRACT')->quantity_on_hand === 12,
         'Inventory was not durable');
+
+    // Live SQLite CNSA 2.0 Level 5 state proof export & offline verification
+    $proofJson = $reopened->exportStateProof('store:php-contract');
+    $proofReport = json_decode(StateSet\Crypto::verifyStateProof($proofJson), true, 512, JSON_THROW_ON_ERROR);
+    check($proofReport['valid'] === true, 'Live exported CNSA 2.0 state proof failed verification');
+
+    $pqSeed = str_repeat('55', 32);
+    $edSeed = str_repeat('77', 32);
+    $pqEnv = json_decode(
+        $reopened->exportSignedStateProofMldsa87Sha384('php:cnsa2-node', $pqSeed, 'store:php-contract'),
+        true,
+        512,
+        JSON_THROW_ON_ERROR,
+    );
+    check(
+        $pqEnv['signed_state_proof']['signature_algorithm'] === 'mldsa87-sha384',
+        'Expected full 48-byte mldsa87-sha384 signature algorithm',
+    );
+    $pqReport = json_decode(
+        StateSet\Crypto::verifySignedStateProofMldsa87WithPolicy(
+            json_encode($pqEnv['signed_state_proof'], JSON_THROW_ON_ERROR),
+            $pqEnv['public_key_hex'],
+            'cnsa2_strict',
+        ),
+        true,
+        512,
+        JSON_THROW_ON_ERROR,
+    );
+    check($pqReport['valid'] === true, 'Live ML-DSA-87 SHA-384 state proof failed cnsa2_strict');
+
+    $hybEnv = json_decode(
+        $reopened->exportSignedStateProofHybridSha384('php:hybrid-node', $edSeed, $pqSeed, 'store:php-contract'),
+        true,
+        512,
+        JSON_THROW_ON_ERROR,
+    );
+    check(
+        $hybEnv['signed_state_proof']['signature_algorithm'] === 'ed25519+mldsa87-sha384',
+        'Expected full 48-byte ed25519+mldsa87-sha384 signature algorithm',
+    );
+    $hybReport = json_decode(
+        StateSet\Crypto::verifySignedStateProofHybridWithPolicy(
+            json_encode($hybEnv['signed_state_proof'], JSON_THROW_ON_ERROR),
+            $hybEnv['ed25519_public_key_hex'],
+            $hybEnv['mldsa87_public_key_hex'],
+            'cnsa2_strict',
+        ),
+        true,
+        512,
+        JSON_THROW_ON_ERROR,
+    );
+    check($hybReport['valid'] === true, 'Live hybrid SHA-384 state proof failed cnsa2_strict');
+
     unset($reopened, $customer, $copy, $item);
 } finally {
     foreach ([$database, $database . '-wal', $database . '-shm'] as $file) {
