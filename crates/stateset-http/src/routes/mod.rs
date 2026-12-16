@@ -78,7 +78,7 @@ use crate::idempotency::{IdempotencyLayer, idempotency};
 use crate::state::AppState;
 
 /// Default request timeout for all API endpoints (30 seconds).
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default maximum accepted request body size for extractor-based endpoints (1 `MiB`).
 pub const DEFAULT_REQUEST_BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
@@ -107,6 +107,17 @@ pub fn api_router_with_idempotency(
     max_body_bytes: usize,
     idempotency_layer: IdempotencyLayer,
 ) -> Router<AppState> {
+    api_router_with_options(max_body_bytes, idempotency_layer, DEFAULT_REQUEST_TIMEOUT)
+}
+
+/// Build the full API router with explicit body limit, idempotency layer, and
+/// request timeout duration.
+#[allow(deprecated)]
+pub fn api_router_with_options(
+    max_body_bytes: usize,
+    idempotency_layer: IdempotencyLayer,
+    request_timeout: Duration,
+) -> Router<AppState> {
     Router::new()
         .merge(health::router())
         .nest("/api/v1", v1_router())
@@ -115,7 +126,7 @@ pub fn api_router_with_idempotency(
         .layer(from_fn_with_state(idempotency_layer, idempotency))
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(CompressionLayer::new())
-        .layer(TimeoutLayer::new(REQUEST_TIMEOUT))
+        .layer(TimeoutLayer::new(request_timeout))
         .layer(axum::middleware::from_fn(crate::middleware::track_http_metrics))
 }
 

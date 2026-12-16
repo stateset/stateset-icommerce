@@ -101,7 +101,13 @@ fn request_origin_and_domain(headers: &HeaderMap) -> (String, String) {
         })
         .unwrap_or("localhost:3000");
 
-    let domain = raw_host.split(':').next().unwrap_or("localhost").to_string();
+    // Extract hostname cleanly for bracketed IPv6 literals (`[::1]:3000`, `[::1]`)
+    // as well as standard `host:port` / `host` headers.
+    let domain = if let Some(rest) = raw_host.strip_prefix('[') {
+        rest.split(']').next().filter(|s| !s.is_empty()).unwrap_or("localhost").to_string()
+    } else {
+        raw_host.split(':').next().filter(|s| !s.is_empty()).unwrap_or("localhost").to_string()
+    };
     let scheme =
         if matches!(domain.as_str(), "localhost" | "127.0.0.1" | "::1") { "http" } else { "https" };
     (format!("{scheme}://{raw_host}"), domain)
@@ -109,6 +115,15 @@ fn request_origin_and_domain(headers: &HeaderMap) -> (String, String) {
 
 /// `GET /.well-known/poppy.json` — Personal Agent Protocol (Poppy v1.0)
 /// discovery manifest for Meta Muse, Instinct, and other personal AI agents.
+#[utoipa::path(
+    get,
+    operation_id = "health_poppy_manifest",
+    path = "/.well-known/poppy.json",
+    tag = "health",
+    responses(
+        (status = 200, description = "Personal Agent Protocol (Poppy v1.0) discovery manifest"),
+    )
+)]
 #[tracing::instrument(skip(headers))]
 pub(crate) async fn poppy_manifest(headers: HeaderMap) -> Json<serde_json::Value> {
     let (origin, domain) = request_origin_and_domain(&headers);
@@ -151,6 +166,15 @@ pub(crate) async fn poppy_manifest(headers: HeaderMap) -> Json<serde_json::Value
 
 /// `GET /.well-known/oauth-protected-resource` — RFC 9728 `OAuth` 2.0 Protected
 /// Resource Metadata for Meta Muse, Instinct, and `OAuth`/`DPoP` personal agents.
+#[utoipa::path(
+    get,
+    operation_id = "health_oauth_protected_resource",
+    path = "/.well-known/oauth-protected-resource",
+    tag = "health",
+    responses(
+        (status = 200, description = "RFC 9728 OAuth 2.0 Protected Resource Metadata"),
+    )
+)]
 #[tracing::instrument(skip(headers))]
 pub(crate) async fn oauth_protected_resource(headers: HeaderMap) -> Json<serde_json::Value> {
     let (origin, _domain) = request_origin_and_domain(&headers);
@@ -177,8 +201,12 @@ pub(crate) async fn oauth_protected_resource(headers: HeaderMap) -> Json<serde_j
 )]
 #[tracing::instrument(skip(state))]
 pub(crate) async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<ReadyResponse>) {
-    // Try a lightweight operation to verify DB is reachable.
-    let database_connected = state.commerce().orders().count(Default::default()).is_ok();
+    // Run the lightweight connectivity check on Tokio's blocking pool so it
+    // never stalls async workers on SQLite or panics on PostgreSQL's sync bridge.
+    let database_connected = state
+        .run_blocking_default(|commerce| Ok(commerce.orders().count(Default::default()).is_ok()))
+        .await
+        .unwrap_or(false);
     let (status, body) = readiness_response(database_connected);
     (status, Json(body))
 }
@@ -197,9 +225,12 @@ pub(crate) async fn readiness(State(state): State<AppState>) -> (StatusCode, Jso
 pub(crate) async fn deep_health(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
-    // Verify DB connectivity by executing a trivial query
+    // Verify DB connectivity on the blocking pool by executing a trivial query.
     let start = std::time::Instant::now();
-    let db_ok = state.commerce().orders().count(Default::default()).is_ok();
+    let db_ok = state
+        .run_blocking_default(|commerce| Ok(commerce.orders().count(Default::default()).is_ok()))
+        .await
+        .unwrap_or(false);
     let db_latency_ms = start.elapsed().as_millis() as u64;
 
     let metrics = state.commerce().metrics_snapshot();
@@ -2597,5 +2628,36 @@ mod tests {
         assert_eq!(parsed["resource"], "https://shop.example.com");
         assert_eq!(parsed["authorization_servers"][0], "https://shop.example.com");
         assert_eq!(parsed["dpop_signing_alg_values_supported"][0], "ES256");
+    }
+
+    #[test]
+    fn request_origin_and_domain_handles_ipv6_loopback_and_host_ports() {
+        let mut ipv6_port = HeaderMap::new();
+        ipv6_port.insert(header::HOST, "[::1]:3000".parse().unwrap());
+        assert_eq!(
+            request_origin_and_domain(&ipv6_port),
+            ("http://[::1]:3000".to_string(), "::1".to_string())
+        );
+
+        let mut ipv6_bare = HeaderMap::new();
+        ipv6_bare.insert(header::HOST, "[::1]".parse().unwrap());
+        assert_eq!(
+            request_origin_and_domain(&ipv6_bare),
+            ("http://[::1]".to_string(), "::1".to_string())
+        );
+
+        let mut ipv4_loopback = HeaderMap::new();
+        ipv4_loopback.insert(header::HOST, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(
+            request_origin_and_domain(&ipv4_loopback),
+            ("http://127.0.0.1:8080".to_string(), "127.0.0.1".to_string())
+        );
+
+        let mut public_host = HeaderMap::new();
+        public_host.insert(header::HOST, "api.stateset.com:443".parse().unwrap());
+        assert_eq!(
+            request_origin_and_domain(&public_host),
+            ("https://api.stateset.com:443".to_string(), "api.stateset.com".to_string())
+        );
     }
 }

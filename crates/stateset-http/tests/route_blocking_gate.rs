@@ -39,6 +39,17 @@ fn route_handlers_do_not_call_the_sync_engine_on_runtime_threads() {
         if direct > allowed {
             violations.push(format!("{name}: {direct} direct commerce_for_tenant call(s)"));
         }
+        // Also prevent handlers from calling synchronous repository methods via
+        // `state.commerce()` on Tokio worker threads (only in-memory
+        // `metrics_snapshot()` is non-blocking).
+        let direct_default = production.matches("state.commerce().").count();
+        let allowed_metrics = production.matches("state.commerce().metrics_snapshot()").count();
+        if direct_default > allowed_metrics {
+            violations.push(format!(
+                "{name}: {} direct non-metrics state.commerce() call(s)",
+                direct_default - allowed_metrics
+            ));
+        }
     }
     assert!(
         violations.is_empty(),

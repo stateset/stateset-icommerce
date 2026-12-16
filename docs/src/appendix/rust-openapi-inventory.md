@@ -16,8 +16,8 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | OpenAPI version | `3.1.0` |
 | API title | StateSet Commerce API |
 | API version | `1.0.4` |
-| Paths | 410 |
-| Operations | 542 |
+| Paths | 412 |
+| Operations | 544 |
 | Schemas | 499 |
 | Tags | 67 |
 
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | Method | Operations |
 | --- | --- |
 | DELETE | 26 |
-| GET | 213 |
+| GET | 215 |
 | PATCH | 14 |
 | POST | 274 |
 | PUT | 15 |
@@ -55,7 +55,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `fulfillment` | 13 | Outbound fulfillment: waves, pick tasks, pack tasks and cartons, ship tasks |
 | `general_ledger` | 22 | Chart of accounts, journal entries, accounting periods, and financial reports (trial balance, balance sheet, income statement) |
 | `gift_cards` | 6 | Gift card management |
-| `health` | 5 | Health check endpoints |
+| `health` | 7 | Health check endpoints |
 | `inbound_shipments` | 7 | Inbound shipment receiving |
 | `integration_field_mappings` | 8 | Integration field-level mappings |
 | `integration_mappings` | 7 | External integration record mappings |
@@ -107,6 +107,10 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 
 | Method | Path | Tags | Operation ID | Summary |
 | --- | --- | --- | --- | --- |
+| `GET` | `/.well-known/oauth-protected-resource` | `health` | `health_oauth_protected_resource` | `GET /.well-known/oauth-protected-resource` — RFC 9728 `OAuth` 2.0 Protected
+Resource Metadata for Meta Muse, Instinct, and `OAuth`/`DPoP` personal agents. |
+| `GET` | `/.well-known/poppy.json` | `health` | `health_poppy_manifest` | `GET /.well-known/poppy.json` — Personal Agent Protocol (Poppy v1.0)
+discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `GET` | `/api/v1/a2a/credit` | `a2a` | `list_terms` | `GET /api/v1/a2a/credit` |
 | `POST` | `/api/v1/a2a/credit` | `a2a` | `create_terms` | `POST /api/v1/a2a/credit` |
 | `GET` | `/api/v1/a2a/credit/{id}` | `a2a` | `get_terms` | `GET /api/v1/a2a/credit/:id` |
