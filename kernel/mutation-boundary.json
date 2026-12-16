@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:f331885cffa3cdec373dbb5dabf0eaba62f9623c4509f1c11691582921786ceb",
+  "digest": "sha256:7f19f6eefd33d2f92b5dbdfa9ca1f4943a7d659454821a73b40cef4f9126cfc1",
   "counts": {
-    "total": 1076,
-    "readOnly": 552,
+    "total": 1078,
+    "readOnly": 554,
     "mutations": 524,
     "governed": 522,
     "governedComposite": 2,
@@ -1890,6 +1890,13 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "audit_export_state_proof",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "audit_query",
       "permission": "read",
       "mutation": false,
@@ -1907,6 +1914,13 @@
     },
     {
       "name": "audit_summary",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "audit_verify_state_proof",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

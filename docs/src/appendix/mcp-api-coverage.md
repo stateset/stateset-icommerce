@@ -15,7 +15,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1061 |
+| Domain tools | 1063 |
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |

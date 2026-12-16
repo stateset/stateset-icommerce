@@ -179,6 +179,7 @@
       "stateset-crypto": [],
       "stateset-db": [
         "stateset-core",
+        "stateset-crypto",
         "stateset-migrations"
       ],
       "stateset-dotnet": [
@@ -341,9 +342,10 @@
       },
       {
         "name": "stateset-crypto",
-        "dependentCount": 12,
+        "dependentCount": 13,
         "dependents": [
           "stateset-core",
+          "stateset-db",
           "stateset-dotnet",
           "stateset-embedded-node",
           "stateset-embedded-python",
@@ -594,7 +596,7 @@
       },
       {
         "name": "mcp",
-        "count": 39
+        "count": 41
       },
       {
         "name": "channels",
