@@ -594,7 +594,7 @@ function verifyPqcAttestationNative(native, proof, signerId, signedAt, algorithm
     if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
     return Boolean(
       native.vesAgileVerifySha384Digest(
-        'mldsa87-sha384',
+        'mldsa87',
         sha384,
         null,
         Buffer.from(sigHex, 'hex'),
@@ -616,7 +616,7 @@ function verifyPqcAttestationNative(native, proof, signerId, signedAt, algorithm
     if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
     return Boolean(
       native.vesAgileVerifySha384Digest(
-        'ed25519+mldsa87-sha384',
+        'ed25519+mldsa87',
         sha384,
         Buffer.from(sigHex.slice(0, 128), 'hex'),
         Buffer.from(sigHex.slice(128), 'hex'),
@@ -1189,7 +1189,7 @@ export function verifySignedCheckpoint(
       const digest = checkpointSigningHashSha384(signed.checkpoint);
       return Boolean(
         native.vesAgileVerifySha384Digest(
-          'mldsa87-sha384',
+          'mldsa87',
           digest,
           null,
           Buffer.from(sigHex, 'hex'),
@@ -1221,7 +1221,7 @@ export function verifySignedCheckpoint(
       const digest = checkpointSigningHashSha384(signed.checkpoint);
       return Boolean(
         native.vesAgileVerifySha384Digest(
-          'ed25519+mldsa87-sha384',
+          'ed25519+mldsa87',
           digest,
           Buffer.from(edSigHex, 'hex'),
           Buffer.from(pqSigHex, 'hex'),

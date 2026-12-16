@@ -19,6 +19,7 @@ import { isPositiveDecimal } from '@/lib/finance/decimal';
 import {
   getGovernancePqcPosture,
   parseSecurityPolicy,
+  verifySignedCheckpointOfflineAdmin,
   verifyStateProofOfflineAdmin,
 } from '@/lib/governance-pqc';
 import type {
@@ -29,7 +30,9 @@ import type {
   OfflineBundleVerificationResult,
   ProvisionBudgetInput,
   ProvisionBudgetResult,
+  SignedCheckpointVerificationOutput,
   StateProofVerificationOutput,
+  VerifySignedCheckpointInput,
   VerifyStateProofInput,
 } from '@/lib/governance-types';
 import { requireAdminSession } from '@/lib/shared/auth-session';
@@ -107,6 +110,34 @@ export async function verifyGovernanceStateProof(
     documentJson,
     trustedKeysJson: input.trustedKeysJson?.trim() || undefined,
     requiredThreshold: input.requiredThreshold,
+    securityPolicy: resolvedPolicy,
+  });
+}
+
+export async function verifyGovernanceSignedCheckpoint(
+  input: VerifySignedCheckpointInput,
+): Promise<SignedCheckpointVerificationOutput> {
+  await requireAdminSession();
+  const signedCheckpointJson = requireNonEmpty(input.signedCheckpointJson, 'signedCheckpointJson');
+  const registryJson = requireNonEmpty(input.registryJson, 'registryJson');
+  const requiredSigner = requireNonEmpty(input.requiredSigner, 'requiredSigner');
+  const posture = getGovernancePqcPosture();
+  const resolvedPolicy = input.securityPolicy
+    ? parseSecurityPolicy(input.securityPolicy)
+    : posture.defaultPolicy;
+  if (!resolvedPolicy) {
+    throw AppError.validationError(
+      'securityPolicy must be legacy_compatible, post_quantum_required, or cnsa2_strict',
+    );
+  }
+  const verifyAt = input.verifyAt?.trim()
+    ? parseIsoTimestamp(input.verifyAt, 'verifyAt')
+    : undefined;
+  return verifySignedCheckpointOfflineAdmin({
+    signedCheckpointJson,
+    registryJson,
+    requiredSigner,
+    verifyAt,
     securityPolicy: resolvedPolicy,
   });
 }

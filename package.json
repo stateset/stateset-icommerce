@@ -31,6 +31,8 @@
     "test:stripe-drill": "npm run check:env && node --test ./scripts/ci/stripe_live_drill.test.mjs && node ./scripts/ci/stripe_live_drill.mjs --simulate",
     "demo:marketplace": "node examples/sequencer-marketplace/demo.mjs",
     "test:marketplace-demo": "node examples/sequencer-marketplace/demo.mjs --self-test",
+    "demo:cnsa2-strict": "node examples/cnsa2-strict-commerce/demo.mjs",
+    "test:cnsa2-strict": "node examples/cnsa2-strict-commerce/demo.mjs --self-test",
     "prepare": "husky",
     "format": "prettier --write 'cli/{src,bin}/**/*.js'",
     "format:check": "prettier --check 'cli/{src,bin}/**/*.js'",

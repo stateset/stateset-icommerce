@@ -16,8 +16,10 @@ import path from 'node:path';
 import type {
   GovernancePqcPosture,
   PqcVerifierEngine,
+  SignedCheckpointVerificationOutput,
   StateProofSecurityPolicy,
   StateProofVerificationOutput,
+  VerifySignedCheckpointInput,
   VerifyStateProofInput,
 } from '@/lib/governance-types';
 
@@ -37,6 +39,15 @@ interface TaggedTrustedKey {
 }
 
 interface NativePqcModule {
+  KernelAudit?: {
+    verifySignedCheckpointPqc?: (
+      signedCheckpointJson: string,
+      registryJson: string,
+      requiredSigner: string,
+      policy: string,
+      verifyAt?: string | null,
+    ) => Promise<boolean>;
+  };
   vesAgileVerifyEventSignature?: (
     algorithm: string,
     hash: Buffer,
@@ -470,7 +481,7 @@ function verifyPqcAttestationNative(
     if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
     return Boolean(
       native.vesAgileVerifySha384Digest(
-        'mldsa87-sha384',
+        'mldsa87',
         sha384,
         null,
         Buffer.from(sigHex, 'hex'),
@@ -492,7 +503,7 @@ function verifyPqcAttestationNative(
     if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
     return Boolean(
       native.vesAgileVerifySha384Digest(
-        'ed25519+mldsa87-sha384',
+        'ed25519+mldsa87',
         sha384,
         Buffer.from(sigHex.slice(0, 128), 'hex'),
         Buffer.from(sigHex.slice(128), 'hex'),
@@ -983,5 +994,388 @@ export function verifyStateProofOfflineAdmin(
     threshold: null,
     validSigners: [],
     errors: base.errors,
+  };
+}
+
+function checkpointHashIsValid(checkpoint: UnknownRecord): boolean {
+  const alg = checkpoint.algorithm;
+  if (alg !== 'sha256-jcs-v1' && alg !== 'sha384-jcs-v1') return false;
+  const digestAlg = alg === 'sha384-jcs-v1' ? 'sha384' : 'sha256';
+  const expected = createHash(digestAlg)
+    .update(
+      canonicalJson({
+        contract_version: checkpoint.contract_version,
+        algorithm: checkpoint.algorithm,
+        entries: checkpoint.entries,
+        head_hash: checkpoint.head_hash,
+        generated_at: checkpoint.generated_at,
+      }),
+    )
+    .digest('hex');
+  return checkpoint.checkpoint_hash === expected;
+}
+
+/**
+ * Verify a post-quantum (`mldsa87-sha384`, `ed25519+mldsa87-sha384`), legacy PQC,
+ * or classical Ed25519 signed kernel audit checkpoint offline against a
+ * `PqcCheckpointKeyRegistry` under an explicit `StateProofSecurityPolicy`.
+ */
+export async function verifySignedCheckpointOfflineAdmin(
+  input: VerifySignedCheckpointInput,
+): Promise<SignedCheckpointVerificationOutput> {
+  const verifierEngine = detectVerifierEngine();
+  const parsedPolicy = parseSecurityPolicy(input.securityPolicy);
+  if (!parsedPolicy) {
+    return {
+      valid: false,
+      securityPolicy: 'legacy_compatible',
+      verifierEngine,
+      algorithm: null,
+      signerId: null,
+      keyId: null,
+      checkpointHash: null,
+      entries: null,
+      error: `Unsupported security policy '${String(input.securityPolicy)}'`,
+    };
+  }
+
+  let parsedSignedDoc: UnknownRecord;
+  try {
+    const candidate = JSON.parse(input.signedCheckpointJson);
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      throw new Error('Signed checkpoint must be a JSON object');
+    }
+    parsedSignedDoc = candidate as UnknownRecord;
+  } catch (err) {
+    return {
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm: null,
+      signerId: null,
+      keyId: null,
+      checkpointHash: null,
+      entries: null,
+      error:
+        err instanceof Error
+          ? `Invalid signed checkpoint JSON: ${err.message}`
+          : 'Invalid signed checkpoint JSON',
+    };
+  }
+
+  const signed =
+    parsedSignedDoc.signed_checkpoint && typeof parsedSignedDoc.signed_checkpoint === 'object'
+      ? (parsedSignedDoc.signed_checkpoint as UnknownRecord)
+      : parsedSignedDoc;
+
+  const checkpoint =
+    signed.checkpoint && typeof signed.checkpoint === 'object'
+      ? (signed.checkpoint as UnknownRecord)
+      : null;
+  const algorithm = typeof signed.algorithm === 'string' ? signed.algorithm : null;
+  const signerId = typeof signed.signer_id === 'string' ? signed.signer_id : null;
+  const keyId = typeof signed.key_id === 'string' ? signed.key_id : null;
+  const checkpointHash =
+    checkpoint && typeof checkpoint.checkpoint_hash === 'string'
+      ? checkpoint.checkpoint_hash
+      : null;
+  const entries =
+    checkpoint && typeof checkpoint.entries === 'number' ? checkpoint.entries : null;
+
+  let parsedRegistry: UnknownRecord;
+  try {
+    const candidate = JSON.parse(input.registryJson);
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      throw new Error('Key registry must be a JSON object');
+    }
+    parsedRegistry = candidate as UnknownRecord;
+  } catch (err) {
+    return {
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      error:
+        err instanceof Error ? `Invalid key registry JSON: ${err.message}` : 'Invalid key registry JSON',
+    };
+  }
+
+  if (!algorithm || !policyAllowsSignatureAlgorithm(parsedPolicy, algorithm)) {
+    return {
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      error: `Checkpoint signature algorithm '${String(algorithm)}' violates security policy ${parsedPolicy}`,
+    };
+  }
+
+  const requiredSigner = input.requiredSigner.trim();
+  if (!requiredSigner || signerId !== requiredSigner) {
+    return {
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      error: `Signer mismatch: expected '${requiredSigner}', got '${String(signerId)}'`,
+    };
+  }
+
+  const native = getNativePqc();
+  if (
+    native?.KernelAudit &&
+    typeof native.KernelAudit.verifySignedCheckpointPqc === 'function' &&
+    typeof parsedRegistry.version === 'string'
+  ) {
+    try {
+      const ok = await native.KernelAudit.verifySignedCheckpointPqc(
+        JSON.stringify(signed),
+        JSON.stringify(parsedRegistry),
+        requiredSigner,
+        parsedPolicy,
+        input.verifyAt?.trim() || null,
+      );
+      return {
+        valid: ok === true,
+        securityPolicy: parsedPolicy,
+        verifierEngine: 'native',
+        algorithm,
+        signerId,
+        keyId,
+        checkpointHash,
+        entries,
+        ...(ok ? {} : { error: 'Signed checkpoint failed PQC verification, validity window, or revocation check' }),
+      };
+    } catch (err) {
+      return {
+        valid: false,
+        securityPolicy: parsedPolicy,
+        verifierEngine: 'native',
+        algorithm,
+        signerId,
+        keyId,
+        checkpointHash,
+        entries,
+        error: err instanceof Error ? err.message : 'Native PQC checkpoint verification failed',
+      };
+    }
+  }
+
+  // Fallback JS/native-primitive verifier (handles both v1/v2 registries and legacy flat maps)
+  const keysMap =
+    parsedRegistry.keys && typeof parsedRegistry.keys === 'object'
+      ? (parsedRegistry.keys as UnknownRecord)
+      : parsedRegistry;
+  const key = keyId ? (keysMap[keyId] as UnknownRecord | undefined) : undefined;
+  if (!key || !checkpoint) {
+    return {
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      error: !checkpoint ? 'Missing checkpoint object' : `Unknown key_id '${String(keyId)}' in registry`,
+    };
+  }
+
+  const now = Date.parse(input.verifyAt?.trim() || new Date().toISOString());
+  const generated = Date.parse(String(checkpoint.generated_at ?? ''));
+  const validFrom = Date.parse(String(key.valid_from ?? ''));
+  const validUntil = Date.parse(String(key.valid_until ?? ''));
+  if (
+    key.revoked === true ||
+    key.signer_id !== signerId ||
+    Number.isNaN(now) ||
+    Number.isNaN(generated) ||
+    Number.isNaN(validFrom) ||
+    Number.isNaN(validUntil) ||
+    generated > now ||
+    generated < validFrom ||
+    generated > validUntil ||
+    now > validUntil ||
+    !checkpointHashIsValid(checkpoint)
+  ) {
+    return {
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      error:
+        key.revoked === true
+          ? `Key '${keyId}' is revoked`
+          : 'Checkpoint hash invalid or outside key validity window',
+    };
+  }
+
+  const edPubHex = (key.ed25519_public_key_hex ?? key.public_key_hex) as string | undefined;
+  const pqPubHex = (key.mldsa87_public_key_hex ?? key.pq_public_key_hex) as string | undefined;
+
+  if (algorithm === 'ed25519') {
+    const edSig = (signed.ed25519_signature ?? signed.signature) as string | undefined;
+    if (!/^[0-9a-f]{128}$/i.test(edSig ?? '') || !/^[0-9a-f]{64}$/i.test(edPubHex ?? '')) {
+      return {
+        valid: false,
+        securityPolicy: parsedPolicy,
+        verifierEngine,
+        algorithm,
+        signerId,
+        keyId,
+        checkpointHash,
+        entries,
+        error: 'Invalid Ed25519 key or signature format',
+      };
+    }
+    const digest = createHash('sha256').update(canonicalJson(checkpoint)).digest();
+    const der = Buffer.concat([
+      Buffer.from('302a300506032b6570032100', 'hex'),
+      Buffer.from(edPubHex!, 'hex'),
+    ]);
+    let ok = false;
+    try {
+      ok = cryptoVerify(
+        null,
+        digest,
+        createPublicKey({ key: der, format: 'der', type: 'spki' }),
+        Buffer.from(edSig!, 'hex'),
+      );
+    } catch {
+      ok = false;
+    }
+    return {
+      valid: ok,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      ...(ok ? {} : { error: 'Ed25519 checkpoint signature verification failed' }),
+    };
+  }
+
+  if (!native) {
+    return {
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      error: `Post-quantum checkpoint verification for '${algorithm}' requires native @stateset/embedded`,
+    };
+  }
+
+  if (algorithm === 'mldsa87-sha384' || algorithm === 'ed25519+mldsa87-sha384') {
+    if (typeof native.vesAgileVerifySha384Digest !== 'function') {
+      return {
+        valid: false,
+        securityPolicy: parsedPolicy,
+        verifierEngine,
+        algorithm,
+        signerId,
+        keyId,
+        checkpointHash,
+        entries,
+        error: `Installed @stateset/embedded does not expose vesAgileVerifySha384Digest for '${algorithm}'`,
+      };
+    }
+    const digest = createHash('sha384').update(canonicalJson(checkpoint)).digest();
+    const sigRaw = (signed.pq_signature ?? signed.signature) as string | undefined;
+    if (algorithm === 'mldsa87-sha384') {
+      const ok =
+        isEvenHex(sigRaw) &&
+        isEvenHex(pqPubHex) &&
+        Boolean(
+          native.vesAgileVerifySha384Digest(
+            'mldsa87',
+            digest,
+            null,
+            Buffer.from(sigRaw, 'hex'),
+            null,
+            Buffer.from(pqPubHex, 'hex'),
+          ),
+        );
+      return {
+        valid: ok,
+        securityPolicy: parsedPolicy,
+        verifierEngine: 'native',
+        algorithm,
+        signerId,
+        keyId,
+        checkpointHash,
+        entries,
+        ...(ok ? {} : { error: 'ML-DSA-87 SHA-384 checkpoint signature verification failed' }),
+      };
+    }
+    const edSigHex =
+      (signed.ed25519_signature as string | undefined) ??
+      (isEvenHex(signed.signature) && signed.signature.length > 128
+        ? signed.signature.slice(0, 128)
+        : undefined);
+    const pqSigHex =
+      (signed.pq_signature as string | undefined) ??
+      (isEvenHex(signed.signature) && signed.signature.length > 128
+        ? signed.signature.slice(128)
+        : undefined);
+    const ok =
+      /^[0-9a-f]{128}$/i.test(edSigHex ?? '') &&
+      isEvenHex(pqSigHex) &&
+      /^[0-9a-f]{64}$/i.test(edPubHex ?? '') &&
+      isEvenHex(pqPubHex) &&
+      Boolean(
+        native.vesAgileVerifySha384Digest(
+          'ed25519+mldsa87',
+          digest,
+          Buffer.from(edSigHex!, 'hex'),
+          Buffer.from(pqSigHex, 'hex'),
+          Buffer.from(edPubHex!, 'hex'),
+          Buffer.from(pqPubHex, 'hex'),
+        ),
+      );
+    return {
+      valid: ok,
+      securityPolicy: parsedPolicy,
+      verifierEngine: 'native',
+      algorithm,
+      signerId,
+      keyId,
+      checkpointHash,
+      entries,
+      ...(ok ? {} : { error: 'Hybrid Ed25519+ML-DSA-87 SHA-384 checkpoint signature verification failed' }),
+    };
+  }
+
+  return {
+    valid: false,
+    securityPolicy: parsedPolicy,
+    verifierEngine,
+    algorithm,
+    signerId,
+    keyId,
+    checkpointHash,
+    entries,
+    error: `Unsupported checkpoint signature algorithm '${algorithm}'`,
   };
 }

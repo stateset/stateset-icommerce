@@ -22,6 +22,7 @@ const provisionGovernanceBudget = vi.fn();
 const getGovernancePqcPostureAction = vi.fn();
 const exportGovernanceStateProof = vi.fn();
 const verifyGovernanceStateProof = vi.fn();
+const verifyGovernanceSignedCheckpoint = vi.fn();
 
 vi.mock('@/app/actions/governance', () => ({
   getGovernanceOverview: vi.fn(),
@@ -32,6 +33,8 @@ vi.mock('@/app/actions/governance', () => ({
   getGovernancePqcPostureAction: (...args: unknown[]) => getGovernancePqcPostureAction(...args),
   exportGovernanceStateProof: (...args: unknown[]) => exportGovernanceStateProof(...args),
   verifyGovernanceStateProof: (...args: unknown[]) => verifyGovernanceStateProof(...args),
+  verifyGovernanceSignedCheckpoint: (...args: unknown[]) =>
+    verifyGovernanceSignedCheckpoint(...args),
 }));
 
 import GovernanceClient from '@/components/governance/governance-client';
@@ -279,6 +282,49 @@ describe('GovernanceClient', () => {
       expect(
         screen.getByText(/Verified signers \(2\/2\): cfo@stateset\.example, auditor@stateset\.example/i),
       ).toBeInTheDocument();
+    });
+  });
+
+  it('switches to Signed Audit Checkpoints tab and verifies a CNSA 2.0 checkpoint', async () => {
+    mockOverview();
+    verifyGovernanceSignedCheckpoint.mockResolvedValue({
+      valid: true,
+      securityPolicy: 'cnsa2_strict',
+      verifierEngine: 'native',
+      algorithm: 'mldsa87-sha384',
+      signerId: 'operator:prod-cnsa2',
+      keyId: 'pq-k1',
+      checkpointHash: 'b'.repeat(96),
+      entries: 14,
+    });
+
+    render(<GovernanceClient />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /Signed Audit Checkpoints/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Signed Audit Checkpoints/i }));
+    fireEvent.change(screen.getByLabelText(/Required Signer ID/i), {
+      target: { value: 'operator:prod-cnsa2' },
+    });
+    fireEvent.change(screen.getByLabelText(/Signed Audit Checkpoint JSON/i), {
+      target: { value: '{"algorithm":"mldsa87-sha384"}' },
+    });
+    fireEvent.change(screen.getByLabelText(/PqcCheckpointKeyRegistry JSON/i), {
+      target: { value: '{"version":"2.0","keys":{}}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Verify signed checkpoint/i }));
+
+    await waitFor(() => {
+      expect(verifyGovernanceSignedCheckpoint).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requiredSigner: 'operator:prod-cnsa2',
+          securityPolicy: 'cnsa2_strict',
+        }),
+      );
+      expect(screen.getByText(/Checkpoint Signature Valid/i)).toBeInTheDocument();
+      expect(screen.getByText(/Key: pq-k1/i)).toBeInTheDocument();
     });
   });
 });

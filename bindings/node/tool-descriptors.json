@@ -289,7 +289,7 @@
         "className": "X402"
       }
     ],
-    "toolCount": 1242,
+    "toolCount": 1249,
     "readOnlyCount": 585,
     "readOnlyPrefixes": [
       "calculate",
@@ -29717,6 +29717,266 @@
         },
         "required": [
           "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.exportSignedStateProof",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "exportSignedStateProof",
+      "description": "Export an Ed25519-signed state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON.",
+      "signature": "exportSignedStateProof(signerId: string, signingKeySeedHex: string, storeId?: string | undefined | null): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "signerId",
+        "signingKeySeedHex",
+        "storeId"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "signerId": {
+            "type": "string"
+          },
+          "signingKeySeedHex": {
+            "type": "string"
+          },
+          "storeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "signerId",
+          "signingKeySeedHex"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.exportSignedStateProofHybridSha384",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "exportSignedStateProofHybridSha384",
+      "description": "Export a hybrid `Ed25519 + ML-DSA-87` signed state proof over the **full 48-byte `SHA-384` digest** (`ed25519+mldsa87-sha384`, zero truncation).",
+      "signature": "exportSignedStateProofHybridSha384(signerId: string, ed25519SeedHex: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "signerId",
+        "ed25519SeedHex",
+        "mldsa87SeedHex",
+        "storeId"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "signerId": {
+            "type": "string"
+          },
+          "ed25519SeedHex": {
+            "type": "string"
+          },
+          "mldsa87SeedHex": {
+            "type": "string"
+          },
+          "storeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "signerId",
+          "ed25519SeedHex",
+          "mldsa87SeedHex"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.exportSignedStateProofMldsa87",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "exportSignedStateProofMldsa87",
+      "description": "Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON.",
+      "signature": "exportSignedStateProofMldsa87(signerId: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "signerId",
+        "mldsa87SeedHex",
+        "storeId"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "signerId": {
+            "type": "string"
+          },
+          "mldsa87SeedHex": {
+            "type": "string"
+          },
+          "storeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "signerId",
+          "mldsa87SeedHex"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.exportSignedStateProofMldsa87Sha384",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "exportSignedStateProofMldsa87Sha384",
+      "description": "Export a pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` signed state proof over the **full 48-byte `SHA-384` digest** (`mldsa87-sha384`, zero truncation).",
+      "signature": "exportSignedStateProofMldsa87Sha384(signerId: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "signerId",
+        "mldsa87SeedHex",
+        "storeId"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "signerId": {
+            "type": "string"
+          },
+          "mldsa87SeedHex": {
+            "type": "string"
+          },
+          "storeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "signerId",
+          "mldsa87SeedHex"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.exportStateProof",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "exportStateProof",
+      "description": "Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.",
+      "signature": "exportStateProof(storeId?: string | undefined | null): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "storeId"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "storeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.signedCheckpointHybridSha384",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "signedCheckpointHybridSha384",
+      "description": "Mint a kernel audit checkpoint signed with hybrid `ed25519+mldsa87-sha384`.",
+      "signature": "signedCheckpointHybridSha384(signerId: string, keyId: string, ed25519SeedHex: string, mldsa87SeedHex: string): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "signerId",
+        "keyId",
+        "ed25519SeedHex",
+        "mldsa87SeedHex"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "signerId": {
+            "type": "string"
+          },
+          "keyId": {
+            "type": "string"
+          },
+          "ed25519SeedHex": {
+            "type": "string"
+          },
+          "mldsa87SeedHex": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "signerId",
+          "keyId",
+          "ed25519SeedHex",
+          "mldsa87SeedHex"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.signedCheckpointMldsa87Sha384",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "signedCheckpointMldsa87Sha384",
+      "description": "Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`.",
+      "signature": "signedCheckpointMldsa87Sha384(signerId: string, keyId: string, mldsa87SeedHex: string): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "signerId",
+        "keyId",
+        "mldsa87SeedHex"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "signerId": {
+            "type": "string"
+          },
+          "keyId": {
+            "type": "string"
+          },
+          "mldsa87SeedHex": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "signerId",
+          "keyId",
+          "mldsa87SeedHex"
         ],
         "additionalProperties": false
       }
