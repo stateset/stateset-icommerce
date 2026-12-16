@@ -148,3 +148,28 @@ export interface StateProofVerificationOutput {
   validSigners: string[];
   errors: string[];
 }
+
+export interface VerifySignedCheckpointInput {
+  /** Signed audit checkpoint JSON (or `{ signed_checkpoint }` envelope). */
+  signedCheckpointJson: string;
+  /** `PqcCheckpointKeyRegistry` JSON (or `{ keys }` / flat key map). */
+  registryJson: string;
+  /** Expected signer identity bound to the checkpoint and registry key. */
+  requiredSigner: string;
+  /** Optional RFC 3339 verification timestamp (defaults to current time). */
+  verifyAt?: string;
+  /** Signature enforcement policy (defaults to server CNSA 2.0 posture). */
+  securityPolicy?: StateProofSecurityPolicy;
+}
+
+export interface SignedCheckpointVerificationOutput {
+  valid: boolean;
+  securityPolicy: StateProofSecurityPolicy;
+  verifierEngine: PqcVerifierEngine;
+  algorithm: string | null;
+  signerId: string | null;
+  keyId: string | null;
+  checkpointHash: string | null;
+  entries: number | null;
+  error?: string;
+}

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getGovernancePqcPosture,
+  verifySignedCheckpointOfflineAdmin,
   verifyStateProofOfflineAdmin,
 } from '@/lib/governance-pqc';
 
@@ -159,5 +160,41 @@ describe('governance-pqc offline verifier & CNSA 2.0 posture', () => {
     });
     expect(failed.valid).toBe(false);
     expect(failed.validSigners).toEqual(['auditor@stateset.example']);
+  });
+
+  it('verifies classical signed audit checkpoints under legacy_compatible and rejects them under cnsa2_strict', async () => {
+    const bundleVectors = JSON.parse(readVector('audit-bundle-v1.json')) as {
+      signed_checkpoint: {
+        cases: Array<{
+          expected: string;
+          signed_checkpoint: Record<string, unknown>;
+          registry: Record<string, unknown>;
+          required_signer: string;
+          verify_at: string;
+        }>;
+      };
+    };
+    const validCase = bundleVectors.signed_checkpoint.cases.find((c) => c.expected === 'valid');
+    expect(validCase).toBeDefined();
+
+    const legacyOk = await verifySignedCheckpointOfflineAdmin({
+      signedCheckpointJson: JSON.stringify(validCase!.signed_checkpoint),
+      registryJson: JSON.stringify(validCase!.registry),
+      requiredSigner: validCase!.required_signer,
+      verifyAt: validCase!.verify_at,
+      securityPolicy: 'legacy_compatible',
+    });
+    expect(legacyOk.valid).toBe(true);
+    expect(legacyOk.algorithm).toBe('ed25519');
+
+    const strictRejected = await verifySignedCheckpointOfflineAdmin({
+      signedCheckpointJson: JSON.stringify(validCase!.signed_checkpoint),
+      registryJson: JSON.stringify(validCase!.registry),
+      requiredSigner: validCase!.required_signer,
+      verifyAt: validCase!.verify_at,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(strictRejected.valid).toBe(false);
+    expect(strictRejected.error).toMatch(/violates security policy/i);
   });
 });

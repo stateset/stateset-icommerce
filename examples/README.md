@@ -10,6 +10,7 @@
 | **[3-Second Laptop Benchmark](./benchmarks/laptop-bench.mjs)** | Reproducible exact-decimal, stock, policy & order latency benchmark with `--share` card | `npm run bench:laptop` |
 | **[Universal Poppy Middleware](./poppy-middleware/README.md)** | Zero-dep Express, Cloudflare Workers/Hono, FastAPI (ASGI) & Flask (WSGI) `100/100 A+` kit | `node examples/poppy-middleware/poppy-middleware.mjs --self-test` |
 | **[Python Offline Audit Verifier](./verify-python/verify_audit_bundle.py)** | Zero-dep Python stdlib `sha256-jcs-v1` verifier with byte-for-byte Node & browser parity | `python3 examples/verify-python/verify_audit_bundle.py --self-test` |
+| **[CNSA 2.0 Strict Commerce](./cnsa2-strict-commerce/demo.mjs)** | Full 48-byte `SHA-384` `ML-DSA-87` state proofs, 2-of-3 PQ quorum, PQ audit checkpoints & `100/100 A+` CBOM | `npm run demo:cnsa2-strict` |
 | **[WebGL2 3D Architecture Atlas](./agentic-3d-atlas/index.html)** | Zero-dependency PBR 3D visualization with 6 choreographed agentic commerce flows | `npm run viz:3d` |
 | **[Portable Agent Skill](./agent-skill/SKILL.md)** | Drop-in `SKILL.md` for Claude Code, Cursor, Codex & Windsurf | Copy `examples/agent-skill/SKILL.md` |
 | **[GitHub Actions CI Gates](./github-action-poppy-check/poppy-check.yml)** | Automated Poppy readiness (`--min-score 80 --badge`) & offline SHA-256 audit verification | Copy `.yml` from `github-action-*` |

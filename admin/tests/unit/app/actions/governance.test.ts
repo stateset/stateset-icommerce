@@ -85,6 +85,7 @@ import {
   getGovernancePqcPostureAction,
   provisionGovernanceBudget,
   verifyGovernanceAuditBundle,
+  verifyGovernanceSignedCheckpoint,
   verifyGovernanceStateProof,
 } from '@/app/actions/governance';
 import { governanceApi } from '@/lib/embedded';
@@ -111,6 +112,13 @@ describe('governance server actions', () => {
     await expect(verifyGovernanceStateProof({ documentJson: '{}' })).rejects.toMatchObject(
       UNAUTHORIZED,
     );
+    await expect(
+      verifyGovernanceSignedCheckpoint({
+        signedCheckpointJson: '{}',
+        registryJson: '{}',
+        requiredSigner: 'op:1',
+      }),
+    ).rejects.toMatchObject(UNAUTHORIZED);
     await expect(getGovernanceBudgetCommitments('budget:1')).rejects.toMatchObject(UNAUTHORIZED);
     await expect(
       provisionGovernanceBudget({
@@ -165,6 +173,15 @@ describe('governance server actions', () => {
           requiredThreshold: 0,
         }),
       ).rejects.toThrow(/positive integer/i);
+
+      const badCp = await verifyGovernanceSignedCheckpoint({
+        signedCheckpointJson: '{"algorithm":"ed25519","signer_id":"op:1"}',
+        registryJson: '{}',
+        requiredSigner: 'op:1',
+        securityPolicy: 'cnsa2_strict',
+      });
+      expect(badCp.valid).toBe(false);
+      expect(badCp.error).toMatch(/violates security policy/i);
     });
 
     it('defaults budget provisioning to preview without mutating the store', async () => {

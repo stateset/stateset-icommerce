@@ -10,10 +10,12 @@ import {
 import {
   exportGovernanceStateProof,
   getGovernancePqcPostureAction,
+  verifyGovernanceSignedCheckpoint,
   verifyGovernanceStateProof,
 } from '@/app/actions/governance';
 import type {
   GovernancePqcPosture,
+  SignedCheckpointVerificationOutput,
   StateProofSecurityPolicy,
   StateProofVerificationOutput,
 } from '@/lib/governance-types';
@@ -46,6 +48,7 @@ const POLICY_OPTIONS: Array<{
 ];
 
 export function PqcStateProofPanel() {
+  const [activeTab, setActiveTab] = useState<'state-proof' | 'checkpoint'>('state-proof');
   const [posture, setPosture] = useState<GovernancePqcPosture | null>(null);
   const [policy, setPolicy] = useState<StateProofSecurityPolicy>('cnsa2_strict');
   const [storeId, setStoreId] = useState('');
@@ -56,6 +59,15 @@ export function PqcStateProofPanel() {
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<StateProofVerificationOutput | null>(null);
+
+  // Signed audit checkpoint verifier state
+  const [signedCheckpointJson, setSignedCheckpointJson] = useState('');
+  const [registryJson, setRegistryJson] = useState('');
+  const [requiredSigner, setRequiredSigner] = useState('');
+  const [verifyAt, setVerifyAt] = useState('');
+  const [verifyingCp, setVerifyingCp] = useState(false);
+  const [cpError, setCpError] = useState<string | null>(null);
+  const [cpResult, setCpResult] = useState<SignedCheckpointVerificationOutput | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -105,6 +117,26 @@ export function PqcStateProofPanel() {
       setError(err instanceof Error ? err.message : 'State proof verification failed');
     } finally {
       setVerifying(false);
+    }
+  };
+
+  const handleVerifySignedCheckpoint = async () => {
+    if (!signedCheckpointJson.trim() || !registryJson.trim() || !requiredSigner.trim()) return;
+    setVerifyingCp(true);
+    setCpError(null);
+    try {
+      const output = await verifyGovernanceSignedCheckpoint({
+        signedCheckpointJson,
+        registryJson,
+        requiredSigner,
+        verifyAt: verifyAt.trim() || undefined,
+        securityPolicy: policy,
+      });
+      setCpResult(output);
+    } catch (err) {
+      setCpError(err instanceof Error ? err.message : 'Signed checkpoint verification failed');
+    } finally {
+      setVerifyingCp(false);
     }
   };
 
@@ -175,6 +207,39 @@ export function PqcStateProofPanel() {
           </div>
         )}
 
+        <div
+          role="tablist"
+          aria-label="CNSA 2.0 Verification Surface"
+          className="flex flex-wrap gap-2 border-b border-ds-border pb-2"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'state-proof'}
+            onClick={() => setActiveTab('state-proof')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === 'state-proof'
+                ? 'bg-ds-accent/15 text-ds-accent'
+                : 'text-ds-muted-foreground hover:text-ds-foreground'
+            }`}
+          >
+            State Proofs &amp; M-of-N Quorums
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'checkpoint'}
+            onClick={() => setActiveTab('checkpoint')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === 'checkpoint'
+                ? 'bg-ds-accent/15 text-ds-accent'
+                : 'text-ds-muted-foreground hover:text-ds-foreground'
+            }`}
+          >
+            Signed Audit Checkpoints
+          </button>
+        </div>
+
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="sm:col-span-2">
             <label
@@ -201,105 +266,218 @@ export function PqcStateProofPanel() {
               </p>
             )}
           </div>
-          <div>
-            <label
-              htmlFor="pqc-quorum-threshold"
-              className="mb-1 block text-xs font-medium text-ds-muted-foreground"
-            >
-              Quorum Threshold (M)
-            </label>
-            <input
-              id="pqc-quorum-threshold"
-              type="number"
-              min={1}
-              value={thresholdInput}
-              onChange={(event) => setThresholdInput(event.target.value)}
-              className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
-            />
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          <label
-            htmlFor="pqc-state-proof-json"
-            className="block text-xs font-medium text-ds-muted-foreground"
-          >
-            State Proof, Signed State Proof, or Quorum Vector JSON
-          </label>
-          <textarea
-            id="pqc-state-proof-json"
-            rows={5}
-            value={documentJson}
-            onChange={(event) => setDocumentJson(event.target.value)}
-            placeholder='Paste a VerifiableStateProof, SignedStateProof, or QuorumSignedStateProof JSON (or click "Export SHA-384 state proof")…'
-            className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
-          />
-        </div>
-
-        <div className="space-y-2">
-          <label
-            htmlFor="pqc-trusted-keys-json"
-            className="block text-xs font-medium text-ds-muted-foreground"
-          >
-            Trusted Verifying Keys (optional — hex public key, single QuorumTrustedKey JSON, or{' '}
-            <code>signer_id -&gt; QuorumTrustedKey</code> map; auto-read from conformance vectors)
-          </label>
-          <textarea
-            id="pqc-trusted-keys-json"
-            rows={3}
-            value={trustedKeysJson}
-            onChange={(event) => setTrustedKeysJson(event.target.value)}
-            placeholder='Optional: {"cfo@stateset.example": {"algorithm": "mldsa87", "public_key_hex": "..."}}'
-            className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            size="sm"
-            disabled={!documentJson.trim() || verifying}
-            onClick={() => void handleVerifyStateProof()}
-          >
-            <ShieldCheckIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            {verifying ? 'Verifying…' : 'Verify state proof offline'}
-          </Button>
-          {error && <span className="text-xs text-ds-status-error">{error}</span>}
-        </div>
-
-        {result && (
-          <div
-            role="status"
-            className="space-y-2 rounded-lg border border-ds-border bg-ds-muted/20 p-3 text-xs"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={result.valid ? 'success' : 'danger'}>
-                {result.valid ? 'Proof Valid' : 'Verification Failed'}
-              </Badge>
-              <Badge variant="accent">mode: {result.mode}</Badge>
-              <Badge variant="accent">policy: {result.securityPolicy}</Badge>
-              <span className="font-mono text-ds-muted-foreground">
-                SHA-384 root: {shortDigest(result.actualRoot)}
-              </span>
+          {activeTab === 'state-proof' ? (
+            <div>
+              <label
+                htmlFor="pqc-quorum-threshold"
+                className="mb-1 block text-xs font-medium text-ds-muted-foreground"
+              >
+                Quorum Threshold (M)
+              </label>
+              <input
+                id="pqc-quorum-threshold"
+                type="number"
+                min={1}
+                value={thresholdInput}
+                onChange={(event) => setThresholdInput(event.target.value)}
+                className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
+              />
             </div>
-            {result.storeId && (
-              <p className="font-mono text-ds-muted-foreground">
-                Store: {result.storeId} · Verifier: {result.verifierEngine}
-              </p>
+          ) : (
+            <div>
+              <label
+                htmlFor="pqc-checkpoint-signer"
+                className="mb-1 block text-xs font-medium text-ds-muted-foreground"
+              >
+                Required Signer ID
+              </label>
+              <input
+                id="pqc-checkpoint-signer"
+                type="text"
+                value={requiredSigner}
+                onChange={(event) => setRequiredSigner(event.target.value)}
+                placeholder="operator:prod-cnsa2"
+                className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
+              />
+            </div>
+          )}
+        </div>
+
+        {activeTab === 'state-proof' ? (
+          <>
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-state-proof-json"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                State Proof, Signed State Proof, or Quorum Vector JSON
+              </label>
+              <textarea
+                id="pqc-state-proof-json"
+                rows={5}
+                value={documentJson}
+                onChange={(event) => setDocumentJson(event.target.value)}
+                placeholder='Paste a VerifiableStateProof, SignedStateProof, or QuorumSignedStateProof JSON (or click "Export SHA-384 state proof")…'
+                className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-trusted-keys-json"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                Trusted Verifying Keys (optional — hex public key, single QuorumTrustedKey JSON, or{' '}
+                <code>signer_id -&gt; QuorumTrustedKey</code> map; auto-read from conformance
+                vectors)
+              </label>
+              <textarea
+                id="pqc-trusted-keys-json"
+                rows={3}
+                value={trustedKeysJson}
+                onChange={(event) => setTrustedKeysJson(event.target.value)}
+                placeholder='Optional: {"cfo@stateset.example": {"algorithm": "mldsa87", "public_key_hex": "..."}}'
+                className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                size="sm"
+                disabled={!documentJson.trim() || verifying}
+                onClick={() => void handleVerifyStateProof()}
+              >
+                <ShieldCheckIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                {verifying ? 'Verifying…' : 'Verify state proof offline'}
+              </Button>
+              {error && <span className="text-xs text-ds-status-error">{error}</span>}
+            </div>
+
+            {result && (
+              <div
+                role="status"
+                className="space-y-2 rounded-lg border border-ds-border bg-ds-muted/20 p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={result.valid ? 'success' : 'danger'}>
+                    {result.valid ? 'Proof Valid' : 'Verification Failed'}
+                  </Badge>
+                  <Badge variant="accent">mode: {result.mode}</Badge>
+                  <Badge variant="accent">policy: {result.securityPolicy}</Badge>
+                  <span className="font-mono text-ds-muted-foreground">
+                    SHA-384 root: {shortDigest(result.actualRoot)}
+                  </span>
+                </div>
+                {result.storeId && (
+                  <p className="font-mono text-ds-muted-foreground">
+                    Store: {result.storeId} · Verifier: {result.verifierEngine}
+                  </p>
+                )}
+                {result.validSigners.length > 0 && (
+                  <p className="font-mono text-ds-status-success">
+                    Verified signers ({result.validSigners.length}
+                    {result.threshold ? `/${result.threshold}` : ''}):{' '}
+                    {result.validSigners.join(', ')}
+                  </p>
+                )}
+                {result.errors.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-ds-status-error">
+                    {result.errors.map((errMsg, idx) => (
+                      <li key={`${idx}-${errMsg}`}>{errMsg}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
-            {result.validSigners.length > 0 && (
-              <p className="font-mono text-ds-status-success">
-                Verified signers ({result.validSigners.length}
-                {result.threshold ? `/${result.threshold}` : ''}): {result.validSigners.join(', ')}
-              </p>
+          </>
+        ) : (
+          <>
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-signed-checkpoint-json"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                Signed Audit Checkpoint JSON (<code>mldsa87-sha384</code>,{' '}
+                <code>ed25519+mldsa87-sha384</code>, or <code>ed25519</code>)
+              </label>
+              <textarea
+                id="pqc-signed-checkpoint-json"
+                rows={4}
+                value={signedCheckpointJson}
+                onChange={(event) => setSignedCheckpointJson(event.target.value)}
+                placeholder='Paste output from GET /api/v1/kernel/audit/checkpoint?sign=mldsa87-sha384…'
+                className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-checkpoint-registry-json"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                PqcCheckpointKeyRegistry JSON (v2.0 or v1.0 key registry with validity windows &amp;
+                revocation flags)
+              </label>
+              <textarea
+                id="pqc-checkpoint-registry-json"
+                rows={4}
+                value={registryJson}
+                onChange={(event) => setRegistryJson(event.target.value)}
+                placeholder='{"version":"2.0","keys":{"pq-k1":{"signer_id":"operator:prod-cnsa2","algorithm":"mldsa87-sha384","mldsa87_public_key_hex":"...","valid_from":"2026-01-01T00:00:00Z","valid_until":"2028-01-01T00:00:00Z","revoked":false}}}'
+                className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="text"
+                aria-label="Verification timestamp (optional RFC 3339)"
+                value={verifyAt}
+                onChange={(event) => setVerifyAt(event.target.value)}
+                placeholder="Verify at (optional ISO timestamp)"
+                className="w-64 rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
+              />
+              <Button
+                size="sm"
+                disabled={
+                  !signedCheckpointJson.trim() ||
+                  !registryJson.trim() ||
+                  !requiredSigner.trim() ||
+                  verifyingCp
+                }
+                onClick={() => void handleVerifySignedCheckpoint()}
+              >
+                <ShieldCheckIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                {verifyingCp ? 'Verifying…' : 'Verify signed checkpoint'}
+              </Button>
+              {cpError && <span className="text-xs text-ds-status-error">{cpError}</span>}
+            </div>
+
+            {cpResult && (
+              <div
+                role="status"
+                className="space-y-2 rounded-lg border border-ds-border bg-ds-muted/20 p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={cpResult.valid ? 'success' : 'danger'}>
+                    {cpResult.valid ? 'Checkpoint Signature Valid' : 'Checkpoint Rejected'}
+                  </Badge>
+                  {cpResult.algorithm && <Badge variant="accent">{cpResult.algorithm}</Badge>}
+                  <Badge variant="accent">policy: {cpResult.securityPolicy}</Badge>
+                  <span className="font-mono text-ds-muted-foreground">
+                    Hash: {shortDigest(cpResult.checkpointHash)}
+                  </span>
+                </div>
+                {cpResult.signerId && (
+                  <p className="font-mono text-ds-muted-foreground">
+                    Signer: {cpResult.signerId} · Key: {cpResult.keyId ?? '—'} · Verifier:{' '}
+                    {cpResult.verifierEngine}
+                  </p>
+                )}
+                {cpResult.error && <p className="text-ds-status-error">{cpResult.error}</p>}
+              </div>
             )}
-            {result.errors.length > 0 && (
-              <ul className="list-disc space-y-0.5 pl-4 text-ds-status-error">
-                {result.errors.map((errMsg, idx) => (
-                  <li key={`${idx}-${errMsg}`}>{errMsg}</li>
-                ))}
-              </ul>
-            )}
-          </div>
+          </>
         )}
       </CardContent>
     </Card>

@@ -4293,9 +4293,12 @@ export declare function vesAgileGenerateSigningKeypair(algorithm: string): Agile
 export declare function vesAgileSignEventHash(algorithm: string, hash: Buffer, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
 /** Verify a 32-byte hash against a crypto-agile signature bundle and public key. */
 export declare function vesAgileVerifyEventSignature(algorithm: string, hash: Buffer, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
-/** Sign a full 48-byte SHA-384 digest with a CNSA 2.0 Level 5 signing key (`mldsa87-sha384` or `ed25519+mldsa87-sha384`). */
+/**
+ * Sign a full 48-byte CNSA 2.0 `SHA-384` digest with a crypto-agile signing private key
+ * (zero 32-byte truncation — preserves full 192-bit quantum collision resistance).
+ */
 export declare function vesAgileSignSha384Digest(algorithm: string, digest: Buffer, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer): AgileSignatureBundleOutput
-/** Verify a full 48-byte SHA-384 digest against a `mldsa87-sha384` or `ed25519+mldsa87-sha384` signature bundle. */
+/** Verify a full 48-byte CNSA 2.0 `SHA-384` digest against a crypto-agile signature bundle and public key. */
 export declare function vesAgileVerifySha384Digest(algorithm: string, digest: Buffer, ed25519Signature: Buffer | undefined | null, pqSignature: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): boolean
 /** Generate a proof-of-possession signature bundle for an agile signing keypair. */
 export declare function vesAgileGenerateSigningPop(algorithm: string, ed25519PrivateKey: Buffer | undefined | null, pqSeed: Buffer, ed25519PublicKey: Buffer | undefined | null, pqPublicKey: Buffer): AgileSignatureBundleOutput
@@ -9404,27 +9407,49 @@ export declare class KernelAudit {
   static verifyStateProof(proofJson: string): Promise<string>
   /** Verify an Ed25519-signed state proof completely offline using a 64-char hex public key. */
   static verifySignedStateProof(signedJson: string, publicKeyHex: string): Promise<string>
-  /** Verify an M-of-N Ed25519 quorum state proof completely offline. */
+  /**
+   * Verify an M-of-N Ed25519 quorum state proof completely offline.
+   * `trusted_keys_json` is a JSON object mapping `signer_id -> 64-char hex Ed25519 public key`.
+   */
   static verifyQuorumStateProof(quorumJson: string, trustedKeysJson: string, requiredThreshold: number): Promise<string>
   /** Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON. */
-  exportSignedStateProofMlDsa87(signerId: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>
+  exportSignedStateProofMldsa87(signerId: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>
   /** Verify a pure CNSA 2.0 Level 5 ML-DSA-87 signed state proof completely offline. */
-  static verifySignedStateProofMlDsa87(signedJson: string, mldsa87PublicKeyHex: string): Promise<string>
-  /** Export a pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` signed state proof over the full 48-byte `SHA-384` digest. */
-  exportSignedStateProofMlDsa87Sha384(signerId: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>
-  /** Export a hybrid `Ed25519 + ML-DSA-87` signed state proof over the full 48-byte `SHA-384` digest. */
+  static verifySignedStateProofMldsa87(signedJson: string, mldsa87PublicKeyHex: string): Promise<string>
+  /**
+   * Export a pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` signed state proof over the
+   * **full 48-byte `SHA-384` digest** (`mldsa87-sha384`, zero truncation).
+   */
+  exportSignedStateProofMldsa87Sha384(signerId: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>
+  /**
+   * Export a hybrid `Ed25519 + ML-DSA-87` signed state proof over the **full 48-byte
+   * `SHA-384` digest** (`ed25519+mldsa87-sha384`, zero truncation).
+   */
   exportSignedStateProofHybridSha384(signerId: string, ed25519SeedHex: string, mldsa87SeedHex: string, storeId?: string | undefined | null): Promise<string>
-  /** Verify a pure `ML-DSA-87` signed state proof offline under an explicit security policy. */
-  static verifySignedStateProofMlDsa87WithPolicy(signedJson: string, mldsa87PublicKeyHex: string, policy: string): Promise<string>
-  /** Verify a hybrid `ed25519+mldsa87` or `ed25519+mldsa87-sha384` signed state proof offline under an explicit security policy. */
+  /**
+   * Verify a pure `ML-DSA-87` signed state proof offline under an explicit security policy
+   * (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+   */
+  static verifySignedStateProofMldsa87WithPolicy(signedJson: string, mldsa87PublicKeyHex: string, policy: string): Promise<string>
+  /**
+   * Verify a hybrid `ed25519+mldsa87` or `ed25519+mldsa87-sha384` signed state proof offline
+   * under an explicit security policy.
+   */
   static verifySignedStateProofHybridWithPolicy(signedJson: string, ed25519PublicKeyHex: string, mldsa87PublicKeyHex: string, policy: string): Promise<string>
-  /** Verify an algorithm-agile `M-of-N` quorum state proof offline under an explicit security policy. */
+  /**
+   * Verify an algorithm-agile `M-of-N` quorum state proof (`Ed25519`, `ML-DSA-87`, or hybrid)
+   * offline under an explicit security policy (`legacy_compatible`, `post_quantum_required`,
+   * or `cnsa2_strict`).
+   */
   static verifyQuorumStateProofWithPolicy(quorumJson: string, trustedPqcKeysJson: string, requiredThreshold: number, policy: string): Promise<string>
   /** Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`. */
-  signedCheckpointMlDsa87Sha384(signerId: string, keyId: string, mldsa87SeedHex: string): Promise<string>
+  signedCheckpointMldsa87Sha384(signerId: string, keyId: string, mldsa87SeedHex: string): Promise<string>
   /** Mint a kernel audit checkpoint signed with hybrid `ed25519+mldsa87-sha384`. */
   signedCheckpointHybridSha384(signerId: string, keyId: string, ed25519SeedHex: string, mldsa87SeedHex: string): Promise<string>
-  /** Verify a post-quantum, hybrid, or classical signed audit checkpoint JSON against a `PqcCheckpointKeyRegistry` JSON under an explicit security policy. */
+  /**
+   * Verify a post-quantum, hybrid, or classical signed audit checkpoint JSON against a
+   * `PqcCheckpointKeyRegistry` JSON under an explicit security policy.
+   */
   static verifySignedCheckpointPqc(signedCheckpointJson: string, registryJson: string, requiredSigner: string, policy: string, verifyAt?: string | undefined | null): Promise<boolean>
 }
 export declare class Lots {
