@@ -4,3 +4,9 @@
 # hosts with different CPU features, which can make rustc/clippy load cached
 # artifacts that use unsupported instructions. For local CPU-specific release
 # builds, set RUSTFLAGS="-C target-cpu=native" explicitly for that command.
+
+[target.wasm32-unknown-unknown]
+# FIPS 204 Level 5 ML-DSA-87 lattice expansion exceeds WebAssembly's 1 MiB
+# default linear stack; reserve a 4 MiB stack (matching native safety margin
+# while staying well within browser and edge worker memory budgets).
+rustflags = ["-C", "link-arg=-zstack-size=4194304"]

@@ -8334,9 +8334,9 @@
       "packageName": "@stateset/embedded-wasm",
       "version": "2.6.0",
       "entrypoints": {
-        "main": "pkg/stateset_embedded.js",
-        "module": "pkg/stateset_embedded.js",
-        "types": "pkg/stateset_embedded.d.ts"
+        "main": "pkg/stateset_embedded_wasm.js",
+        "module": "pkg/stateset_embedded_wasm.js",
+        "types": "pkg/stateset_embedded_wasm.d.ts"
       }
     }
   ]

@@ -319,6 +319,61 @@ const returns = commerce.returns.list();
 const count = commerce.returns.count();
 ```
 
+### Offline CNSA 2.0 State Proof Verification & Signing
+
+Verify cryptographic store state proofs exported from `stateset-embedded`,
+`stateset-http` (`GET /api/v1/kernel/state-proof`), or any native SDK
+completely offline in browsers, Cloudflare Workers, Deno, Bun, or Node.js —
+including CNSA 2.0 `SHA-384` Merkle roots, classical `Ed25519`, post-quantum
+FIPS 204 Level 5 `ML-DSA-87`, hybrid `ed25519+mldsa87`, and institutional
+`M-of-N` quorum attestations:
+
+```javascript
+import init, {
+  verifyStateProof,
+  verifySignedStateProof,
+  verifySignedStateProofMlDsa87,
+  verifySignedStateProofHybrid,
+  verifyQuorumStateProof,
+  WasmCheckoutOutbox,
+  verifyVesOutboxChain,
+} from '@stateset/embedded-wasm';
+
+await init();
+
+// 1. Unsigned SHA-384 state proof (verifies leaf digests, GL balance, and Merkle root)
+const base = verifyStateProof(stateProofJson);
+if (!base.valid) throw new Error(base.errors.join('; '));
+
+// 2. Ed25519 signed state proof
+const ed = verifySignedStateProof(signedProofJson, ed25519PublicKeyHex);
+
+// 3. Post-quantum CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof
+const pqc = verifySignedStateProofMlDsa87(pqcSignedProofJson, mldsa87PublicKeyHex);
+
+// 4. Hybrid classical Ed25519 + post-quantum ML-DSA-87 signed state proof
+const hybrid = verifySignedStateProofHybrid(
+  hybridSignedProofJson,
+  ed25519PublicKeyHex,
+  mldsa87PublicKeyHex,
+);
+
+// 5. M-of-N Ed25519 quorum attestation
+const quorum = verifyQuorumStateProof(quorumProofJson, JSON.stringify(trustedKeys), 2);
+
+// 6. Local-first SHA-384 JCS VES checkout outbox
+const outbox = new WasmCheckoutOutbox('edge-browser-1', 'store:web-flagship');
+outbox.recordCheckout(
+  'ord-edge-1',
+  JSON.stringify([{ sku: 'TEE-BLK-M', quantity: 2, unit_price: '35.00' }]),
+  'USD',
+  '5.00',
+  '0.0825',
+);
+console.log('Outbox chain valid:', outbox.verifyChain());
+console.log('Exported chain valid:', verifyVesOutboxChain(outbox.pendingEvents()));
+```
+
 ## Building from Source
 
 ```bash

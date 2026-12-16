@@ -2,9 +2,9 @@
   "name": "@stateset/embedded-wasm",
   "version": "2.6.0",
   "description": "StateSet Embedded Commerce for browsers (WebAssembly)",
-  "main": "pkg/stateset_embedded.js",
-  "module": "pkg/stateset_embedded.js",
-  "types": "pkg/stateset_embedded.d.ts",
+  "main": "pkg/stateset_embedded_wasm.js",
+  "module": "pkg/stateset_embedded_wasm.js",
+  "types": "pkg/stateset_embedded_wasm.d.ts",
   "files": [
     "pkg/*"
   ],
@@ -12,7 +12,8 @@
     "build": "wasm-pack build --target web --out-dir pkg",
     "build:node": "wasm-pack build --target nodejs --out-dir pkg-node",
     "build:bundler": "wasm-pack build --target bundler --out-dir pkg-bundler",
-    "test": "wasm-pack test --headless --chrome"
+    "test": "wasm-pack test --headless --chrome",
+    "test:node": "node --test test/*.js"
   },
   "repository": {
     "type": "git",

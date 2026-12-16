@@ -1,16 +1,19 @@
 //! Local-first WASM checkout + CNSA 2.0 (`sha384-jcs-v1`) VES outbox.
 //!
 //! Enables browser storefronts and edge workers to compute exact decimal cart
-//! totals offline and emit canonical SHA-384 hash-chained VES outbox envelopes
-//! compatible with `stateset-server`'s `POST /api/ops/sync/ingest`.
+//! totals offline and emit canonical RFC 8785 JCS + SHA-384 hash-chained VES
+//! outbox envelopes compatible with `stateset-server`'s `POST /api/ops/sync/ingest`.
 
 use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
+use stateset_crypto::canonicalize::canonicalize_json_bytes;
 use std::str::FromStr;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
+
+const HASH_ALGORITHM_SHA384_JCS: &str = "sha384-jcs-v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalCartLine {
@@ -57,6 +60,86 @@ fn sha384_hex(input: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+struct OutboxHashFields<'a> {
+    event_id: &'a str,
+    seq: u64,
+    node_id: &'a str,
+    store_id: &'a str,
+    event_type: &'a str,
+    aggregate_id: &'a str,
+    prev_hash: &'a str,
+    payload: &'a serde_json::Value,
+    created_at: &'a str,
+}
+
+fn compute_outbox_event_hash(fields: &OutboxHashFields<'_>) -> Result<String, String> {
+    let canonical_payload = serde_json::json!({
+        "event_id": fields.event_id,
+        "seq": fields.seq,
+        "node_id": fields.node_id,
+        "store_id": fields.store_id,
+        "event_type": fields.event_type,
+        "aggregate_id": fields.aggregate_id,
+        "prev_hash": fields.prev_hash,
+        "payload": fields.payload,
+        "created_at": fields.created_at,
+    });
+    let digest_input = canonicalize_json_bytes(&canonical_payload)
+        .map_err(|e| format!("JCS canonicalization failed: {e}"))?;
+    Ok(sha384_hex(&digest_input))
+}
+
+/// Verify an exported sequence of [`WasmVesOutboxEvent`] records completely offline,
+/// checking monotonic sequence numbers, `GENESIS` linkage, `sha384-jcs-v1` algorithm
+/// tag, and recomputing every event's canonical RFC 8785 JCS + SHA-384 digest.
+#[must_use]
+pub fn verify_outbox_events(
+    events: &[WasmVesOutboxEvent],
+    expected_node_id: Option<&str>,
+    expected_store_id: Option<&str>,
+) -> bool {
+    let mut expected_prev = "GENESIS".to_string();
+    for (idx, evt) in events.iter().enumerate() {
+        let expected_seq = (idx as u64) + 1;
+        if evt.seq != expected_seq
+            || evt.prev_hash != expected_prev
+            || evt.hash_algorithm != HASH_ALGORITHM_SHA384_JCS
+            || evt.event_hash.len() != 96
+            || !evt.event_hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return false;
+        }
+        if let Some(node_id) = expected_node_id {
+            if evt.node_id != node_id {
+                return false;
+            }
+        }
+        if let Some(store_id) = expected_store_id {
+            if evt.store_id != store_id {
+                return false;
+            }
+        }
+        let Ok(recomputed) = compute_outbox_event_hash(&OutboxHashFields {
+            event_id: &evt.event_id,
+            seq: evt.seq,
+            node_id: &evt.node_id,
+            store_id: &evt.store_id,
+            event_type: &evt.event_type,
+            aggregate_id: &evt.aggregate_id,
+            prev_hash: &evt.prev_hash,
+            payload: &evt.payload,
+            created_at: &evt.created_at,
+        }) else {
+            return false;
+        };
+        if recomputed != evt.event_hash {
+            return false;
+        }
+        expected_prev = evt.event_hash.clone();
+    }
+    true
+}
+
 impl WasmLocalCheckoutOutbox {
     #[must_use]
     pub fn new(node_id: impl Into<String>, store_id: impl Into<String>) -> Self {
@@ -72,12 +155,19 @@ impl WasmLocalCheckoutOutbox {
         tax_rate: Decimal,
     ) -> LocalCheckoutQuote {
         let subtotal = lines.iter().fold(Decimal::ZERO, |acc, line| {
-            acc + (line.unit_price * Decimal::from(line.quantity))
+            let line_total = line
+                .unit_price
+                .max(Decimal::ZERO)
+                .checked_mul(Decimal::from(line.quantity))
+                .unwrap_or(Decimal::MAX);
+            acc.checked_add(line_total).unwrap_or(Decimal::MAX)
         });
         let clamped_discount = discount_amount.max(Decimal::ZERO).min(subtotal);
         let taxable = subtotal - clamped_discount;
-        let tax = (taxable * tax_rate.max(Decimal::ZERO)).round_dp(2);
-        let total = taxable + tax;
+        let tax = taxable
+            .checked_mul(tax_rate.max(Decimal::ZERO))
+            .map_or(Decimal::ZERO, |raw| raw.round_dp(2));
+        let total = taxable.checked_add(tax).unwrap_or(Decimal::MAX);
         LocalCheckoutQuote {
             currency: currency.to_string(),
             subtotal,
@@ -96,8 +186,23 @@ impl WasmLocalCheckoutOutbox {
         discount_amount: Decimal,
         tax_rate: Decimal,
     ) -> Result<(LocalCheckoutQuote, WasmVesOutboxEvent), String> {
-        let quote = Self::quote_cart(lines, currency, discount_amount, tax_rate);
         let order_id = order_id.into();
+        if order_id.trim().is_empty() {
+            return Err("order_id must not be empty".to_string());
+        }
+        if lines.is_empty() {
+            return Err("checkout must contain at least one line item".to_string());
+        }
+        for line in lines {
+            if line.unit_price.is_sign_negative() {
+                return Err(format!("line item {} has negative unit_price", line.sku));
+            }
+        }
+        let normalized_currency = stateset_core::CurrencyCode::from_str(currency)
+            .map(|c| c.as_str().to_string())
+            .map_err(|_| format!("invalid currency code '{currency}'"))?;
+
+        let quote = Self::quote_cart(lines, &normalized_currency, discount_amount, tax_rate);
         let seq = (self.events.len() as u64) + 1;
         let prev_hash =
             self.events.last().map_or_else(|| "GENESIS".to_string(), |e| e.event_hash.clone());
@@ -117,19 +222,17 @@ impl WasmLocalCheckoutOutbox {
             })).collect::<Vec<_>>(),
         });
 
-        let digest_input = serde_json::to_vec(&serde_json::json!({
-            "event_id": event_id,
-            "seq": seq,
-            "node_id": self.node_id,
-            "store_id": self.store_id,
-            "event_type": "pos.checkout",
-            "aggregate_id": order_id,
-            "prev_hash": prev_hash,
-            "payload": payload,
-            "created_at": created_at,
-        }))
-        .map_err(|e| e.to_string())?;
-        let event_hash = sha384_hex(&digest_input);
+        let event_hash = compute_outbox_event_hash(&OutboxHashFields {
+            event_id: &event_id,
+            seq,
+            node_id: &self.node_id,
+            store_id: &self.store_id,
+            event_type: "pos.checkout",
+            aggregate_id: &order_id,
+            prev_hash: &prev_hash,
+            payload: &payload,
+            created_at: &created_at,
+        })?;
 
         let evt = WasmVesOutboxEvent {
             event_id,
@@ -142,7 +245,7 @@ impl WasmLocalCheckoutOutbox {
             prev_hash,
             payload,
             event_hash,
-            hash_algorithm: "sha384-jcs-v1".to_string(),
+            hash_algorithm: HASH_ALGORITHM_SHA384_JCS.to_string(),
             created_at,
         };
         self.events.push(evt.clone());
@@ -154,18 +257,20 @@ impl WasmLocalCheckoutOutbox {
         &self.events
     }
 
-    /// Verify the local SHA-384 hash chain integrity offline.
+    /// Verify the local SHA-384 JCS hash chain integrity offline, recomputing
+    /// every event's canonical digest to detect any payload or metadata tampering.
     #[must_use]
     pub fn verify_chain(&self) -> bool {
-        let mut expected_prev = "GENESIS".to_string();
-        for evt in &self.events {
-            if evt.prev_hash != expected_prev || evt.event_hash.len() != 96 {
-                return false;
-            }
-            expected_prev = evt.event_hash.clone();
-        }
-        true
+        verify_outbox_events(&self.events, Some(&self.node_id), Some(&self.store_id))
     }
+}
+
+/// Verify a serialized JSON array of [`WasmVesOutboxEvent`] records completely offline.
+#[wasm_bindgen(js_name = verifyVesOutboxChain)]
+pub fn verify_ves_outbox_chain_js(events_json: &str) -> Result<bool, JsError> {
+    let events: Vec<WasmVesOutboxEvent> = serde_json::from_str(events_json)
+        .map_err(|e| JsError::new(&format!("invalid VES outbox events JSON: {e}")))?;
+    Ok(verify_outbox_events(&events, None, None))
 }
 
 /// JS/WASM-callable wrapper over [`WasmLocalCheckoutOutbox`].
@@ -278,5 +383,49 @@ mod tests {
         assert_eq!(evt2.prev_hash, evt1.event_hash);
         assert_eq!(outbox.pending_events().len(), 2);
         assert!(outbox.verify_chain());
+    }
+
+    #[test]
+    fn verify_chain_recomputes_sha384_digest_and_rejects_payload_tampering() {
+        let mut outbox = WasmLocalCheckoutOutbox::new("edge-browser-1", "store:web-flagship");
+        let lines = vec![LocalCartLine {
+            sku: "SKU-1".into(),
+            quantity: 1,
+            unit_price: Decimal::from_str("50.00").expect("dec"),
+        }];
+        outbox
+            .record_checkout("ord-1", &lines, "usd", Decimal::ZERO, Decimal::ZERO)
+            .expect("checkout");
+        assert!(outbox.verify_chain());
+
+        // Tampering payload total without updating hash must fail verification
+        outbox.events[0].payload["total"] = serde_json::json!("0.01");
+        assert!(!outbox.verify_chain());
+    }
+
+    #[test]
+    fn record_checkout_rejects_negative_price_and_invalid_currency() {
+        let mut outbox = WasmLocalCheckoutOutbox::new("edge-browser-1", "store:web-flagship");
+        let bad_lines = vec![LocalCartLine {
+            sku: "SKU-NEG".into(),
+            quantity: 1,
+            unit_price: Decimal::from_str("-5.00").expect("dec"),
+        }];
+        assert!(
+            outbox
+                .record_checkout("ord-bad", &bad_lines, "USD", Decimal::ZERO, Decimal::ZERO)
+                .is_err()
+        );
+
+        let good_lines = vec![LocalCartLine {
+            sku: "SKU-1".into(),
+            quantity: 1,
+            unit_price: Decimal::from_str("10.00").expect("dec"),
+        }];
+        assert!(
+            outbox
+                .record_checkout("ord-bad-cur", &good_lines, "EURO", Decimal::ZERO, Decimal::ZERO)
+                .is_err()
+        );
     }
 }
