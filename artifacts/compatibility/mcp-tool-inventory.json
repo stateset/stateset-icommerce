@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1094,
+  "totalTools": 1096,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1076
+      "count": 1078
     },
     {
       "name": "stateset-scaffold",
@@ -75,7 +75,7 @@
     },
     {
       "name": "audit",
-      "count": 4
+      "count": 6
     },
     {
       "name": "backorders",
@@ -397,7 +397,7 @@
     },
     {
       "name": "read",
-      "count": 561
+      "count": 563
     },
     {
       "name": "write",
@@ -407,7 +407,7 @@
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
-    "read": 561,
+    "read": 563,
     "write": 411
   },
   "tools": [
@@ -2599,6 +2599,15 @@
       "permission": "admin"
     },
     {
+      "name": "audit_export_state_proof",
+      "description": "Export an offline-verifiable CNSA 2.0 (SHA-384) cryptographic Merkle state proof bundle over the live store (orders ledger, inventory on-hand, GL trial balance, and audit chain).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__audit_export_state_proof",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
       "name": "audit_query",
       "description": "Query the audit log with optional filters. Returns recent permission checks and tool executions.",
       "serverName": "stateset-commerce",
@@ -2622,6 +2631,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__audit_summary",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
+      "name": "audit_verify_state_proof",
+      "description": "Verify a CNSA 2.0 (SHA-384) store state proof, an Ed25519-signed state proof, or an M-of-N Ed25519 quorum state proof completely offline.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__audit_verify_state_proof",
       "policyDomain": "audit",
       "permission": "read"
     },

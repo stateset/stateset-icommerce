@@ -43,7 +43,7 @@ and 'stateset-test-utils') so the runtime/product graph is easier to read.
 | Package | Direct dependents |
 | --- | --- |
 | `stateset-core` | 13 |
-| `stateset-crypto` | 12 |
+| `stateset-crypto` | 13 |
 | `stateset-embedded` | 10 |
 | `stateset-primitives` | 7 |
 | `stateset-db` | 5 |
@@ -94,7 +94,7 @@ workspace membership because they require host runtimes or headers.
 | `commands` | 90 |
 | `a2a` | 78 |
 | `server` | 52 |
-| `mcp` | 39 |
+| `mcp` | 41 |
 | `channels` | 29 |
 | `kernel-host` | 27 |
 | `adapters` | 26 |
