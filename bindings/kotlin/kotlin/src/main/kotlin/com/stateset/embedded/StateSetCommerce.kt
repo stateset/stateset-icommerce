@@ -66,6 +66,45 @@ class StateSetCommerce(dbPath: String) : Closeable {
             requiredThreshold: Int
         ): String = nativeVerifyQuorumStateProof(quorumJson, trustedKeysJson, requiredThreshold)
 
+        /**
+         * Verify a pure ML-DSA-87 signed state proof offline under an explicit security policy
+         * (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+         */
+        @JvmStatic
+        fun verifySignedStateProofMlDsa87WithPolicy(
+            signedJson: String,
+            mldsa87PublicKeyHex: String,
+            policy: String
+        ): String = nativeVerifySignedStateProofMlDsa87WithPolicy(signedJson, mldsa87PublicKeyHex, policy)
+
+        /** Verify a hybrid Ed25519+ML-DSA-87 signed state proof offline under an explicit security policy. */
+        @JvmStatic
+        fun verifySignedStateProofHybridWithPolicy(
+            signedJson: String,
+            ed25519PublicKeyHex: String,
+            mldsa87PublicKeyHex: String,
+            policy: String
+        ): String = nativeVerifySignedStateProofHybridWithPolicy(
+            signedJson,
+            ed25519PublicKeyHex,
+            mldsa87PublicKeyHex,
+            policy
+        )
+
+        /** Verify an algorithm-agile M-of-N quorum state proof offline under an explicit security policy. */
+        @JvmStatic
+        fun verifyQuorumStateProofWithPolicy(
+            quorumJson: String,
+            trustedPqcKeysJson: String,
+            requiredThreshold: Int,
+            policy: String
+        ): String = nativeVerifyQuorumStateProofWithPolicy(
+            quorumJson,
+            trustedPqcKeysJson,
+            requiredThreshold,
+            policy
+        )
+
         @JvmStatic
         private external fun nativeVerifyStateProof(proofJson: String): String
 
@@ -82,10 +121,33 @@ class StateSetCommerce(dbPath: String) : Closeable {
         ): String
 
         @JvmStatic
+        private external fun nativeVerifySignedStateProofMlDsa87WithPolicy(
+            signedJson: String,
+            mldsa87PublicKeyHex: String,
+            policy: String
+        ): String
+
+        @JvmStatic
+        private external fun nativeVerifySignedStateProofHybridWithPolicy(
+            signedJson: String,
+            ed25519PublicKeyHex: String,
+            mldsa87PublicKeyHex: String,
+            policy: String
+        ): String
+
+        @JvmStatic
         private external fun nativeVerifyQuorumStateProof(
             quorumJson: String,
             trustedKeysJson: String,
             requiredThreshold: Int
+        ): String
+
+        @JvmStatic
+        private external fun nativeVerifyQuorumStateProofWithPolicy(
+            quorumJson: String,
+            trustedPqcKeysJson: String,
+            requiredThreshold: Int,
+            policy: String
         ): String
     }
 
@@ -197,6 +259,33 @@ class StateSetCommerce(dbPath: String) : Closeable {
         return nativeExportSignedStateProofMlDsa87(nativePtr, signerId, mldsa87SeedHex, storeId)
     }
 
+    /** Export a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest. */
+    fun exportSignedStateProofMlDsa87Sha384(
+        signerId: String,
+        mldsa87SeedHex: String,
+        storeId: String? = null
+    ): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeExportSignedStateProofMlDsa87Sha384(nativePtr, signerId, mldsa87SeedHex, storeId)
+    }
+
+    /** Export a hybrid Ed25519 + ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest. */
+    fun exportSignedStateProofHybridSha384(
+        signerId: String,
+        ed25519SeedHex: String,
+        mldsa87SeedHex: String,
+        storeId: String? = null
+    ): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeExportSignedStateProofHybridSha384(
+            nativePtr,
+            signerId,
+            ed25519SeedHex,
+            mldsa87SeedHex,
+            storeId
+        )
+    }
+
     override fun close() {
         if (nativePtr != 0L) {
             nativeDestroy(nativePtr)
@@ -226,6 +315,19 @@ class StateSetCommerce(dbPath: String) : Closeable {
     private external fun nativeExportSignedStateProofMlDsa87(
         ptr: Long,
         signerId: String,
+        mldsa87SeedHex: String,
+        storeId: String?
+    ): String
+    private external fun nativeExportSignedStateProofMlDsa87Sha384(
+        ptr: Long,
+        signerId: String,
+        mldsa87SeedHex: String,
+        storeId: String?
+    ): String
+    private external fun nativeExportSignedStateProofHybridSha384(
+        ptr: Long,
+        signerId: String,
+        ed25519SeedHex: String,
         mldsa87SeedHex: String,
         storeId: String?
     ): String

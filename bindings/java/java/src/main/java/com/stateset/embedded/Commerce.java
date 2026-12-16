@@ -203,6 +203,29 @@ public class Commerce implements AutoCloseable {
     }
 
     /**
+     * Export a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest.
+     */
+    public String exportSignedStateProofMlDsa87Sha384(
+            String signerId, String mldsa87SeedHex, String storeId) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeExportSignedStateProofMlDsa87Sha384(nativePtr, signerId, mldsa87SeedHex, storeId);
+    }
+
+    /**
+     * Export a hybrid Ed25519 + ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest.
+     */
+    public String exportSignedStateProofHybridSha384(
+            String signerId, String ed25519SeedHex, String mldsa87SeedHex, String storeId) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeExportSignedStateProofHybridSha384(
+                nativePtr, signerId, ed25519SeedHex, mldsa87SeedHex, storeId);
+    }
+
+    /**
      * Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
      */
     public static String verifyStateProof(String proofJson) {
@@ -233,6 +256,36 @@ public class Commerce implements AutoCloseable {
     }
 
     /**
+     * Verify a pure ML-DSA-87 signed state proof offline under an explicit security policy
+     * ({@code legacy_compatible}, {@code post_quantum_required}, or {@code cnsa2_strict}).
+     */
+    public static String verifySignedStateProofMlDsa87WithPolicy(
+            String signedJson, String mldsa87PublicKeyHex, String policy) {
+        return nativeVerifySignedStateProofMlDsa87WithPolicy(signedJson, mldsa87PublicKeyHex, policy);
+    }
+
+    /**
+     * Verify a hybrid Ed25519+ML-DSA-87 signed state proof offline under an explicit security policy.
+     */
+    public static String verifySignedStateProofHybridWithPolicy(
+            String signedJson,
+            String ed25519PublicKeyHex,
+            String mldsa87PublicKeyHex,
+            String policy) {
+        return nativeVerifySignedStateProofHybridWithPolicy(
+                signedJson, ed25519PublicKeyHex, mldsa87PublicKeyHex, policy);
+    }
+
+    /**
+     * Verify an algorithm-agile M-of-N quorum state proof offline under an explicit security policy.
+     */
+    public static String verifyQuorumStateProofWithPolicy(
+            String quorumJson, String trustedPqcKeysJson, int requiredThreshold, String policy) {
+        return nativeVerifyQuorumStateProofWithPolicy(
+                quorumJson, trustedPqcKeysJson, requiredThreshold, policy);
+    }
+
+    /**
      * Close the commerce instance and release native resources.
      */
     @Override
@@ -256,10 +309,23 @@ public class Commerce implements AutoCloseable {
             long ptr, String signerId, String signingKeySeedHex, String storeId);
     private static native String nativeExportSignedStateProofMlDsa87(
             long ptr, String signerId, String mldsa87SeedHex, String storeId);
+    private static native String nativeExportSignedStateProofMlDsa87Sha384(
+            long ptr, String signerId, String mldsa87SeedHex, String storeId);
+    private static native String nativeExportSignedStateProofHybridSha384(
+            long ptr, String signerId, String ed25519SeedHex, String mldsa87SeedHex, String storeId);
     private static native String nativeVerifyStateProof(String proofJson);
     private static native String nativeVerifySignedStateProof(String signedJson, String publicKeyHex);
     private static native String nativeVerifySignedStateProofMlDsa87(
             String signedJson, String mldsa87PublicKeyHex);
+    private static native String nativeVerifySignedStateProofMlDsa87WithPolicy(
+            String signedJson, String mldsa87PublicKeyHex, String policy);
+    private static native String nativeVerifySignedStateProofHybridWithPolicy(
+            String signedJson,
+            String ed25519PublicKeyHex,
+            String mldsa87PublicKeyHex,
+            String policy);
     private static native String nativeVerifyQuorumStateProof(
             String quorumJson, String trustedKeysJson, int requiredThreshold);
+    private static native String nativeVerifyQuorumStateProofWithPolicy(
+            String quorumJson, String trustedPqcKeysJson, int requiredThreshold, String policy);
 }

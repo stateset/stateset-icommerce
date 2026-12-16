@@ -664,6 +664,260 @@ pub extern "C" fn stateset_kernel_audit_verify_quorum_state_proof(
     json_result(result)
 }
 
+/// Export a pure CNSA 2.0 Level 5 `mldsa87-sha384` signed state proof envelope as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_export_signed_state_proof_mldsa87_sha384(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    mldsa87_seed_hex: *const c_char,
+    store_id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let seed_hex = cstr_to_string(mldsa87_seed_hex).ok_or("Missing mldsa87_seed_hex")?;
+        let store = cstr_to_opt_string(store_id).filter(|s| !s.trim().is_empty());
+        use_handle(handle, |commerce| {
+            let (public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_mldsa87_sha384_hex(store.as_deref(), signer, &seed_hex)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+    })();
+    json_result(result)
+}
+
+/// Export a hybrid CNSA 2.0 Level 5 `ed25519+mldsa87-sha384` signed state proof envelope as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    ed25519_seed_hex: *const c_char,
+    mldsa87_seed_hex: *const c_char,
+    store_id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let ed_hex = cstr_to_string(ed25519_seed_hex).ok_or("Missing ed25519_seed_hex")?;
+        let pq_hex = cstr_to_string(mldsa87_seed_hex).ok_or("Missing mldsa87_seed_hex")?;
+        let store = cstr_to_opt_string(store_id).filter(|s| !s.trim().is_empty());
+        use_handle(handle, |commerce| {
+            let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_hybrid_sha384_hex(
+                    store.as_deref(),
+                    signer,
+                    &ed_hex,
+                    &pq_hex,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "ed25519_public_key_hex": ed25519_public_key_hex,
+                "mldsa87_public_key_hex": mldsa87_public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+    })();
+    json_result(result)
+}
+
+/// Verify a pure `ML-DSA-87` signed state proof offline under an explicit security policy.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(
+    signed_json: *const c_char,
+    mldsa87_public_key_hex: *const c_char,
+    policy: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(signed_json).ok_or("Missing signed state proof JSON")?;
+        let pk_hex =
+            cstr_to_string(mldsa87_public_key_hex).ok_or("Missing mldsa87_public_key_hex")?;
+        let pol_raw = cstr_to_string(policy).ok_or("Missing security policy")?;
+        let signed = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+        let parsed_policy: stateset_embedded::StateProofSecurityPolicy =
+            pol_raw.parse().map_err(|e| format!("Invalid security policy: {e}"))?;
+        stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex_with_policy(
+            &signed,
+            &pk_hex,
+            parsed_policy,
+        )
+        .map_err(|e| e.to_string())
+    })();
+    json_result(result)
+}
+
+/// Verify a hybrid `ed25519+mldsa87(-sha384)` signed state proof offline under an explicit policy.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(
+    signed_json: *const c_char,
+    ed25519_public_key_hex: *const c_char,
+    mldsa87_public_key_hex: *const c_char,
+    policy: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(signed_json).ok_or("Missing signed state proof JSON")?;
+        let ed_hex =
+            cstr_to_string(ed25519_public_key_hex).ok_or("Missing ed25519_public_key_hex")?;
+        let pq_hex =
+            cstr_to_string(mldsa87_public_key_hex).ok_or("Missing mldsa87_public_key_hex")?;
+        let pol_raw = cstr_to_string(policy).ok_or("Missing security policy")?;
+        let signed = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+        let parsed_policy: stateset_embedded::StateProofSecurityPolicy =
+            pol_raw.parse().map_err(|e| format!("Invalid security policy: {e}"))?;
+        stateset_embedded::KernelAudit::verify_signed_state_proof_hybrid_hex_with_policy(
+            &signed,
+            &ed_hex,
+            &pq_hex,
+            parsed_policy,
+        )
+        .map_err(|e| e.to_string())
+    })();
+    json_result(result)
+}
+
+/// Verify an algorithm-agile `M-of-N` quorum state proof (`Ed25519`, `ML-DSA-87`, or hybrid)
+/// offline under an explicit security policy.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_quorum_state_proof_with_policy(
+    quorum_json: *const c_char,
+    trusted_pqc_keys_json: *const c_char,
+    required_threshold: usize,
+    policy: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(quorum_json).ok_or("Missing quorum state proof JSON")?;
+        let keys_raw =
+            cstr_to_string(trusted_pqc_keys_json).ok_or("Missing trusted_pqc_keys JSON")?;
+        let pol_raw = cstr_to_string(policy).ok_or("Missing security policy")?;
+        let quorum = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid quorum state proof JSON: {e}"))?;
+        let trusted_keys: std::collections::BTreeMap<String, stateset_embedded::QuorumTrustedKey> =
+            serde_json::from_str(&keys_raw)
+                .map_err(|e| format!("Invalid trusted_pqc_keys JSON: {e}"))?;
+        let parsed_policy: stateset_embedded::StateProofSecurityPolicy =
+            pol_raw.parse().map_err(|e| format!("Invalid security policy: {e}"))?;
+        stateset_embedded::KernelAudit::verify_quorum_state_proof_with_policy(
+            &quorum,
+            &trusted_keys,
+            required_threshold,
+            parsed_policy,
+        )
+        .map_err(|e| e.to_string())
+    })();
+    json_result(result)
+}
+
+/// Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    key_id: *const c_char,
+    mldsa87_seed_hex: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let kid = cstr_to_string(key_id).ok_or("Missing key_id")?;
+        let seed_hex = cstr_to_string(mldsa87_seed_hex).ok_or("Missing mldsa87_seed_hex")?;
+        use_handle(handle, |commerce| {
+            let (public_key_hex, signed_checkpoint) = commerce
+                .kernel_audit()
+                .map_err(|e| e.to_string())?
+                .signed_checkpoint_mldsa87_sha384_hex(signer, kid, &seed_hex)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_checkpoint": signed_checkpoint,
+            }))
+        })
+    })();
+    json_result(result)
+}
+
+/// Mint a kernel audit checkpoint signed with hybrid `ed25519+mldsa87-sha384`.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_signed_checkpoint_hybrid_sha384(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    key_id: *const c_char,
+    ed25519_seed_hex: *const c_char,
+    mldsa87_seed_hex: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let kid = cstr_to_string(key_id).ok_or("Missing key_id")?;
+        let ed_hex = cstr_to_string(ed25519_seed_hex).ok_or("Missing ed25519_seed_hex")?;
+        let pq_hex = cstr_to_string(mldsa87_seed_hex).ok_or("Missing mldsa87_seed_hex")?;
+        use_handle(handle, |commerce| {
+            let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_checkpoint) = commerce
+                .kernel_audit()
+                .map_err(|e| e.to_string())?
+                .signed_checkpoint_hybrid_sha384_hex(signer, kid, &ed_hex, &pq_hex)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "ed25519_public_key_hex": ed25519_public_key_hex,
+                "mldsa87_public_key_hex": mldsa87_public_key_hex,
+                "signed_checkpoint": signed_checkpoint,
+            }))
+        })
+    })();
+    json_result(result)
+}
+
+/// Verify a signed checkpoint JSON against a `PqcCheckpointKeyRegistry` JSON under an explicit policy.
+/// Returns `1` if valid, `0` if invalid, `-1` on parse/validation error (inspect `stateset_last_error`).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_signed_checkpoint_pqc(
+    signed_checkpoint_json: *const c_char,
+    registry_json: *const c_char,
+    required_signer: *const c_char,
+    policy: *const c_char,
+    verify_at: *const c_char,
+) -> i32 {
+    let result = (|| -> Result<bool, String> {
+        let signed =
+            cstr_to_string(signed_checkpoint_json).ok_or("Missing signed_checkpoint_json")?;
+        let registry = cstr_to_string(registry_json).ok_or("Missing registry_json")?;
+        let signer = cstr_to_string(required_signer).ok_or("Missing required_signer")?;
+        let pol_raw = cstr_to_string(policy).ok_or("Missing security policy")?;
+        let parsed_policy: stateset_embedded::StateProofSecurityPolicy =
+            pol_raw.parse().map_err(|e| format!("Invalid security policy: {e}"))?;
+        let at = cstr_to_opt_string(verify_at)
+            .filter(|s| !s.trim().is_empty())
+            .map(|raw| {
+                chrono::DateTime::parse_from_rfc3339(&raw)
+                    .map(|dt| dt.with_timezone(&chrono::Utc))
+                    .map_err(|e| format!("Invalid verify_at RFC 3339 timestamp: {e}"))
+            })
+            .transpose()?;
+        stateset_embedded::KernelAudit::verify_signed_checkpoint_pqc_json(
+            &signed,
+            &registry,
+            &signer,
+            parsed_policy,
+            at,
+        )
+        .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(true) => {
+            clear_last_error();
+            1
+        }
+        Ok(false) => {
+            clear_last_error();
+            0
+        }
+        Err(error) => {
+            set_last_error(error);
+            -1
+        }
+    }
+}
+
 // =============================================================================
 // Autonomous Economic Agent Runtime
 // =============================================================================
@@ -775,4 +1029,126 @@ pub extern "C" fn stateset_agent_apply_intent(
         })
     })();
     json_result(result)
+}
+
+#[cfg(test)]
+mod cnsa2_ffi_tests {
+    use super::*;
+    use std::ffi::{CStr, CString};
+
+    fn take_json(ptr: *mut c_char) -> serde_json::Value {
+        assert!(!ptr.is_null(), "expected non-null FFI JSON pointer");
+        let s = unsafe { CStr::from_ptr(ptr) }.to_str().expect("utf8").to_owned();
+        crate::stateset_free_string(ptr);
+        serde_json::from_str(&s).expect("valid JSON")
+    }
+
+    #[test]
+    fn go_ffi_verifies_golden_pq_quorum_and_full_sha384_proofs_and_checkpoints() {
+        let raw = include_str!("../../test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json");
+        let vec: serde_json::Value = serde_json::from_str(raw).expect("parse golden pq quorum");
+        let q = CString::new(vec["quorum_state_proof"].to_string()).unwrap();
+        let k = CString::new(vec["trusted_pqc_keys"].to_string()).unwrap();
+        let pol = CString::new("cnsa2_strict").unwrap();
+
+        let ok = take_json(stateset_kernel_audit_verify_quorum_state_proof_with_policy(
+            q.as_ptr(),
+            k.as_ptr(),
+            2,
+            pol.as_ptr(),
+        ));
+        assert_eq!(ok["valid"], true, "golden pq quorum failed: {ok}");
+
+        let short = take_json(stateset_kernel_audit_verify_quorum_state_proof_with_policy(
+            q.as_ptr(),
+            k.as_ptr(),
+            3,
+            pol.as_ptr(),
+        ));
+        assert_eq!(short["valid"], false);
+
+        // Live SQLite export of full 48-byte SHA-384 ML-DSA-87 + Hybrid state proofs & checkpoints
+        let db = CString::new(":memory:").unwrap();
+        let handle = crate::stateset_new(db.as_ptr());
+        assert!(!handle.is_null());
+        let signer = CString::new("go:cnsa2-node").unwrap();
+        let pq_seed = CString::new("55".repeat(32)).unwrap();
+        let ed_seed = CString::new("77".repeat(32)).unwrap();
+        let store = CString::new("store:go-cnsa2").unwrap();
+
+        let pq_env = take_json(stateset_kernel_audit_export_signed_state_proof_mldsa87_sha384(
+            handle,
+            signer.as_ptr(),
+            pq_seed.as_ptr(),
+            store.as_ptr(),
+        ));
+        assert_eq!(pq_env["signed_state_proof"]["signature_algorithm"], "mldsa87-sha384");
+        let pq_signed = CString::new(pq_env["signed_state_proof"].to_string()).unwrap();
+        let pq_pk = CString::new(pq_env["public_key_hex"].as_str().unwrap()).unwrap();
+        let pq_ok = take_json(stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(
+            pq_signed.as_ptr(),
+            pq_pk.as_ptr(),
+            pol.as_ptr(),
+        ));
+        assert_eq!(pq_ok["valid"], true);
+
+        let hyb_env = take_json(stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(
+            handle,
+            signer.as_ptr(),
+            ed_seed.as_ptr(),
+            pq_seed.as_ptr(),
+            store.as_ptr(),
+        ));
+        assert_eq!(hyb_env["signed_state_proof"]["signature_algorithm"], "ed25519+mldsa87-sha384");
+        let hyb_signed = CString::new(hyb_env["signed_state_proof"].to_string()).unwrap();
+        let ed_pk = CString::new(hyb_env["ed25519_public_key_hex"].as_str().unwrap()).unwrap();
+        let hyb_pq_pk = CString::new(hyb_env["mldsa87_public_key_hex"].as_str().unwrap()).unwrap();
+        let hyb_ok = take_json(stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(
+            hyb_signed.as_ptr(),
+            ed_pk.as_ptr(),
+            hyb_pq_pk.as_ptr(),
+            pol.as_ptr(),
+        ));
+        assert_eq!(hyb_ok["valid"], true);
+
+        let kid = CString::new("go-pq-k1").unwrap();
+        let cp_env = take_json(stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(
+            handle,
+            signer.as_ptr(),
+            kid.as_ptr(),
+            pq_seed.as_ptr(),
+        ));
+        assert_eq!(cp_env["signed_checkpoint"]["algorithm"], "mldsa87-sha384");
+        let now = chrono::Utc::now();
+        let reg = CString::new(
+            serde_json::json!({
+                "version": "2.0",
+                "keys": {
+                    "go-pq-k1": {
+                        "signer_id": "go:cnsa2-node",
+                        "algorithm": "mldsa87",
+                        "mldsa87_public_key_hex": cp_env["public_key_hex"],
+                        "valid_from": (now - chrono::Duration::hours(1)).to_rfc3339(),
+                        "valid_until": (now + chrono::Duration::hours(1)).to_rfc3339(),
+                        "revoked": false
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cp_json = CString::new(cp_env["signed_checkpoint"].to_string()).unwrap();
+        assert_eq!(
+            stateset_kernel_audit_verify_signed_checkpoint_pqc(
+                cp_json.as_ptr(),
+                reg.as_ptr(),
+                signer.as_ptr(),
+                pol.as_ptr(),
+                std::ptr::null(),
+            ),
+            1
+        );
+
+        crate::stateset_free(handle);
+    }
 }

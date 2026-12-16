@@ -569,30 +569,198 @@ pub(crate) async fn verify_audit_chain(
     }))
 }
 
+/// Query parameters for `GET /api/v1/kernel/audit/checkpoint`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ExportAuditCheckpointQuery {
+    /// Optional signing mode:
+    /// - `"mldsa87-sha384"` / `"cnsa2"`: full 48-byte `SHA-384` CNSA 2.0 Level 5 `ML-DSA-87`
+    /// - `"ed25519+mldsa87-sha384"` / `"hybrid-sha384"`: full 48-byte `SHA-384` hybrid `Ed25519 + ML-DSA-87`
+    /// - `"true"` / `"1"` / `"ed25519"`: classical Ed25519 (rejected when `STATESET_SECURITY_PROFILE=cnsa-2.0`)
+    #[serde(default)]
+    pub sign: Option<String>,
+}
+
 /// `GET /api/v1/kernel/audit/checkpoint` — mint a portable chain checkpoint.
 ///
 /// Fails with `400` when the local chain does not verify: a checkpoint of a
-/// broken chain would launder the break.
+/// broken chain would launder the break. Pass `?sign=mldsa87-sha384` or
+/// `?sign=ed25519+mldsa87-sha384` for CNSA 2.0 Level 5 signed checkpoints.
 #[utoipa::path(get, operation_id = "kernel_audit_checkpoint", path = "/api/v1/kernel/audit/checkpoint", tag = "kernel",
-    responses((status = 200, description = "Portable audit checkpoint", body = KernelAuditCheckpointResponse),
+    params(ExportAuditCheckpointQuery),
+    responses((status = 200, description = "Portable audit checkpoint or signed CNSA 2.0 checkpoint envelope", body = KernelAuditCheckpointResponse),
         (status = 400, body = ErrorBody), (status = 500, body = ErrorBody)))]
 #[tracing::instrument(skip(state, headers))]
 pub(crate) async fn audit_checkpoint(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<KernelAuditCheckpointResponse>, HttpError> {
+    Query(query): Query<ExportAuditCheckpointQuery>,
+) -> Result<Json<serde_json::Value>, HttpError> {
     let tenant_id = tenant_id_from_headers(&headers);
-    let checkpoint = state
-        .run_blocking(tenant_id.as_deref(), |commerce| Ok(commerce.kernel_audit()?.checkpoint()?))
-        .await?;
-    Ok(Json(KernelAuditCheckpointResponse {
-        contract_version: checkpoint.contract_version,
-        algorithm: checkpoint.algorithm,
-        entries: checkpoint.entries,
-        head_hash: checkpoint.head_hash,
-        generated_at: checkpoint.generated_at.to_rfc3339(),
-        checkpoint_hash: checkpoint.checkpoint_hash,
-    }))
+    let ed_seed_hex = std::env::var("STATESET_CHECKPOINT_SIGNING_KEY_HEX")
+        .ok()
+        .or_else(|| std::env::var("STATESET_STATE_PROOF_SIGNING_KEY_HEX").ok());
+    let pqc_seed_hex = std::env::var("STATESET_CHECKPOINT_MLDSA87_SEED_HEX")
+        .ok()
+        .or_else(|| std::env::var("STATESET_STATE_PROOF_MLDSA87_SEED_HEX").ok());
+    let signer_id = std::env::var("STATESET_CHECKPOINT_SIGNER_ID")
+        .ok()
+        .or_else(|| std::env::var("STATESET_STATE_PROOF_SIGNER_ID").ok());
+    let key_id = std::env::var("STATESET_CHECKPOINT_KEY_ID").ok();
+    let strict_cnsa2 = is_http_cnsa2_strict_enabled();
+    let value = export_audit_checkpoint_with_signing_opts(
+        &state,
+        tenant_id,
+        query.sign.as_deref(),
+        ed_seed_hex,
+        pqc_seed_hex,
+        signer_id,
+        key_id,
+        strict_cnsa2,
+    )
+    .await?;
+    Ok(Json(value))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn export_audit_checkpoint_with_signing_opts(
+    state: &AppState,
+    tenant_id: Option<String>,
+    sign: Option<&str>,
+    ed_seed_hex: Option<String>,
+    pqc_seed_hex: Option<String>,
+    signer_id: Option<String>,
+    key_id: Option<String>,
+    strict_cnsa2: bool,
+) -> Result<serde_json::Value, HttpError> {
+    let sign_norm = sign.map(|s| s.trim().to_ascii_lowercase());
+    let default_signer = signer_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("node:{}", tenant_id.as_deref().unwrap_or("default")));
+    let default_key_id =
+        key_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "checkpoint-key-1".to_string());
+
+    match sign_norm.as_deref() {
+        None | Some("" | "false" | "0") => {
+            let checkpoint = state
+                .run_blocking(tenant_id.as_deref(), |commerce| {
+                    Ok(commerce.kernel_audit()?.checkpoint()?)
+                })
+                .await?;
+            serde_json::to_value(KernelAuditCheckpointResponse {
+                contract_version: checkpoint.contract_version,
+                algorithm: checkpoint.algorithm,
+                entries: checkpoint.entries,
+                head_hash: checkpoint.head_hash,
+                generated_at: checkpoint.generated_at.to_rfc3339(),
+                checkpoint_hash: checkpoint.checkpoint_hash,
+            })
+            .map_err(|err| {
+                HttpError::InternalError(format!("checkpoint serialization failed: {err}"))
+            })
+        }
+        Some("true" | "1" | "ed25519") => {
+            if strict_cnsa2 {
+                return Err(HttpError::BadRequest(
+                    "CNSA 2.0 strict mode rejects classical-only Ed25519 checkpoint signing; use sign=mldsa87-sha384 or sign=ed25519+mldsa87-sha384"
+                        .into(),
+                ));
+            }
+            let seed_hex = ed_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "Ed25519 checkpoint signing requires a 64-char hex seed in STATESET_CHECKPOINT_SIGNING_KEY_HEX"
+                        .into(),
+                )
+            })?;
+            state
+                .run_blocking(tenant_id.as_deref(), move |commerce| {
+                    let (public_key_hex, signed_checkpoint) = commerce
+                        .kernel_audit()?
+                        .signed_checkpoint_ed25519_hex(default_signer, default_key_id, &seed_hex)
+                        .map_err(|err| match err {
+                            stateset_core::CommerceError::ValidationError(msg) => {
+                                HttpError::BadRequest(msg)
+                            }
+                            other => HttpError::from(other),
+                        })?;
+                    Ok(serde_json::json!({
+                        "public_key_hex": public_key_hex,
+                        "signed_checkpoint": signed_checkpoint,
+                    }))
+                })
+                .await
+        }
+        Some("mldsa87-sha384" | "cnsa2") => {
+            let seed_hex = pqc_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "ML-DSA-87 SHA-384 checkpoint signing requires a 64-char hex seed in STATESET_CHECKPOINT_MLDSA87_SEED_HEX"
+                        .into(),
+                )
+            })?;
+            state
+                .run_blocking(tenant_id.as_deref(), move |commerce| {
+                    let (public_key_hex, signed_checkpoint) = commerce
+                        .kernel_audit()?
+                        .signed_checkpoint_mldsa87_sha384_hex(
+                            default_signer,
+                            default_key_id,
+                            &seed_hex,
+                        )
+                        .map_err(|err| match err {
+                            stateset_core::CommerceError::ValidationError(msg) => {
+                                HttpError::BadRequest(msg)
+                            }
+                            other => HttpError::from(other),
+                        })?;
+                    Ok(serde_json::json!({
+                        "public_key_hex": public_key_hex,
+                        "signed_checkpoint": signed_checkpoint,
+                    }))
+                })
+                .await
+        }
+        Some("ed25519+mldsa87-sha384" | "hybrid-sha384") => {
+            let ed_hex = ed_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "Hybrid SHA-384 checkpoint signing requires STATESET_CHECKPOINT_SIGNING_KEY_HEX"
+                        .into(),
+                )
+            })?;
+            let pq_hex = pqc_seed_hex.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                HttpError::BadRequest(
+                    "Hybrid SHA-384 checkpoint signing requires STATESET_CHECKPOINT_MLDSA87_SEED_HEX"
+                        .into(),
+                )
+            })?;
+            state
+                .run_blocking(tenant_id.as_deref(), move |commerce| {
+                    let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_checkpoint) =
+                        commerce
+                            .kernel_audit()?
+                            .signed_checkpoint_hybrid_sha384_hex(
+                                default_signer,
+                                default_key_id,
+                                &ed_hex,
+                                &pq_hex,
+                            )
+                            .map_err(|err| match err {
+                                stateset_core::CommerceError::ValidationError(msg) => {
+                                    HttpError::BadRequest(msg)
+                                }
+                                other => HttpError::from(other),
+                            })?;
+                    Ok(serde_json::json!({
+                        "ed25519_public_key_hex": ed25519_public_key_hex,
+                        "mldsa87_public_key_hex": mldsa87_public_key_hex,
+                        "signed_checkpoint": signed_checkpoint,
+                    }))
+                })
+                .await
+        }
+        Some(other) => Err(HttpError::BadRequest(format!(
+            "unsupported checkpoint sign mode '{other}' (expected mldsa87-sha384, ed25519+mldsa87-sha384, ed25519, or true)"
+        ))),
+    }
 }
 
 /// `GET /api/v1/kernel/audit/bundle` — export the full audit chain for offline verification.
@@ -1173,5 +1341,71 @@ mod tests {
         );
         assert_eq!(strict_c_body["valid"], false);
         let _ = &mut strict_classical_req;
+
+        // 8. Signed CNSA 2.0 audit checkpoints over HTTP (mldsa87-sha384, hybrid-sha384, strict rejection of ed25519)
+        let cp_ed_rejected = export_audit_checkpoint_with_signing_opts(
+            &state,
+            None,
+            Some("ed25519"),
+            Some("42".repeat(32)),
+            None,
+            Some("operator:cp-strict".into()),
+            Some("ed-k1".into()),
+            true,
+        )
+        .await
+        .expect_err("strict mode must reject classical ed25519 checkpoint signing");
+        assert!(matches!(cp_ed_rejected, HttpError::BadRequest(_)));
+
+        let cp_pqc = export_audit_checkpoint_with_signing_opts(
+            &state,
+            None,
+            Some("mldsa87-sha384"),
+            None,
+            Some("55".repeat(32)),
+            Some("operator:cp-cnsa2".into()),
+            Some("pq-k1".into()),
+            true,
+        )
+        .await
+        .expect("mldsa87-sha384 checkpoint");
+        assert_eq!(cp_pqc["signed_checkpoint"]["algorithm"], "mldsa87-sha384");
+        let now = Utc::now();
+        let registry_json = json!({
+            "version": "2.0",
+            "keys": {
+                "pq-k1": {
+                    "signer_id": "operator:cp-cnsa2",
+                    "algorithm": "mldsa87",
+                    "mldsa87_public_key_hex": cp_pqc["public_key_hex"],
+                    "valid_from": (now - chrono::Duration::hours(1)).to_rfc3339(),
+                    "valid_until": (now + chrono::Duration::hours(1)).to_rfc3339(),
+                    "revoked": false
+                }
+            }
+        });
+        let cp_ok = stateset_embedded::KernelAudit::verify_signed_checkpoint_pqc_json(
+            &cp_pqc["signed_checkpoint"].to_string(),
+            &registry_json.to_string(),
+            "operator:cp-cnsa2",
+            stateset_embedded::StateProofSecurityPolicy::Cnsa2Strict,
+            Some(now),
+        )
+        .expect("verify pq checkpoint json");
+        assert!(cp_ok);
+
+        let cp_hybrid = export_audit_checkpoint_with_signing_opts(
+            &state,
+            None,
+            Some("ed25519+mldsa87-sha384"),
+            Some("42".repeat(32)),
+            Some("55".repeat(32)),
+            Some("operator:cp-hybrid".into()),
+            Some("hyb-k1".into()),
+            true,
+        )
+        .await
+        .expect("hybrid-sha384 checkpoint");
+        assert_eq!(cp_hybrid["signed_checkpoint"]["algorithm"], "ed25519+mldsa87-sha384");
     }
 }

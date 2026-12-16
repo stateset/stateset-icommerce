@@ -10,7 +10,9 @@ import {
   runVerifyCli,
   signStateProofQuorumEd25519,
   verifyQuorumStateProofOffline,
+  verifyQuorumStateProofWithPolicy,
   verifySignedStateProofOffline,
+  verifySignedStateProofWithPolicy,
   verifyStateProofOffline,
 } from '../../bin/stateset-verify.js';
 import { handleOpsRoutes } from '../../src/server/routes/ops.js';
@@ -451,5 +453,154 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     });
     assert.equal(verifiedQuorum.success, true);
     assert.equal(verifiedQuorum.mode, 'quorum');
+  });
+
+  it('verifies the golden CNSA 2.0 pure ML-DSA-87 SHA-384 2-of-3 quorum vector under cnsa2_strict via API, CLI, and MCP', async () => {
+    const pqVectorPath = path.resolve(
+      process.cwd(),
+      'bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json',
+    );
+    const pqVector = JSON.parse(fs.readFileSync(pqVectorPath, 'utf8'));
+    const edVectorPath = path.resolve(
+      process.cwd(),
+      'bindings/test-vectors/quorum-state-proof-ed25519-v1.json',
+    );
+    const edVector = JSON.parse(fs.readFileSync(edVectorPath, 'utf8'));
+
+    // 1. Direct API: pure PQ 2-of-3 quorum passes under cnsa2_strict
+    const strictOk = verifyQuorumStateProofWithPolicy(
+      pqVector.quorum_state_proof,
+      pqVector.trusted_pqc_keys,
+      pqVector.required_threshold,
+      'cnsa2_strict',
+    );
+    assert.equal(strictOk.valid, true, `unexpected errors: ${strictOk.errors.join('; ')}`);
+    assert.deepEqual(strictOk.valid_signers, ['cfo@stateset.example', 'auditor@stateset.example']);
+
+    // 2. Direct API: classical Ed25519 quorum is rejected under post_quantum_required & cnsa2_strict
+    const edRejectedPq = verifyQuorumStateProofWithPolicy(
+      edVector.quorum_state_proof,
+      edVector.trusted_keys,
+      edVector.required_threshold,
+      'post_quantum_required',
+    );
+    assert.equal(edRejectedPq.valid, false);
+    const edRejectedStrict = verifyQuorumStateProofWithPolicy(
+      edVector.quorum_state_proof,
+      edVector.trusted_keys,
+      edVector.required_threshold,
+      'cnsa2_strict',
+    );
+    assert.equal(edRejectedStrict.valid, false);
+
+    // 3. Single-signer mldsa87-sha384 proof extracted from golden vector passes under cnsa2_strict
+    const cfoSig = pqVector.quorum_state_proof.signatures[0];
+    const singlePqProof = {
+      proof: pqVector.quorum_state_proof.proof,
+      signer_id: cfoSig.signer_id,
+      signature_algorithm: cfoSig.signature_algorithm,
+      signature_hex: cfoSig.signature_hex,
+      signed_at: cfoSig.signed_at,
+    };
+    const cfoKey = pqVector.trusted_pqc_keys[cfoSig.signer_id];
+    const singleOk = verifySignedStateProofWithPolicy(singlePqProof, cfoKey, 'cnsa2_strict');
+    assert.equal(singleOk.valid, true, `unexpected errors: ${singleOk.errors.join('; ')}`);
+
+    // Tampered single-signer ML-DSA-87 signature must fail
+    const badSigProof = {
+      ...singlePqProof,
+      signature_hex: `${singlePqProof.signature_hex.startsWith('00') ? 'ff' : '00'}${singlePqProof.signature_hex.slice(2)}`,
+    };
+    const singleBad = verifySignedStateProofWithPolicy(badSigProof, cfoKey, 'cnsa2_strict');
+    assert.equal(singleBad.valid, false);
+
+    // 4. CLI --verify-quorum-state-proof + --trusted-pqc-keys + --security-policy cnsa2_strict
+    const cliPq = runVerifyCli([
+      '--verify-quorum-state-proof',
+      pqVectorPath,
+      '--trusted-pqc-keys',
+      pqVectorPath,
+      '--threshold',
+      '2',
+      '--security-policy',
+      'cnsa2_strict',
+      '--json',
+    ]);
+    assert.equal(cliPq.exitCode, 0, cliPq.stderr || cliPq.stdout);
+    const cliPqJson = JSON.parse(cliPq.stdout);
+    assert.equal(cliPqJson.valid, true);
+    assert.deepEqual(cliPqJson.valid_signers, ['cfo@stateset.example', 'auditor@stateset.example']);
+
+    // CLI rejects classical Ed25519 quorum under --security-policy cnsa2_strict
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-cnsa2-cli-'));
+    try {
+      const edQFile = path.join(tmpDir, 'ed-quorum.json');
+      fs.writeFileSync(edQFile, JSON.stringify(edVector.quorum_state_proof));
+      const edPubsArg = Object.entries(edVector.trusted_keys)
+        .map(([id, hex]) => `${id}=${hex}`)
+        .join(',');
+      const cliEdStrict = runVerifyCli([
+        '--verify-quorum-state-proof',
+        edQFile,
+        '--pubkeys',
+        edPubsArg,
+        '--threshold',
+        '2',
+        '--security-policy',
+        'cnsa2_strict',
+        '--json',
+      ]);
+      assert.equal(cliEdStrict.exitCode, 1);
+      assert.equal(JSON.parse(cliEdStrict.stdout).valid, false);
+
+      // CLI --verify-signed-state-proof with raw 5184-char ML-DSA-87 --pubkey under cnsa2_strict
+      const singleFile = path.join(tmpDir, 'single-mldsa87.json');
+      fs.writeFileSync(singleFile, JSON.stringify(singlePqProof));
+      const cliSingle = runVerifyCli([
+        '--verify-signed-state-proof',
+        singleFile,
+        '--pubkey',
+        cfoKey.public_key_hex,
+        '--security-policy',
+        'cnsa2_strict',
+        '--json',
+      ]);
+      assert.equal(cliSingle.exitCode, 0, cliSingle.stderr || cliSingle.stdout);
+      assert.equal(JSON.parse(cliSingle.stdout).valid, true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 5. MCP tool audit_verify_state_proof with trustedPqcKeys + securityPolicy: cnsa2_strict
+    const verifyTool = auditTools.find((t) => t.name === 'audit_verify_state_proof');
+    const mcpPqOk = await verifyTool.handler({
+      params: {
+        quorumProof: pqVector.quorum_state_proof,
+        trustedPqcKeys: pqVector.trusted_pqc_keys,
+        requiredThreshold: 2,
+        securityPolicy: 'cnsa2_strict',
+      },
+    });
+    assert.equal(mcpPqOk.success, true);
+    assert.equal(mcpPqOk.securityPolicy, 'cnsa2_strict');
+
+    const mcpEdRejected = await verifyTool.handler({
+      params: {
+        quorumProof: edVector.quorum_state_proof,
+        trustedKeys: edVector.trusted_keys,
+        requiredThreshold: 2,
+        securityPolicy: 'cnsa2_strict',
+      },
+    });
+    assert.equal(mcpEdRejected.success, false);
+
+    const mcpSingleOk = await verifyTool.handler({
+      params: {
+        signedProof: singlePqProof,
+        trustedKey: cfoKey,
+        securityPolicy: 'cnsa2_strict',
+      },
+    });
+    assert.equal(mcpSingleOk.success, true);
   });
 });

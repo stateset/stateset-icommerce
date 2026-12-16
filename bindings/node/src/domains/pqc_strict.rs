@@ -627,6 +627,79 @@ pub fn ves_agile_verify_event_signature(
     })
 }
 
+/// Sign a full 48-byte CNSA 2.0 `SHA-384` digest with a crypto-agile signing private key
+/// (zero 32-byte truncation — preserves full 192-bit quantum collision resistance).
+#[napi]
+pub fn ves_agile_sign_sha384_digest(
+    algorithm: String,
+    digest: Buffer,
+    ed25519_private_key: Option<Buffer>,
+    pq_seed: Buffer,
+) -> Result<AgileSignatureBundleOutput> {
+    guard(|| {
+        if digest.len() != 48 {
+            return Err(coded(ErrCode::Validation, "SHA-384 digest must be exactly 48 bytes"));
+        }
+        let alg = parse_sig_alg(&algorithm)?;
+        let mut digest_arr = [0u8; 48];
+        digest_arr.copy_from_slice(digest.as_ref());
+        let ed_priv = parse_opt_array_32(ed25519_private_key.as_ref(), "ed25519_private_key")?;
+        let priv_key = stateset_crypto::pqc::AgileSigningPrivateKey {
+            algorithm: alg,
+            ed25519_private_key: ed_priv,
+            pq_seed: pq_seed.as_ref().to_vec(),
+        };
+        let sig = stateset_crypto::pqc::agile_sign_sha384_digest(&digest_arr, &priv_key)
+            .map_err(|e| wrap(ErrCode::Internal, "Agile SHA-384 signing failed", e))?;
+        Ok(AgileSignatureBundleOutput {
+            algorithm: sig.algorithm.as_str().to_string(),
+            ed25519_signature: sig.ed25519_signature.map(|s| Buffer::from(s.as_slice())),
+            pq_signature: Buffer::from(sig.pq_signature.as_slice()),
+        })
+    })
+}
+
+/// Verify a full 48-byte CNSA 2.0 `SHA-384` digest against a crypto-agile signature bundle and public key.
+#[napi]
+pub fn ves_agile_verify_sha384_digest(
+    algorithm: String,
+    digest: Buffer,
+    ed25519_signature: Option<Buffer>,
+    pq_signature: Buffer,
+    ed25519_public_key: Option<Buffer>,
+    pq_public_key: Buffer,
+) -> Result<bool> {
+    guard(|| {
+        if digest.len() != 48 {
+            return Ok(false);
+        }
+        let Ok(alg) = parse_sig_alg(&algorithm) else {
+            return Ok(false);
+        };
+        let Ok(ed_sig) = parse_opt_array_64(ed25519_signature.as_ref(), "ed25519_signature") else {
+            return Ok(false);
+        };
+        let Ok(ed_pub) = parse_opt_array_32(ed25519_public_key.as_ref(), "ed25519_public_key")
+        else {
+            return Ok(false);
+        };
+        let mut digest_arr = [0u8; 48];
+        digest_arr.copy_from_slice(digest.as_ref());
+
+        let sig = stateset_crypto::pqc::AgileSignatureBundle {
+            algorithm: alg,
+            ed25519_signature: ed_sig,
+            pq_signature: pq_signature.as_ref().to_vec(),
+        };
+        let pk = stateset_crypto::pqc::AgileSigningPublicKey {
+            algorithm: alg,
+            ed25519_public_key: ed_pub,
+            pq_public_key: pq_public_key.as_ref().to_vec(),
+        };
+        Ok(stateset_crypto::pqc::agile_verify_sha384_digest(&digest_arr, &sig, &pk))
+    })
+}
+
 /// Generate a proof-of-possession signature bundle for an agile signing keypair.
 #[napi]
 pub fn ves_agile_generate_signing_pop(

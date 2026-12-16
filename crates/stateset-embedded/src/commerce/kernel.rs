@@ -317,6 +317,53 @@ impl KernelAudit {
         )
     }
 
+    /// Mint a checkpoint and sign it with an operator-owned Ed25519 hex seed,
+    /// returning `(ed25519_public_key_hex, SignedKernelAuditCheckpoint)`.
+    pub fn signed_checkpoint_ed25519_hex(
+        &self,
+        signer_id: impl Into<String>,
+        key_id: impl Into<String>,
+        ed25519_seed_hex: &str,
+    ) -> Result<(String, SignedKernelAuditCheckpoint), CommerceError> {
+        let seed = stateset_db::kernel::parse_ed25519_seed_hex(ed25519_seed_hex)?;
+        let public_key_hex = stateset_db::kernel::ed25519_public_key_hex_from_seed(&seed);
+        let signed = self.signed_checkpoint(signer_id, key_id, &seed)?;
+        Ok((public_key_hex, signed))
+    }
+
+    /// Mint a checkpoint and sign it with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87`
+    /// over the full 48-byte `SHA-384` checkpoint digest (`mldsa87-sha384`) from a
+    /// 64-char hex seed, returning `(mldsa87_public_key_hex, SignedKernelAuditCheckpoint)`.
+    pub fn signed_checkpoint_mldsa87_sha384_hex(
+        &self,
+        signer_id: impl Into<String>,
+        key_id: impl Into<String>,
+        mldsa87_seed_hex: &str,
+    ) -> Result<(String, SignedKernelAuditCheckpoint), CommerceError> {
+        let seed = stateset_db::kernel::parse_ed25519_seed_hex(mldsa87_seed_hex)?;
+        let public_key_hex = stateset_db::kernel::mldsa87_public_key_hex_from_seed(&seed);
+        let signed = self.signed_checkpoint_mldsa87_sha384(signer_id, key_id, &seed)?;
+        Ok((public_key_hex, signed))
+    }
+
+    /// Mint a checkpoint and sign it with hybrid `Ed25519 + ML-DSA-87` over the full
+    /// 48-byte `SHA-384` checkpoint digest (`ed25519+mldsa87-sha384`) from hex seeds,
+    /// returning `(ed25519_public_key_hex, mldsa87_public_key_hex, SignedKernelAuditCheckpoint)`.
+    pub fn signed_checkpoint_hybrid_sha384_hex(
+        &self,
+        signer_id: impl Into<String>,
+        key_id: impl Into<String>,
+        ed25519_seed_hex: &str,
+        mldsa87_seed_hex: &str,
+    ) -> Result<(String, String, SignedKernelAuditCheckpoint), CommerceError> {
+        let ed_seed = stateset_db::kernel::parse_ed25519_seed_hex(ed25519_seed_hex)?;
+        let pq_seed = stateset_db::kernel::parse_ed25519_seed_hex(mldsa87_seed_hex)?;
+        let ed_pk = stateset_db::kernel::ed25519_public_key_hex_from_seed(&ed_seed);
+        let pq_pk = stateset_db::kernel::mldsa87_public_key_hex_from_seed(&pq_seed);
+        let signed = self.signed_checkpoint_hybrid_sha384(signer_id, key_id, &ed_seed, &pq_seed)?;
+        Ok((ed_pk, pq_pk, signed))
+    }
+
     /// Verify a post-quantum, hybrid, or classical signed checkpoint against an
     /// operator-owned key registry under an explicit security policy.
     #[must_use]
@@ -328,6 +375,27 @@ impl KernelAudit {
         policy: stateset_db::kernel::StateProofSecurityPolicy,
     ) -> bool {
         verify_signed_checkpoint_pqc(signed, trusted_keys, required_signer, now, policy)
+    }
+
+    /// Parse a JSON `PqcCheckpointKeyRegistry` and verify a signed checkpoint JSON under
+    /// an explicit security policy (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+    pub fn verify_signed_checkpoint_pqc_json(
+        signed_checkpoint_json: &str,
+        registry_json: &str,
+        required_signer: &str,
+        policy: stateset_db::kernel::StateProofSecurityPolicy,
+        verify_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<bool, CommerceError> {
+        let signed: SignedKernelAuditCheckpoint = serde_json::from_str(signed_checkpoint_json)
+            .map_err(|err| {
+                CommerceError::ValidationError(format!(
+                    "invalid signed audit checkpoint JSON: {err}"
+                ))
+            })?;
+        let registry = stateset_db::parse_pqc_checkpoint_key_registry(registry_json)?;
+        let trusted_keys = registry.trusted_keys()?;
+        let now = verify_at.unwrap_or_else(chrono::Utc::now);
+        Ok(verify_signed_checkpoint_pqc(&signed, &trusted_keys, required_signer, now, policy))
     }
 }
 

@@ -1348,7 +1348,7 @@
       "exportedTypeCount": 727,
       "apiTypeCount": 70,
       "rootAccessorCount": 84,
-      "apiMethodCount": 1243,
+      "apiMethodCount": 1247,
       "exportedTypes": [
         "A2AAgentMessage",
         "A2AAgentMessageFilter",
@@ -2157,8 +2157,12 @@
         "PayloadPlainHash",
         "VerifyAuditBundle",
         "VerifyQuorumStateProof",
+        "VerifyQuorumStateProofWithPolicy",
+        "VerifySignedCheckpointPqc",
         "VerifySignedStateProof",
+        "VerifySignedStateProofHybridWithPolicy",
         "VerifySignedStateProofMlDsa87",
+        "VerifySignedStateProofMlDsa87WithPolicy",
         "VerifyStateProof"
       ],
       "rootAccessors": [
@@ -4290,7 +4294,15 @@
         },
         {
           "receiver": "KernelAuditAPI",
+          "name": "ExportSignedStateProofHybridSha384"
+        },
+        {
+          "receiver": "KernelAuditAPI",
           "name": "ExportSignedStateProofMlDsa87"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "ExportSignedStateProofMlDsa87Sha384"
         },
         {
           "receiver": "KernelAuditAPI",
@@ -4299,6 +4311,14 @@
         {
           "receiver": "KernelAuditAPI",
           "name": "SignedCheckpoint"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "SignedCheckpointHybridSha384"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "SignedCheckpointMlDsa87Sha384"
         },
         {
           "receiver": "KernelAuditAPI",

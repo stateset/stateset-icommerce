@@ -102,6 +102,17 @@ char *stateset_kernel_audit_export_signed_state_proof_mldsa87(StateSetHandle han
                                                               const char *mldsa87_seed_hex,
                                                               const char *store_id);
 
+char *stateset_kernel_audit_export_signed_state_proof_mldsa87_sha384(StateSetHandle handle,
+                                                                     const char *signer_id,
+                                                                     const char *mldsa87_seed_hex,
+                                                                     const char *store_id);
+
+char *stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(StateSetHandle handle,
+                                                                    const char *signer_id,
+                                                                    const char *ed25519_seed_hex,
+                                                                    const char *mldsa87_seed_hex,
+                                                                    const char *store_id);
+
 char *stateset_kernel_audit_verify_state_proof(const char *proof_json);
 
 char *stateset_kernel_audit_verify_signed_state_proof(const char *signed_json,
@@ -110,9 +121,26 @@ char *stateset_kernel_audit_verify_signed_state_proof(const char *signed_json,
 char *stateset_kernel_audit_verify_signed_state_proof_mldsa87(const char *signed_json,
                                                               const char *mldsa87_public_key_hex);
 
+char *stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(
+    const char *signed_json,
+    const char *mldsa87_public_key_hex,
+    const char *policy);
+
+char *stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(
+    const char *signed_json,
+    const char *ed25519_public_key_hex,
+    const char *mldsa87_public_key_hex,
+    const char *policy);
+
 char *stateset_kernel_audit_verify_quorum_state_proof(const char *quorum_json,
                                                       const char *trusted_keys_json,
                                                       size_t required_threshold);
+
+char *stateset_kernel_audit_verify_quorum_state_proof_with_policy(
+    const char *quorum_json,
+    const char *trusted_pqc_keys_json,
+    size_t required_threshold,
+    const char *policy);
 
 #ifdef __cplusplus
 }

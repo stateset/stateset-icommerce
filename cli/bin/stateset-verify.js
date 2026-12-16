@@ -43,6 +43,79 @@ function getNativePqc() {
   return null;
 }
 
+let cachedWasmPqc;
+function getWasmPqc() {
+  if (cachedWasmPqc !== undefined) return cachedWasmPqc;
+  const req = createRequire(import.meta.url);
+  for (const specifier of [
+    '@stateset/embedded-wasm',
+    '../../bindings/wasm/pkg-node/stateset_embedded_wasm.js',
+  ]) {
+    try {
+      const mod = req(specifier);
+      if (typeof mod.verifyQuorumStateProofWithPolicy === 'function') {
+        cachedWasmPqc = mod;
+        return cachedWasmPqc;
+      }
+    } catch {
+      // WASM PQC verifier is optional; native binding or classical Ed25519 can be used instead.
+    }
+  }
+  cachedWasmPqc = null;
+  return null;
+}
+
+export const STATE_PROOF_SECURITY_POLICIES = Object.freeze([
+  'legacy_compatible',
+  'post_quantum_required',
+  'cnsa2_strict',
+]);
+
+export function parseSecurityPolicy(raw = 'legacy_compatible') {
+  if (typeof raw !== 'string') return null;
+  switch (raw.trim().toLowerCase()) {
+    case 'legacy':
+    case 'legacy_compatible':
+    case 'legacy-compatible':
+      return 'legacy_compatible';
+    case 'pq':
+    case 'pqc':
+    case 'post_quantum_required':
+    case 'post-quantum-required':
+      return 'post_quantum_required';
+    case 'cnsa2':
+    case 'cnsa-2.0':
+    case 'cnsa2_strict':
+    case 'cnsa2-strict':
+      return 'cnsa2_strict';
+    default:
+      return null;
+  }
+}
+
+export function policyAllowsSignatureAlgorithm(policy, algorithm) {
+  const normalized = parseSecurityPolicy(policy);
+  if (!normalized || typeof algorithm !== 'string') return false;
+  if (normalized === 'legacy_compatible') {
+    return (
+      algorithm === 'ed25519' ||
+      algorithm === 'mldsa87' ||
+      algorithm === 'ed25519+mldsa87' ||
+      algorithm === 'mldsa87-sha384' ||
+      algorithm === 'ed25519+mldsa87-sha384'
+    );
+  }
+  if (normalized === 'post_quantum_required') {
+    return (
+      algorithm === 'mldsa87' ||
+      algorithm === 'ed25519+mldsa87' ||
+      algorithm === 'mldsa87-sha384' ||
+      algorithm === 'ed25519+mldsa87-sha384'
+    );
+  }
+  return algorithm === 'mldsa87-sha384' || algorithm === 'ed25519+mldsa87-sha384';
+}
+
 const SUPPORTED_HASH_ALGORITHMS = new Set(['sha256-jcs-v1', 'sha384-jcs-v1']);
 
 function digestAlgFor(algorithm) {
@@ -219,6 +292,16 @@ export function stateProofSigningBytes(proof, signerId, signedAt) {
     signed_at: signedAt,
   });
   return Buffer.concat([STATE_PROOF_ATTEST_SEP, Buffer.from(canonical, 'utf8')]);
+}
+
+/**
+ * Full 48-byte CNSA 2.0 SHA-384 attestation digest over the canonical state proof signing bytes
+ * (byte-identical to Rust `state_proof_sha384_digest`).
+ */
+export function stateProofSha384Digest(proof, signerId, signedAt) {
+  return createHash('sha384')
+    .update(stateProofSigningBytes(proof, signerId, signedAt))
+    .digest();
 }
 
 /**
@@ -467,6 +550,430 @@ export function verifyQuorumStateProofOffline(quorum, trustedKeys, requiredThres
   };
 }
 
+function normalizeTrustedKey(entry) {
+  if (typeof entry === 'string') {
+    const trimmed = entry.trim();
+    if (/^[0-9a-f]{64}$/i.test(trimmed)) {
+      return { algorithm: 'ed25519', public_key_hex: trimmed };
+    }
+    if (/^[0-9a-f]{5184}$/i.test(trimmed)) {
+      return { algorithm: 'mldsa87', public_key_hex: trimmed };
+    }
+    return null;
+  }
+  if (!entry || typeof entry !== 'object') return null;
+  if (entry.algorithm === 'ed25519' && typeof entry.public_key_hex === 'string') {
+    return { algorithm: 'ed25519', public_key_hex: entry.public_key_hex };
+  }
+  if (
+    (entry.algorithm === 'mldsa87' || entry.algorithm === 'mldsa87-sha384') &&
+    typeof entry.public_key_hex === 'string'
+  ) {
+    return { algorithm: 'mldsa87', public_key_hex: entry.public_key_hex };
+  }
+  if (
+    (entry.algorithm === 'ed25519+mldsa87' || entry.algorithm === 'ed25519+mldsa87-sha384') &&
+    typeof entry.ed25519_public_key_hex === 'string' &&
+    typeof entry.mldsa87_public_key_hex === 'string'
+  ) {
+    return {
+      algorithm: 'ed25519+mldsa87',
+      ed25519_public_key_hex: entry.ed25519_public_key_hex,
+      mldsa87_public_key_hex: entry.mldsa87_public_key_hex,
+    };
+  }
+  return null;
+}
+
+function verifyPqcAttestationNative(native, proof, signerId, signedAt, algorithm, sigHex, key) {
+  const sha384 = stateProofSha384Digest(proof, signerId, signedAt);
+  if (algorithm === 'mldsa87-sha384') {
+    if (key.algorithm !== 'mldsa87' || !isEvenHex(sigHex) || !isEvenHex(key.public_key_hex)) {
+      return false;
+    }
+    if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
+    return Boolean(
+      native.vesAgileVerifySha384Digest(
+        'mldsa87-sha384',
+        sha384,
+        null,
+        Buffer.from(sigHex, 'hex'),
+        null,
+        Buffer.from(key.public_key_hex, 'hex'),
+      ),
+    );
+  }
+  if (algorithm === 'ed25519+mldsa87-sha384') {
+    if (
+      key.algorithm !== 'ed25519+mldsa87' ||
+      !isEvenHex(sigHex) ||
+      sigHex.length <= 128 ||
+      !/^[0-9a-f]{64}$/i.test(key.ed25519_public_key_hex) ||
+      !isEvenHex(key.mldsa87_public_key_hex)
+    ) {
+      return false;
+    }
+    if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
+    return Boolean(
+      native.vesAgileVerifySha384Digest(
+        'ed25519+mldsa87-sha384',
+        sha384,
+        Buffer.from(sigHex.slice(0, 128), 'hex'),
+        Buffer.from(sigHex.slice(128), 'hex'),
+        Buffer.from(key.ed25519_public_key_hex, 'hex'),
+        Buffer.from(key.mldsa87_public_key_hex, 'hex'),
+      ),
+    );
+  }
+  const digest32 = sha384.subarray(0, 32);
+  if (algorithm === 'mldsa87') {
+    if (key.algorithm !== 'mldsa87' || !isEvenHex(sigHex) || !isEvenHex(key.public_key_hex)) {
+      return false;
+    }
+    return Boolean(
+      native.vesAgileVerifyEventSignature(
+        'mldsa87',
+        digest32,
+        null,
+        Buffer.from(sigHex, 'hex'),
+        null,
+        Buffer.from(key.public_key_hex, 'hex'),
+      ),
+    );
+  }
+  if (algorithm === 'ed25519+mldsa87') {
+    if (
+      key.algorithm !== 'ed25519+mldsa87' ||
+      !isEvenHex(sigHex) ||
+      sigHex.length <= 128 ||
+      !/^[0-9a-f]{64}$/i.test(key.ed25519_public_key_hex) ||
+      !isEvenHex(key.mldsa87_public_key_hex)
+    ) {
+      return false;
+    }
+    return Boolean(
+      native.vesAgileVerifyEventSignature(
+        'ed25519+mldsa87',
+        digest32,
+        Buffer.from(sigHex.slice(0, 128), 'hex'),
+        Buffer.from(sigHex.slice(128), 'hex'),
+        Buffer.from(key.ed25519_public_key_hex, 'hex'),
+        Buffer.from(key.mldsa87_public_key_hex, 'hex'),
+      ),
+    );
+  }
+  return false;
+}
+
+/**
+ * Policy-aware offline verifier for a `SignedStateProof` (`ed25519`, `mldsa87`,
+ * `mldsa87-sha384`, `ed25519+mldsa87`, or `ed25519+mldsa87-sha384`).
+ *
+ * `trustedKey` may be a tagged `QuorumTrustedKey` object or a hex public key string
+ * (64-char Ed25519 or 5184-char ML-DSA-87).
+ */
+export function verifySignedStateProofWithPolicy(signed, trustedKey, policy = 'legacy_compatible') {
+  const normalizedPolicy = parseSecurityPolicy(policy);
+  if (!normalizedPolicy) {
+    return {
+      valid: false,
+      expected_root: '',
+      actual_root: '',
+      signer_id: signed?.signer_id || null,
+      errors: [
+        `unsupported security policy '${policy}' (expected legacy_compatible, post_quantum_required, or cnsa2_strict)`,
+      ],
+    };
+  }
+  if (!signed || typeof signed !== 'object' || !signed.proof) {
+    return {
+      valid: false,
+      expected_root: '',
+      actual_root: '',
+      signer_id: null,
+      errors: ['Invalid signed state proof object'],
+    };
+  }
+
+  const normalizedKey = normalizeTrustedKey(trustedKey);
+  if (!normalizedKey) {
+    const base = verifyStateProofOffline(signed.proof);
+    return {
+      valid: false,
+      expected_root: base.expected_root,
+      actual_root: base.actual_root,
+      signer_id: signed.signer_id || null,
+      errors: [...base.errors, 'invalid trusted verifying key'],
+    };
+  }
+
+  if (!policyAllowsSignatureAlgorithm(normalizedPolicy, signed.signature_algorithm)) {
+    const base = verifyStateProofOffline(signed.proof);
+    return {
+      valid: false,
+      expected_root: base.expected_root,
+      actual_root: base.actual_root,
+      signer_id: signed.signer_id || null,
+      errors: [
+        ...base.errors,
+        `signature algorithm '${signed.signature_algorithm}' violates security policy ${normalizedPolicy}`,
+      ],
+    };
+  }
+
+  if (signed.signature_algorithm === 'ed25519') {
+    if (normalizedKey.algorithm !== 'ed25519') {
+      const base = verifyStateProofOffline(signed.proof);
+      return {
+        valid: false,
+        expected_root: base.expected_root,
+        actual_root: base.actual_root,
+        signer_id: signed.signer_id || null,
+        errors: [
+          ...base.errors,
+          `trusted key algorithm '${normalizedKey.algorithm}' does not match ed25519 signature`,
+        ],
+      };
+    }
+    return verifySignedStateProofOffline(signed, normalizedKey.public_key_hex);
+  }
+
+  const wasm = getWasmPqc();
+  if (wasm && typeof wasm.verifySignedStateProofWithPolicy === 'function') {
+    try {
+      const res = wasm.verifySignedStateProofWithPolicy(
+        JSON.stringify(signed),
+        JSON.stringify(normalizedKey),
+        normalizedPolicy,
+      );
+      return {
+        ...res,
+        signer_id: signed.signer_id || null,
+      };
+    } catch (err) {
+      const base = verifyStateProofOffline(signed.proof);
+      return {
+        valid: false,
+        expected_root: base.expected_root,
+        actual_root: base.actual_root,
+        signer_id: signed.signer_id || null,
+        errors: [...base.errors, err instanceof Error ? err.message : String(err)],
+      };
+    }
+  }
+
+  const base = verifyStateProofOffline(signed.proof);
+  const errors = [...base.errors];
+  const native = getNativePqc();
+  if (!native) {
+    errors.push(
+      `post-quantum verification for '${signed.signature_algorithm}' requires @stateset/embedded or @stateset/embedded-wasm`,
+    );
+  } else {
+    const ok = verifyPqcAttestationNative(
+      native,
+      signed.proof,
+      signed.signer_id,
+      signed.signed_at,
+      signed.signature_algorithm,
+      signed.signature_hex,
+      normalizedKey,
+    );
+    if (ok === null) {
+      errors.push(
+        `installed @stateset/embedded does not expose vesAgileVerifySha384Digest for '${signed.signature_algorithm}'`,
+      );
+    } else if (!ok) {
+      errors.push(`${signed.signature_algorithm} state proof signature verification failed`);
+    }
+  }
+  return {
+    valid: errors.length === 0,
+    expected_root: base.expected_root,
+    actual_root: base.actual_root,
+    signer_id: signed.signer_id || null,
+    errors,
+  };
+}
+
+/**
+ * Policy-aware algorithm-agile offline verifier for an M-of-N `QuorumSignedStateProof`
+ * supporting `ed25519`, `mldsa87`, `mldsa87-sha384`, `ed25519+mldsa87`, and
+ * `ed25519+mldsa87-sha384`.
+ *
+ * `trustedKeys` maps `signer_id -> QuorumTrustedKey | hexString`.
+ */
+export function verifyQuorumStateProofWithPolicy(
+  quorum,
+  trustedKeys,
+  requiredThreshold,
+  policy = 'legacy_compatible',
+) {
+  const normalizedPolicy = parseSecurityPolicy(policy);
+  if (!normalizedPolicy) {
+    return {
+      valid: false,
+      threshold: requiredThreshold ?? 0,
+      valid_signers: [],
+      expected_root: '',
+      actual_root: '',
+      errors: [
+        `unsupported security policy '${policy}' (expected legacy_compatible, post_quantum_required, or cnsa2_strict)`,
+      ],
+    };
+  }
+  if (!quorum || typeof quorum !== 'object' || !quorum.proof) {
+    return {
+      valid: false,
+      threshold: requiredThreshold ?? 0,
+      valid_signers: [],
+      expected_root: '',
+      actual_root: '',
+      errors: ['Invalid quorum state proof object'],
+    };
+  }
+
+  const normalizedMap = {};
+  let allEd25519Keys = true;
+  for (const [signerId, rawKey] of Object.entries(trustedKeys || {})) {
+    const parsed = normalizeTrustedKey(rawKey);
+    if (parsed) {
+      normalizedMap[signerId] = parsed;
+      if (parsed.algorithm !== 'ed25519') allEd25519Keys = false;
+    } else {
+      allEd25519Keys = false;
+    }
+  }
+
+  const sigs = Array.isArray(quorum.signatures) ? quorum.signatures : [];
+  const allEd25519Sigs = sigs.every((s) => s?.signature_algorithm === 'ed25519');
+  if (normalizedPolicy === 'legacy_compatible' && allEd25519Sigs && allEd25519Keys) {
+    const flatKeys = Object.fromEntries(
+      Object.entries(normalizedMap).map(([id, k]) => [id, k.public_key_hex]),
+    );
+    return verifyQuorumStateProofOffline(quorum, flatKeys, requiredThreshold);
+  }
+
+  const wasm = getWasmPqc();
+  if (wasm && typeof wasm.verifyQuorumStateProofWithPolicy === 'function') {
+    try {
+      return wasm.verifyQuorumStateProofWithPolicy(
+        JSON.stringify(quorum),
+        JSON.stringify(normalizedMap),
+        requiredThreshold,
+        normalizedPolicy,
+      );
+    } catch (err) {
+      const base = verifyStateProofOffline(quorum.proof);
+      return {
+        valid: false,
+        threshold: requiredThreshold ?? 0,
+        valid_signers: [],
+        expected_root: base.expected_root,
+        actual_root: base.actual_root,
+        errors: [...base.errors, err instanceof Error ? err.message : String(err)],
+      };
+    }
+  }
+
+  const base = verifyStateProofOffline(quorum.proof);
+  const errors = [...base.errors];
+  const validSigners = [];
+  const seenSigners = new Set();
+
+  if (!Number.isInteger(requiredThreshold) || requiredThreshold < 1) {
+    errors.push('requiredThreshold must be a positive integer');
+  }
+  if ((quorum.threshold ?? 0) < requiredThreshold) {
+    errors.push(
+      `proof threshold ${quorum.threshold ?? 0} is below required threshold ${requiredThreshold}`,
+    );
+  }
+
+  const native = getNativePqc();
+  for (const entry of sigs) {
+    if (!entry || typeof entry.signer_id !== 'string' || !entry.signer_id.trim()) {
+      errors.push('quorum signature entry missing signer_id');
+      continue;
+    }
+    if (seenSigners.has(entry.signer_id)) {
+      errors.push(`duplicate signer attestation for ${entry.signer_id}`);
+      continue;
+    }
+    seenSigners.add(entry.signer_id);
+    if (!policyAllowsSignatureAlgorithm(normalizedPolicy, entry.signature_algorithm)) {
+      errors.push(
+        `signer ${entry.signer_id} uses algorithm '${entry.signature_algorithm}' which violates security policy ${normalizedPolicy}`,
+      );
+      continue;
+    }
+    const key = normalizedMap[entry.signer_id];
+    if (!key) continue;
+
+    if (entry.signature_algorithm === 'ed25519') {
+      if (key.algorithm !== 'ed25519') {
+        errors.push(`trusted key for ${entry.signer_id} is not an Ed25519 key`);
+        continue;
+      }
+      const sub = verifySignedStateProofOffline(
+        {
+          proof: quorum.proof,
+          signer_id: entry.signer_id,
+          signature_algorithm: entry.signature_algorithm,
+          signature_hex: entry.signature_hex,
+          signed_at: entry.signed_at,
+        },
+        key.public_key_hex,
+      );
+      if (sub.valid) validSigners.push(entry.signer_id);
+      else errors.push(...sub.errors);
+      continue;
+    }
+
+    if (!native) {
+      errors.push(
+        `post-quantum verification for signer ${entry.signer_id} (${entry.signature_algorithm}) requires @stateset/embedded or @stateset/embedded-wasm`,
+      );
+      continue;
+    }
+    const ok = verifyPqcAttestationNative(
+      native,
+      quorum.proof,
+      entry.signer_id,
+      entry.signed_at,
+      entry.signature_algorithm,
+      entry.signature_hex,
+      key,
+    );
+    if (ok === true) {
+      validSigners.push(entry.signer_id);
+    } else if (ok === null) {
+      errors.push(
+        `installed @stateset/embedded does not expose vesAgileVerifySha384Digest for '${entry.signature_algorithm}'`,
+      );
+    } else {
+      errors.push(
+        `${entry.signature_algorithm} signature verification failed for signer ${entry.signer_id}`,
+      );
+    }
+  }
+
+  if (validSigners.length < requiredThreshold) {
+    errors.push(
+      `quorum not met: ${validSigners.length} valid trusted signer(s) < required threshold ${requiredThreshold}`,
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    threshold: requiredThreshold,
+    valid_signers: validSigners,
+    expected_root: base.expected_root,
+    actual_root: base.actual_root,
+    errors,
+  };
+}
+
 export function checkpointHashIsValid(checkpoint) {
   if (!checkpoint || typeof checkpoint !== 'object') return false;
   if (!SUPPORTED_HASH_ALGORITHMS.has(checkpoint.algorithm)) return false;
@@ -585,7 +1092,17 @@ export function checkpointSigningHash(checkpoint) {
   return createHash('sha256').update(canonicalJson(checkpoint)).digest();
 }
 
-const SUPPORTED_CHECKPOINT_SIG_ALGS = new Set(['ed25519', 'mldsa87', 'ed25519+mldsa87']);
+export function checkpointSigningHashSha384(checkpoint) {
+  return createHash('sha384').update(canonicalJson(checkpoint)).digest();
+}
+
+const SUPPORTED_CHECKPOINT_SIG_ALGS = new Set([
+  'ed25519',
+  'mldsa87',
+  'ed25519+mldsa87',
+  'mldsa87-sha384',
+  'ed25519+mldsa87-sha384',
+]);
 
 function isEvenHex(str) {
   return (
@@ -593,9 +1110,19 @@ function isEvenHex(str) {
   );
 }
 
-export function verifySignedCheckpoint(signed, registryDoc, requiredSigner, verifyAt) {
+export function verifySignedCheckpoint(
+  signed,
+  registryDoc,
+  requiredSigner,
+  verifyAt,
+  options = {},
+) {
   const registry = registryDoc?.keys ?? registryDoc;
   if (!signed || !registry || typeof registry !== 'object') return false;
+  const securityPolicy = parseSecurityPolicy(options.securityPolicy ?? 'legacy_compatible');
+  if (!securityPolicy || !policyAllowsSignatureAlgorithm(securityPolicy, signed.algorithm)) {
+    return false;
+  }
   const now = Date.parse(verifyAt ?? new Date().toISOString());
   const generated = Date.parse(signed.checkpoint?.generated_at);
   if (
@@ -621,25 +1148,25 @@ export function verifySignedCheckpoint(signed, registryDoc, requiredSigner, veri
     return false;
   }
 
-  const digest = checkpointSigningHash(signed.checkpoint);
+  const edPubHex = key.ed25519_public_key_hex ?? key.public_key_hex;
+  const pqPubHex = key.mldsa87_public_key_hex ?? key.pq_public_key_hex;
 
   if (signed.algorithm === 'ed25519') {
-    if (
-      !/^[0-9a-f]{128}$/.test(signed.signature ?? '') ||
-      !/^[0-9a-f]{64}$/.test(key.public_key_hex ?? '')
-    ) {
+    const edSig = signed.ed25519_signature ?? signed.signature;
+    if (!/^[0-9a-f]{128}$/i.test(edSig ?? '') || !/^[0-9a-f]{64}$/i.test(edPubHex ?? '')) {
       return false;
     }
+    const digest = checkpointSigningHash(signed.checkpoint);
     const der = Buffer.concat([
       Buffer.from('302a300506032b6570032100', 'hex'),
-      Buffer.from(key.public_key_hex, 'hex'),
+      Buffer.from(edPubHex, 'hex'),
     ]);
     try {
       return verify(
         null,
         digest,
         createPublicKey({ key: der, format: 'der', type: 'spki' }),
-        Buffer.from(signed.signature, 'hex'),
+        Buffer.from(edSig, 'hex'),
       );
     } catch {
       return false;
@@ -649,9 +1176,69 @@ export function verifySignedCheckpoint(signed, registryDoc, requiredSigner, veri
   const native = getNativePqc();
   if (!native) return false;
 
+  if (signed.algorithm === 'mldsa87-sha384') {
+    const sigHex = signed.pq_signature ?? signed.signature;
+    if (
+      typeof native.vesAgileVerifySha384Digest !== 'function' ||
+      !isEvenHex(sigHex) ||
+      !isEvenHex(pqPubHex)
+    ) {
+      return false;
+    }
+    try {
+      const digest = checkpointSigningHashSha384(signed.checkpoint);
+      return Boolean(
+        native.vesAgileVerifySha384Digest(
+          'mldsa87-sha384',
+          digest,
+          null,
+          Buffer.from(sigHex, 'hex'),
+          null,
+          Buffer.from(pqPubHex, 'hex'),
+        ),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  if (signed.algorithm === 'ed25519+mldsa87-sha384') {
+    if (
+      typeof native.vesAgileVerifySha384Digest !== 'function' ||
+      !/^[0-9a-f]{64}$/i.test(edPubHex ?? '') ||
+      !isEvenHex(pqPubHex)
+    ) {
+      return false;
+    }
+    let edSigHex = signed.ed25519_signature;
+    let pqSigHex = signed.pq_signature;
+    if (!edSigHex && !pqSigHex && isEvenHex(signed.signature) && signed.signature.length > 128) {
+      edSigHex = signed.signature.slice(0, 128);
+      pqSigHex = signed.signature.slice(128);
+    }
+    if (!/^[0-9a-f]{128}$/i.test(edSigHex ?? '') || !isEvenHex(pqSigHex)) return false;
+    try {
+      const digest = checkpointSigningHashSha384(signed.checkpoint);
+      return Boolean(
+        native.vesAgileVerifySha384Digest(
+          'ed25519+mldsa87-sha384',
+          digest,
+          Buffer.from(edSigHex, 'hex'),
+          Buffer.from(pqSigHex, 'hex'),
+          Buffer.from(edPubHex, 'hex'),
+          Buffer.from(pqPubHex, 'hex'),
+        ),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  const digest = checkpointSigningHash(signed.checkpoint);
+
   if (signed.algorithm === 'mldsa87') {
     const sigHex = signed.pq_signature ?? signed.signature;
-    if (!isEvenHex(sigHex) || !isEvenHex(key.pq_public_key_hex)) return false;
+    if (!isEvenHex(sigHex) || !isEvenHex(pqPubHex)) return false;
     try {
       return Boolean(
         native.vesAgileVerifyEventSignature(
@@ -660,7 +1247,7 @@ export function verifySignedCheckpoint(signed, registryDoc, requiredSigner, veri
           null,
           Buffer.from(sigHex, 'hex'),
           null,
-          Buffer.from(key.pq_public_key_hex, 'hex'),
+          Buffer.from(pqPubHex, 'hex'),
         ),
       );
     } catch {
@@ -669,7 +1256,7 @@ export function verifySignedCheckpoint(signed, registryDoc, requiredSigner, veri
   }
 
   // Hybrid ed25519+mldsa87: both signatures must verify
-  if (!/^[0-9a-f]{64}$/i.test(key.public_key_hex ?? '') || !isEvenHex(key.pq_public_key_hex)) {
+  if (!/^[0-9a-f]{64}$/i.test(edPubHex ?? '') || !isEvenHex(pqPubHex)) {
     return false;
   }
   let edSigHex = signed.ed25519_signature;
@@ -686,8 +1273,8 @@ export function verifySignedCheckpoint(signed, registryDoc, requiredSigner, veri
         digest,
         Buffer.from(edSigHex, 'hex'),
         Buffer.from(pqSigHex, 'hex'),
-        Buffer.from(key.public_key_hex, 'hex'),
-        Buffer.from(key.pq_public_key_hex, 'hex'),
+        Buffer.from(edPubHex, 'hex'),
+        Buffer.from(pqPubHex, 'hex'),
       ),
     );
   } catch {
@@ -1291,11 +1878,13 @@ function usage() {
     '  --crypto-inventory             Emit NSA / CNSA 2.0 Cryptographic Inventory (CBOM)',
     '  --cnsa2-strict                 Evaluate CBOM under CNSA 2.0 strict mode (STATESET_CNSA2_STRICT=1)',
     '  --verify-state-proof <file>    Verify a CNSA 2.0 SHA-384 store state proof bundle offline',
-    '  --verify-signed-state-proof <file> Verify an Ed25519-signed state proof envelope offline',
-    '  --pubkey <hex>                 64-char hex Ed25519 verifying key (with --verify-signed-state-proof)',
-    '  --verify-quorum-state-proof <file> Verify an M-of-N Ed25519 quorum state proof offline',
+    '  --verify-signed-state-proof <file> Verify a signed state proof envelope (Ed25519 / ML-DSA-87 / hybrid) offline',
+    '  --pubkey <hex>                 Verifying key hex (64-char Ed25519 or 5184-char ML-DSA-87)',
+    '  --verify-quorum-state-proof <file> Verify an M-of-N quorum state proof (Ed25519 / ML-DSA-87 / hybrid) offline',
     '  --pubkeys <id=hex,id=hex>      Comma-separated trusted signer pubkey map (with --verify-quorum-state-proof)',
+    '  --trusted-pqc-keys <file.json> JSON map of signer_id -> QuorumTrustedKey (or single QuorumTrustedKey)',
     '  --threshold <M>                Required distinct trusted signers M (with --verify-quorum-state-proof)',
+    '  --security-policy <policy>     Signature policy: legacy_compatible (default), post_quantum_required, cnsa2_strict',
     '  --root <dir>                   Workspace root to inspect (with --crypto-inventory)',
     '  --checkpoint <file.json>       Cross-check against an externally pinned checkpoint',
     '  --signed-checkpoint <file>     Verify an Ed25519 or ML-DSA-87 signed checkpoint envelope',
@@ -1326,6 +1915,8 @@ export function runVerifyCli(argv) {
   let verifyQuorumStateProofPath = null;
   let pubkeyHex = null;
   let pubkeysArg = null;
+  let trustedPqcKeysPath = null;
+  let securityPolicyArg = null;
   let thresholdArg = null;
   let rootDir = null;
   let checkpointPath = null;
@@ -1359,6 +1950,10 @@ export function runVerifyCli(argv) {
       pubkeyHex = argv[++i];
     } else if (arg === '--pubkeys') {
       pubkeysArg = argv[++i];
+    } else if (arg === '--trusted-pqc-keys') {
+      trustedPqcKeysPath = argv[++i];
+    } else if (arg === '--security-policy') {
+      securityPolicyArg = argv[++i];
     } else if (arg === '--threshold') {
       thresholdArg = argv[++i];
     } else if (arg === '--root') {
@@ -1384,34 +1979,55 @@ export function runVerifyCli(argv) {
     }
   }
 
+  const effectiveSecurityPolicy =
+    securityPolicyArg ?? (cnsa2Strict ? 'cnsa2_strict' : 'legacy_compatible');
+  if (!parseSecurityPolicy(effectiveSecurityPolicy)) {
+    return {
+      exitCode: 2,
+      stdout: '',
+      stderr: `Invalid --security-policy "${effectiveSecurityPolicy}" (expected legacy_compatible, post_quantum_required, or cnsa2_strict).\n`,
+    };
+  }
+
   if (verifyQuorumStateProofPath) {
-    if (!pubkeysArg || !thresholdArg) {
+    if ((!pubkeysArg && !trustedPqcKeysPath) || !thresholdArg) {
       return {
         exitCode: 2,
         stdout: '',
         stderr:
-          '--verify-quorum-state-proof requires both --pubkeys <id=hex,...> and --threshold <M>.\n',
+          '--verify-quorum-state-proof requires (--pubkeys <id=hex,...> or --trusted-pqc-keys <file.json>) and --threshold <M>.\n',
       };
     }
     try {
-      const quorum = readJsonFileOrStdin(verifyQuorumStateProofPath);
-      const trustedKeys = {};
-      for (const pair of pubkeysArg
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)) {
-        const eq = pair.indexOf('=');
-        if (eq <= 0) {
-          return {
-            exitCode: 2,
-            stdout: '',
-            stderr: `Invalid --pubkeys entry "${pair}" (expected id=hex).\n`,
-          };
+      const quorumDoc = readJsonFileOrStdin(verifyQuorumStateProofPath);
+      const quorum = quorumDoc?.quorum_state_proof ?? quorumDoc;
+      let trustedKeys = {};
+      if (trustedPqcKeysPath) {
+        const parsedKeysDoc = readJsonFileOrStdin(trustedPqcKeysPath);
+        trustedKeys = parsedKeysDoc?.trusted_pqc_keys ?? parsedKeysDoc;
+      } else {
+        for (const pair of pubkeysArg
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)) {
+          const eq = pair.indexOf('=');
+          if (eq <= 0) {
+            return {
+              exitCode: 2,
+              stdout: '',
+              stderr: `Invalid --pubkeys entry "${pair}" (expected id=hex).\n`,
+            };
+          }
+          trustedKeys[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
         }
-        trustedKeys[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
       }
       const threshold = Number.parseInt(thresholdArg, 10);
-      const result = verifyQuorumStateProofOffline(quorum, trustedKeys, threshold);
+      const result = verifyQuorumStateProofWithPolicy(
+        quorum,
+        trustedKeys,
+        threshold,
+        effectiveSecurityPolicy,
+      );
       if (jsonOut) {
         return {
           exitCode: result.valid ? 0 : 1,
@@ -1438,16 +2054,19 @@ export function runVerifyCli(argv) {
   }
 
   if (verifySignedStateProofPath) {
-    if (!pubkeyHex) {
+    if (!pubkeyHex && !trustedPqcKeysPath) {
       return {
         exitCode: 2,
         stdout: '',
-        stderr: '--verify-signed-state-proof requires --pubkey <64-char-hex>.\n',
+        stderr:
+          '--verify-signed-state-proof requires --pubkey <hex> or --trusted-pqc-keys <file.json>.\n',
       };
     }
     try {
-      const signed = readJsonFileOrStdin(verifySignedStateProofPath);
-      const result = verifySignedStateProofOffline(signed, pubkeyHex);
+      const signedDoc = readJsonFileOrStdin(verifySignedStateProofPath);
+      const signed = signedDoc?.signed_state_proof ?? signedDoc;
+      const trustedKey = trustedPqcKeysPath ? readJsonFileOrStdin(trustedPqcKeysPath) : pubkeyHex;
+      const result = verifySignedStateProofWithPolicy(signed, trustedKey, effectiveSecurityPolicy);
       if (jsonOut) {
         return {
           exitCode: result.valid ? 0 : 1,
@@ -1580,7 +2199,9 @@ export function runVerifyCli(argv) {
       }
       const signed = readJsonFileOrStdin(signedCheckpointPath);
       const registry = readJsonFileOrStdin(registryPath);
-      const sigOk = verifySignedCheckpoint(signed, registry, requiredSigner, verifyAt);
+      const sigOk = verifySignedCheckpoint(signed, registry, requiredSigner, verifyAt, {
+        securityPolicy: effectiveSecurityPolicy,
+      });
       const pinOk = bundle ? verifyCheckpointPin(bundle, signed.checkpoint) : { valid: true };
       report.signedCheckpoint = {
         valid: sigOk && pinOk.valid,

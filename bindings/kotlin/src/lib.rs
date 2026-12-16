@@ -2616,6 +2616,117 @@ fn verify_quorum_state_proof_json(
     serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
 }
 
+fn export_signed_state_proof_mldsa87_sha384_json(
+    ptr: jlong,
+    signer_id: &str,
+    mldsa87_seed_hex: &str,
+    store_id: Option<&str>,
+) -> Result<String, String> {
+    let (public_key_hex, signed_state_proof) = use_handle(ptr, |commerce| {
+        commerce
+            .export_signed_state_proof_mldsa87_sha384_hex(
+                store_id,
+                signer_id.to_owned(),
+                mldsa87_seed_hex,
+            )
+            .map_err(|e| e.to_string())
+    })?;
+    serde_json::to_string(&serde_json::json!({
+        "public_key_hex": public_key_hex,
+        "signed_state_proof": signed_state_proof,
+    }))
+    .map_err(|e| format!("ML-DSA-87 SHA-384 state proof serialization failed: {e}"))
+}
+
+fn export_signed_state_proof_hybrid_sha384_json(
+    ptr: jlong,
+    signer_id: &str,
+    ed25519_seed_hex: &str,
+    mldsa87_seed_hex: &str,
+    store_id: Option<&str>,
+) -> Result<String, String> {
+    let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof) =
+        use_handle(ptr, |commerce| {
+            commerce
+                .export_signed_state_proof_hybrid_sha384_hex(
+                    store_id,
+                    signer_id.to_owned(),
+                    ed25519_seed_hex,
+                    mldsa87_seed_hex,
+                )
+                .map_err(|e| e.to_string())
+        })?;
+    serde_json::to_string(&serde_json::json!({
+        "ed25519_public_key_hex": ed25519_public_key_hex,
+        "mldsa87_public_key_hex": mldsa87_public_key_hex,
+        "signed_state_proof": signed_state_proof,
+    }))
+    .map_err(|e| format!("Hybrid SHA-384 state proof serialization failed: {e}"))
+}
+
+fn verify_signed_state_proof_mldsa87_with_policy_json(
+    signed_json: &str,
+    mldsa87_public_key_hex: &str,
+    policy: &str,
+) -> Result<String, String> {
+    let signed = serde_json::from_str(signed_json)
+        .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+    let parsed_policy: stateset_embedded::StateProofSecurityPolicy =
+        policy.parse().map_err(|e| format!("Invalid security policy: {e}"))?;
+    let report = stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex_with_policy(
+        &signed,
+        mldsa87_public_key_hex,
+        parsed_policy,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
+}
+
+fn verify_signed_state_proof_hybrid_with_policy_json(
+    signed_json: &str,
+    ed25519_public_key_hex: &str,
+    mldsa87_public_key_hex: &str,
+    policy: &str,
+) -> Result<String, String> {
+    let signed = serde_json::from_str(signed_json)
+        .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+    let parsed_policy: stateset_embedded::StateProofSecurityPolicy =
+        policy.parse().map_err(|e| format!("Invalid security policy: {e}"))?;
+    let report = stateset_embedded::KernelAudit::verify_signed_state_proof_hybrid_hex_with_policy(
+        &signed,
+        ed25519_public_key_hex,
+        mldsa87_public_key_hex,
+        parsed_policy,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
+}
+
+fn verify_quorum_state_proof_with_policy_json(
+    quorum_json: &str,
+    trusted_pqc_keys_json: &str,
+    required_threshold: jint,
+    policy: &str,
+) -> Result<String, String> {
+    let threshold = usize::try_from(required_threshold)
+        .map_err(|_| "required_threshold must be non-negative".to_owned())?;
+    let quorum = serde_json::from_str(quorum_json)
+        .map_err(|e| format!("Invalid quorum state proof JSON: {e}"))?;
+    let trusted_keys: std::collections::BTreeMap<String, stateset_embedded::QuorumTrustedKey> =
+        serde_json::from_str(trusted_pqc_keys_json)
+            .map_err(|e| format!("Invalid trusted_pqc_keys JSON: {e}"))?;
+    let parsed_policy: stateset_embedded::StateProofSecurityPolicy =
+        policy.parse().map_err(|e| format!("Invalid security policy: {e}"))?;
+    let report = stateset_embedded::KernelAudit::verify_quorum_state_proof_with_policy(
+        &quorum,
+        &trusted_keys,
+        threshold,
+        parsed_policy,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&report).map_err(|e| format!("Verification serialization failed: {e}"))
+}
+
 fn optional_jstring(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
     if value.is_null() {
         return None;
@@ -2727,6 +2838,111 @@ pub extern "system" fn Java_com_stateset_embedded_StateSetCommerce_nativeVerifyQ
     let quorum = get_string(&mut env, &quorum_json);
     let keys = get_string(&mut env, &trusted_keys_json);
     jstring_result(&mut env, verify_quorum_state_proof_json(&quorum, &keys, required_threshold))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_StateSetCommerce_nativeExportSignedStateProofMlDsa87Sha384<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    signer_id: JString<'local>,
+    mldsa87_seed_hex: JString<'local>,
+    store_id: JString<'local>,
+) -> JString<'local> {
+    let signer = get_string(&mut env, &signer_id);
+    let seed = get_string(&mut env, &mldsa87_seed_hex);
+    let store = optional_jstring(&mut env, &store_id);
+    jstring_result(
+        &mut env,
+        export_signed_state_proof_mldsa87_sha384_json(ptr, &signer, &seed, store.as_deref()),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_StateSetCommerce_nativeExportSignedStateProofHybridSha384<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    signer_id: JString<'local>,
+    ed25519_seed_hex: JString<'local>,
+    mldsa87_seed_hex: JString<'local>,
+    store_id: JString<'local>,
+) -> JString<'local> {
+    let signer = get_string(&mut env, &signer_id);
+    let ed_seed = get_string(&mut env, &ed25519_seed_hex);
+    let pq_seed = get_string(&mut env, &mldsa87_seed_hex);
+    let store = optional_jstring(&mut env, &store_id);
+    jstring_result(
+        &mut env,
+        export_signed_state_proof_hybrid_sha384_json(
+            ptr,
+            &signer,
+            &ed_seed,
+            &pq_seed,
+            store.as_deref(),
+        ),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_StateSetCommerce_nativeVerifySignedStateProofMlDsa87WithPolicy<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    signed_json: JString<'local>,
+    mldsa87_public_key_hex: JString<'local>,
+    policy: JString<'local>,
+) -> JString<'local> {
+    let raw = get_string(&mut env, &signed_json);
+    let pk = get_string(&mut env, &mldsa87_public_key_hex);
+    let pol = get_string(&mut env, &policy);
+    jstring_result(&mut env, verify_signed_state_proof_mldsa87_with_policy_json(&raw, &pk, &pol))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_StateSetCommerce_nativeVerifySignedStateProofHybridWithPolicy<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    signed_json: JString<'local>,
+    ed25519_public_key_hex: JString<'local>,
+    mldsa87_public_key_hex: JString<'local>,
+    policy: JString<'local>,
+) -> JString<'local> {
+    let raw = get_string(&mut env, &signed_json);
+    let ed_pk = get_string(&mut env, &ed25519_public_key_hex);
+    let pq_pk = get_string(&mut env, &mldsa87_public_key_hex);
+    let pol = get_string(&mut env, &policy);
+    jstring_result(
+        &mut env,
+        verify_signed_state_proof_hybrid_with_policy_json(&raw, &ed_pk, &pq_pk, &pol),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_StateSetCommerce_nativeVerifyQuorumStateProofWithPolicy<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    quorum_json: JString<'local>,
+    trusted_pqc_keys_json: JString<'local>,
+    required_threshold: jint,
+    policy: JString<'local>,
+) -> JString<'local> {
+    let quorum = get_string(&mut env, &quorum_json);
+    let keys = get_string(&mut env, &trusted_pqc_keys_json);
+    let pol = get_string(&mut env, &policy);
+    jstring_result(
+        &mut env,
+        verify_quorum_state_proof_with_policy_json(&quorum, &keys, required_threshold, &pol),
+    )
 }
 
 #[cfg(test)]
@@ -2853,6 +3069,79 @@ mod tests {
                 .unwrap();
         assert_eq!(q_short["valid"], false);
         assert!(verify_quorum_state_proof_json(&q_raw, &k_raw, -1).is_err());
+
+        // Full 48-byte SHA-384 ML-DSA-87 + Hybrid + golden pure-PQ 2-of-3 quorum under cnsa2_strict
+        let full_pq_env: serde_json::Value = serde_json::from_str(
+            &export_signed_state_proof_mldsa87_sha384_json(
+                handle,
+                "operator:kotlin-cnsa2-full",
+                &"55".repeat(32),
+                Some("store:kotlin-proof"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(full_pq_env["signed_state_proof"]["signature_algorithm"], "mldsa87-sha384");
+        let full_pq_ok: serde_json::Value = serde_json::from_str(
+            &verify_signed_state_proof_mldsa87_with_policy_json(
+                &serde_json::to_string(&full_pq_env["signed_state_proof"]).unwrap(),
+                full_pq_env["public_key_hex"].as_str().unwrap(),
+                "cnsa2_strict",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(full_pq_ok["valid"], true);
+        let legacy_strict: serde_json::Value = serde_json::from_str(
+            &verify_signed_state_proof_mldsa87_with_policy_json(
+                &serde_json::to_string(&pqc_env["signed_state_proof"]).unwrap(),
+                pqc_env["public_key_hex"].as_str().unwrap(),
+                "cnsa2_strict",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(legacy_strict["valid"], false);
+
+        let full_hyb_env: serde_json::Value = serde_json::from_str(
+            &export_signed_state_proof_hybrid_sha384_json(
+                handle,
+                "operator:kotlin-hybrid-full",
+                &"42".repeat(32),
+                &"55".repeat(32),
+                Some("store:kotlin-proof"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            full_hyb_env["signed_state_proof"]["signature_algorithm"],
+            "ed25519+mldsa87-sha384"
+        );
+        let full_hyb_ok: serde_json::Value = serde_json::from_str(
+            &verify_signed_state_proof_hybrid_with_policy_json(
+                &serde_json::to_string(&full_hyb_env["signed_state_proof"]).unwrap(),
+                full_hyb_env["ed25519_public_key_hex"].as_str().unwrap(),
+                full_hyb_env["mldsa87_public_key_hex"].as_str().unwrap(),
+                "cnsa2_strict",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(full_hyb_ok["valid"], true);
+
+        let pq_vec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json");
+        let pq_vec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pq_vec_path).unwrap()).unwrap();
+        let pq_q_raw = serde_json::to_string(&pq_vec["quorum_state_proof"]).unwrap();
+        let pq_k_raw = serde_json::to_string(&pq_vec["trusted_pqc_keys"]).unwrap();
+        let pq_q_ok: serde_json::Value = serde_json::from_str(
+            &verify_quorum_state_proof_with_policy_json(&pq_q_raw, &pq_k_raw, 2, "cnsa2_strict")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pq_q_ok["valid"], true);
 
         destroy_handle(handle);
     }
