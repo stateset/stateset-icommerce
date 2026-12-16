@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use stateset_crypto::pq_finality::PqFinalityPolicy;
 
 /// Default buffer capacity for the event buffer.
 const DEFAULT_BUFFER_CAPACITY: usize = 1000;
@@ -97,6 +98,15 @@ pub struct CommitmentTrustPolicy {
     /// [`SignerTrustMode::PinnedKeys`] (fail closed when no keys are pinned).
     #[serde(default)]
     pub signer_trust: SignerTrustMode,
+    /// When `true`, rejects classical `ed25519` commitment manifests and requires
+    /// full 48-byte `SHA-384` CNSA 2.0 Level 5 schemes (`mldsa87-sha384` or
+    /// `ed25519+mldsa87-sha384`).
+    #[serde(default)]
+    pub require_cnsa2: bool,
+    /// Optional dual-family post-quantum hard finality policy (`VES_PQ_FINALITY_SHA384_V1`)
+    /// governing witness quorum verification (`ML-DSA-87` + `LMS-SHA256` / `SLH-DSA`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_finality: Option<PqFinalityPolicy>,
 }
 
 /// Serde/default value for [`CommitmentTrustPolicy::require_manifest`]: `true`
@@ -114,6 +124,8 @@ impl Default for CommitmentTrustPolicy {
             trusted_signer_ids: Vec::new(),
             trusted_signer_public_keys: Vec::new(),
             signer_trust: SignerTrustMode::default(),
+            require_cnsa2: false,
+            pq_finality: None,
         }
     }
 }
@@ -294,6 +306,22 @@ impl SyncConfig {
     #[must_use]
     pub const fn with_allow_any_commitment_signer(mut self) -> Self {
         self.commitment_trust.signer_trust = SignerTrustMode::AllowAnySigner;
+        self
+    }
+
+    /// Enforce CNSA 2.0 strict mode on remote commitment manifests (rejects classical
+    /// `ed25519` manifests; requires `mldsa87-sha384` or `ed25519+mldsa87-sha384`).
+    #[must_use]
+    pub const fn with_cnsa2_strict_commitments(mut self) -> Self {
+        self.commitment_trust.require_cnsa2 = true;
+        self
+    }
+
+    /// Configure the dual-family post-quantum hard finality quorum policy
+    /// (`VES_PQ_FINALITY_SHA384_V1`) for verifying sequencer finality checkpoints.
+    #[must_use]
+    pub fn with_pq_finality_policy(mut self, policy: PqFinalityPolicy) -> Self {
+        self.commitment_trust.pq_finality = Some(policy);
         self
     }
 

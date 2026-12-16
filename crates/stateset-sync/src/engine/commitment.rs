@@ -58,6 +58,15 @@ impl SyncEngine {
         &mut self,
         verified: &VerifiedCommitmentManifest,
     ) -> Result<(), SyncError> {
+        if self.config.commitment_trust.require_cnsa2
+            && !is_cnsa2_commitment_scheme(&verified.signature_scheme)
+        {
+            return Err(SyncError::Trust(format!(
+                "commitment manifest `{}` uses signature scheme `{}` which violates CNSA 2.0 strict policy (expected mldsa87-sha384 or ed25519+mldsa87-sha384)",
+                verified.commitment_id, verified.signature_scheme
+            )));
+        }
+
         let trusted_signer_ids = &self.config.commitment_trust.trusted_signer_ids;
         if !trusted_signer_ids.is_empty()
             && !trusted_signer_ids.iter().any(|signer_id| signer_id == &verified.signer_id)
@@ -204,6 +213,82 @@ impl SyncEngine {
         }
 
         Ok(verified)
+    }
+
+    /// Return all verified dual-family post-quantum hard finality checkpoints retained by the engine.
+    #[must_use]
+    pub fn pq_finality_checkpoints(&self) -> &[VerifiedPqFinalityCheckpoint] {
+        &self.pq_finality_checkpoints
+    }
+
+    /// Return the latest verified dual-family PQ hard finality checkpoint, if any.
+    #[must_use]
+    pub fn latest_pq_finality_checkpoint(&self) -> Option<&VerifiedPqFinalityCheckpoint> {
+        self.pq_finality_checkpoints.last()
+    }
+
+    /// Return `true` if `sequence` is covered by a verified dual-family PQ hard finality checkpoint.
+    #[must_use]
+    pub const fn is_sequence_pq_finalized(&self, sequence: u64) -> bool {
+        sequence > 0 && sequence <= self.state.finalized_sequence
+    }
+
+    /// Verify and durably anchor a dual-family post-quantum hard finality checkpoint
+    /// (`VES_PQ_FINALITY_SHA384_V1`) against the configured [`crate::PqFinalityPolicy`].
+    ///
+    /// Enforces:
+    /// - tenant and store binding;
+    /// - strict monotonic epoch progression and `SHA-384` previous-checkpoint chaining;
+    /// - witness quorum threshold and dual-family diversity (`ModuleLattice` `ML-DSA-87` +
+    ///   `HashBased` `LMS-SHA256` or `SLH-DSA-SHA2-128s`);
+    /// - atomic snapshot persistence across restarts (rolled back on storage failure).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PqFinalityError`] if no policy is configured, scope/epoch/chaining fails,
+    /// quorum or family diversity is not met, or durable persistence fails.
+    pub fn verify_pq_finality_checkpoint(
+        &mut self,
+        checkpoint: PqFinalityCheckpoint,
+    ) -> Result<VerifiedPqFinalityCheckpoint, PqFinalityError> {
+        let policy = self
+            .config
+            .commitment_trust
+            .pq_finality
+            .as_ref()
+            .ok_or(PqFinalityError::PolicyNotConfigured)?;
+        let record = verify_chained_pq_finality_checkpoint(
+            &checkpoint,
+            policy,
+            &self.config.tenant_id,
+            &self.config.store_id,
+            self.pq_finality_checkpoints.last(),
+        )?;
+
+        let previous_checkpoints = self.pq_finality_checkpoints.clone();
+        let previous_epoch = self.state.finalized_epoch;
+        let previous_sequence = self.state.finalized_sequence;
+
+        self.pq_finality_checkpoints.push(record.clone());
+        let capacity = self.config.resolved_confirmation_capacity();
+        if self.pq_finality_checkpoints.len() > capacity {
+            let overflow = self.pq_finality_checkpoints.len() - capacity;
+            self.pq_finality_checkpoints.drain(0..overflow);
+        }
+        self.state.finalized_epoch = Some(record.epoch);
+        self.state.finalized_sequence = self.state.finalized_sequence.max(record.end_sequence);
+
+        if let Err(error) = self.persist_runtime_state() {
+            self.pq_finality_checkpoints = previous_checkpoints;
+            self.state.finalized_epoch = previous_epoch;
+            self.state.finalized_sequence = previous_sequence;
+            return Err(PqFinalityError::PersistenceFailed {
+                epoch: checkpoint.epoch,
+                reason: error.to_string(),
+            });
+        }
+
+        Ok(record)
     }
 
     /// Return all verified command attestations retained by the engine.

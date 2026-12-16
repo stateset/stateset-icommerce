@@ -28,6 +28,7 @@ pub mod convergence;
 pub mod engine;
 pub mod error;
 pub mod event;
+pub mod finality;
 pub mod http_transport;
 pub mod kernel;
 pub mod outbox;
@@ -42,8 +43,11 @@ pub use attestation::{
 };
 pub use buffer::EventBuffer;
 pub use commitment::{
-    CommitmentManifest, ManifestVerificationError, VerifiedCommitmentManifest,
-    compute_commitment_manifest_hash, sign_commitment_manifest, verify_commitment_manifest,
+    CommitmentManifest, ED25519_SIGNATURE_SCHEME, HYBRID_SHA384_SIGNATURE_SCHEME,
+    MLDSA87_SHA384_SIGNATURE_SCHEME, ManifestVerificationError, VerifiedCommitmentManifest,
+    compute_commitment_manifest_hash, compute_commitment_manifest_hash_sha384,
+    is_cnsa2_commitment_scheme, sign_commitment_manifest, sign_commitment_manifest_hybrid_sha384,
+    sign_commitment_manifest_mldsa87_sha384, verify_commitment_manifest,
     verify_commitment_manifest_against_state,
 };
 pub use config::{CommitmentTrustPolicy, SignerTrustMode, SyncConfig};
@@ -54,6 +58,13 @@ pub use error::SyncError;
 pub use event::{
     BudgetCheckpoint, KernelMetadata, PolicyCheckpoint, PolicyDecision, SequenceAuthority,
     SyncEvent,
+};
+pub use finality::{
+    PqFinalityCheckpoint, PqFinalityError, PqFinalityPolicy, PqFinalityVerdict,
+    PqWitnessAttestation, PqWitnessFamily, PqWitnessPublicKey, PqWitnessSignature,
+    VerifiedPqFinalityCheckpoint, attest_pq_finality_agile, attest_pq_finality_lms,
+    compute_pq_finality_digest_sha384, verify_chained_pq_finality_checkpoint,
+    verify_pq_finality_checkpoint,
 };
 pub use http_transport::SequencerHttpTransport;
 pub use kernel::{BudgetAuthorization, KernelExecutionError, KernelTransaction};

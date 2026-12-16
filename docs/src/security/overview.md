@@ -6,29 +6,29 @@ to the canonical documents for each one.
 
 ## At-a-glance
 
-| Layer                      | Tool / Practice                              | Where it runs           | Status |
-| -------------------------- | -------------------------------------------- | ----------------------- | ------ |
-| Memory safety              | `#![deny(unsafe_code)]` on all core crates   | rustc                   | ✓      |
-| Panic hygiene              | `#![deny(clippy::unwrap_used)]` in 19 crates | clippy                  | ✓      |
-| Lint posture               | clippy `pedantic` + 15 explicit lints        | CI                      | ✓      |
-| Linker isolation           | OpenSSL banned, rustls only                  | `deny.toml`             | ✓      |
-| Dep advisories             | `cargo-audit` against [RustSec][rustsec]     | CI on every PR          | ✓      |
-| License + bans             | `cargo-deny`                                 | CI on every PR          | ✓      |
-| Supply-chain audits        | `cargo-vet` + 6 trusted feeds                | `supply-chain/`         | ✓      |
-| Updates                    | Dependabot (8 ecosystems)                    | weekly                  | ✓      |
-| SBOM                       | CycloneDX via `anchore/sbom-action`          | CI on push to main      | ✓      |
-| Static analysis (Rust)     | CodeQL                                       | CI on every PR          | ✓      |
-| Static analysis (JS + GA)  | CodeQL                                       | CI on every PR          | ✓      |
-| Secret scanning            | `gitleaks`                                   | CI on every push + PR   | ✓      |
-| Fuzz coverage              | `cargo-fuzz`, 6 targets (crypto + protocol)  | nightly                 | ✓      |
-| Pre-commit gates           | husky: prettier + ESLint + cargo fmt + clippy| local                   | ✓      |
-| Signed releases            | sigstore `cosign` keyless on every `v*` tag  | CI on tag               | ✓      |
-| Audit log                  | Per-event signed Merkle leaves (VES v1.0)    | runtime                 | ✓      |
-| Hybrid signatures          | Ed25519 + ML-DSA-65 / ML-DSA-87 / SLH-DSA    | runtime (PQC feature)   | ✓ soft |
-| Hybrid encryption          | X25519 + ML-KEM-768 / ML-KEM-1024            | runtime (PQC feature)   | ✓ soft |
-| Post-quantum hard finality | SLH-DSA-SHA2-128s batch-root primitives (rollout pending) | runtime (`stateset-crypto` + NAPI) | ◐ |
-| SOC 2 Type I               | (planned)                                    | —                       | ☐      |
-| Third-party security audit | (planned)                                    | —                       | ☐      |
+| Layer                      | Tool / Practice                                                                                                                  | Where it runs                                                         | Status   |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | -------- |
+| Memory safety              | `#![deny(unsafe_code)]` on all core crates                                                                                       | rustc                                                                 | ✓        |
+| Panic hygiene              | `#![deny(clippy::unwrap_used)]` in 19 crates                                                                                     | clippy                                                                | ✓        |
+| Lint posture               | clippy `pedantic` + 15 explicit lints                                                                                            | CI                                                                    | ✓        |
+| Linker isolation           | OpenSSL banned, rustls only                                                                                                      | `deny.toml`                                                           | ✓        |
+| Dep advisories             | `cargo-audit` against [RustSec][rustsec]                                                                                         | CI on every PR                                                        | ✓        |
+| License + bans             | `cargo-deny`                                                                                                                     | CI on every PR                                                        | ✓        |
+| Supply-chain audits        | `cargo-vet` + 6 trusted feeds                                                                                                    | `supply-chain/`                                                       | ✓        |
+| Updates                    | Dependabot (8 ecosystems)                                                                                                        | weekly                                                                | ✓        |
+| SBOM                       | CycloneDX via `anchore/sbom-action`                                                                                              | CI on push to main                                                    | ✓        |
+| Static analysis (Rust)     | CodeQL                                                                                                                           | CI on every PR                                                        | ✓        |
+| Static analysis (JS + GA)  | CodeQL                                                                                                                           | CI on every PR                                                        | ✓        |
+| Secret scanning            | `gitleaks`                                                                                                                       | CI on every push + PR                                                 | ✓        |
+| Fuzz coverage              | `cargo-fuzz`, 6 targets (crypto + protocol)                                                                                      | nightly                                                               | ✓        |
+| Pre-commit gates           | husky: prettier + ESLint + cargo fmt + clippy                                                                                    | local                                                                 | ✓        |
+| Signed releases            | sigstore `cosign` keyless on every `v*` tag                                                                                      | CI on tag                                                             | ✓        |
+| Audit log                  | Per-event signed Merkle leaves (VES v1.0)                                                                                        | runtime                                                               | ✓        |
+| Hybrid signatures          | Ed25519 + ML-DSA-65 / ML-DSA-87 / SLH-DSA                                                                                        | runtime (PQC feature)                                                 | ✓ soft   |
+| Hybrid encryption          | X25519 + ML-KEM-768 / ML-KEM-1024                                                                                                | runtime (PQC feature)                                                 | ✓ soft   |
+| Post-quantum hard finality | Dual-family `ML-DSA-87` + `LMS-SHA256`/`SLH-DSA-SHA2-128s` (`VES_PQ_FINALITY_SHA384_V1`) & `SHA-384` commitments (opt-in policy) | `stateset-crypto`, `stateset-sync`, `cli/src/sync`, `stateset-verify` | ◐ opt-in |
+| SOC 2 Type I               | (planned)                                                                                                                        | —                                                                     | ☐        |
+| Third-party security audit | (planned)                                                                                                                        | —                                                                     | ☐        |
 
 [rustsec]: https://rustsec.org
 
@@ -68,10 +68,13 @@ Hybrid signatures (`Ed25519 + ML-DSA-65`, NIST Category 5 `Ed25519 + ML-DSA-87`,
 and FIPS 205 hash-based `Ed25519 + SLH-DSA-SHA2-128s`) and hybrid encryption
 (`X25519 + ML-KEM-768` and `X25519 + ML-KEM-1024`) are available behind the `pqc`
 feature flag with crypto-agile wire bundles and used by default in the agentic
-commerce paths. Domain-separated batch Merkle root signing (`VES_BATCH_ROOT_V1`)
-with `SLH-DSA-SHA2-128s` hash-based enforcement is implemented in `stateset-crypto`,
-Node NAPI, and `cli/src/sync`, while protocol-level sequencer rollout of post-quantum
-*hard* finality remains an explicit gap (see below).
+commerce paths. Domain-separated batch Merkle root signing (`VES_BATCH_ROOT_V1`), CNSA 2.0 `SHA-384`
+commitment manifests (`mldsa87-sha384`, `ed25519+mldsa87-sha384`), and durable
+dual-family PQ hard finality (`VES_PQ_FINALITY_SHA384_V1`: `ML-DSA-87` + `LMS-SHA256`/
+`SLH-DSA-SHA2-128s`) are implemented and cross-language tested across `stateset-crypto`,
+`stateset-sync`, `cli/src/sync`, and `stateset-verify`; opt-in enforcement is enabled via
+`SyncConfig::with_cnsa2_strict_commitments()` and `SyncConfig::with_pq_finality_policy()`,
+while fleet-wide default enforcement remains an operational rollout step (see below).
 
 ## Supply chain
 
@@ -118,7 +121,7 @@ The full verification recipe (`gh release download` → `cosign verify-blob`
 1. `npm run format:check` (Prettier) on all staged files.
 2. ESLint on `cli/` and `admin/` if Node is available.
 3. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets
-   -- -D warnings` *only when staged changes touch `*.rs` or `*.toml`*.
+-- -D warnings` _only when staged changes touch `_.rs`or`_.toml`_.
    Skippable via `SKIP_RUST=1 git commit ...` for non-Rust contributors.
    Gracefully no-ops if `cargo` isn't on PATH.
 
@@ -128,10 +131,13 @@ In keeping with the [Trust Foundation](../trust-foundation.md), we
 publish the gaps explicitly so adopters can size them against their own
 threat model:
 
-- **Post-quantum hard finality.** The hybrid signature/encryption
-  primitives are implemented but the *protocol-level* hard-finality
-  requirement (every log root signed under a PQC key, every replay
-  re-verifiable post-quantum) is still soft. See
+- **Post-quantum hard finality (fleet-wide default).** Dual-family PQ hard
+  finality (`VES_PQ_FINALITY_SHA384_V1`) and CNSA 2.0 `SHA-384` commitment
+  manifests are implemented in `stateset-sync`, `cli/src/sync`, and
+  `stateset-verify`, but remain opt-in (`with_cnsa2_strict_commitments()` /
+  `with_pq_finality_policy()`) so existing classical sequencers keep syncing
+  until operators rotate witness keys. See
+  [`post-quantum.md`](post-quantum.md) and
   [`docs/PQC_INITIAL_SPEC.md`](../../../docs/PQC_INITIAL_SPEC.md).
 - **SOC 2 Type I.** Audit primitives exist (signed event log, deterministic
   replay, redacted CLI replay log) but no third-party SOC 2 control

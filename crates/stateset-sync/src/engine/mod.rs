@@ -42,13 +42,17 @@ pub(crate) use crate::attestation::{
 pub(crate) use crate::buffer::EventBuffer;
 pub(crate) use crate::commitment::{
     CommitmentManifest, ManifestVerificationError, VerifiedCommitmentManifest,
-    verify_commitment_manifest_against_state,
+    is_cnsa2_commitment_scheme, verify_commitment_manifest_against_state,
 };
 pub(crate) use crate::config::{SignerTrustMode, SyncConfig};
 pub(crate) use crate::conflict::{ConflictResolver, ConflictStrategy, Resolution};
 pub(crate) use crate::convergence::CommandConvergence;
 pub(crate) use crate::error::SyncError;
 pub(crate) use crate::event::{BudgetCheckpoint, KernelMetadata, PolicyDecision, SyncEvent};
+pub(crate) use crate::finality::{
+    PqFinalityCheckpoint, PqFinalityError, VerifiedPqFinalityCheckpoint,
+    verify_chained_pq_finality_checkpoint,
+};
 pub(crate) use crate::kernel::{KernelExecutionError, KernelTransaction};
 pub(crate) use crate::outbox::Outbox;
 pub(crate) use crate::state::{SyncState, SyncStatus};
@@ -93,6 +97,7 @@ pub struct SyncEngine {
     confirmations: Vec<PushConfirmation>,
     attestations: Vec<CommandAttestation>,
     manifests: Vec<VerifiedCommitmentManifest>,
+    pq_finality_checkpoints: Vec<VerifiedPqFinalityCheckpoint>,
     tofu_signer_pins: BTreeMap<String, String>,
     // Write-ahead cleanup journal: outcomes or resolved inbox events are durable
     // before these ids leave the outbox, independent of confirmation capacity.

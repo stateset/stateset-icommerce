@@ -15,6 +15,8 @@ pub(super) struct SyncEngineSnapshot {
     pub(super) attestations: Vec<CommandAttestation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) manifests: Vec<VerifiedCommitmentManifest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pq_finality_checkpoints: Vec<VerifiedPqFinalityCheckpoint>,
     /// Signer keys pinned by trust-on-first-use, keyed by signer id
     /// (normalized lowercase hex, no `0x` prefix).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -77,6 +79,7 @@ impl SyncEngine {
             confirmations: self.confirmations.clone(),
             attestations: self.attestations.clone(),
             manifests: self.manifests.clone(),
+            pq_finality_checkpoints: self.pq_finality_checkpoints.clone(),
             tofu_signer_pins: self.tofu_signer_pins.clone(),
             pending_outbox_removals: self.pending_outbox_removals.clone(),
             buffered_events: self.buffer.snapshot(),

@@ -42,6 +42,12 @@ pub struct SyncState {
     pub last_pull: Option<DateTime<Utc>>,
     /// Number of events pending push.
     pub pending_count: usize,
+    /// Latest epoch that achieved dual-family post-quantum hard finality, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalized_epoch: Option<u64>,
+    /// Highest canonical remote sequence anchored by a verified dual-family PQ finality checkpoint.
+    #[serde(default)]
+    pub finalized_sequence: u64,
 }
 
 impl SyncState {
@@ -101,6 +107,12 @@ pub struct SyncStatus {
     pub last_pull: Option<DateTime<Utc>>,
     /// Number of events in the buffer.
     pub buffered_events: usize,
+    /// Latest epoch that achieved dual-family post-quantum hard finality, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalized_epoch: Option<u64>,
+    /// Highest canonical remote sequence anchored by a verified dual-family PQ finality checkpoint.
+    #[serde(default)]
+    pub finalized_sequence: u64,
 }
 
 #[cfg(test)]
@@ -174,6 +186,8 @@ mod tests {
             last_push: Some(Utc::now()),
             last_pull: Some(Utc::now()),
             pending_count: 7,
+            finalized_epoch: Some(2),
+            finalized_sequence: 90,
         };
         let json = serde_json::to_string(&state).unwrap();
         let deserialized: SyncState = serde_json::from_str(&json).unwrap();
@@ -221,6 +235,8 @@ mod tests {
             last_push: None,
             last_pull: None,
             buffered_events: 3,
+            finalized_epoch: Some(1),
+            finalized_sequence: 10,
         };
         let debug = format!("{status:?}");
         assert!(debug.contains("SyncStatus"));

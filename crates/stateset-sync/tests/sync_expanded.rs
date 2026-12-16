@@ -649,6 +649,8 @@ fn sync_state_serde_roundtrip() {
         last_push: Some(Utc::now()),
         last_pull: Some(Utc::now()),
         pending_count: 5,
+        finalized_epoch: Some(1),
+        finalized_sequence: 90,
     };
     let json = serde_json::to_string(&state).unwrap();
     let deserialized: SyncState = serde_json::from_str(&json).unwrap();
