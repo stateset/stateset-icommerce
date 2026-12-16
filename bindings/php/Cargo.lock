@@ -2605,6 +2605,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "stateset-core",
+ "stateset-crypto",
  "stateset-migrations",
  "tempfile",
  "thiserror 2.0.19",
