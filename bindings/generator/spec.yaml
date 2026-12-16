@@ -1,9 +1,10 @@
-# Binding Generator Specification (DESIGN DOCUMENT — no generator exists yet)
+# Binding Generator Specification
 #
-# This declarative spec describes the intended single source of truth for
-# future binding codegen. Today every language binding under bindings/ is
-# hand-maintained; cross-language consistency is enforced by the shared test
-# vectors in bindings/test-vectors/, not by generation from this file.
+# Declarative interface specification consumed by `bindings/generator/generate.mjs`
+# to emit TypeScript declarations, Python `.pyi` stubs, Go client interfaces,
+# OpenAPI 3.1 JSON, and machine-readable IR (`ir.json`). Cross-language runtime
+# parity is enforced by `scripts/ci/check_binding_spec.mjs` and the shared test
+# vectors in `bindings/test-vectors/`.
 
 # ============================================================================
 # Metadata
@@ -198,6 +199,23 @@ domains:
       - list_coupons: CouponFilter -> Vec<CouponCode>
       - get_active: () -> Vec<Promotion>
       - apply_to_cart: ApplyPromotionsRequest -> ApplyPromotionsResult
+
+  # Trust Kernel & Verifiable Audit Proofs
+  - name: kernel_audit
+    methods:
+      - verify_chain: () -> AuditChainVerification
+      - checkpoint: () -> AuditCheckpoint
+      - signed_checkpoint: (signer_id, key_id, private_key) -> SignedAuditCheckpoint
+      - verify_checkpoint: checkpoint_json -> bool
+      - export_bundle: () -> AuditBundle
+      - verify_bundle: bundle_json -> AuditBundleVerification
+      - export_state_proof: store_id? -> VerifiableStateProof
+      - export_signed_state_proof: (signer_id, signing_key_seed_hex, store_id?) -> SignedStateProofEnvelope
+      - export_signed_state_proof_mldsa87: (signer_id, mldsa87_seed_hex, store_id?) -> SignedStateProofEnvelope
+      - verify_state_proof: proof_json -> StateProofVerification
+      - verify_signed_state_proof: (signed_json, public_key_hex) -> StateProofVerification
+      - verify_signed_state_proof_mldsa87: (signed_json, mldsa87_public_key_hex) -> StateProofVerification
+      - verify_quorum_state_proof: (quorum_json, trusted_keys_json, required_threshold) -> QuorumStateProofVerification
 
 # ============================================================================
 # Target Languages

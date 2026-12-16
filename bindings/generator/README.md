@@ -5,6 +5,8 @@ Declarative interface generator for StateSet iCommerce language bindings.
 Reads `spec.yaml` (with zero external YAML dependencies) and emits:
 - TypeScript declarations (`commerce.generated.d.ts`)
 - Python typing stubs (`commerce_generated.pyi`)
+- Go typed client interfaces (`commerce_generated.go`)
+- OpenAPI 3.1 JSON (`openapi.generated.json`)
 - Machine-readable intermediate representation (`ir.json`)
 
 ## Usage

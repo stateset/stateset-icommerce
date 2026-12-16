@@ -16,9 +16,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | OpenAPI version | `3.1.0` |
 | API title | StateSet Commerce API |
 | API version | `1.0.4` |
-| Paths | 408 |
-| Operations | 540 |
-| Schemas | 498 |
+| Paths | 410 |
+| Operations | 542 |
+| Schemas | 499 |
 | Tags | 67 |
 
 ## Method Counts
@@ -26,9 +26,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | Method | Operations |
 | --- | --- |
 | DELETE | 26 |
-| GET | 212 |
+| GET | 213 |
 | PATCH | 14 |
-| POST | 273 |
+| POST | 274 |
 | PUT | 15 |
 
 ## Tag Counts
@@ -61,7 +61,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `integration_mappings` | 7 | External integration record mappings |
 | `inventory` | 10 | Stock and inventory management |
 | `invoices` | 5 | Invoice management |
-| `kernel` | 7 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
+| `kernel` | 9 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
 | `lots` | 10 | Lot/batch tracking: creation, consumption, reservations, quarantine, and expiry queries |
 | `loyalty` | 4 | Loyalty program management |
 | `negotiations` | 5 | Agent-to-agent price negotiation |
@@ -348,6 +348,11 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `POST` | `/api/v1/kernel/budgets` | `kernel` | `kernel_provision_economic_budget` | `POST /api/v1/kernel/budgets` — provision an immutable durable economic budget (Admin / `ManageFinance` only). |
 | `GET` | `/api/v1/kernel/budgets/{budget_id}` | `kernel` | `kernel_get_economic_budget` | `GET /api/v1/kernel/budgets/{budget_id}` — read exact committed and available balance of one budget. |
 | `GET` | `/api/v1/kernel/budgets/{budget_id}/commitments` | `kernel` | `kernel_list_economic_budget_commitments` | `GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget. |
+| `GET` | `/api/v1/kernel/state-proof` | `kernel` | `kernel_export_state_proof` | `GET /api/v1/kernel/state-proof` — export an offline-verifiable CNSA 2.0
+(`SHA-384`) Merkle state proof bundle over the store's audit chain, orders,
+inventory, and General Ledger trial balance. |
+| `POST` | `/api/v1/kernel/state-proof/verify-quorum` | `kernel` | `kernel_verify_quorum_state_proof` | `POST /api/v1/kernel/state-proof/verify-quorum` — verify an M-of-N Ed25519
+quorum-signed CNSA 2.0 (`SHA-384`) store state proof completely offline. |
 | `GET` | `/api/v1/lots` | `lots` | `lots_list` | — |
 | `POST` | `/api/v1/lots` | `lots` | `lots_create` | — |
 | `GET` | `/api/v1/lots/{id}` | `lots` | `lots_get_one` | — |

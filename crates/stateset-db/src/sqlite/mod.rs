@@ -572,7 +572,7 @@ impl SqliteDatabase {
         let audit = self.kernel_outbox().verify_audit_chain()?;
         let audit_leaf = crate::kernel::build_state_leaf(
             "kernel_audit_chain",
-            audit.entries as u64,
+            audit.entries,
             serde_json::json!({
                 "valid": audit.valid,
                 "head_hash": audit.head_hash,
@@ -677,7 +677,7 @@ impl SqliteDatabase {
         crate::kernel::assemble_state_proof(
             store_id.map(str::to_string),
             audit.head_hash,
-            audit.entries as u64,
+            audit.entries,
             audit.valid,
             vec![audit_leaf, orders_leaf, inventory_leaf, gl_leaf],
         )

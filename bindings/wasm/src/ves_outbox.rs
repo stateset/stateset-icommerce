@@ -99,10 +99,8 @@ impl WasmLocalCheckoutOutbox {
         let quote = Self::quote_cart(lines, currency, discount_amount, tax_rate);
         let order_id = order_id.into();
         let seq = (self.events.len() as u64) + 1;
-        let prev_hash = self
-            .events
-            .last()
-            .map_or_else(|| "GENESIS".to_string(), |e| e.event_hash.clone());
+        let prev_hash =
+            self.events.last().map_or_else(|| "GENESIS".to_string(), |e| e.event_hash.clone());
         let event_id = Uuid::new_v4().to_string();
         let created_at = Utc::now().to_rfc3339();
         let payload = serde_json::json!({

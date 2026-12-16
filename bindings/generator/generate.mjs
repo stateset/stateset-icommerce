@@ -5,6 +5,8 @@
  * Reads `bindings/generator/spec.yaml` and generates:
  *   - TypeScript declarations (`commerce.generated.d.ts`)
  *   - Python typing stubs (`commerce_generated.pyi`)
+ *   - Go typed client interfaces (`commerce_generated.go`)
+ *   - OpenAPI 3.1 JSON (`openapi.generated.json`)
  *   - Machine-readable IR (`ir.json`)
  *
  * Usage:
@@ -30,6 +32,7 @@ export function parseBindingSpec(yamlText) {
   let version = '0.0.0';
   const domains = [];
   let current = null;
+  let inDomains = false;
   let inMethods = false;
 
   for (const rawLine of yamlText.split('\n')) {
@@ -44,6 +47,18 @@ export function parseBindingSpec(yamlText) {
       version = verMatch[1].trim();
       continue;
     }
+
+    if (/^domains:\s*$/.test(line)) {
+      inDomains = true;
+      inMethods = false;
+      continue;
+    }
+    if (/^[a-zA-Z0-9_]+:\s*/.test(line)) {
+      inDomains = false;
+      inMethods = false;
+      continue;
+    }
+    if (!inDomains) continue;
 
     const domainMatch = line.match(/^\s{2}-\s+name:\s+([a-z0-9_]+)/i);
     if (domainMatch) {
@@ -90,14 +105,56 @@ function toPascal(snake) {
   return c.charAt(0).toUpperCase() + c.slice(1);
 }
 
+function isStringParamName(s) {
+  return (
+    s === 'String' ||
+    s === 'str' ||
+    s === 'id' ||
+    s === 'sku' ||
+    s === 'Decimal' ||
+    s === 'reason' ||
+    s === 'code' ||
+    s === 'period' ||
+    s === 'granularity' ||
+    s === 'base' ||
+    s === 'quote' ||
+    s === 'category' ||
+    s === 'amount' ||
+    s === 'unit_price' ||
+    /_(id|hex|json|code|number)$/.test(s)
+  );
+}
+
+function isIntParamName(s) {
+  return (
+    s === 'i32' ||
+    s === 'i64' ||
+    s === 'u32' ||
+    s === 'u64' ||
+    s === 'usize' ||
+    s === 'delta' ||
+    s === 'limit' ||
+    s === 'quantity' ||
+    s === 'threshold' ||
+    s === 'days_ahead' ||
+    s === 'units_produced' ||
+    s === 'required_threshold'
+  );
+}
+
+function isBytesParamName(s) {
+  return s === 'private_key' || s === 'Vec<u8>';
+}
+
 function mapRustTypeToTs(t) {
   const s = t.trim();
   if (s === '()') return 'void';
-  if (s === 'i32' || s === 'i64' || s === 'u32' || s === 'u64' || s === 'usize' || s === 'f64') {
+  if (isBytesParamName(s)) return 'Uint8Array';
+  if (isIntParamName(s) || s === 'f64') {
     return 'number';
   }
   if (s === 'bool') return 'boolean';
-  if (s === 'String' || s === 'str' || s === 'id' || s === 'sku' || s === 'Decimal') {
+  if (isStringParamName(s)) {
     return 'string';
   }
   const opt = s.match(/^Option<(.+)>$/);
@@ -110,10 +167,11 @@ function mapRustTypeToTs(t) {
 function mapRustTypeToPy(t) {
   const s = t.trim();
   if (s === '()') return 'None';
-  if (s === 'i32' || s === 'i64' || s === 'u32' || s === 'u64' || s === 'usize') return 'int';
+  if (isBytesParamName(s)) return 'bytes';
+  if (isIntParamName(s)) return 'int';
   if (s === 'f64') return 'float';
   if (s === 'bool') return 'bool';
-  if (s === 'String' || s === 'str' || s === 'id' || s === 'sku' || s === 'Decimal') return 'str';
+  if (isStringParamName(s)) return 'str';
   const opt = s.match(/^Option<(.+)>$/);
   if (opt) return `Optional[${mapRustTypeToPy(opt[1])}]`;
   const vec = s.match(/^Vec<(.+)>$/);
@@ -137,8 +195,10 @@ function parseParamsTs(input) {
       })
       .join(', ');
   }
-  const paramName = /^[a-z]/.test(s) ? toCamel(s) : 'input';
-  return `${paramName}: ${mapRustTypeToTs(s)}`;
+  const optional = s.endsWith('?');
+  const base = optional ? s.slice(0, -1) : s;
+  const paramName = /^[a-z]/.test(base) ? toCamel(base) : 'input';
+  return `${paramName}${optional ? '?' : ''}: ${mapRustTypeToTs(base)}`;
 }
 
 function parseParamsPy(input) {
@@ -159,8 +219,12 @@ function parseParamsPy(input) {
       });
     return `self, ${args.join(', ')}`;
   }
-  const paramName = /^[a-z]/.test(s) ? s : 'input';
-  return `self, ${paramName}: ${mapRustTypeToPy(s)}`;
+  const optional = s.endsWith('?');
+  const base = optional ? s.slice(0, -1) : s;
+  const paramName = /^[a-z]/.test(base) ? base : 'input';
+  return optional
+    ? `self, ${paramName}: Optional[${mapRustTypeToPy(base)}] = None`
+    : `self, ${paramName}: ${mapRustTypeToPy(base)}`;
 }
 
 /**
@@ -225,11 +289,12 @@ export function emitGoInterfaces(ir) {
   const mapRustTypeToGo = (t) => {
     const s = t.trim();
     if (s === '()') return 'error';
-    if (s === 'i32' || s === 'u32') return 'int32';
+    if (isBytesParamName(s)) return '[]byte';
+    if (s === 'i32' || s === 'u32' || isIntParamName(s)) return 'int32';
     if (s === 'i64' || s === 'u64' || s === 'usize') return 'int64';
     if (s === 'f64') return 'float64';
     if (s === 'bool') return 'bool';
-    if (s === 'String' || s === 'str' || s === 'id' || s === 'sku' || s === 'Decimal') {
+    if (isStringParamName(s)) {
       return 'string';
     }
     const opt = s.match(/^Option<(.+)>$/);
@@ -252,8 +317,9 @@ export function emitGoInterfaces(ir) {
         });
       return `ctx context.Context, ${args.join(', ')}`;
     }
-    const name = /^[a-z]/.test(s) ? toCamel(s) : 'input';
-    return `ctx context.Context, ${name} ${mapRustTypeToGo(s)}`;
+    const clean = s.replace(/\?$/, '');
+    const name = /^[a-z]/.test(clean) ? toCamel(clean) : 'input';
+    return `ctx context.Context, ${name} ${mapRustTypeToGo(clean)}`;
   };
 
   const lines = [
@@ -286,7 +352,10 @@ export function emitOpenApiSpec(ir) {
   const paths = {};
   for (const domain of ir.domains) {
     for (const m of domain.methods) {
-      const isRead = /^(get|list|count|search|find|check|verify)/i.test(m.name);
+      const isRead =
+        /^(get|list|count|search|find|check|checkpoint|export_bundle|export_state_proof|verify_chain)/i.test(
+          m.name,
+        );
       const opPath = `/api/v1/${domain.name}/${m.name}`;
       paths[opPath] = {
         [isRead ? 'get' : 'post']: {
