@@ -900,7 +900,7 @@ mod tests {
         assert!(short.errors.iter().any(|e| e.contains("quorum not met")));
 
         // Duplicate signer attack cannot satisfy 2-of-3
-        let mut dup = quorum.clone();
+        let mut dup = quorum;
         dup.signatures[1] = dup.signatures[0].clone();
         let dup_check = verify_quorum_signed_state_proof_ed25519(&dup, &trusted, 2);
         assert!(!dup_check.valid);

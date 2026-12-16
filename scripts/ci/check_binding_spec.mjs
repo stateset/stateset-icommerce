@@ -21,10 +21,23 @@ const PYTHON_SRC_DIR = path.join(ROOT, 'bindings/python/src');
 function parseSpecDomains(yamlText) {
   const domains = [];
   let current = null;
+  let inDomains = false;
   let inMethods = false;
 
   for (const rawLine of yamlText.split('\n')) {
     const line = rawLine.replace(/#.*$/, '');
+    if (/^domains:\s*$/.test(line)) {
+      inDomains = true;
+      inMethods = false;
+      continue;
+    }
+    if (/^[a-zA-Z0-9_]+:\s*/.test(line)) {
+      inDomains = false;
+      inMethods = false;
+      continue;
+    }
+    if (!inDomains) continue;
+
     const domainMatch = line.match(/^\s{2}-\s+name:\s+([a-z0-9_]+)/i);
     if (domainMatch) {
       if (current) domains.push(current);

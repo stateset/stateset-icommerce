@@ -60,26 +60,6 @@ int stateset_crypto_merkle_root(const uint8_t *leaves_in,
                                 size_t leaf_count,
                                 uint8_t *out_buf32);
 
-/*
- * Governed Trust Kernel & Host Effects
- */
-char *stateset_execute_kernel_command(StateSetHandle handle,
-                                      const char *command_json,
-                                      const char *policy_json);
-
-char *stateset_begin_kernel_host_effect(StateSetHandle handle,
-                                        const char *command_json,
-                                        const char *policy_json);
-
-char *stateset_finish_kernel_host_effect(StateSetHandle handle,
-                                         const char *command_json,
-                                         const char *policy_json,
-                                         const char *confirmation_json);
-
-char *stateset_reconcile_kernel_host_effect(StateSetHandle handle,
-                                            const char *command_json,
-                                            const char *policy_json);
-
 #ifdef __cplusplus
 }
 #endif

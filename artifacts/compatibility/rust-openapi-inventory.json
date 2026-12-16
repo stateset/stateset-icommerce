@@ -7,9 +7,9 @@
   "openapiVersion": "3.1.0",
   "title": "StateSet Commerce API",
   "version": "1.0.4",
-  "totalPaths": 408,
-  "totalOperations": 540,
-  "totalSchemas": 498,
+  "totalPaths": 410,
+  "totalOperations": 542,
+  "totalSchemas": 499,
   "totalTags": 67,
   "methods": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "name": "GET",
-      "count": 212
+      "count": 213
     },
     {
       "name": "PATCH",
@@ -26,7 +26,7 @@
     },
     {
       "name": "POST",
-      "count": 273
+      "count": 274
     },
     {
       "name": "PUT",
@@ -167,7 +167,7 @@
     {
       "name": "kernel",
       "description": "Kernel receipt audit chain verification, portable bundle export, and durable economic budgets",
-      "count": 7
+      "count": 9
     },
     {
       "name": "lots",
@@ -848,6 +848,7 @@
     "VendorReturnItemResponse",
     "VendorReturnListResponse",
     "VendorReturnResponse",
+    "VerifyQuorumStateProofRequest",
     "VerifyTaxExemptionRequest",
     "VersionResponse",
     "WarehouseAddressBody",
@@ -3039,6 +3040,24 @@
         "kernel"
       ],
       "summary": "`GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget."
+    },
+    {
+      "path": "/api/v1/kernel/state-proof",
+      "method": "GET",
+      "operationId": "kernel_export_state_proof",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/state-proof` — export an offline-verifiable CNSA 2.0\n(`SHA-384`) Merkle state proof bundle over the store's audit chain, orders,\ninventory, and General Ledger trial balance."
+    },
+    {
+      "path": "/api/v1/kernel/state-proof/verify-quorum",
+      "method": "POST",
+      "operationId": "kernel_verify_quorum_state_proof",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/state-proof/verify-quorum` — verify an M-of-N Ed25519\nquorum-signed CNSA 2.0 (`SHA-384`) store state proof completely offline."
     },
     {
       "path": "/api/v1/lots",
