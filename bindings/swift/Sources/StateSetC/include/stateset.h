@@ -80,6 +80,31 @@ char *stateset_reconcile_kernel_host_effect(StateSetHandle handle,
                                             const char *command_json,
                                             const char *policy_json);
 
+char *stateset_kernel_audit_export_state_proof(StateSetHandle handle,
+                                               const char *store_id);
+
+char *stateset_kernel_audit_export_signed_state_proof(StateSetHandle handle,
+                                                      const char *signer_id,
+                                                      const char *signing_key_seed_hex,
+                                                      const char *store_id);
+
+char *stateset_kernel_audit_export_signed_state_proof_mldsa87(StateSetHandle handle,
+                                                              const char *signer_id,
+                                                              const char *mldsa87_seed_hex,
+                                                              const char *store_id);
+
+char *stateset_kernel_audit_verify_state_proof(const char *proof_json);
+
+char *stateset_kernel_audit_verify_signed_state_proof(const char *signed_json,
+                                                      const char *public_key_hex);
+
+char *stateset_kernel_audit_verify_signed_state_proof_mldsa87(const char *signed_json,
+                                                              const char *mldsa87_public_key_hex);
+
+char *stateset_kernel_audit_verify_quorum_state_proof(const char *quorum_json,
+                                                      const char *trusted_keys_json,
+                                                      size_t required_threshold);
+
 #ifdef __cplusplus
 }
 #endif

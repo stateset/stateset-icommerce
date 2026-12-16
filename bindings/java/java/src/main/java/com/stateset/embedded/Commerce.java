@@ -171,6 +171,68 @@ public class Commerce implements AutoCloseable {
     }
 
     /**
+     * Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.
+     */
+    public String exportStateProof(String storeId) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeExportStateProof(nativePtr, storeId);
+    }
+
+    /**
+     * Export an Ed25519-signed state proof envelope ({@code { public_key_hex, signed_state_proof }}) as JSON.
+     */
+    public String exportSignedStateProof(
+            String signerId, String signingKeySeedHex, String storeId) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeExportSignedStateProof(nativePtr, signerId, signingKeySeedHex, storeId);
+    }
+
+    /**
+     * Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON.
+     */
+    public String exportSignedStateProofMlDsa87(
+            String signerId, String mldsa87SeedHex, String storeId) {
+        if (nativePtr == 0) {
+            throw new StateSetException("Commerce instance is closed");
+        }
+        return nativeExportSignedStateProofMlDsa87(nativePtr, signerId, mldsa87SeedHex, storeId);
+    }
+
+    /**
+     * Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
+     */
+    public static String verifyStateProof(String proofJson) {
+        return nativeVerifyStateProof(proofJson);
+    }
+
+    /**
+     * Verify an Ed25519-signed store state proof completely offline using a 64-char hex public key.
+     */
+    public static String verifySignedStateProof(String signedJson, String publicKeyHex) {
+        return nativeVerifySignedStateProof(signedJson, publicKeyHex);
+    }
+
+    /**
+     * Verify a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof completely offline.
+     */
+    public static String verifySignedStateProofMlDsa87(
+            String signedJson, String mldsa87PublicKeyHex) {
+        return nativeVerifySignedStateProofMlDsa87(signedJson, mldsa87PublicKeyHex);
+    }
+
+    /**
+     * Verify an M-of-N Ed25519 quorum state proof completely offline.
+     */
+    public static String verifyQuorumStateProof(
+            String quorumJson, String trustedKeysJson, int requiredThreshold) {
+        return nativeVerifyQuorumStateProof(quorumJson, trustedKeysJson, requiredThreshold);
+    }
+
+    /**
      * Close the commerce instance and release native resources.
      */
     @Override
@@ -189,4 +251,15 @@ public class Commerce implements AutoCloseable {
     private static native String nativeFinishKernelHostEffect(
             long ptr, String commandJson, String policyJson, String confirmationJson);
     private static native String nativeReconcileKernelHostEffect(long ptr, String commandJson, String policyJson);
+    private static native String nativeExportStateProof(long ptr, String storeId);
+    private static native String nativeExportSignedStateProof(
+            long ptr, String signerId, String signingKeySeedHex, String storeId);
+    private static native String nativeExportSignedStateProofMlDsa87(
+            long ptr, String signerId, String mldsa87SeedHex, String storeId);
+    private static native String nativeVerifyStateProof(String proofJson);
+    private static native String nativeVerifySignedStateProof(String signedJson, String publicKeyHex);
+    private static native String nativeVerifySignedStateProofMlDsa87(
+            String signedJson, String mldsa87PublicKeyHex);
+    private static native String nativeVerifyQuorumStateProof(
+            String quorumJson, String trustedKeysJson, int requiredThreshold);
 }

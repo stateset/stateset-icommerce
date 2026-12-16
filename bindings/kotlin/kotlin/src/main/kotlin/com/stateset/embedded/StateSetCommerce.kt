@@ -43,6 +43,50 @@ class StateSetCommerce(dbPath: String) : Closeable {
             coerceInputValues = true
             isLenient = true
         }
+
+        /** Verify a CNSA 2.0 (SHA-384) store state proof completely offline. */
+        @JvmStatic
+        fun verifyStateProof(proofJson: String): String = nativeVerifyStateProof(proofJson)
+
+        /** Verify an Ed25519-signed store state proof completely offline using a 64-char hex public key. */
+        @JvmStatic
+        fun verifySignedStateProof(signedJson: String, publicKeyHex: String): String =
+            nativeVerifySignedStateProof(signedJson, publicKeyHex)
+
+        /** Verify a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof completely offline. */
+        @JvmStatic
+        fun verifySignedStateProofMlDsa87(signedJson: String, mldsa87PublicKeyHex: String): String =
+            nativeVerifySignedStateProofMlDsa87(signedJson, mldsa87PublicKeyHex)
+
+        /** Verify an M-of-N Ed25519 quorum state proof completely offline. */
+        @JvmStatic
+        fun verifyQuorumStateProof(
+            quorumJson: String,
+            trustedKeysJson: String,
+            requiredThreshold: Int
+        ): String = nativeVerifyQuorumStateProof(quorumJson, trustedKeysJson, requiredThreshold)
+
+        @JvmStatic
+        private external fun nativeVerifyStateProof(proofJson: String): String
+
+        @JvmStatic
+        private external fun nativeVerifySignedStateProof(
+            signedJson: String,
+            publicKeyHex: String
+        ): String
+
+        @JvmStatic
+        private external fun nativeVerifySignedStateProofMlDsa87(
+            signedJson: String,
+            mldsa87PublicKeyHex: String
+        ): String
+
+        @JvmStatic
+        private external fun nativeVerifyQuorumStateProof(
+            quorumJson: String,
+            trustedKeysJson: String,
+            requiredThreshold: Int
+        ): String
     }
 
     private var nativePtr: Long = nativeCreate(dbPath)
@@ -127,6 +171,32 @@ class StateSetCommerce(dbPath: String) : Closeable {
         return nativeReconcileKernelHostEffect(nativePtr, commandJson, policyJson)
     }
 
+    /** Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON. */
+    fun exportStateProof(storeId: String? = null): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeExportStateProof(nativePtr, storeId)
+    }
+
+    /** Export an Ed25519-signed state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON. */
+    fun exportSignedStateProof(
+        signerId: String,
+        signingKeySeedHex: String,
+        storeId: String? = null
+    ): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeExportSignedStateProof(nativePtr, signerId, signingKeySeedHex, storeId)
+    }
+
+    /** Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON. */
+    fun exportSignedStateProofMlDsa87(
+        signerId: String,
+        mldsa87SeedHex: String,
+        storeId: String? = null
+    ): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeExportSignedStateProofMlDsa87(nativePtr, signerId, mldsa87SeedHex, storeId)
+    }
+
     override fun close() {
         if (nativePtr != 0L) {
             nativeDestroy(nativePtr)
@@ -146,6 +216,19 @@ class StateSetCommerce(dbPath: String) : Closeable {
         confirmationJson: String
     ): String
     private external fun nativeReconcileKernelHostEffect(ptr: Long, commandJson: String, policyJson: String): String
+    private external fun nativeExportStateProof(ptr: Long, storeId: String?): String
+    private external fun nativeExportSignedStateProof(
+        ptr: Long,
+        signerId: String,
+        signingKeySeedHex: String,
+        storeId: String?
+    ): String
+    private external fun nativeExportSignedStateProofMlDsa87(
+        ptr: Long,
+        signerId: String,
+        mldsa87SeedHex: String,
+        storeId: String?
+    ): String
 
     // Customer natives
     @JvmName("nativeCustomerCreate")
