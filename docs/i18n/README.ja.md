@@ -18,6 +18,8 @@
 
 # StateSet iCommerce v2.0 — コマースの SQLite
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-stateset-stateset-icommerce-9fbcdda9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-stateset-stateset-icommerce-9fbcdda9)
+
 **SaaS ロックインなし・外部 CDN なし・単一 SQLite ファイルで動くオムニチャネル＆AI エージェント対応コマースエンジン。**
 注文・在庫・商品・カート・決済・返金・返品・サブスクリプション・倉庫管理・複式簿記会計まで、すべてが**あなたのプロセス内とローカル DB ファイル**で完結します。
 

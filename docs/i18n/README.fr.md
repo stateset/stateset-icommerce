@@ -18,6 +18,8 @@
 
 # StateSet iCommerce v2.0 — Le SQLite du Commerce
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-stateset-stateset-icommerce-9fbcdda9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-stateset-stateset-icommerce-9fbcdda9)
+
 **Moteur e-commerce omnicanal et agentique auto-hébergé dans un seul fichier SQLite — souveraineté RGPD, zéro frais SaaS, zéro CDN externe.**
 Commandes, stocks, catalogue, panier et paiement, remboursements, retours, abonnements, logistique et comptabilité en partie double tournent **directement dans votre processus**, avec une arithmétique décimale exacte sur 128 bits (`Decimal` / `BigInt`).
 
