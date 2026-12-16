@@ -1,0 +1,163 @@
+// @vitest-environment node
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  getGovernancePqcPosture,
+  verifyStateProofOfflineAdmin,
+} from '@/lib/governance-pqc';
+
+const VECTORS_DIR = path.resolve(process.cwd(), '..', 'bindings', 'test-vectors');
+
+function readVector(filename: string): string {
+  return fs.readFileSync(path.join(VECTORS_DIR, filename), 'utf8');
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('governance-pqc offline verifier & CNSA 2.0 posture', () => {
+  it('reflects STATESET_SECURITY_PROFILE=cnsa-2.0 in live PQC posture', () => {
+    vi.stubEnv('STATESET_SECURITY_PROFILE', '');
+    vi.stubEnv('STATESET_KERNEL_CNSA2_STRICT', '');
+    vi.stubEnv('STATESET_CNSA2_STRICT', '');
+    const agile = getGovernancePqcPosture();
+    expect(agile.strictMode).toBe(false);
+    expect(agile.defaultPolicy).toBe('legacy_compatible');
+    expect(agile.postQuantumAvailable).toBe(true);
+    expect(agile.hashAlgorithm).toBe('sha384-jcs-v1');
+
+    vi.stubEnv('STATESET_SECURITY_PROFILE', 'cnsa-2.0');
+    const strict = getGovernancePqcPosture();
+    expect(strict.strictMode).toBe(true);
+    expect(strict.defaultPolicy).toBe('cnsa2_strict');
+    expect(strict.signatureSuites).toEqual(['mldsa87-sha384', 'ed25519+mldsa87-sha384']);
+  });
+
+  it('verifies the unsigned CNSA 2.0 SHA-384 golden vector and rejects tamper or unbalanced GL', () => {
+    const raw = readVector('state-proof-cnsa2-v1.json');
+    const ok = verifyStateProofOfflineAdmin({ documentJson: raw });
+    expect(ok.mode).toBe('unsigned');
+    expect(ok.valid).toBe(true);
+    expect(ok.actualRoot).toHaveLength(96);
+    expect(ok.errors).toEqual([]);
+
+    const tampered = JSON.parse(raw) as {
+      leaves: Array<{ domain: string; summary: Record<string, unknown> }>;
+    };
+    const inv = tampered.leaves.find((l) => l.domain === 'inventory_on_hand');
+    expect(inv).toBeDefined();
+    inv!.summary = { on_hand_by_sku: { 'TEE-BLK-M': '9999' } };
+    const bad = verifyStateProofOfflineAdmin({ documentJson: JSON.stringify(tampered) });
+    expect(bad.valid).toBe(false);
+    expect(bad.errors.some((e) => e.includes('checksum mismatch'))).toBe(true);
+  });
+
+  it('verifies classical Ed25519 signed & quorum vectors under legacy_compatible and rejects them under cnsa2_strict', () => {
+    const signedRaw = readVector('signed-state-proof-ed25519-v1.json');
+    const signedOk = verifyStateProofOfflineAdmin({
+      documentJson: signedRaw,
+      securityPolicy: 'legacy_compatible',
+    });
+    expect(signedOk.mode).toBe('signed');
+    expect(signedOk.valid).toBe(true);
+    expect(signedOk.signerId).toBe('operator:conformance-node-1');
+
+    const signedStrict = verifyStateProofOfflineAdmin({
+      documentJson: signedRaw,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(signedStrict.valid).toBe(false);
+    expect(signedStrict.errors.some((e) => e.includes('violates security policy'))).toBe(true);
+
+    const quorumRaw = readVector('quorum-state-proof-ed25519-v1.json');
+    const quorumOk = verifyStateProofOfflineAdmin({
+      documentJson: quorumRaw,
+      securityPolicy: 'legacy_compatible',
+    });
+    expect(quorumOk.mode).toBe('quorum');
+    expect(quorumOk.valid).toBe(true);
+    expect(quorumOk.validSigners).toEqual([
+      'cfo@stateset.example',
+      'auditor@stateset.example',
+    ]);
+
+    const quorumStrict = verifyStateProofOfflineAdmin({
+      documentJson: quorumRaw,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(quorumStrict.valid).toBe(false);
+  });
+
+  it('verifies the golden CNSA 2.0 pure ML-DSA-87 SHA-384 2-of-3 quorum vector under cnsa2_strict and rejects tamper', () => {
+    const pqRaw = readVector('quorum-state-proof-mldsa87-cnsa2-v1.json');
+    const parsed = JSON.parse(pqRaw) as {
+      quorum_state_proof: {
+        proof: Record<string, unknown>;
+        signatures: Array<{
+          signer_id: string;
+          signature_algorithm: string;
+          signature_hex: string;
+          signed_at: string;
+        }>;
+        threshold: number;
+      };
+      trusted_pqc_keys: Record<string, { algorithm: string; public_key_hex: string }>;
+      required_threshold: number;
+    };
+
+    // 1. Direct golden conformance vector paste under cnsa2_strict
+    const direct = verifyStateProofOfflineAdmin({
+      documentJson: pqRaw,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(direct.mode).toBe('quorum');
+    expect(direct.valid).toBe(true);
+    expect(direct.securityPolicy).toBe('cnsa2_strict');
+    expect(direct.validSigners).toEqual([
+      'cfo@stateset.example',
+      'auditor@stateset.example',
+    ]);
+
+    // 2. Separate quorum_state_proof + explicit trustedKeysJson + threshold
+    const split = verifyStateProofOfflineAdmin({
+      documentJson: JSON.stringify(parsed.quorum_state_proof),
+      trustedKeysJson: JSON.stringify(parsed.trusted_pqc_keys),
+      requiredThreshold: 2,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(split.valid).toBe(true);
+
+    // 3. Single-signer mldsa87-sha384 extracted from the golden vector
+    const cfoSig = parsed.quorum_state_proof.signatures[0];
+    const single = verifyStateProofOfflineAdmin({
+      documentJson: JSON.stringify({
+        proof: parsed.quorum_state_proof.proof,
+        signer_id: cfoSig.signer_id,
+        signature_algorithm: cfoSig.signature_algorithm,
+        signature_hex: cfoSig.signature_hex,
+        signed_at: cfoSig.signed_at,
+      }),
+      trustedKeysJson: parsed.trusted_pqc_keys[cfoSig.signer_id].public_key_hex,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(single.mode).toBe('signed');
+    expect(single.valid).toBe(true);
+    expect(single.signerId).toBe('cfo@stateset.example');
+
+    // 4. Tampered ML-DSA-87 signature must fail closed
+    const tampered = structuredClone(parsed.quorum_state_proof);
+    const origHex = tampered.signatures[0].signature_hex;
+    tampered.signatures[0].signature_hex = `${origHex.startsWith('00') ? 'ff' : '00'}${origHex.slice(2)}`;
+    const failed = verifyStateProofOfflineAdmin({
+      documentJson: JSON.stringify(tampered),
+      trustedKeysJson: JSON.stringify(parsed.trusted_pqc_keys),
+      requiredThreshold: 2,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(failed.valid).toBe(false);
+    expect(failed.validSigners).toEqual(['auditor@stateset.example']);
+  });
+});

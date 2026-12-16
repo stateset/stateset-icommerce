@@ -99,3 +99,52 @@ export interface OfflineBundleVerificationResult {
   algorithm: string | null;
   error?: string;
 }
+
+export type StateProofSecurityPolicy =
+  | 'legacy_compatible'
+  | 'post_quantum_required'
+  | 'cnsa2_strict';
+
+export type PqcVerifierEngine = 'native' | 'wasm' | 'classical-only';
+
+export interface GovernancePqcPosture {
+  strictMode: boolean;
+  defaultPolicy: StateProofSecurityPolicy;
+  verifierEngine: PqcVerifierEngine;
+  postQuantumAvailable: boolean;
+  hashAlgorithm: 'sha384-jcs-v1';
+  signatureSuites: string[];
+  kemSuite: string;
+}
+
+export interface VerifyStateProofInput {
+  /**
+   * Unsigned `VerifiableStateProof`, `SignedStateProof` (or `{ signed_state_proof, public_key_hex }`),
+   * or `QuorumSignedStateProof` (or `{ quorum_state_proof, trusted_pqc_keys, required_threshold }`).
+   */
+  documentJson: string;
+  /**
+   * Optional verifying key hex string, tagged `QuorumTrustedKey` JSON object, or
+   * `{ signer_id: QuorumTrustedKey | hexString }` JSON map.
+   */
+  trustedKeysJson?: string;
+  /** Required distinct trusted signers M for M-of-N quorum proofs. */
+  requiredThreshold?: number;
+  /** Signature enforcement policy (defaults to server CNSA 2.0 posture). */
+  securityPolicy?: StateProofSecurityPolicy;
+}
+
+export interface StateProofVerificationOutput {
+  mode: 'unsigned' | 'signed' | 'quorum';
+  valid: boolean;
+  securityPolicy: StateProofSecurityPolicy;
+  verifierEngine: PqcVerifierEngine;
+  storeId: string | null;
+  hashAlgorithm: string | null;
+  expectedRoot: string;
+  actualRoot: string;
+  signerId: string | null;
+  threshold: number | null;
+  validSigners: string[];
+  errors: string[];
+}

@@ -53,6 +53,7 @@ vi.mock('@/lib/embedded', () => ({
       budgets: [],
     }),
     exportAuditBundle: vi.fn().mockResolvedValue('{"contract_version":"1.0","entries":[]}'),
+    exportStateProof: vi.fn().mockResolvedValue('{"schema_version":"stateset.state_proof.v1"}'),
     verifyAuditBundleOffline: vi.fn().mockResolvedValue({
       valid: true,
       entries: 1,
@@ -78,10 +79,13 @@ vi.mock('@/lib/embedded', () => ({
 
 import {
   exportGovernanceAuditBundle,
+  exportGovernanceStateProof,
   getGovernanceBudgetCommitments,
   getGovernanceOverview,
+  getGovernancePqcPostureAction,
   provisionGovernanceBudget,
   verifyGovernanceAuditBundle,
+  verifyGovernanceStateProof,
 } from '@/app/actions/governance';
 import { governanceApi } from '@/lib/embedded';
 
@@ -102,6 +106,11 @@ describe('governance server actions', () => {
     await expect(getGovernanceOverview()).rejects.toMatchObject(UNAUTHORIZED);
     await expect(exportGovernanceAuditBundle()).rejects.toMatchObject(UNAUTHORIZED);
     await expect(verifyGovernanceAuditBundle('{}')).rejects.toMatchObject(UNAUTHORIZED);
+    await expect(getGovernancePqcPostureAction()).rejects.toMatchObject(UNAUTHORIZED);
+    await expect(exportGovernanceStateProof()).rejects.toMatchObject(UNAUTHORIZED);
+    await expect(verifyGovernanceStateProof({ documentJson: '{}' })).rejects.toMatchObject(
+      UNAUTHORIZED,
+    );
     await expect(getGovernanceBudgetCommitments('budget:1')).rejects.toMatchObject(UNAUTHORIZED);
     await expect(
       provisionGovernanceBudget({
@@ -135,6 +144,27 @@ describe('governance server actions', () => {
 
       await getGovernanceBudgetCommitments('budget:ops:1', 9999);
       expect(governanceApi.listBudgetCommitments).toHaveBeenCalledWith('budget:ops:1', 250);
+
+      const posture = await getGovernancePqcPostureAction();
+      expect(posture.hashAlgorithm).toBe('sha384-jcs-v1');
+
+      const exportedProof = await exportGovernanceStateProof('store:hq');
+      expect(exportedProof).toContain('stateset.state_proof.v1');
+      expect(governanceApi.exportStateProof).toHaveBeenCalledWith('store:hq');
+
+      const badProof = await verifyGovernanceStateProof({
+        documentJson: '{"schema_version":"invalid"}',
+        securityPolicy: 'cnsa2_strict',
+      });
+      expect(badProof.valid).toBe(false);
+      expect(badProof.securityPolicy).toBe('cnsa2_strict');
+
+      await expect(
+        verifyGovernanceStateProof({
+          documentJson: '{}',
+          requiredThreshold: 0,
+        }),
+      ).rejects.toThrow(/positive integer/i);
     });
 
     it('defaults budget provisioning to preview without mutating the store', async () => {
