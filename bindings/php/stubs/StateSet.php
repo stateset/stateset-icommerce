@@ -85,6 +85,74 @@ class Commerce
 
     /** @return Tax */
     public function tax(): Tax {}
+
+    /**
+     * Export an offline-verifiable CNSA 2.0 (SHA-384) Merkle store state proof JSON.
+     *
+     * @param string|null $storeId Optional store identifier
+     * @return string JSON-encoded VerifiableStateProof
+     */
+    public function exportStateProof(?string $storeId = null): string {}
+
+    /**
+     * Export and Ed25519-sign a CNSA 2.0 store state proof.
+     *
+     * @param string $signerId Logical signer identifier
+     * @param string $signingKeySeedHex 64-char hex Ed25519 signing seed
+     * @param string|null $storeId Optional store identifier
+     * @return string JSON-encoded { public_key_hex, signed_state_proof }
+     */
+    public function exportSignedStateProof(
+        string $signerId,
+        string $signingKeySeedHex,
+        ?string $storeId = null
+    ): string {}
+
+    /**
+     * Export and sign a store state proof with legacy ML-DSA-87 (`mldsa87`).
+     *
+     * @param string $signerId Logical signer identifier
+     * @param string $mldsa87SeedHex 64-char hex ML-DSA-87 signing seed
+     * @param string|null $storeId Optional store identifier
+     * @return string JSON-encoded { public_key_hex, signed_state_proof }
+     */
+    public function exportSignedStateProofMldsa87(
+        string $signerId,
+        string $mldsa87SeedHex,
+        ?string $storeId = null
+    ): string {}
+
+    /**
+     * Export and sign a store state proof with full 48-byte SHA-384 CNSA 2.0 Level 5
+     * FIPS 204 ML-DSA-87 (`mldsa87-sha384`).
+     *
+     * @param string $signerId Logical signer identifier
+     * @param string $mldsa87SeedHex 64-char hex ML-DSA-87 signing seed
+     * @param string|null $storeId Optional store identifier
+     * @return string JSON-encoded { public_key_hex, signed_state_proof }
+     */
+    public function exportSignedStateProofMldsa87Sha384(
+        string $signerId,
+        string $mldsa87SeedHex,
+        ?string $storeId = null
+    ): string {}
+
+    /**
+     * Export and sign a store state proof with full 48-byte SHA-384 hybrid
+     * Ed25519 + ML-DSA-87 (`ed25519+mldsa87-sha384`).
+     *
+     * @param string $signerId Logical signer identifier
+     * @param string $ed25519SeedHex 64-char hex Ed25519 signing seed
+     * @param string $mldsa87SeedHex 64-char hex ML-DSA-87 signing seed
+     * @param string|null $storeId Optional store identifier
+     * @return string JSON-encoded { ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof }
+     */
+    public function exportSignedStateProofHybridSha384(
+        string $signerId,
+        string $ed25519SeedHex,
+        string $mldsa87SeedHex,
+        ?string $storeId = null
+    ): string {}
 }
 
 /**
@@ -2196,4 +2264,143 @@ class Crypto
      * @throws \Exception if any leaf is not exactly 32 bytes
      */
     public static function merkleRoot(array $leaves): string {}
+
+    /**
+     * Verify an unsigned CNSA 2.0 (SHA-384) store state proof JSON offline.
+     *
+     * @param string $proofJson JSON-encoded VerifiableStateProof
+     * @return string JSON-encoded StateProofVerification report
+     */
+    public static function verifyStateProof(string $proofJson): string {}
+
+    /**
+     * Verify an Ed25519-signed store state proof JSON offline.
+     *
+     * @param string $signedJson JSON-encoded SignedStateProof
+     * @param string $publicKeyHex 64-char hex Ed25519 public key
+     * @return string JSON-encoded StateProofVerification report
+     */
+    public static function verifySignedStateProof(string $signedJson, string $publicKeyHex): string {}
+
+    /**
+     * Verify a pure FIPS 204 Level 5 ML-DSA-87 signed state proof JSON offline.
+     *
+     * @param string $signedJson JSON-encoded SignedStateProof
+     * @param string $mldsa87PublicKeyHex Hex-encoded ML-DSA-87 public key
+     * @return string JSON-encoded StateProofVerification report
+     */
+    public static function verifySignedStateProofMldsa87(
+        string $signedJson,
+        string $mldsa87PublicKeyHex
+    ): string {}
+
+    /**
+     * Verify a pure ML-DSA-87 signed state proof under an explicit security policy
+     * (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+     *
+     * @param string $signedJson JSON-encoded SignedStateProof
+     * @param string $mldsa87PublicKeyHex Hex-encoded ML-DSA-87 public key
+     * @param string $policy Security policy identifier
+     * @return string JSON-encoded StateProofVerification report
+     */
+    public static function verifySignedStateProofMldsa87WithPolicy(
+        string $signedJson,
+        string $mldsa87PublicKeyHex,
+        string $policy
+    ): string {}
+
+    /**
+     * Verify a hybrid `ed25519+mldsa87` or `ed25519+mldsa87-sha384` signed state proof offline.
+     *
+     * @param string $signedJson JSON-encoded SignedStateProof
+     * @param string $ed25519PublicKeyHex 64-char hex Ed25519 public key
+     * @param string $mldsa87PublicKeyHex Hex-encoded ML-DSA-87 public key
+     * @return string JSON-encoded StateProofVerification report
+     */
+    public static function verifySignedStateProofHybrid(
+        string $signedJson,
+        string $ed25519PublicKeyHex,
+        string $mldsa87PublicKeyHex
+    ): string {}
+
+    /**
+     * Verify a hybrid signed state proof under an explicit security policy.
+     *
+     * @param string $signedJson JSON-encoded SignedStateProof
+     * @param string $ed25519PublicKeyHex 64-char hex Ed25519 public key
+     * @param string $mldsa87PublicKeyHex Hex-encoded ML-DSA-87 public key
+     * @param string $policy Security policy identifier
+     * @return string JSON-encoded StateProofVerification report
+     */
+    public static function verifySignedStateProofHybridWithPolicy(
+        string $signedJson,
+        string $ed25519PublicKeyHex,
+        string $mldsa87PublicKeyHex,
+        string $policy
+    ): string {}
+
+    /**
+     * Verify an M-of-N Ed25519 quorum state proof offline.
+     *
+     * @param string $quorumJson JSON-encoded QuorumSignedStateProof
+     * @param string $trustedKeysJson JSON object mapping signer_id => hex Ed25519 public key
+     * @param int $requiredThreshold Minimum distinct valid trusted signers
+     * @return string JSON-encoded QuorumStateProofVerification report
+     */
+    public static function verifyQuorumStateProof(
+        string $quorumJson,
+        string $trustedKeysJson,
+        int $requiredThreshold
+    ): string {}
+
+    /**
+     * Verify an algorithm-agile M-of-N quorum state proof (Ed25519, ML-DSA-87, or Hybrid)
+     * under an explicit security policy (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+     *
+     * @param string $quorumJson JSON-encoded QuorumSignedStateProof
+     * @param string $trustedPqcKeysJson JSON object mapping signer_id => QuorumTrustedKey
+     * @param int $requiredThreshold Minimum distinct valid trusted signers
+     * @param string $policy Security policy identifier
+     * @return string JSON-encoded QuorumStateProofVerification report
+     */
+    public static function verifyQuorumStateProofWithPolicy(
+        string $quorumJson,
+        string $trustedPqcKeysJson,
+        int $requiredThreshold,
+        string $policy
+    ): string {}
+
+    /**
+     * Sign a verifiable state proof JSON with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
+     *
+     * @param string $proofJson JSON-encoded VerifiableStateProof
+     * @param string $signerId Logical signer identifier
+     * @param string $mldsa87SeedHex 64-char hex ML-DSA-87 signing seed
+     * @param string $signedAt RFC 3339 UTC signing timestamp
+     * @return string JSON-encoded { public_key_hex, signed_state_proof }
+     */
+    public static function signStateProofMldsa87Sha384(
+        string $proofJson,
+        string $signerId,
+        string $mldsa87SeedHex,
+        string $signedAt
+    ): string {}
+
+    /**
+     * Sign a verifiable state proof JSON with hybrid CNSA 2.0 Level 5 `ed25519+mldsa87-sha384`.
+     *
+     * @param string $proofJson JSON-encoded VerifiableStateProof
+     * @param string $signerId Logical signer identifier
+     * @param string $ed25519SeedHex 64-char hex Ed25519 signing seed
+     * @param string $mldsa87SeedHex 64-char hex ML-DSA-87 signing seed
+     * @param string $signedAt RFC 3339 UTC signing timestamp
+     * @return string JSON-encoded { ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof }
+     */
+    public static function signStateProofHybridSha384(
+        string $proofJson,
+        string $signerId,
+        string $ed25519SeedHex,
+        string $mldsa87SeedHex,
+        string $signedAt
+    ): string {}
 }

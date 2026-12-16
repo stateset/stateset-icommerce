@@ -23,6 +23,7 @@ pub mod pq_finality;
 #[cfg(feature = "pqc")]
 pub mod pqc;
 pub mod sign;
+pub mod state_proof;
 
 mod encoding;
 mod error;

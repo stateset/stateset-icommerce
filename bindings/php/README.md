@@ -95,6 +95,7 @@ echo "Total Revenue: $" . $summary->getTotalRevenue();
 | `subscriptions()` | Recurring billing |
 | `promotions()` | Discount codes |
 | `tax()` | Tax calculations |
+| `exportStateProof()` / `StateSet\Crypto` | CNSA 2.0 `SHA-384` state proof export, full-SHA384 `ML-DSA-87` / hybrid signing, and offline M-of-N PQ quorum verification |
 
 ## Laravel Integration
 

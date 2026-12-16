@@ -10,8 +10,9 @@ use stateset_core::{
 };
 use stateset_db::kernel::KernelAuditChain;
 use stateset_db::kernel_outbox::{
-    KernelAuditBundle, KernelAuditCheckpoint, KernelAuditVerification, SignedKernelAuditCheckpoint,
-    sign_checkpoint, verify_audit_bundle,
+    KernelAuditBundle, KernelAuditCheckpoint, KernelAuditVerification, PqcCheckpointKey,
+    SignedKernelAuditCheckpoint, sign_checkpoint, sign_checkpoint_hybrid_sha384,
+    sign_checkpoint_mldsa87_sha384, verify_audit_bundle, verify_signed_checkpoint_pqc,
 };
 use stateset_db::sqlite::SqliteKernelExecutor;
 
@@ -230,6 +231,50 @@ impl KernelAudit {
         stateset_db::kernel::verify_signed_state_proof_mldsa87_hex(signed, mldsa87_public_key_hex)
     }
 
+    /// Verify a pure `ML-DSA-87` `SignedStateProof` offline under an explicit security policy.
+    pub fn verify_signed_state_proof_mldsa87_hex_with_policy(
+        signed: &stateset_db::kernel::SignedStateProof,
+        mldsa87_public_key_hex: &str,
+        policy: stateset_db::kernel::StateProofSecurityPolicy,
+    ) -> Result<stateset_db::kernel::StateProofVerification, CommerceError> {
+        stateset_db::kernel::verify_signed_state_proof_mldsa87_hex_with_policy(
+            signed,
+            mldsa87_public_key_hex,
+            policy,
+        )
+    }
+
+    /// Verify a hybrid `ed25519+mldsa87(-sha384)` `SignedStateProof` offline under an explicit policy.
+    pub fn verify_signed_state_proof_hybrid_hex_with_policy(
+        signed: &stateset_db::kernel::SignedStateProof,
+        ed25519_public_key_hex: &str,
+        mldsa87_public_key_hex: &str,
+        policy: stateset_db::kernel::StateProofSecurityPolicy,
+    ) -> Result<stateset_db::kernel::StateProofVerification, CommerceError> {
+        stateset_db::kernel::verify_signed_state_proof_hybrid_hex_with_policy(
+            signed,
+            ed25519_public_key_hex,
+            mldsa87_public_key_hex,
+            policy,
+        )
+    }
+
+    /// Verify an algorithm-agile `M-of-N` quorum (`Ed25519`, `ML-DSA-87`, or hybrid) offline
+    /// under an explicit [`stateset_db::kernel::StateProofSecurityPolicy`].
+    pub fn verify_quorum_state_proof_with_policy(
+        quorum: &stateset_db::kernel::QuorumSignedStateProof,
+        trusted_keys: &std::collections::BTreeMap<String, stateset_db::kernel::QuorumTrustedKey>,
+        required_threshold: usize,
+        policy: stateset_db::kernel::StateProofSecurityPolicy,
+    ) -> Result<stateset_db::kernel::QuorumStateProofVerification, CommerceError> {
+        stateset_db::kernel::verify_quorum_signed_state_proof_with_policy(
+            quorum,
+            trusted_keys,
+            required_threshold,
+            policy,
+        )
+    }
+
     /// Mint a checkpoint and sign it with an operator-owned Ed25519 seed.
     ///
     /// The signing key is host configuration. It must never be accepted
@@ -241,6 +286,48 @@ impl KernelAudit {
         private_key: &[u8; 32],
     ) -> Result<SignedKernelAuditCheckpoint, CommerceError> {
         sign_checkpoint(self.checkpoint()?, signer_id, key_id, private_key)
+    }
+
+    /// Mint a checkpoint and sign it with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87`
+    /// over the full 48-byte `SHA-384` checkpoint digest (`mldsa87-sha384`).
+    pub fn signed_checkpoint_mldsa87_sha384(
+        &self,
+        signer_id: impl Into<String>,
+        key_id: impl Into<String>,
+        mldsa87_seed: &[u8; 32],
+    ) -> Result<SignedKernelAuditCheckpoint, CommerceError> {
+        sign_checkpoint_mldsa87_sha384(self.checkpoint()?, signer_id, key_id, mldsa87_seed)
+    }
+
+    /// Mint a checkpoint and sign it with hybrid `Ed25519 + ML-DSA-87` over the full
+    /// 48-byte `SHA-384` checkpoint digest (`ed25519+mldsa87-sha384`).
+    pub fn signed_checkpoint_hybrid_sha384(
+        &self,
+        signer_id: impl Into<String>,
+        key_id: impl Into<String>,
+        ed25519_seed: &[u8; 32],
+        mldsa87_seed: &[u8; 32],
+    ) -> Result<SignedKernelAuditCheckpoint, CommerceError> {
+        sign_checkpoint_hybrid_sha384(
+            self.checkpoint()?,
+            signer_id,
+            key_id,
+            ed25519_seed,
+            mldsa87_seed,
+        )
+    }
+
+    /// Verify a post-quantum, hybrid, or classical signed checkpoint against an
+    /// operator-owned key registry under an explicit security policy.
+    #[must_use]
+    pub fn verify_signed_checkpoint_pqc(
+        signed: &SignedKernelAuditCheckpoint,
+        trusted_keys: &std::collections::BTreeMap<String, PqcCheckpointKey>,
+        required_signer: &str,
+        now: chrono::DateTime<chrono::Utc>,
+        policy: stateset_db::kernel::StateProofSecurityPolicy,
+    ) -> bool {
+        verify_signed_checkpoint_pqc(signed, trusted_keys, required_signer, now, policy)
     }
 }
 
@@ -391,8 +478,9 @@ impl Commerce {
         Ok((public_key_hex, signed))
     }
 
-    /// Export and sign a CNSA 2.0 (`SHA-384`) store state proof with FIPS 204 Level 5
-    /// `ML-DSA-87` from a 64-character hex 32-byte seed, returning `(public_key_hex, SignedStateProof)`.
+    /// Export and sign a CNSA 2.0 (`SHA-384`) store state proof with legacy `ML-DSA-87`
+    /// (`mldsa87`, 32-byte truncated SHA-384). Prefer [`Self::export_signed_state_proof_mldsa87_sha384_hex`]
+    /// for strict CNSA 2.0 Level 5 deployments.
     pub fn export_signed_state_proof_mldsa87_hex(
         &self,
         store_id: Option<&str>,
@@ -404,6 +492,43 @@ impl Commerce {
         let proof = self.export_verifiable_state_proof(store_id)?;
         let signed = stateset_db::kernel::sign_state_proof_mldsa87(proof, signer_id, &seed)?;
         Ok((public_key_hex, signed))
+    }
+
+    /// Export and sign a CNSA 2.0 (`SHA-384`) store state proof with pure FIPS 204 Level 5
+    /// `ML-DSA-87` over the **full 48-byte `SHA-384` digest** (`mldsa87-sha384`, zero truncation),
+    /// returning `(mldsa87_public_key_hex, SignedStateProof)`.
+    pub fn export_signed_state_proof_mldsa87_sha384_hex(
+        &self,
+        store_id: Option<&str>,
+        signer_id: impl Into<String>,
+        mldsa87_seed_hex: &str,
+    ) -> Result<(String, stateset_db::kernel::SignedStateProof), CommerceError> {
+        let seed = stateset_db::kernel::parse_ed25519_seed_hex(mldsa87_seed_hex)?;
+        let public_key_hex = stateset_db::kernel::mldsa87_public_key_hex_from_seed(&seed);
+        let proof = self.export_verifiable_state_proof(store_id)?;
+        let signed = stateset_db::kernel::sign_state_proof_mldsa87_sha384(proof, signer_id, &seed)?;
+        Ok((public_key_hex, signed))
+    }
+
+    /// Export and sign a CNSA 2.0 (`SHA-384`) store state proof with hybrid `Ed25519 + ML-DSA-87`
+    /// over the **full 48-byte `SHA-384` digest** (`ed25519+mldsa87-sha384`, zero truncation),
+    /// returning `(ed25519_public_key_hex, mldsa87_public_key_hex, SignedStateProof)`.
+    pub fn export_signed_state_proof_hybrid_sha384_hex(
+        &self,
+        store_id: Option<&str>,
+        signer_id: impl Into<String>,
+        ed25519_seed_hex: &str,
+        mldsa87_seed_hex: &str,
+    ) -> Result<(String, String, stateset_db::kernel::SignedStateProof), CommerceError> {
+        let ed_seed = stateset_db::kernel::parse_ed25519_seed_hex(ed25519_seed_hex)?;
+        let pq_seed = stateset_db::kernel::parse_ed25519_seed_hex(mldsa87_seed_hex)?;
+        let ed_pk = stateset_db::kernel::ed25519_public_key_hex_from_seed(&ed_seed);
+        let pq_pk = stateset_db::kernel::mldsa87_public_key_hex_from_seed(&pq_seed);
+        let proof = self.export_verifiable_state_proof(store_id)?;
+        let signed = stateset_db::kernel::sign_state_proof_hybrid_ed25519_mldsa87_sha384(
+            proof, signer_id, &ed_seed, &pq_seed,
+        )?;
+        Ok((ed_pk, pq_pk, signed))
     }
 }
 
@@ -1214,5 +1339,101 @@ mod tests {
         let check =
             stateset_db::kernel::verify_signed_state_proof_ed25519_bytes(&signed, &expected_pk);
         assert!(check.valid, "expected valid signed state proof, errors={:?}", check.errors);
+    }
+
+    #[test]
+    fn commerce_exports_cnsa2_full_sha384_state_proofs_and_pqc_checkpoints() {
+        let commerce = Commerce::in_memory().expect("in-memory commerce");
+        let pq_seed_hex = "55".repeat(32);
+        let ed_seed_hex = "77".repeat(32);
+
+        // 1. Full 48-byte SHA-384 ML-DSA-87 state proof passes Cnsa2Strict
+        let (pq_pk, pqc_signed) = commerce
+            .export_signed_state_proof_mldsa87_sha384_hex(
+                Some("store:cnsa2-embedded"),
+                "operator:cnsa2-node",
+                &pq_seed_hex,
+            )
+            .expect("export full sha384 mldsa87");
+        assert_eq!(pqc_signed.signature_algorithm, "mldsa87-sha384");
+        let check = KernelAudit::verify_signed_state_proof_mldsa87_hex_with_policy(
+            &pqc_signed,
+            &pq_pk,
+            stateset_db::kernel::StateProofSecurityPolicy::Cnsa2Strict,
+        )
+        .expect("verify strict");
+        assert!(check.valid, "errors: {:?}", check.errors);
+
+        // 2. Full 48-byte SHA-384 Hybrid state proof passes Cnsa2Strict
+        let (ed_pk, hyb_pq_pk, hyb_signed) = commerce
+            .export_signed_state_proof_hybrid_sha384_hex(
+                Some("store:cnsa2-embedded"),
+                "operator:hybrid-node",
+                &ed_seed_hex,
+                &pq_seed_hex,
+            )
+            .expect("export hybrid sha384");
+        assert_eq!(hyb_signed.signature_algorithm, "ed25519+mldsa87-sha384");
+        let hyb_check = KernelAudit::verify_signed_state_proof_hybrid_hex_with_policy(
+            &hyb_signed,
+            &ed_pk,
+            &hyb_pq_pk,
+            stateset_db::kernel::StateProofSecurityPolicy::Cnsa2Strict,
+        )
+        .expect("verify hybrid strict");
+        assert!(hyb_check.valid, "errors: {:?}", hyb_check.errors);
+
+        // 3. ML-DSA-87 & Hybrid kernel audit checkpoints verify under Cnsa2Strict
+        let audit = commerce.kernel_audit().expect("audit");
+        let pq_seed = [0x55u8; 32];
+        let ed_seed = [0x77u8; 32];
+        let pq_cp = audit
+            .signed_checkpoint_mldsa87_sha384("operator:cnsa2-node", "pq-k1", &pq_seed)
+            .expect("sign pq checkpoint");
+        let hyb_cp = audit
+            .signed_checkpoint_hybrid_sha384("operator:cnsa2-node", "hyb-k1", &ed_seed, &pq_seed)
+            .expect("sign hyb checkpoint");
+        let now = Utc::now();
+        let trusted = std::collections::BTreeMap::from([
+            (
+                "pq-k1".to_string(),
+                stateset_db::PqcCheckpointKey {
+                    signer_id: "operator:cnsa2-node".into(),
+                    key: stateset_db::CheckpointVerificationKey::MlDsa87(
+                        hex::decode(&pq_pk).expect("pq pk"),
+                    ),
+                    valid_from: now - chrono::Duration::hours(1),
+                    valid_until: now + chrono::Duration::hours(1),
+                    revoked: false,
+                },
+            ),
+            (
+                "hyb-k1".to_string(),
+                stateset_db::PqcCheckpointKey {
+                    signer_id: "operator:cnsa2-node".into(),
+                    key: stateset_db::CheckpointVerificationKey::Ed25519MlDsa87 {
+                        ed25519: hex::decode(&ed_pk).expect("ed pk").try_into().expect("32 bytes"),
+                        mldsa87: hex::decode(&hyb_pq_pk).expect("pq pk"),
+                    },
+                    valid_from: now - chrono::Duration::hours(1),
+                    valid_until: now + chrono::Duration::hours(1),
+                    revoked: false,
+                },
+            ),
+        ]);
+        assert!(KernelAudit::verify_signed_checkpoint_pqc(
+            &pq_cp,
+            &trusted,
+            "operator:cnsa2-node",
+            now,
+            stateset_db::kernel::StateProofSecurityPolicy::Cnsa2Strict,
+        ));
+        assert!(KernelAudit::verify_signed_checkpoint_pqc(
+            &hyb_cp,
+            &trusted,
+            "operator:cnsa2-node",
+            now,
+            stateset_db::kernel::StateProofSecurityPolicy::Cnsa2Strict,
+        ));
     }
 }

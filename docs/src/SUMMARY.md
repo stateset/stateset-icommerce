@@ -93,6 +93,7 @@
 # Cryptography & Security
 
 - [Security Overview](security/overview.md)
+- [Post-Quantum Cryptography (CNSA 2.0)](security/post-quantum.md)
 - [VES v1.0 Specification](security/ves.md)
 - [Security Architecture](security/architecture.md)
 - [HTTP Authorization and Ownership](security/http-authz.md)

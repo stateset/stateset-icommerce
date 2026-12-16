@@ -13,11 +13,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
 use stateset_core::{CommerceError, Result};
+pub use stateset_crypto::state_proof::{
+    QuorumSignerSeed, QuorumTrustedKey, STATE_PROOF_ALG_ED25519, STATE_PROOF_ALG_HYBRID_LEGACY,
+    STATE_PROOF_ALG_HYBRID_SHA384, STATE_PROOF_ALG_MLDSA87_LEGACY, STATE_PROOF_ALG_MLDSA87_SHA384,
+    StateProofSecurityPolicy,
+};
 
 /// Schema identifier for verifiable store state proofs.
 pub const STATE_PROOF_SCHEMA_VERSION: &str = "stateset.state_proof.v1";
@@ -390,7 +395,7 @@ pub fn verify_signed_state_proof_ed25519(
                     signed.signed_at,
                 ) {
                     Ok(msg) => {
-                        if verifying_key.verify(&msg, &sig).is_err() {
+                        if verifying_key.verify_strict(&msg, &sig).is_err() {
                             report.errors.push(
                                 "ed25519 state proof signature verification failed".to_string(),
                             );
@@ -523,7 +528,7 @@ pub fn verify_quorum_signed_state_proof_ed25519(
             continue;
         };
         match state_proof_signing_bytes(&quorum.proof, &entry.signer_id, entry.signed_at) {
-            Ok(msg) if verifying_key.verify(&msg, &sig).is_ok() => {
+            Ok(msg) if verifying_key.verify_strict(&msg, &sig).is_ok() => {
                 valid_signers.push(entry.signer_id.clone());
             }
             Ok(_) => {
@@ -575,21 +580,77 @@ pub fn verify_quorum_signed_state_proof_ed25519_hex(
     Ok(verify_quorum_signed_state_proof_ed25519(quorum, &trusted, required_threshold))
 }
 
-/// Compute a 32-byte CNSA 2.0 `SHA-384` truncated digest over the canonical state proof signing bytes
-/// for FIPS 204 `ML-DSA-87` / hybrid `ed25519+mldsa87` signing.
+/// Compute the full 48-byte CNSA 2.0 `SHA-384` digest over the canonical state proof signing bytes
+/// (zero truncation — preserves full 192-bit CNSA 2.0 Level 5 security).
+pub fn state_proof_sha384_digest(
+    proof: &VerifiableStateProof,
+    signer_id: &str,
+    signed_at: DateTime<Utc>,
+) -> Result<[u8; 48]> {
+    let msg = state_proof_signing_bytes(proof, signer_id, signed_at)?;
+    Ok(Sha384::digest(&msg).into())
+}
+
+/// Compute a 32-byte truncated `SHA-384` digest for legacy `mldsa87` / `ed25519+mldsa87` compatibility.
 fn state_proof_pqc_digest(
     proof: &VerifiableStateProof,
     signer_id: &str,
     signed_at: DateTime<Utc>,
 ) -> Result<[u8; 32]> {
-    let msg = state_proof_signing_bytes(proof, signer_id, signed_at)?;
-    let sha384 = Sha384::digest(&msg);
+    let sha384 = state_proof_sha384_digest(proof, signer_id, signed_at)?;
     let mut out = [0u8; 32];
     out.copy_from_slice(&sha384[..32]);
     Ok(out)
 }
 
-/// Sign a [`VerifiableStateProof`] with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87`.
+/// Sign a [`VerifiableStateProof`] with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` over the
+/// **full 48-byte `SHA-384` digest** (`mldsa87-sha384`, zero truncation).
+pub fn sign_state_proof_mldsa87_sha384_at(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    mldsa87_seed: &[u8; 32],
+    signed_at: DateTime<Utc>,
+) -> Result<SignedStateProof> {
+    use stateset_crypto::pqc::{
+        AgileSigningPrivateKey, SignatureAlgorithm, agile_sign_sha384_digest,
+    };
+
+    let signer_id = signer_id.into();
+    if signer_id.trim().is_empty() {
+        return Err(CommerceError::ValidationError("signer_id must not be empty".to_string()));
+    }
+    let digest = state_proof_sha384_digest(&proof, &signer_id, signed_at)?;
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::MlDsa87,
+        ed25519_private_key: None,
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_sha384_digest(&digest, &private_key).map_err(|err| {
+        CommerceError::ValidationError(format!(
+            "ML-DSA-87 SHA-384 state proof signing failed: {err}"
+        ))
+    })?;
+    Ok(SignedStateProof {
+        proof,
+        signer_id,
+        signature_algorithm: STATE_PROOF_ALG_MLDSA87_SHA384.to_string(),
+        signature_hex: hex::encode(&bundle.pq_signature),
+        signed_at,
+    })
+}
+
+/// Sign a [`VerifiableStateProof`] with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` over the
+/// **full 48-byte `SHA-384` digest** (`mldsa87-sha384`, zero truncation) at the current UTC time.
+pub fn sign_state_proof_mldsa87_sha384(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    mldsa87_seed: &[u8; 32],
+) -> Result<SignedStateProof> {
+    sign_state_proof_mldsa87_sha384_at(proof, signer_id, mldsa87_seed, Utc::now())
+}
+
+/// Sign a [`VerifiableStateProof`] with legacy `ML-DSA-87` (32-byte truncated SHA-384).
+/// Prefer [`sign_state_proof_mldsa87_sha384`] for strict CNSA 2.0 Level 5 deployments.
 pub fn sign_state_proof_mldsa87(
     proof: VerifiableStateProof,
     signer_id: impl Into<String>,
@@ -611,61 +672,163 @@ pub fn sign_state_proof_mldsa87(
     Ok(SignedStateProof {
         proof,
         signer_id,
-        signature_algorithm: "mldsa87".to_string(),
+        signature_algorithm: STATE_PROOF_ALG_MLDSA87_LEGACY.to_string(),
         signature_hex: hex::encode(&bundle.pq_signature),
         signed_at,
     })
 }
 
-/// Verify a pure CNSA 2.0 `ML-DSA-87` [`SignedStateProof`] completely offline.
-#[must_use]
-pub fn verify_signed_state_proof_mldsa87(
-    signed: &SignedStateProof,
+fn verify_mldsa87_entry(
+    proof: &VerifiableStateProof,
+    signer_id: &str,
+    signed_at: DateTime<Utc>,
+    signature_algorithm: &str,
+    signature_hex: &str,
     mldsa87_public_key: &[u8],
-) -> StateProofVerification {
+) -> std::result::Result<(), String> {
     use stateset_crypto::pqc::{
         AgileSignatureBundle, AgileSigningPublicKey, SignatureAlgorithm,
-        agile_verify_event_signature,
+        agile_verify_event_signature, agile_verify_sha384_digest,
     };
 
+    let pq_signature =
+        hex::decode(signature_hex).map_err(|err| format!("invalid signature_hex: {err}"))?;
+    let bundle = AgileSignatureBundle {
+        algorithm: SignatureAlgorithm::MlDsa87,
+        ed25519_signature: None,
+        pq_signature,
+    };
+    let public_key = AgileSigningPublicKey {
+        algorithm: SignatureAlgorithm::MlDsa87,
+        ed25519_public_key: None,
+        pq_public_key: mldsa87_public_key.to_vec(),
+    };
+    match signature_algorithm {
+        STATE_PROOF_ALG_MLDSA87_SHA384 => {
+            let digest = state_proof_sha384_digest(proof, signer_id, signed_at)
+                .map_err(|err| format!("signing digest error: {err}"))?;
+            if !agile_verify_sha384_digest(&digest, &bundle, &public_key) {
+                return Err("mldsa87-sha384 state proof signature verification failed".to_string());
+            }
+            Ok(())
+        }
+        STATE_PROOF_ALG_MLDSA87_LEGACY => {
+            let digest = state_proof_pqc_digest(proof, signer_id, signed_at)
+                .map_err(|err| format!("signing digest error: {err}"))?;
+            if !agile_verify_event_signature(&digest, &bundle, &public_key) {
+                return Err("mldsa87 state proof signature verification failed".to_string());
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "unsupported signature_algorithm: expected mldsa87-sha384 or mldsa87, got {other}"
+        )),
+    }
+}
+
+/// Verify a pure CNSA 2.0 `ML-DSA-87` [`SignedStateProof`] (`mldsa87-sha384` or legacy `mldsa87`)
+/// completely offline under an explicit [`StateProofSecurityPolicy`].
+#[must_use]
+pub fn verify_signed_state_proof_mldsa87_with_policy(
+    signed: &SignedStateProof,
+    mldsa87_public_key: &[u8],
+    policy: StateProofSecurityPolicy,
+) -> StateProofVerification {
     let mut report = verify_state_proof_offline(&signed.proof);
-    if signed.signature_algorithm != "mldsa87" {
+    if !policy.allows_algorithm(&signed.signature_algorithm) {
         report.errors.push(format!(
-            "unsupported signature_algorithm: expected mldsa87, got {}",
+            "signature algorithm '{}' violates security policy {policy:?}",
             signed.signature_algorithm
         ));
-    } else {
-        match (
-            hex::decode(&signed.signature_hex),
-            state_proof_pqc_digest(&signed.proof, &signed.signer_id, signed.signed_at),
-        ) {
-            (Ok(pq_signature), Ok(digest)) => {
-                let bundle = AgileSignatureBundle {
-                    algorithm: SignatureAlgorithm::MlDsa87,
-                    ed25519_signature: None,
-                    pq_signature,
-                };
-                let public_key = AgileSigningPublicKey {
-                    algorithm: SignatureAlgorithm::MlDsa87,
-                    ed25519_public_key: None,
-                    pq_public_key: mldsa87_public_key.to_vec(),
-                };
-                if !agile_verify_event_signature(&digest, &bundle, &public_key) {
-                    report
-                        .errors
-                        .push("mldsa87 state proof signature verification failed".to_string());
-                }
-            }
-            (Err(err), _) => report.errors.push(format!("invalid signature_hex: {err}")),
-            (_, Err(err)) => report.errors.push(format!("signing digest error: {err}")),
-        }
+    } else if let Err(msg) = verify_mldsa87_entry(
+        &signed.proof,
+        &signed.signer_id,
+        signed.signed_at,
+        &signed.signature_algorithm,
+        &signed.signature_hex,
+        mldsa87_public_key,
+    ) {
+        report.errors.push(msg);
     }
     report.valid = report.errors.is_empty();
     report
 }
 
-/// Sign a [`VerifiableStateProof`] with hybrid classical + post-quantum `ed25519+mldsa87`
-/// (64-byte Ed25519 signature concatenated with ML-DSA-87 signature in `signature_hex`).
+/// Verify a pure CNSA 2.0 `ML-DSA-87` [`SignedStateProof`] completely offline.
+/// Accepts both full 48-byte `mldsa87-sha384` and legacy `mldsa87`.
+#[must_use]
+pub fn verify_signed_state_proof_mldsa87(
+    signed: &SignedStateProof,
+    mldsa87_public_key: &[u8],
+) -> StateProofVerification {
+    verify_signed_state_proof_mldsa87_with_policy(
+        signed,
+        mldsa87_public_key,
+        StateProofSecurityPolicy::LegacyCompatible,
+    )
+}
+
+/// Sign a [`VerifiableStateProof`] with hybrid `ed25519+mldsa87-sha384` over the
+/// **full 48-byte `SHA-384` digest** (zero truncation).
+pub fn sign_state_proof_hybrid_ed25519_mldsa87_sha384_at(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    ed25519_seed: &[u8; 32],
+    mldsa87_seed: &[u8; 32],
+    signed_at: DateTime<Utc>,
+) -> Result<SignedStateProof> {
+    use stateset_crypto::pqc::{
+        AgileSigningPrivateKey, SignatureAlgorithm, agile_sign_sha384_digest,
+    };
+
+    let signer_id = signer_id.into();
+    if signer_id.trim().is_empty() {
+        return Err(CommerceError::ValidationError("signer_id must not be empty".to_string()));
+    }
+    let digest = state_proof_sha384_digest(&proof, &signer_id, signed_at)?;
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+        ed25519_private_key: Some(*ed25519_seed),
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_sha384_digest(&digest, &private_key).map_err(|err| {
+        CommerceError::ValidationError(format!(
+            "ed25519+mldsa87-sha384 state proof signing failed: {err}"
+        ))
+    })?;
+    let mut combined = Vec::with_capacity(64 + bundle.pq_signature.len());
+    if let Some(ed_sig) = bundle.ed25519_signature {
+        combined.extend_from_slice(&ed_sig);
+    }
+    combined.extend_from_slice(&bundle.pq_signature);
+    Ok(SignedStateProof {
+        proof,
+        signer_id,
+        signature_algorithm: STATE_PROOF_ALG_HYBRID_SHA384.to_string(),
+        signature_hex: hex::encode(combined),
+        signed_at,
+    })
+}
+
+/// Sign a [`VerifiableStateProof`] with hybrid `ed25519+mldsa87-sha384` over the
+/// **full 48-byte `SHA-384` digest** at the current UTC time.
+pub fn sign_state_proof_hybrid_ed25519_mldsa87_sha384(
+    proof: VerifiableStateProof,
+    signer_id: impl Into<String>,
+    ed25519_seed: &[u8; 32],
+    mldsa87_seed: &[u8; 32],
+) -> Result<SignedStateProof> {
+    sign_state_proof_hybrid_ed25519_mldsa87_sha384_at(
+        proof,
+        signer_id,
+        ed25519_seed,
+        mldsa87_seed,
+        Utc::now(),
+    )
+}
+
+/// Sign a [`VerifiableStateProof`] with legacy hybrid `ed25519+mldsa87` (32-byte truncated SHA-384).
+/// Prefer [`sign_state_proof_hybrid_ed25519_mldsa87_sha384`] for strict CNSA 2.0 Level 5 deployments.
 pub fn sign_state_proof_hybrid_ed25519_mldsa87(
     proof: VerifiableStateProof,
     signer_id: impl Into<String>,
@@ -693,65 +856,112 @@ pub fn sign_state_proof_hybrid_ed25519_mldsa87(
     Ok(SignedStateProof {
         proof,
         signer_id,
-        signature_algorithm: "ed25519+mldsa87".to_string(),
+        signature_algorithm: STATE_PROOF_ALG_HYBRID_LEGACY.to_string(),
         signature_hex: hex::encode(combined),
         signed_at,
     })
 }
 
-/// Verify a hybrid `ed25519+mldsa87` [`SignedStateProof`] completely offline; both classical
-/// Ed25519 and post-quantum ML-DSA-87 signatures must verify.
+fn verify_hybrid_entry(
+    proof: &VerifiableStateProof,
+    signer_id: &str,
+    signed_at: DateTime<Utc>,
+    signature_algorithm: &str,
+    signature_hex: &str,
+    ed25519_public_key: &[u8; 32],
+    mldsa87_public_key: &[u8],
+) -> std::result::Result<(), String> {
+    use stateset_crypto::pqc::{
+        AgileSignatureBundle, AgileSigningPublicKey, SignatureAlgorithm,
+        agile_verify_event_signature, agile_verify_sha384_digest,
+    };
+
+    let combined =
+        hex::decode(signature_hex).map_err(|err| format!("invalid signature_hex: {err}"))?;
+    if combined.len() <= 64 {
+        return Err("invalid ed25519+mldsa87 signature: expected >64 combined bytes".to_string());
+    }
+    let mut ed_sig = [0u8; 64];
+    ed_sig.copy_from_slice(&combined[..64]);
+    let pq_signature = combined[64..].to_vec();
+    let bundle = AgileSignatureBundle {
+        algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+        ed25519_signature: Some(ed_sig),
+        pq_signature,
+    };
+    let public_key = AgileSigningPublicKey {
+        algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+        ed25519_public_key: Some(*ed25519_public_key),
+        pq_public_key: mldsa87_public_key.to_vec(),
+    };
+    match signature_algorithm {
+        STATE_PROOF_ALG_HYBRID_SHA384 => {
+            let digest = state_proof_sha384_digest(proof, signer_id, signed_at)
+                .map_err(|err| format!("signing digest error: {err}"))?;
+            if !agile_verify_sha384_digest(&digest, &bundle, &public_key) {
+                return Err(
+                    "ed25519+mldsa87-sha384 state proof signature verification failed".to_string()
+                );
+            }
+            Ok(())
+        }
+        STATE_PROOF_ALG_HYBRID_LEGACY => {
+            let digest = state_proof_pqc_digest(proof, signer_id, signed_at)
+                .map_err(|err| format!("signing digest error: {err}"))?;
+            if !agile_verify_event_signature(&digest, &bundle, &public_key) {
+                return Err("ed25519+mldsa87 state proof signature verification failed".to_string());
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "unsupported signature_algorithm: expected ed25519+mldsa87-sha384 or ed25519+mldsa87, got {other}"
+        )),
+    }
+}
+
+/// Verify a hybrid `ed25519+mldsa87-sha384` or legacy `ed25519+mldsa87` [`SignedStateProof`]
+/// completely offline under an explicit [`StateProofSecurityPolicy`].
+#[must_use]
+pub fn verify_signed_state_proof_hybrid_ed25519_mldsa87_with_policy(
+    signed: &SignedStateProof,
+    ed25519_public_key: &[u8; 32],
+    mldsa87_public_key: &[u8],
+    policy: StateProofSecurityPolicy,
+) -> StateProofVerification {
+    let mut report = verify_state_proof_offline(&signed.proof);
+    if !policy.allows_algorithm(&signed.signature_algorithm) {
+        report.errors.push(format!(
+            "signature algorithm '{}' violates security policy {policy:?}",
+            signed.signature_algorithm
+        ));
+    } else if let Err(msg) = verify_hybrid_entry(
+        &signed.proof,
+        &signed.signer_id,
+        signed.signed_at,
+        &signed.signature_algorithm,
+        &signed.signature_hex,
+        ed25519_public_key,
+        mldsa87_public_key,
+    ) {
+        report.errors.push(msg);
+    }
+    report.valid = report.errors.is_empty();
+    report
+}
+
+/// Verify a hybrid `ed25519+mldsa87` or `ed25519+mldsa87-sha384` [`SignedStateProof`] offline.
 #[must_use]
 pub fn verify_signed_state_proof_hybrid_ed25519_mldsa87(
     signed: &SignedStateProof,
     ed25519_public_key: &[u8; 32],
     mldsa87_public_key: &[u8],
 ) -> StateProofVerification {
-    use stateset_crypto::pqc::{
-        AgileSignatureBundle, AgileSigningPublicKey, SignatureAlgorithm,
-        agile_verify_event_signature,
-    };
-
-    let mut report = verify_state_proof_offline(&signed.proof);
-    if signed.signature_algorithm != "ed25519+mldsa87" {
-        report.errors.push(format!(
-            "unsupported signature_algorithm: expected ed25519+mldsa87, got {}",
-            signed.signature_algorithm
-        ));
-    } else {
-        match (
-            hex::decode(&signed.signature_hex),
-            state_proof_pqc_digest(&signed.proof, &signed.signer_id, signed.signed_at),
-        ) {
-            (Ok(combined), Ok(digest)) if combined.len() > 64 => {
-                let mut ed_sig = [0u8; 64];
-                ed_sig.copy_from_slice(&combined[..64]);
-                let pq_signature = combined[64..].to_vec();
-                let bundle = AgileSignatureBundle {
-                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
-                    ed25519_signature: Some(ed_sig),
-                    pq_signature,
-                };
-                let public_key = AgileSigningPublicKey {
-                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
-                    ed25519_public_key: Some(*ed25519_public_key),
-                    pq_public_key: mldsa87_public_key.to_vec(),
-                };
-                if !agile_verify_event_signature(&digest, &bundle, &public_key) {
-                    report.errors.push(
-                        "ed25519+mldsa87 state proof signature verification failed".to_string(),
-                    );
-                }
-            }
-            (Ok(_), Ok(_)) => report
-                .errors
-                .push("invalid ed25519+mldsa87 signature: expected >64 combined bytes".to_string()),
-            (Err(err), _) => report.errors.push(format!("invalid signature_hex: {err}")),
-            (_, Err(err)) => report.errors.push(format!("signing digest error: {err}")),
-        }
-    }
-    report.valid = report.errors.is_empty();
-    report
+    verify_signed_state_proof_hybrid_ed25519_mldsa87_with_policy(
+        signed,
+        ed25519_public_key,
+        mldsa87_public_key,
+        StateProofSecurityPolicy::LegacyCompatible,
+    )
 }
 
 /// Derive the lowercase hex FIPS 204 `ML-DSA-87` verifying key from a 32-byte seed.
@@ -760,15 +970,349 @@ pub fn mldsa87_public_key_hex_from_seed(mldsa87_seed: &[u8; 32]) -> String {
     hex::encode(stateset_crypto::pqc::test_vector_ml_dsa_87_public_key(mldsa87_seed))
 }
 
+/// Verify a pure CNSA 2.0 `ML-DSA-87` [`SignedStateProof`] offline under an explicit policy.
+pub fn verify_signed_state_proof_mldsa87_hex_with_policy(
+    signed: &SignedStateProof,
+    mldsa87_public_key_hex: &str,
+    policy: StateProofSecurityPolicy,
+) -> Result<StateProofVerification> {
+    let pk_bytes = hex::decode(mldsa87_public_key_hex.trim()).map_err(|err| {
+        CommerceError::ValidationError(format!("invalid ML-DSA-87 public key hex: {err}"))
+    })?;
+    Ok(verify_signed_state_proof_mldsa87_with_policy(signed, &pk_bytes, policy))
+}
+
 /// Verify a pure CNSA 2.0 `ML-DSA-87` [`SignedStateProof`] completely offline using a hex public key.
 pub fn verify_signed_state_proof_mldsa87_hex(
     signed: &SignedStateProof,
     mldsa87_public_key_hex: &str,
 ) -> Result<StateProofVerification> {
-    let pk_bytes = hex::decode(mldsa87_public_key_hex.trim()).map_err(|err| {
+    verify_signed_state_proof_mldsa87_hex_with_policy(
+        signed,
+        mldsa87_public_key_hex,
+        StateProofSecurityPolicy::LegacyCompatible,
+    )
+}
+
+/// Verify a hybrid `ed25519+mldsa87(-sha384)` [`SignedStateProof`] offline under an explicit policy.
+pub fn verify_signed_state_proof_hybrid_hex_with_policy(
+    signed: &SignedStateProof,
+    ed25519_public_key_hex: &str,
+    mldsa87_public_key_hex: &str,
+    policy: StateProofSecurityPolicy,
+) -> Result<StateProofVerification> {
+    let ed_pk = parse_ed25519_seed_hex(ed25519_public_key_hex)?;
+    let pq_pk = hex::decode(mldsa87_public_key_hex.trim()).map_err(|err| {
         CommerceError::ValidationError(format!("invalid ML-DSA-87 public key hex: {err}"))
     })?;
-    Ok(verify_signed_state_proof_mldsa87(signed, &pk_bytes))
+    Ok(verify_signed_state_proof_hybrid_ed25519_mldsa87_with_policy(signed, &ed_pk, &pq_pk, policy))
+}
+
+/// Sign a [`VerifiableStateProof`] with multiple CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` signers
+/// over the **full 48-byte `SHA-384` digest** (`mldsa87-sha384`, zero classical assumptions).
+pub fn sign_state_proof_quorum_mldsa87_sha384(
+    proof: VerifiableStateProof,
+    threshold: usize,
+    signers: &[(&str, &[u8; 32])],
+) -> Result<QuorumSignedStateProof> {
+    if threshold == 0 {
+        return Err(CommerceError::ValidationError(
+            "quorum threshold must be at least 1".to_string(),
+        ));
+    }
+    if signers.len() < threshold {
+        return Err(CommerceError::ValidationError(format!(
+            "quorum threshold {threshold} exceeds provided signers ({})",
+            signers.len()
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    let mut signatures = Vec::with_capacity(signers.len());
+    let signed_at = Utc::now();
+    for (signer_id, seed) in signers {
+        if signer_id.trim().is_empty() {
+            return Err(CommerceError::ValidationError("signer_id must not be empty".to_string()));
+        }
+        if !seen.insert((*signer_id).to_string()) {
+            return Err(CommerceError::ValidationError(format!(
+                "duplicate signer_id in quorum signing: {signer_id}"
+            )));
+        }
+        let signed =
+            sign_state_proof_mldsa87_sha384_at(proof.clone(), *signer_id, seed, signed_at)?;
+        signatures.push(QuorumStateProofSignature {
+            signer_id: signed.signer_id,
+            signature_algorithm: signed.signature_algorithm,
+            signature_hex: signed.signature_hex,
+            signed_at: signed.signed_at,
+        });
+    }
+    Ok(QuorumSignedStateProof { proof, threshold, signatures })
+}
+
+/// Sign a [`VerifiableStateProof`] with algorithm-agile signers (Ed25519, pure `mldsa87-sha384`,
+/// and/or hybrid `ed25519+mldsa87-sha384`) for `M-of-N` quorum attestation.
+pub fn sign_state_proof_quorum_with_seeds(
+    proof: VerifiableStateProof,
+    threshold: usize,
+    signers: &[QuorumSignerSeed],
+) -> Result<QuorumSignedStateProof> {
+    if threshold == 0 {
+        return Err(CommerceError::ValidationError(
+            "quorum threshold must be at least 1".to_string(),
+        ));
+    }
+    if signers.len() < threshold {
+        return Err(CommerceError::ValidationError(format!(
+            "quorum threshold {threshold} exceeds provided signers ({})",
+            signers.len()
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    let mut signatures = Vec::with_capacity(signers.len());
+    let signed_at = Utc::now();
+    for entry in signers {
+        match entry {
+            QuorumSignerSeed::Ed25519 { signer_id, seed_hex } => {
+                if signer_id.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "signer_id must not be empty".to_string(),
+                    ));
+                }
+                if !seen.insert(signer_id.clone()) {
+                    return Err(CommerceError::ValidationError(format!(
+                        "duplicate signer_id in quorum signing: {signer_id}"
+                    )));
+                }
+                let seed = parse_ed25519_seed_hex(seed_hex)?;
+                let sk = SigningKey::from_bytes(&seed);
+                let signed =
+                    sign_state_proof_ed25519_at(proof.clone(), signer_id.clone(), &sk, signed_at)?;
+                signatures.push(QuorumStateProofSignature {
+                    signer_id: signed.signer_id,
+                    signature_algorithm: signed.signature_algorithm,
+                    signature_hex: signed.signature_hex,
+                    signed_at: signed.signed_at,
+                });
+            }
+            QuorumSignerSeed::MlDsa87Sha384 { signer_id, seed_hex } => {
+                if signer_id.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "signer_id must not be empty".to_string(),
+                    ));
+                }
+                if !seen.insert(signer_id.clone()) {
+                    return Err(CommerceError::ValidationError(format!(
+                        "duplicate signer_id in quorum signing: {signer_id}"
+                    )));
+                }
+                let seed = parse_ed25519_seed_hex(seed_hex)?;
+                let signed = sign_state_proof_mldsa87_sha384_at(
+                    proof.clone(),
+                    signer_id.clone(),
+                    &seed,
+                    signed_at,
+                )?;
+                signatures.push(QuorumStateProofSignature {
+                    signer_id: signed.signer_id,
+                    signature_algorithm: signed.signature_algorithm,
+                    signature_hex: signed.signature_hex,
+                    signed_at: signed.signed_at,
+                });
+            }
+            QuorumSignerSeed::HybridSha384 { signer_id, ed25519_seed_hex, mldsa87_seed_hex } => {
+                if signer_id.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "signer_id must not be empty".to_string(),
+                    ));
+                }
+                if !seen.insert(signer_id.clone()) {
+                    return Err(CommerceError::ValidationError(format!(
+                        "duplicate signer_id in quorum signing: {signer_id}"
+                    )));
+                }
+                let ed_seed = parse_ed25519_seed_hex(ed25519_seed_hex)?;
+                let pq_seed = parse_ed25519_seed_hex(mldsa87_seed_hex)?;
+                let signed = sign_state_proof_hybrid_ed25519_mldsa87_sha384_at(
+                    proof.clone(),
+                    signer_id.clone(),
+                    &ed_seed,
+                    &pq_seed,
+                    signed_at,
+                )?;
+                signatures.push(QuorumStateProofSignature {
+                    signer_id: signed.signer_id,
+                    signature_algorithm: signed.signature_algorithm,
+                    signature_hex: signed.signature_hex,
+                    signed_at: signed.signed_at,
+                });
+            }
+        }
+    }
+    Ok(QuorumSignedStateProof { proof, threshold, signatures })
+}
+
+/// Verify an algorithm-agile `M-of-N` [`QuorumSignedStateProof`] completely offline
+/// against a trusted key registry supporting `Ed25519`, `ML-DSA-87`, and `Ed25519+ML-DSA-87`,
+/// enforcing the specified [`StateProofSecurityPolicy`].
+pub fn verify_quorum_signed_state_proof_with_policy(
+    quorum: &QuorumSignedStateProof,
+    trusted_keys: &BTreeMap<String, QuorumTrustedKey>,
+    required_threshold: usize,
+    policy: StateProofSecurityPolicy,
+) -> Result<QuorumStateProofVerification> {
+    enum ParsedKey {
+        Ed25519(VerifyingKey),
+        MlDsa87(Vec<u8>),
+        Hybrid([u8; 32], Vec<u8>),
+    }
+
+    let mut parsed = BTreeMap::new();
+    for (signer_id, key) in trusted_keys {
+        match key {
+            QuorumTrustedKey::Ed25519 { public_key_hex } => {
+                let bytes = parse_ed25519_seed_hex(public_key_hex)?;
+                let vk = VerifyingKey::from_bytes(&bytes).map_err(|err| {
+                    CommerceError::ValidationError(format!(
+                        "invalid ed25519 public key for signer {signer_id}: {err}"
+                    ))
+                })?;
+                parsed.insert(signer_id.clone(), ParsedKey::Ed25519(vk));
+            }
+            QuorumTrustedKey::MlDsa87 { public_key_hex } => {
+                let bytes = hex::decode(public_key_hex.trim()).map_err(|err| {
+                    CommerceError::ValidationError(format!(
+                        "invalid ML-DSA-87 public key hex for signer {signer_id}: {err}"
+                    ))
+                })?;
+                parsed.insert(signer_id.clone(), ParsedKey::MlDsa87(bytes));
+            }
+            QuorumTrustedKey::Ed25519MlDsa87 { ed25519_public_key_hex, mldsa87_public_key_hex } => {
+                let ed_bytes = parse_ed25519_seed_hex(ed25519_public_key_hex)?;
+                let pq_bytes = hex::decode(mldsa87_public_key_hex.trim()).map_err(|err| {
+                    CommerceError::ValidationError(format!(
+                        "invalid ML-DSA-87 public key hex for signer {signer_id}: {err}"
+                    ))
+                })?;
+                parsed.insert(signer_id.clone(), ParsedKey::Hybrid(ed_bytes, pq_bytes));
+            }
+        }
+    }
+
+    let base = verify_state_proof_offline(&quorum.proof);
+    let mut errors = base.errors;
+    let mut valid_signers = Vec::new();
+    let mut seen_signers = BTreeSet::new();
+
+    if required_threshold == 0 {
+        errors.push("required_threshold must be at least 1".to_string());
+    }
+    if quorum.threshold < required_threshold {
+        errors.push(format!(
+            "proof threshold {} is below required threshold {required_threshold}",
+            quorum.threshold
+        ));
+    }
+
+    for entry in &quorum.signatures {
+        if !seen_signers.insert(entry.signer_id.clone()) {
+            errors.push(format!("duplicate signer attestation for {}", entry.signer_id));
+            continue;
+        }
+        if !policy.allows_algorithm(&entry.signature_algorithm) {
+            errors.push(format!(
+                "signer {} uses algorithm '{}' which violates security policy {policy:?}",
+                entry.signer_id, entry.signature_algorithm
+            ));
+            continue;
+        }
+        let Some(trusted_key) = parsed.get(&entry.signer_id) else {
+            continue;
+        };
+        match (trusted_key, entry.signature_algorithm.as_str()) {
+            (ParsedKey::Ed25519(verifying_key), STATE_PROOF_ALG_ED25519) => {
+                let Ok(sig_bytes) = hex::decode(&entry.signature_hex) else {
+                    errors.push(format!("signer {} has invalid signature_hex", entry.signer_id));
+                    continue;
+                };
+                let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+                    errors.push(format!(
+                        "signer {} has invalid ed25519 signature length",
+                        entry.signer_id
+                    ));
+                    continue;
+                };
+                match state_proof_signing_bytes(&quorum.proof, &entry.signer_id, entry.signed_at) {
+                    Ok(msg) if verifying_key.verify_strict(&msg, &sig).is_ok() => {
+                        valid_signers.push(entry.signer_id.clone());
+                    }
+                    Ok(_) => {
+                        errors.push(format!(
+                            "ed25519 signature verification failed for signer {}",
+                            entry.signer_id
+                        ));
+                    }
+                    Err(err) => {
+                        errors.push(format!(
+                            "signing bytes error for signer {}: {err}",
+                            entry.signer_id
+                        ));
+                    }
+                }
+            }
+            (
+                ParsedKey::MlDsa87(pk_bytes),
+                STATE_PROOF_ALG_MLDSA87_SHA384 | STATE_PROOF_ALG_MLDSA87_LEGACY,
+            ) => match verify_mldsa87_entry(
+                &quorum.proof,
+                &entry.signer_id,
+                entry.signed_at,
+                &entry.signature_algorithm,
+                &entry.signature_hex,
+                pk_bytes,
+            ) {
+                Ok(()) => valid_signers.push(entry.signer_id.clone()),
+                Err(msg) => errors.push(format!("signer {}: {msg}", entry.signer_id)),
+            },
+            (
+                ParsedKey::Hybrid(ed_pk, pq_pk),
+                STATE_PROOF_ALG_HYBRID_SHA384 | STATE_PROOF_ALG_HYBRID_LEGACY,
+            ) => match verify_hybrid_entry(
+                &quorum.proof,
+                &entry.signer_id,
+                entry.signed_at,
+                &entry.signature_algorithm,
+                &entry.signature_hex,
+                ed_pk,
+                pq_pk,
+            ) {
+                Ok(()) => valid_signers.push(entry.signer_id.clone()),
+                Err(msg) => errors.push(format!("signer {}: {msg}", entry.signer_id)),
+            },
+            (_, other) => {
+                errors.push(format!(
+                    "signer {} algorithm '{other}' does not match trusted key type",
+                    entry.signer_id
+                ));
+            }
+        }
+    }
+
+    if valid_signers.len() < required_threshold {
+        errors.push(format!(
+            "quorum not met: {} valid trusted signer(s) < required threshold {required_threshold}",
+            valid_signers.len()
+        ));
+    }
+
+    Ok(QuorumStateProofVerification {
+        valid: errors.is_empty(),
+        threshold: required_threshold,
+        valid_signers,
+        expected_root: base.expected_root,
+        actual_root: base.actual_root,
+        errors,
+    })
 }
 
 #[cfg(test)]
@@ -982,5 +1526,172 @@ mod tests {
             )
             .valid
         );
+    }
+
+    #[test]
+    fn cnsa2_full_sha384_state_proofs_and_pq_quorums_enforce_strict_policy() {
+        let leaf = build_state_leaf(
+            "gl_trial_balance",
+            4,
+            serde_json::json!({ "total_debits": "1000.00", "total_credits": "1000.00" }),
+        )
+        .expect("leaf");
+        let proof = assemble_state_proof(
+            Some("store:cnsa2-strict".into()),
+            Some("d".repeat(96)),
+            24,
+            true,
+            vec![leaf],
+        )
+        .expect("proof");
+
+        let pq_seed_1 = [0x11u8; 32];
+        let pq_seed_2 = [0x22u8; 32];
+        let pq_seed_3 = [0x33u8; 32];
+        let ed_seed = [0x77u8; 32];
+
+        let pk_1_hex = mldsa87_public_key_hex_from_seed(&pq_seed_1);
+        let pk_2_hex = mldsa87_public_key_hex_from_seed(&pq_seed_2);
+        let pk_3_hex = mldsa87_public_key_hex_from_seed(&pq_seed_3);
+        let ed_pk_hex = ed25519_public_key_hex_from_seed(&ed_seed);
+
+        // 1. Full 48-byte SHA-384 ML-DSA-87 passes Cnsa2Strict
+        let full_pqc = sign_state_proof_mldsa87_sha384(proof.clone(), "node:cnsa2-l5", &pq_seed_1)
+            .expect("sign full sha384");
+        assert_eq!(full_pqc.signature_algorithm, STATE_PROOF_ALG_MLDSA87_SHA384);
+        assert!(
+            verify_signed_state_proof_mldsa87_hex_with_policy(
+                &full_pqc,
+                &pk_1_hex,
+                StateProofSecurityPolicy::Cnsa2Strict
+            )
+            .expect("verify strict")
+            .valid
+        );
+
+        // 2. Legacy 32-byte truncated ML-DSA-87 fails Cnsa2Strict
+        let legacy_pqc =
+            sign_state_proof_mldsa87(proof.clone(), "node:legacy", &pq_seed_1).expect("legacy");
+        assert!(
+            verify_signed_state_proof_mldsa87_hex_with_policy(
+                &legacy_pqc,
+                &pk_1_hex,
+                StateProofSecurityPolicy::PostQuantumRequired
+            )
+            .expect("verify pq required")
+            .valid
+        );
+        assert!(
+            !verify_signed_state_proof_mldsa87_hex_with_policy(
+                &legacy_pqc,
+                &pk_1_hex,
+                StateProofSecurityPolicy::Cnsa2Strict
+            )
+            .expect("verify strict rejects legacy")
+            .valid
+        );
+
+        // 3. Full 48-byte SHA-384 Hybrid passes Cnsa2Strict
+        let full_hybrid = sign_state_proof_hybrid_ed25519_mldsa87_sha384(
+            proof.clone(),
+            "node:hybrid-l5",
+            &ed_seed,
+            &pq_seed_1,
+        )
+        .expect("sign hybrid sha384");
+        assert_eq!(full_hybrid.signature_algorithm, STATE_PROOF_ALG_HYBRID_SHA384);
+        assert!(
+            verify_signed_state_proof_hybrid_hex_with_policy(
+                &full_hybrid,
+                &ed_pk_hex,
+                &pk_1_hex,
+                StateProofSecurityPolicy::Cnsa2Strict
+            )
+            .expect("verify hybrid strict")
+            .valid
+        );
+
+        // 4. Pure CNSA 2.0 Level 5 2-of-3 ML-DSA-87 quorum
+        let mut trusted = BTreeMap::new();
+        trusted
+            .insert("cfo@corp".to_string(), QuorumTrustedKey::MlDsa87 { public_key_hex: pk_1_hex });
+        trusted.insert(
+            "auditor@corp".to_string(),
+            QuorumTrustedKey::MlDsa87 { public_key_hex: pk_2_hex },
+        );
+        trusted.insert(
+            "controller@corp".to_string(),
+            QuorumTrustedKey::MlDsa87 { public_key_hex: pk_3_hex },
+        );
+
+        let pq_quorum = sign_state_proof_quorum_mldsa87_sha384(
+            proof.clone(),
+            2,
+            &[("cfo@corp", &pq_seed_1), ("auditor@corp", &pq_seed_2)],
+        )
+        .expect("sign pq quorum");
+
+        let ok = verify_quorum_signed_state_proof_with_policy(
+            &pq_quorum,
+            &trusted,
+            2,
+            StateProofSecurityPolicy::Cnsa2Strict,
+        )
+        .expect("verify 2-of-3 pq quorum");
+        assert!(ok.valid, "errors: {:?}", ok.errors);
+        assert_eq!(ok.valid_signers, vec!["cfo@corp", "auditor@corp"]);
+
+        // 3-of-3 fails
+        let short = verify_quorum_signed_state_proof_with_policy(
+            &pq_quorum,
+            &trusted,
+            3,
+            StateProofSecurityPolicy::Cnsa2Strict,
+        )
+        .expect("verify 3-of-3");
+        assert!(!short.valid);
+
+        // Classical Ed25519 quorum is rejected under PostQuantumRequired & Cnsa2Strict
+        let sk_ed = SigningKey::from_bytes(&ed_seed);
+        let classical_quorum =
+            sign_state_proof_quorum_ed25519(proof, 1, &[("ed@corp", &sk_ed)]).expect("ed quorum");
+        let ed_trusted = BTreeMap::from([(
+            "ed@corp".to_string(),
+            QuorumTrustedKey::Ed25519 { public_key_hex: ed_pk_hex },
+        )]);
+        let rejected = verify_quorum_signed_state_proof_with_policy(
+            &classical_quorum,
+            &ed_trusted,
+            1,
+            StateProofSecurityPolicy::PostQuantumRequired,
+        )
+        .expect("policy rejects classical");
+        assert!(!rejected.valid);
+    }
+
+    #[test]
+    fn golden_quorum_mldsa87_cnsa2_vector_verifies_in_stateset_db() {
+        #[derive(Deserialize)]
+        struct PqQuorumVector {
+            security_policy: String,
+            required_threshold: usize,
+            trusted_pqc_keys: BTreeMap<String, QuorumTrustedKey>,
+            quorum_state_proof: QuorumSignedStateProof,
+        }
+        let raw = include_str!(
+            "../../../../bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json"
+        );
+        let vec: PqQuorumVector = serde_json::from_str(raw).expect("parse golden pq quorum");
+        let policy: StateProofSecurityPolicy =
+            vec.security_policy.parse().expect("parse security policy");
+        let ok = verify_quorum_signed_state_proof_with_policy(
+            &vec.quorum_state_proof,
+            &vec.trusted_pqc_keys,
+            vec.required_threshold,
+            policy,
+        )
+        .expect("verify golden 2-of-3 pq quorum");
+        assert!(ok.valid, "errors: {:?}", ok.errors);
+        assert_eq!(ok.valid_signers, vec!["cfo@stateset.example", "auditor@stateset.example"]);
     }
 }

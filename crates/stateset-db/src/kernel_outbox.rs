@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 use stateset_core::{CommandEnvelope, CommerceError, Result};
+use stateset_crypto::state_proof::StateProofSecurityPolicy;
 use uuid::Uuid;
 
 /// Event waiting for reliable publication to downstream consumers.
@@ -342,6 +343,389 @@ pub fn checkpoint_signing_hash(
 ) -> std::result::Result<[u8; 32], String> {
     let canonical = serde_jcs::to_vec(checkpoint).map_err(|error| error.to_string())?;
     Ok(Sha256::digest(canonical).into())
+}
+
+/// Canonical CNSA 2.0 digest signed for a post-quantum checkpoint: full 48-byte
+/// `SHA-384` over the JCS encoding of the checkpoint (zero truncation).
+pub fn checkpoint_signing_hash_sha384(
+    checkpoint: &KernelAuditCheckpoint,
+) -> std::result::Result<[u8; 48], String> {
+    let canonical = serde_jcs::to_vec(checkpoint).map_err(|error| error.to_string())?;
+    Ok(Sha384::digest(canonical).into())
+}
+
+/// Classical Ed25519 checkpoint algorithm identifier.
+pub const CHECKPOINT_ALG_ED25519: &str = "ed25519";
+/// CNSA 2.0 Level 5 pure FIPS 204 `ML-DSA-87` checkpoint algorithm over full 48-byte `SHA-384`.
+pub const CHECKPOINT_ALG_MLDSA87_SHA384: &str = "mldsa87-sha384";
+/// CNSA 2.0 Level 5 hybrid `Ed25519 + ML-DSA-87` checkpoint algorithm over full 48-byte `SHA-384`.
+pub const CHECKPOINT_ALG_HYBRID_SHA384: &str = "ed25519+mldsa87-sha384";
+
+/// Verification key material for a post-quantum or classical checkpoint signing key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckpointVerificationKey {
+    /// Classical Ed25519 verifying key.
+    Ed25519([u8; 32]),
+    /// Pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` verifying key bytes.
+    MlDsa87(Vec<u8>),
+    /// Hybrid classical `Ed25519` + post-quantum `ML-DSA-87` verifying key pair.
+    Ed25519MlDsa87 { ed25519: [u8; 32], mldsa87: Vec<u8> },
+}
+
+/// Algorithm-agile operator-owned checkpoint verification key with validity window & revocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqcCheckpointKey {
+    pub signer_id: String,
+    pub key: CheckpointVerificationKey,
+    pub valid_from: DateTime<Utc>,
+    pub valid_until: DateTime<Utc>,
+    pub revoked: bool,
+}
+
+/// Serializable algorithm-agile checkpoint key record for portable JSON registries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PqcCheckpointKeyRecord {
+    pub signer_id: String,
+    pub algorithm: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ed25519_public_key_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa87_public_key_hex: Option<String>,
+    pub valid_from: DateTime<Utc>,
+    pub valid_until: DateTime<Utc>,
+    pub revoked: bool,
+}
+
+/// Portable operator-owned registry of post-quantum, hybrid, and classical checkpoint keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PqcCheckpointKeyRegistry {
+    pub version: String,
+    pub keys: BTreeMap<String, PqcCheckpointKeyRecord>,
+}
+
+impl PqcCheckpointKeyRegistry {
+    /// Validate and parse every key record into strongly typed verification keys.
+    pub fn trusted_keys(&self) -> Result<BTreeMap<String, PqcCheckpointKey>> {
+        if self.version != "2.0" && self.version != "1.0" {
+            return Err(CommerceError::ValidationError(format!(
+                "unsupported PQC checkpoint key registry version {}",
+                self.version
+            )));
+        }
+        let mut trusted = BTreeMap::new();
+        for (key_id, record) in &self.keys {
+            if key_id.trim().is_empty() || record.signer_id.trim().is_empty() {
+                return Err(CommerceError::ValidationError(
+                    "checkpoint key registry contains a blank key or signer id".into(),
+                ));
+            }
+            if record.valid_from > record.valid_until {
+                return Err(CommerceError::ValidationError(format!(
+                    "checkpoint key {key_id} has an inverted validity window"
+                )));
+            }
+            let key = match record.algorithm.as_str() {
+                CHECKPOINT_ALG_ED25519 => {
+                    let hex_str = record.ed25519_public_key_hex.as_deref().ok_or_else(|| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} missing ed25519_public_key_hex"
+                        ))
+                    })?;
+                    let bytes = hex::decode(hex_str.trim()).map_err(|error| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} invalid ed25519_public_key_hex: {error}"
+                        ))
+                    })?;
+                    let arr = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} ed25519 key must be 32 bytes"
+                        ))
+                    })?;
+                    ed25519_dalek::VerifyingKey::from_bytes(&arr).map_err(|error| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} invalid Ed25519 public key: {error}"
+                        ))
+                    })?;
+                    CheckpointVerificationKey::Ed25519(arr)
+                }
+                CHECKPOINT_ALG_MLDSA87_SHA384 | "mldsa87" => {
+                    let hex_str = record.mldsa87_public_key_hex.as_deref().ok_or_else(|| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} missing mldsa87_public_key_hex"
+                        ))
+                    })?;
+                    let bytes = hex::decode(hex_str.trim()).map_err(|error| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} invalid mldsa87_public_key_hex: {error}"
+                        ))
+                    })?;
+                    if bytes.len() != stateset_crypto::pqc::ML_DSA_87_PUBLIC_KEY_LEN {
+                        return Err(CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} ML-DSA-87 public key must be {} bytes (got {})",
+                            stateset_crypto::pqc::ML_DSA_87_PUBLIC_KEY_LEN,
+                            bytes.len()
+                        )));
+                    }
+                    CheckpointVerificationKey::MlDsa87(bytes)
+                }
+                CHECKPOINT_ALG_HYBRID_SHA384 | "ed25519+mldsa87" => {
+                    let ed_hex = record.ed25519_public_key_hex.as_deref().ok_or_else(|| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} missing ed25519_public_key_hex"
+                        ))
+                    })?;
+                    let ed_bytes = hex::decode(ed_hex.trim()).map_err(|error| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} invalid ed25519_public_key_hex: {error}"
+                        ))
+                    })?;
+                    let ed_arr = <[u8; 32]>::try_from(ed_bytes.as_slice()).map_err(|_| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} ed25519 key must be 32 bytes"
+                        ))
+                    })?;
+                    ed25519_dalek::VerifyingKey::from_bytes(&ed_arr).map_err(|error| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} invalid Ed25519 public key: {error}"
+                        ))
+                    })?;
+                    let pq_hex = record.mldsa87_public_key_hex.as_deref().ok_or_else(|| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} missing mldsa87_public_key_hex"
+                        ))
+                    })?;
+                    let pq_bytes = hex::decode(pq_hex.trim()).map_err(|error| {
+                        CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} invalid mldsa87_public_key_hex: {error}"
+                        ))
+                    })?;
+                    if pq_bytes.len() != stateset_crypto::pqc::ML_DSA_87_PUBLIC_KEY_LEN {
+                        return Err(CommerceError::ValidationError(format!(
+                            "checkpoint key {key_id} ML-DSA-87 public key must be {} bytes (got {})",
+                            stateset_crypto::pqc::ML_DSA_87_PUBLIC_KEY_LEN,
+                            pq_bytes.len()
+                        )));
+                    }
+                    CheckpointVerificationKey::Ed25519MlDsa87 { ed25519: ed_arr, mldsa87: pq_bytes }
+                }
+                other => {
+                    return Err(CommerceError::ValidationError(format!(
+                        "checkpoint key {key_id} has unsupported algorithm '{other}'"
+                    )));
+                }
+            };
+            trusted.insert(
+                key_id.clone(),
+                PqcCheckpointKey {
+                    signer_id: record.signer_id.clone(),
+                    key,
+                    valid_from: record.valid_from,
+                    valid_until: record.valid_until,
+                    revoked: record.revoked,
+                },
+            );
+        }
+        Ok(trusted)
+    }
+
+    /// Verify a signed checkpoint against this registry under an explicit security policy.
+    #[must_use]
+    pub fn verify(
+        &self,
+        signed: &SignedKernelAuditCheckpoint,
+        required_signer: &str,
+        now: DateTime<Utc>,
+        policy: StateProofSecurityPolicy,
+    ) -> bool {
+        self.trusted_keys().is_ok_and(|keys| {
+            verify_signed_checkpoint_pqc(signed, &keys, required_signer, now, policy)
+        })
+    }
+}
+
+/// Parse a portable algorithm-agile PQC checkpoint key registry from JSON.
+pub fn parse_pqc_checkpoint_key_registry(raw: &str) -> Result<PqcCheckpointKeyRegistry> {
+    let registry: PqcCheckpointKeyRegistry = serde_json::from_str(raw)
+        .map_err(|error| CommerceError::ValidationError(error.to_string()))?;
+    registry.trusted_keys()?;
+    Ok(registry)
+}
+
+/// Sign a kernel audit checkpoint with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87`
+/// over the **full 48-byte `SHA-384` checkpoint digest** (`mldsa87-sha384`).
+pub fn sign_checkpoint_mldsa87_sha384(
+    checkpoint: KernelAuditCheckpoint,
+    signer_id: impl Into<String>,
+    key_id: impl Into<String>,
+    mldsa87_seed: &[u8; 32],
+) -> Result<SignedKernelAuditCheckpoint> {
+    use stateset_crypto::pqc::{
+        AgileSigningPrivateKey, SignatureAlgorithm, agile_sign_sha384_digest,
+    };
+
+    if !audit_checkpoint_hash_is_valid(&checkpoint).map_err(CommerceError::ValidationError)? {
+        return Err(CommerceError::ValidationError(
+            "refusing to sign a checkpoint whose hash is invalid".into(),
+        ));
+    }
+    let digest =
+        checkpoint_signing_hash_sha384(&checkpoint).map_err(CommerceError::ValidationError)?;
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::MlDsa87,
+        ed25519_private_key: None,
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_sha384_digest(&digest, &private_key).map_err(|err| {
+        CommerceError::ValidationError(format!("ML-DSA-87 checkpoint signing failed: {err}"))
+    })?;
+    Ok(SignedKernelAuditCheckpoint {
+        checkpoint,
+        signer_id: signer_id.into(),
+        key_id: key_id.into(),
+        algorithm: CHECKPOINT_ALG_MLDSA87_SHA384.into(),
+        signature: hex::encode(&bundle.pq_signature),
+    })
+}
+
+/// Sign a kernel audit checkpoint with hybrid classical `Ed25519` + post-quantum `ML-DSA-87`
+/// over the **full 48-byte `SHA-384` checkpoint digest** (`ed25519+mldsa87-sha384`).
+pub fn sign_checkpoint_hybrid_sha384(
+    checkpoint: KernelAuditCheckpoint,
+    signer_id: impl Into<String>,
+    key_id: impl Into<String>,
+    ed25519_seed: &[u8; 32],
+    mldsa87_seed: &[u8; 32],
+) -> Result<SignedKernelAuditCheckpoint> {
+    use stateset_crypto::pqc::{
+        AgileSigningPrivateKey, SignatureAlgorithm, agile_sign_sha384_digest,
+    };
+
+    if !audit_checkpoint_hash_is_valid(&checkpoint).map_err(CommerceError::ValidationError)? {
+        return Err(CommerceError::ValidationError(
+            "refusing to sign a checkpoint whose hash is invalid".into(),
+        ));
+    }
+    let digest =
+        checkpoint_signing_hash_sha384(&checkpoint).map_err(CommerceError::ValidationError)?;
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+        ed25519_private_key: Some(*ed25519_seed),
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_sha384_digest(&digest, &private_key).map_err(|err| {
+        CommerceError::ValidationError(format!(
+            "ed25519+mldsa87-sha384 checkpoint signing failed: {err}"
+        ))
+    })?;
+    let mut combined = Vec::with_capacity(64 + bundle.pq_signature.len());
+    if let Some(ed_sig) = bundle.ed25519_signature {
+        combined.extend_from_slice(&ed_sig);
+    }
+    combined.extend_from_slice(&bundle.pq_signature);
+    Ok(SignedKernelAuditCheckpoint {
+        checkpoint,
+        signer_id: signer_id.into(),
+        key_id: key_id.into(),
+        algorithm: CHECKPOINT_ALG_HYBRID_SHA384.into(),
+        signature: hex::encode(combined),
+    })
+}
+
+/// Verify an algorithm-agile signed checkpoint (`ed25519`, `mldsa87-sha384`, or
+/// `ed25519+mldsa87-sha384`) against an operator-owned key registry under an explicit
+/// [`StateProofSecurityPolicy`]. Fails closed on every anomaly.
+#[must_use]
+pub fn verify_signed_checkpoint_pqc(
+    signed: &SignedKernelAuditCheckpoint,
+    trusted_keys: &BTreeMap<String, PqcCheckpointKey>,
+    required_signer: &str,
+    now: DateTime<Utc>,
+    policy: StateProofSecurityPolicy,
+) -> bool {
+    use stateset_crypto::pqc::{
+        AgileSignatureBundle, AgileSigningPublicKey, SignatureAlgorithm, agile_verify_sha384_digest,
+    };
+
+    if !policy.allows_algorithm(&signed.algorithm)
+        || required_signer.trim().is_empty()
+        || signed.signer_id != required_signer
+        || signed.checkpoint.generated_at > now
+    {
+        return false;
+    }
+    let Some(entry) = trusted_keys.get(&signed.key_id) else {
+        return false;
+    };
+    let generated = signed.checkpoint.generated_at;
+    if entry.revoked
+        || entry.signer_id != signed.signer_id
+        || generated < entry.valid_from
+        || generated > entry.valid_until
+        || now > entry.valid_until
+    {
+        return false;
+    }
+    if !audit_checkpoint_hash_is_valid(&signed.checkpoint).unwrap_or(false) {
+        return false;
+    }
+    let Ok(sig_bytes) = hex::decode(&signed.signature) else {
+        return false;
+    };
+
+    match (signed.algorithm.as_str(), &entry.key) {
+        (CHECKPOINT_ALG_ED25519, CheckpointVerificationKey::Ed25519(pk)) => {
+            let Ok(hash) = checkpoint_signing_hash(&signed.checkpoint) else {
+                return false;
+            };
+            let Ok(sig_arr) = <[u8; 64]>::try_from(sig_bytes.as_slice()) else {
+                return false;
+            };
+            ed25519_dalek::VerifyingKey::from_bytes(pk).is_ok_and(|vk| {
+                vk.verify_strict(&hash, &ed25519_dalek::Signature::from_bytes(&sig_arr)).is_ok()
+            })
+        }
+        (CHECKPOINT_ALG_MLDSA87_SHA384, CheckpointVerificationKey::MlDsa87(pq_pk)) => {
+            let Ok(digest) = checkpoint_signing_hash_sha384(&signed.checkpoint) else {
+                return false;
+            };
+            let bundle = AgileSignatureBundle {
+                algorithm: SignatureAlgorithm::MlDsa87,
+                ed25519_signature: None,
+                pq_signature: sig_bytes,
+            };
+            let public_key = AgileSigningPublicKey {
+                algorithm: SignatureAlgorithm::MlDsa87,
+                ed25519_public_key: None,
+                pq_public_key: pq_pk.clone(),
+            };
+            agile_verify_sha384_digest(&digest, &bundle, &public_key)
+        }
+        (
+            CHECKPOINT_ALG_HYBRID_SHA384,
+            CheckpointVerificationKey::Ed25519MlDsa87 { ed25519, mldsa87 },
+        ) => {
+            if sig_bytes.len() <= 64 {
+                return false;
+            }
+            let Ok(digest) = checkpoint_signing_hash_sha384(&signed.checkpoint) else {
+                return false;
+            };
+            let mut ed_sig = [0u8; 64];
+            ed_sig.copy_from_slice(&sig_bytes[..64]);
+            let bundle = AgileSignatureBundle {
+                algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                ed25519_signature: Some(ed_sig),
+                pq_signature: sig_bytes[64..].to_vec(),
+            };
+            let public_key = AgileSigningPublicKey {
+                algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                ed25519_public_key: Some(*ed25519),
+                pq_public_key: mldsa87.clone(),
+            };
+            agile_verify_sha384_digest(&digest, &bundle, &public_key)
+        }
+        _ => false,
+    }
 }
 
 /// Sign a checkpoint with an operator Ed25519 seed. Refuses checkpoints
@@ -876,5 +1260,125 @@ mod tests {
         let mut forged = signed;
         forged.signature = "00".repeat(64);
         assert!(!verify_signed_checkpoint(&forged, &registry, "operator:acme", now));
+    }
+
+    #[test]
+    fn pqc_mldsa87_and_hybrid_checkpoints_enforce_strict_cnsa2_policy() {
+        let bundle = sealed_bundle();
+        let pq_seed = [0x55u8; 32];
+        let ed_seed = [0x77u8; 32];
+        let pq_pk = stateset_crypto::pqc::test_vector_ml_dsa_87_public_key(&pq_seed);
+        let ed_pk = ed25519_dalek::SigningKey::from_bytes(&ed_seed).verifying_key().to_bytes();
+
+        let now = Utc::now();
+        let pq_signed = sign_checkpoint_mldsa87_sha384(
+            bundle.checkpoint.clone(),
+            "operator:cnsa2",
+            "pq-key-1",
+            &pq_seed,
+        )
+        .expect("sign pq checkpoint");
+        assert_eq!(pq_signed.algorithm, CHECKPOINT_ALG_MLDSA87_SHA384);
+
+        let hybrid_signed = sign_checkpoint_hybrid_sha384(
+            bundle.checkpoint.clone(),
+            "operator:cnsa2",
+            "hyb-key-1",
+            &ed_seed,
+            &pq_seed,
+        )
+        .expect("sign hybrid checkpoint");
+        assert_eq!(hybrid_signed.algorithm, CHECKPOINT_ALG_HYBRID_SHA384);
+
+        let ed_signed = sign_checkpoint(bundle.checkpoint, "operator:cnsa2", "ed-key-1", &ed_seed)
+            .expect("sign ed checkpoint");
+
+        let registry = PqcCheckpointKeyRegistry {
+            version: "2.0".into(),
+            keys: BTreeMap::from([
+                (
+                    "pq-key-1".into(),
+                    PqcCheckpointKeyRecord {
+                        signer_id: "operator:cnsa2".into(),
+                        algorithm: CHECKPOINT_ALG_MLDSA87_SHA384.into(),
+                        ed25519_public_key_hex: None,
+                        mldsa87_public_key_hex: Some(hex::encode(&pq_pk)),
+                        valid_from: now - chrono::Duration::hours(1),
+                        valid_until: now + chrono::Duration::hours(1),
+                        revoked: false,
+                    },
+                ),
+                (
+                    "hyb-key-1".into(),
+                    PqcCheckpointKeyRecord {
+                        signer_id: "operator:cnsa2".into(),
+                        algorithm: CHECKPOINT_ALG_HYBRID_SHA384.into(),
+                        ed25519_public_key_hex: Some(hex::encode(ed_pk)),
+                        mldsa87_public_key_hex: Some(hex::encode(&pq_pk)),
+                        valid_from: now - chrono::Duration::hours(1),
+                        valid_until: now + chrono::Duration::hours(1),
+                        revoked: false,
+                    },
+                ),
+                (
+                    "ed-key-1".into(),
+                    PqcCheckpointKeyRecord {
+                        signer_id: "operator:cnsa2".into(),
+                        algorithm: CHECKPOINT_ALG_ED25519.into(),
+                        ed25519_public_key_hex: Some(hex::encode(ed_pk)),
+                        mldsa87_public_key_hex: None,
+                        valid_from: now - chrono::Duration::hours(1),
+                        valid_until: now + chrono::Duration::hours(1),
+                        revoked: false,
+                    },
+                ),
+            ]),
+        };
+
+        assert!(registry.verify(
+            &pq_signed,
+            "operator:cnsa2",
+            now,
+            StateProofSecurityPolicy::Cnsa2Strict
+        ));
+        assert!(registry.verify(
+            &hybrid_signed,
+            "operator:cnsa2",
+            now,
+            StateProofSecurityPolicy::Cnsa2Strict
+        ));
+        // Classical Ed25519 passes LegacyCompatible but FAILS Cnsa2Strict & PostQuantumRequired
+        assert!(registry.verify(
+            &ed_signed,
+            "operator:cnsa2",
+            now,
+            StateProofSecurityPolicy::LegacyCompatible
+        ));
+        assert!(!registry.verify(
+            &ed_signed,
+            "operator:cnsa2",
+            now,
+            StateProofSecurityPolicy::Cnsa2Strict
+        ));
+
+        // Revocation fails closed
+        let mut revoked_registry = registry.clone();
+        revoked_registry.keys.get_mut("pq-key-1").expect("key").revoked = true;
+        assert!(!revoked_registry.verify(
+            &pq_signed,
+            "operator:cnsa2",
+            now,
+            StateProofSecurityPolicy::Cnsa2Strict
+        ));
+
+        // Tampering checkpoint entries fails closed
+        let mut tampered = pq_signed;
+        tampered.checkpoint.entries = 999;
+        assert!(!registry.verify(
+            &tampered,
+            "operator:cnsa2",
+            now,
+            StateProofSecurityPolicy::Cnsa2Strict
+        ));
     }
 }

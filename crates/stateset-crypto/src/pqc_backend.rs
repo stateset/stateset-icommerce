@@ -30,7 +30,7 @@ impl MlDsa65SigningKey {
         self.0.verifying_key().encode().as_slice().to_vec()
     }
 
-    pub(crate) fn sign(&self, message: &[u8; 32]) -> Result<Vec<u8>, CryptoError> {
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let signature: MlDsaSignature<MlDsa65> = self
             .0
             .try_sign(message)
@@ -48,7 +48,7 @@ impl MlDsa65VerifyingKey {
         Ok(Self(InnerMlDsaVerifyingKey::decode(&encoded)))
     }
 
-    pub(crate) fn verify(&self, message: &[u8; 32], signature: &[u8]) -> Result<(), CryptoError> {
+    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
         let signature = MlDsaSignature::<MlDsa65>::try_from(signature)
             .map_err(|_| CryptoError::SignatureError("Invalid ML-DSA-65 signature".to_string()))?;
         self.0
@@ -107,7 +107,7 @@ impl MlDsa87SigningKey {
         self.0.verifying_key().encode().as_slice().to_vec()
     }
 
-    pub(crate) fn sign(&self, message: &[u8; 32]) -> Result<Vec<u8>, CryptoError> {
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let signature: MlDsaSignature<MlDsa87> = self
             .0
             .try_sign(message)
@@ -125,7 +125,7 @@ impl MlDsa87VerifyingKey {
         Ok(Self(InnerMlDsaVerifyingKey::decode(&encoded)))
     }
 
-    pub(crate) fn verify(&self, message: &[u8; 32], signature: &[u8]) -> Result<(), CryptoError> {
+    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
         let signature = MlDsaSignature::<MlDsa87>::try_from(signature)
             .map_err(|_| CryptoError::SignatureError("Invalid ML-DSA-87 signature".to_string()))?;
         self.0
@@ -203,10 +203,10 @@ impl SlhDsaSha2_128sSigningKey {
         self.0.as_ref().to_vec()
     }
 
-    pub(crate) fn sign(&self, message: &[u8; 32]) -> Result<Vec<u8>, CryptoError> {
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let signature: InnerSlhSignature<Sha2_128s> = self
             .0
-            .try_sign(message.as_slice())
+            .try_sign(message)
             .map_err(|error| CryptoError::SignatureError(error.to_string()))?;
         Ok(signature.to_vec())
     }
@@ -222,11 +222,11 @@ impl SlhDsaSha2_128sVerifyingKey {
         Ok(Self(vk))
     }
 
-    pub(crate) fn verify(&self, message: &[u8; 32], signature: &[u8]) -> Result<(), CryptoError> {
+    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
         let signature = InnerSlhSignature::<Sha2_128s>::try_from(signature).map_err(|_| {
             CryptoError::SignatureError("Invalid SLH-DSA-SHA2-128s signature".to_string())
         })?;
-        self.0.verify(message.as_slice(), &signature).map_err(|_| {
+        self.0.verify(message, &signature).map_err(|_| {
             CryptoError::SignatureError("SLH-DSA-SHA2-128s verification failed".to_string())
         })
     }

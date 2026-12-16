@@ -1,8 +1,7 @@
 //! Ruby runtime bindings for the v1 supported surface.
 
 use magnus::{
-    Error, IntoValue, RArray, RHash, RString, Ruby, Symbol, exception, function, method,
-    prelude::*,
+    Error, IntoValue, RArray, RHash, RString, Ruby, Symbol, exception, function, method, prelude::*,
 };
 use std::sync::{Arc, Mutex};
 
@@ -16,25 +15,18 @@ use std::sync::{Arc, Mutex};
 // Errors raise `StateSet::CryptoError` (subclass of `StandardError`).
 
 fn crypto_jcs_canonicalize(json_str: String) -> Result<RString, Error> {
-    let value: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
-        Error::new(
-            magnus::exception::arg_error(),
-            format!("invalid JSON: {e}"),
-        )
-    })?;
-    let canonical = ::stateset_crypto::canonicalize::canonicalize_json_bytes(&value).map_err(
-        |e| Error::new(magnus::exception::runtime_error(), format!("canonicalize: {e}")),
-    )?;
+    let value: serde_json::Value = serde_json::from_str(&json_str)
+        .map_err(|e| Error::new(magnus::exception::arg_error(), format!("invalid JSON: {e}")))?;
+    let canonical =
+        ::stateset_crypto::canonicalize::canonicalize_json_bytes(&value).map_err(|e| {
+            Error::new(magnus::exception::runtime_error(), format!("canonicalize: {e}"))
+        })?;
     Ok(RString::from_slice(&canonical))
 }
 
 fn crypto_payload_plain_hash(json_str: String, salt: Option<RString>) -> Result<RString, Error> {
-    let value: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
-        Error::new(
-            magnus::exception::arg_error(),
-            format!("invalid JSON: {e}"),
-        )
-    })?;
+    let value: serde_json::Value = serde_json::from_str(&json_str)
+        .map_err(|e| Error::new(magnus::exception::arg_error(), format!("invalid JSON: {e}")))?;
     let salt_arr = match salt {
         None => None,
         Some(rs) => {
@@ -52,10 +44,7 @@ fn crypto_payload_plain_hash(json_str: String, salt: Option<RString>) -> Result<
     };
     let digest = ::stateset_crypto::hash::compute_payload_plain_hash(&value, salt_arr.as_ref())
         .map_err(|e| {
-            Error::new(
-                magnus::exception::runtime_error(),
-                format!("payload_plain_hash: {e}"),
-            )
+            Error::new(magnus::exception::runtime_error(), format!("payload_plain_hash: {e}"))
         })?;
     Ok(RString::from_slice(&digest))
 }
@@ -80,6 +69,331 @@ fn crypto_merkle_root(leaves: RArray) -> Result<RString, Error> {
     Ok(RString::from_slice(&root))
 }
 
+fn parse_ruby_security_policy(
+    policy: &str,
+) -> Result<::stateset_crypto::state_proof::StateProofSecurityPolicy, Error> {
+    policy.parse().map_err(|e| {
+        Error::new(magnus::exception::arg_error(), format!("invalid security policy: {e}"))
+    })
+}
+
+fn parse_ruby_threshold(required_threshold: i64) -> Result<usize, Error> {
+    usize::try_from(required_threshold).map_err(|_| {
+        Error::new(
+            magnus::exception::arg_error(),
+            "required_threshold must be a non-negative integer",
+        )
+    })
+}
+
+fn crypto_verify_state_proof(proof_json: String) -> Result<String, Error> {
+    let proof: ::stateset_crypto::state_proof::VerifiableStateProof =
+        serde_json::from_str(&proof_json).map_err(|e| {
+            Error::new(magnus::exception::arg_error(), format!("invalid state proof JSON: {e}"))
+        })?;
+    let report = ::stateset_crypto::state_proof::verify_state_proof_offline(&proof);
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize state proof verification: {e}"),
+        )
+    })
+}
+
+fn crypto_verify_signed_state_proof(
+    signed_json: String,
+    public_key_hex: String,
+) -> Result<String, Error> {
+    let signed: ::stateset_crypto::state_proof::SignedStateProof =
+        serde_json::from_str(&signed_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid signed state proof JSON: {e}"),
+            )
+        })?;
+    let report = ::stateset_crypto::state_proof::verify_signed_state_proof_ed25519_hex(
+        &signed,
+        &public_key_hex,
+    )
+    .map_err(|e| {
+        Error::new(magnus::exception::arg_error(), format!("verify_signed_state_proof: {e}"))
+    })?;
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize state proof verification: {e}"),
+        )
+    })
+}
+
+fn crypto_verify_signed_state_proof_mldsa87(
+    signed_json: String,
+    mldsa87_public_key_hex: String,
+) -> Result<String, Error> {
+    let signed: ::stateset_crypto::state_proof::SignedStateProof =
+        serde_json::from_str(&signed_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid signed state proof JSON: {e}"),
+            )
+        })?;
+    let report = ::stateset_crypto::state_proof::verify_signed_state_proof_mldsa87_hex(
+        &signed,
+        &mldsa87_public_key_hex,
+    )
+    .map_err(|e| {
+        Error::new(
+            magnus::exception::arg_error(),
+            format!("verify_signed_state_proof_mldsa87: {e}"),
+        )
+    })?;
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize state proof verification: {e}"),
+        )
+    })
+}
+
+fn crypto_verify_signed_state_proof_mldsa87_with_policy(
+    signed_json: String,
+    mldsa87_public_key_hex: String,
+    policy: String,
+) -> Result<String, Error> {
+    let signed: ::stateset_crypto::state_proof::SignedStateProof =
+        serde_json::from_str(&signed_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid signed state proof JSON: {e}"),
+            )
+        })?;
+    let parsed_policy = parse_ruby_security_policy(&policy)?;
+    let report = ::stateset_crypto::state_proof::verify_signed_state_proof_mldsa87_hex_with_policy(
+        &signed,
+        &mldsa87_public_key_hex,
+        parsed_policy,
+    )
+    .map_err(|e| {
+        Error::new(
+            magnus::exception::arg_error(),
+            format!("verify_signed_state_proof_mldsa87_with_policy: {e}"),
+        )
+    })?;
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize state proof verification: {e}"),
+        )
+    })
+}
+
+fn crypto_verify_signed_state_proof_hybrid(
+    signed_json: String,
+    ed25519_public_key_hex: String,
+    mldsa87_public_key_hex: String,
+) -> Result<String, Error> {
+    let signed: ::stateset_crypto::state_proof::SignedStateProof =
+        serde_json::from_str(&signed_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid signed state proof JSON: {e}"),
+            )
+        })?;
+    let report =
+        ::stateset_crypto::state_proof::verify_signed_state_proof_hybrid_ed25519_mldsa87_hex(
+            &signed,
+            &ed25519_public_key_hex,
+            &mldsa87_public_key_hex,
+        )
+        .map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("verify_signed_state_proof_hybrid: {e}"),
+            )
+        })?;
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize state proof verification: {e}"),
+        )
+    })
+}
+
+fn crypto_verify_signed_state_proof_hybrid_with_policy(
+    signed_json: String,
+    ed25519_public_key_hex: String,
+    mldsa87_public_key_hex: String,
+    policy: String,
+) -> Result<String, Error> {
+    let signed: ::stateset_crypto::state_proof::SignedStateProof =
+        serde_json::from_str(&signed_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid signed state proof JSON: {e}"),
+            )
+        })?;
+    let parsed_policy = parse_ruby_security_policy(&policy)?;
+    let report = ::stateset_crypto::state_proof::verify_signed_state_proof_hybrid_hex_with_policy(
+        &signed,
+        &ed25519_public_key_hex,
+        &mldsa87_public_key_hex,
+        parsed_policy,
+    )
+    .map_err(|e| {
+        Error::new(
+            magnus::exception::arg_error(),
+            format!("verify_signed_state_proof_hybrid_with_policy: {e}"),
+        )
+    })?;
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize state proof verification: {e}"),
+        )
+    })
+}
+
+fn crypto_verify_quorum_state_proof(
+    quorum_json: String,
+    trusted_keys_json: String,
+    required_threshold: i64,
+) -> Result<String, Error> {
+    let quorum: ::stateset_crypto::state_proof::QuorumSignedStateProof =
+        serde_json::from_str(&quorum_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid quorum state proof JSON: {e}"),
+            )
+        })?;
+    let trusted_keys: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&trusted_keys_json).map_err(|e| {
+            Error::new(magnus::exception::arg_error(), format!("invalid trusted keys JSON: {e}"))
+        })?;
+    let threshold = parse_ruby_threshold(required_threshold)?;
+    let report = ::stateset_crypto::state_proof::verify_quorum_signed_state_proof_ed25519_hex(
+        &quorum,
+        &trusted_keys,
+        threshold,
+    )
+    .map_err(|e| {
+        Error::new(magnus::exception::arg_error(), format!("verify_quorum_state_proof: {e}"))
+    })?;
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize quorum verification: {e}"),
+        )
+    })
+}
+
+fn crypto_verify_quorum_state_proof_with_policy(
+    quorum_json: String,
+    trusted_pqc_keys_json: String,
+    required_threshold: i64,
+    policy: String,
+) -> Result<String, Error> {
+    let quorum: ::stateset_crypto::state_proof::QuorumSignedStateProof =
+        serde_json::from_str(&quorum_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid quorum state proof JSON: {e}"),
+            )
+        })?;
+    let trusted_keys: std::collections::BTreeMap<
+        String,
+        ::stateset_crypto::state_proof::QuorumTrustedKey,
+    > = serde_json::from_str(&trusted_pqc_keys_json).map_err(|e| {
+        Error::new(magnus::exception::arg_error(), format!("invalid trusted_pqc_keys JSON: {e}"))
+    })?;
+    let threshold = parse_ruby_threshold(required_threshold)?;
+    let parsed_policy = parse_ruby_security_policy(&policy)?;
+    let report = ::stateset_crypto::state_proof::verify_quorum_state_proof_with_policy(
+        &quorum,
+        &trusted_keys,
+        threshold,
+        parsed_policy,
+    )
+    .map_err(|e| {
+        Error::new(
+            magnus::exception::arg_error(),
+            format!("verify_quorum_state_proof_with_policy: {e}"),
+        )
+    })?;
+    serde_json::to_string(&report).map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize quorum verification: {e}"),
+        )
+    })
+}
+
+fn crypto_sign_state_proof_mldsa87_sha384(
+    proof_json: String,
+    signer_id: String,
+    mldsa87_seed_hex: String,
+    signed_at: String,
+) -> Result<String, Error> {
+    let proof: ::stateset_crypto::state_proof::VerifiableStateProof =
+        serde_json::from_str(&proof_json).map_err(|e| {
+            Error::new(magnus::exception::arg_error(), format!("invalid state proof JSON: {e}"))
+        })?;
+    let (public_key_hex, signed_state_proof) =
+        ::stateset_crypto::state_proof::sign_state_proof_mldsa87_sha384_hex(
+            proof,
+            signer_id,
+            &mldsa87_seed_hex,
+            signed_at,
+        )
+        .map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("sign_state_proof_mldsa87_sha384: {e}"),
+            )
+        })?;
+    serde_json::to_string(&serde_json::json!({
+        "public_key_hex": public_key_hex,
+        "signed_state_proof": signed_state_proof,
+    }))
+    .map_err(|e| {
+        Error::new(magnus::exception::runtime_error(), format!("serialize signed state proof: {e}"))
+    })
+}
+
+fn crypto_sign_state_proof_hybrid_sha384(
+    proof_json: String,
+    signer_id: String,
+    ed25519_seed_hex: String,
+    mldsa87_seed_hex: String,
+    signed_at: String,
+) -> Result<String, Error> {
+    let proof: ::stateset_crypto::state_proof::VerifiableStateProof =
+        serde_json::from_str(&proof_json).map_err(|e| {
+            Error::new(magnus::exception::arg_error(), format!("invalid state proof JSON: {e}"))
+        })?;
+    let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof) =
+        ::stateset_crypto::state_proof::sign_state_proof_hybrid_sha384_hex(
+            proof,
+            signer_id,
+            &ed25519_seed_hex,
+            &mldsa87_seed_hex,
+            signed_at,
+        )
+        .map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("sign_state_proof_hybrid_sha384: {e}"),
+            )
+        })?;
+    serde_json::to_string(&serde_json::json!({
+        "ed25519_public_key_hex": ed25519_public_key_hex,
+        "mldsa87_public_key_hex": mldsa87_public_key_hex,
+        "signed_state_proof": signed_state_proof,
+    }))
+    .map_err(|e| {
+        Error::new(magnus::exception::runtime_error(), format!("serialize signed state proof: {e}"))
+    })
+}
+
 #[derive(Default)]
 struct Store {
     next_id: u64,
@@ -102,9 +416,7 @@ impl Store {
 type SharedStore = Arc<Mutex<Store>>;
 
 fn lock_store(store: &SharedStore) -> Result<std::sync::MutexGuard<'_, Store>, Error> {
-    store
-        .lock()
-        .map_err(|err| Error::new(exception::runtime_error(), format!("Lock error: {err}")))
+    store.lock().map_err(|err| Error::new(exception::runtime_error(), format!("Lock error: {err}")))
 }
 
 fn decimal_value(value: f64) -> f64 {
@@ -443,7 +755,12 @@ impl Orders {
         Ok(array)
     }
 
-    fn ship(&self, id: String, _tracking_number: Option<String>, _carrier: Option<String>) -> Result<Order, Error> {
+    fn ship(
+        &self,
+        id: String,
+        _tracking_number: Option<String>,
+        _carrier: Option<String>,
+    ) -> Result<Order, Error> {
         let mut store = lock_store(&self.store)?;
         let order = store
             .orders
@@ -494,15 +811,15 @@ pub struct Products {
 }
 
 impl Products {
-    fn create(&self, name: String, description: String, vendor: String, product_type: String) -> Result<Product, Error> {
+    fn create(
+        &self,
+        name: String,
+        description: String,
+        vendor: String,
+        product_type: String,
+    ) -> Result<Product, Error> {
         let mut store = lock_store(&self.store)?;
-        let product = Product {
-            id: store.next_uuid(),
-            name,
-            description,
-            vendor,
-            product_type,
-        };
+        let product = Product { id: store.next_uuid(), name, description, vendor, product_type };
         store.products.push(product.clone());
         Ok(product)
     }
@@ -587,33 +904,35 @@ impl Inventory {
 
     fn adjust(&self, id: String, delta: f64, _reason: String) -> Result<InventoryItem, Error> {
         let mut store = lock_store(&self.store)?;
-        let item = store
-            .inventory
-            .iter_mut()
-            .find(|item| item.id == id)
-            .ok_or_else(|| Error::new(exception::runtime_error(), "Inventory item not found"))?;
+        let item =
+            store.inventory.iter_mut().find(|item| item.id == id).ok_or_else(|| {
+                Error::new(exception::runtime_error(), "Inventory item not found")
+            })?;
         item.quantity_on_hand += decimal_value(delta);
         Ok(item.clone())
     }
 
-    fn reserve(&self, id: String, quantity: f64, _reference: Option<String>) -> Result<InventoryItem, Error> {
+    fn reserve(
+        &self,
+        id: String,
+        quantity: f64,
+        _reference: Option<String>,
+    ) -> Result<InventoryItem, Error> {
         let mut store = lock_store(&self.store)?;
-        let item = store
-            .inventory
-            .iter_mut()
-            .find(|item| item.id == id)
-            .ok_or_else(|| Error::new(exception::runtime_error(), "Inventory item not found"))?;
+        let item =
+            store.inventory.iter_mut().find(|item| item.id == id).ok_or_else(|| {
+                Error::new(exception::runtime_error(), "Inventory item not found")
+            })?;
         item.quantity_reserved += decimal_value(quantity);
         Ok(item.clone())
     }
 
     fn release(&self, id: String, quantity: f64) -> Result<InventoryItem, Error> {
         let mut store = lock_store(&self.store)?;
-        let item = store
-            .inventory
-            .iter_mut()
-            .find(|item| item.id == id)
-            .ok_or_else(|| Error::new(exception::runtime_error(), "Inventory item not found"))?;
+        let item =
+            store.inventory.iter_mut().find(|item| item.id == id).ok_or_else(|| {
+                Error::new(exception::runtime_error(), "Inventory item not found")
+            })?;
         item.quantity_reserved = (item.quantity_reserved - decimal_value(quantity)).max(0.0);
         Ok(item.clone())
     }
@@ -686,12 +1005,7 @@ pub struct Carts {
 impl Carts {
     fn create(&self, customer_id: Option<String>, currency: String) -> Result<Cart, Error> {
         let mut store = lock_store(&self.store)?;
-        let cart = Cart {
-            id: store.next_uuid(),
-            customer_id,
-            currency,
-            items: Vec::new(),
-        };
+        let cart = Cart { id: store.next_uuid(), customer_id, currency, items: Vec::new() };
         store.carts.push(cart.clone());
         Ok(cart)
     }
@@ -710,12 +1024,7 @@ impl Carts {
             .iter_mut()
             .find(|cart| cart.id == cart_id)
             .ok_or_else(|| Error::new(exception::runtime_error(), "Cart not found"))?;
-        cart.items.push(CartItem {
-            sku,
-            name,
-            quantity,
-            unit_price: decimal_value(unit_price),
-        });
+        cart.items.push(CartItem { sku, name, quantity, unit_price: decimal_value(unit_price) });
         Ok(cart.clone())
     }
 }
@@ -789,12 +1098,8 @@ pub struct Returns {
 impl Returns {
     fn create(&self, order_id: String, reason: String) -> Result<Return, Error> {
         let mut store = lock_store(&self.store)?;
-        let return_request = Return {
-            id: store.next_uuid(),
-            order_id,
-            reason,
-            status: "requested".to_string(),
-        };
+        let return_request =
+            Return { id: store.next_uuid(), order_id, reason, status: "requested".to_string() };
         store.returns.push(return_request.clone());
         Ok(return_request)
     }
@@ -864,7 +1169,12 @@ pub struct Shipments {
 }
 
 impl Shipments {
-    fn create(&self, order_id: String, carrier: String, tracking_number: Option<String>) -> Result<Shipment, Error> {
+    fn create(
+        &self,
+        order_id: String,
+        carrier: String,
+        tracking_number: Option<String>,
+    ) -> Result<Shipment, Error> {
         let mut store = lock_store(&self.store)?;
         let shipment = Shipment {
             id: store.next_uuid(),
@@ -988,11 +1298,16 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     let inventory_item_class = module.define_class("InventoryItem", ruby.class_object())?;
     inventory_item_class.define_method("id", method!(InventoryItem::id, 0))?;
     inventory_item_class.define_method("sku", method!(InventoryItem::sku, 0))?;
-    inventory_item_class.define_method("quantity_on_hand", method!(InventoryItem::quantity_on_hand, 0))?;
-    inventory_item_class.define_method("quantity_reserved", method!(InventoryItem::quantity_reserved, 0))?;
-    inventory_item_class.define_method("quantity_available", method!(InventoryItem::quantity_available, 0))?;
-    inventory_item_class.define_method("reorder_point", method!(InventoryItem::reorder_point, 0))?;
-    inventory_item_class.define_method("reorder_quantity", method!(InventoryItem::reorder_quantity, 0))?;
+    inventory_item_class
+        .define_method("quantity_on_hand", method!(InventoryItem::quantity_on_hand, 0))?;
+    inventory_item_class
+        .define_method("quantity_reserved", method!(InventoryItem::quantity_reserved, 0))?;
+    inventory_item_class
+        .define_method("quantity_available", method!(InventoryItem::quantity_available, 0))?;
+    inventory_item_class
+        .define_method("reorder_point", method!(InventoryItem::reorder_point, 0))?;
+    inventory_item_class
+        .define_method("reorder_quantity", method!(InventoryItem::reorder_quantity, 0))?;
 
     let inventory_class = module.define_class("Inventory", ruby.class_object())?;
     inventory_class.define_method("create", method!(Inventory::create, 4))?;
@@ -1059,15 +1374,49 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
 
     // Cross-binding crypto primitives (verified by spec/crypto_vector_spec.rb).
     let crypto_module = module.define_module("Crypto")?;
-    crypto_module.define_singleton_method(
-        "jcs_canonicalize",
-        function!(crypto_jcs_canonicalize, 1),
-    )?;
-    crypto_module.define_singleton_method(
-        "payload_plain_hash",
-        function!(crypto_payload_plain_hash, 2),
-    )?;
+    crypto_module
+        .define_singleton_method("jcs_canonicalize", function!(crypto_jcs_canonicalize, 1))?;
+    crypto_module
+        .define_singleton_method("payload_plain_hash", function!(crypto_payload_plain_hash, 2))?;
     crypto_module.define_singleton_method("merkle_root", function!(crypto_merkle_root, 1))?;
+    crypto_module
+        .define_singleton_method("verify_state_proof", function!(crypto_verify_state_proof, 1))?;
+    crypto_module.define_singleton_method(
+        "verify_signed_state_proof",
+        function!(crypto_verify_signed_state_proof, 2),
+    )?;
+    crypto_module.define_singleton_method(
+        "verify_signed_state_proof_mldsa87",
+        function!(crypto_verify_signed_state_proof_mldsa87, 2),
+    )?;
+    crypto_module.define_singleton_method(
+        "verify_signed_state_proof_mldsa87_with_policy",
+        function!(crypto_verify_signed_state_proof_mldsa87_with_policy, 3),
+    )?;
+    crypto_module.define_singleton_method(
+        "verify_signed_state_proof_hybrid",
+        function!(crypto_verify_signed_state_proof_hybrid, 3),
+    )?;
+    crypto_module.define_singleton_method(
+        "verify_signed_state_proof_hybrid_with_policy",
+        function!(crypto_verify_signed_state_proof_hybrid_with_policy, 4),
+    )?;
+    crypto_module.define_singleton_method(
+        "verify_quorum_state_proof",
+        function!(crypto_verify_quorum_state_proof, 3),
+    )?;
+    crypto_module.define_singleton_method(
+        "verify_quorum_state_proof_with_policy",
+        function!(crypto_verify_quorum_state_proof_with_policy, 4),
+    )?;
+    crypto_module.define_singleton_method(
+        "sign_state_proof_mldsa87_sha384",
+        function!(crypto_sign_state_proof_mldsa87_sha384, 4),
+    )?;
+    crypto_module.define_singleton_method(
+        "sign_state_proof_hybrid_sha384",
+        function!(crypto_sign_state_proof_hybrid_sha384, 5),
+    )?;
 
     Ok(())
 }

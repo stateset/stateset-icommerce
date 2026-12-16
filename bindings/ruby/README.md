@@ -82,6 +82,7 @@ commerce.orders.deliver(order.id)
 | `subscriptions` | Recurring billing |
 | `promotions` | Discount codes |
 | `tax` | Tax calculations |
+| `StateSet::Crypto` | JCS canonicalization, VES hashing, CNSA 2.0 `SHA-384` state proof & ML-DSA-87 quorum signing/verification |
 
 ## Building from Source
 

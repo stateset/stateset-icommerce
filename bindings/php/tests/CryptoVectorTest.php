@@ -107,4 +107,118 @@ class CryptoVectorTest extends TestCase
             );
         }
     }
+
+    public function testCnsa2StateProofAndSignedVectorsVerifyOffline(): void
+    {
+        $vectorsDir = __DIR__ . '/../../test-vectors';
+
+        $proofRaw = file_get_contents($vectorsDir . '/state-proof-cnsa2-v1.json');
+        $this->assertNotFalse($proofRaw);
+        $report = json_decode(Crypto::verifyStateProof($proofRaw), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertTrue($report['valid'], 'golden state proof must verify');
+        $this->assertSame(96, strlen($report['actual_root']));
+
+        $tampered = json_decode($proofRaw, true, 512, JSON_THROW_ON_ERROR);
+        $tampered['leaves'][3]['summary']['totals_by_currency']['USD'] = '999.00';
+        $bad = json_decode(
+            Crypto::verifyStateProof(json_encode($tampered, JSON_THROW_ON_ERROR)),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertFalse($bad['valid']);
+
+        $signedVec = json_decode(
+            (string) file_get_contents($vectorsDir . '/signed-state-proof-ed25519-v1.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $signedJson = json_encode($signedVec['signed_state_proof'], JSON_THROW_ON_ERROR);
+        $sigOk = json_decode(
+            Crypto::verifySignedStateProof($signedJson, $signedVec['public_key_hex']),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertTrue($sigOk['valid']);
+
+        $sigBad = json_decode(
+            Crypto::verifySignedStateProof($signedJson, str_repeat('00', 32)),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertFalse($sigBad['valid']);
+    }
+
+    public function testClassicalAndPurePostQuantumCnsa2QuorumVectors(): void
+    {
+        $vectorsDir = __DIR__ . '/../../test-vectors';
+
+        $edVec = json_decode(
+            (string) file_get_contents($vectorsDir . '/quorum-state-proof-ed25519-v1.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $edQuorumJson = json_encode($edVec['quorum_state_proof'], JSON_THROW_ON_ERROR);
+        $edTrustedJson = json_encode($edVec['trusted_keys'], JSON_THROW_ON_ERROR);
+        $edOk = json_decode(
+            Crypto::verifyQuorumStateProof($edQuorumJson, $edTrustedJson, (int) $edVec['required_threshold']),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertTrue($edOk['valid']);
+        $this->assertSame(['cfo@stateset.example', 'auditor@stateset.example'], $edOk['valid_signers']);
+
+        $pqVec = json_decode(
+            (string) file_get_contents($vectorsDir . '/quorum-state-proof-mldsa87-cnsa2-v1.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $pqQuorumJson = json_encode($pqVec['quorum_state_proof'], JSON_THROW_ON_ERROR);
+        $pqTrustedJson = json_encode($pqVec['trusted_pqc_keys'], JSON_THROW_ON_ERROR);
+        $pqOk = json_decode(
+            Crypto::verifyQuorumStateProofWithPolicy(
+                $pqQuorumJson,
+                $pqTrustedJson,
+                (int) $pqVec['required_threshold'],
+                (string) $pqVec['security_policy'],
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertTrue($pqOk['valid']);
+        $this->assertSame(['cfo@stateset.example', 'auditor@stateset.example'], $pqOk['valid_signers']);
+
+        $pqShort = json_decode(
+            Crypto::verifyQuorumStateProofWithPolicy($pqQuorumJson, $pqTrustedJson, 3, 'cnsa2_strict'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertFalse($pqShort['valid']);
+
+        // Classical Ed25519 quorum must fail under cnsa2_strict
+        $edTrustedPqc = [];
+        foreach ($edVec['trusted_keys'] as $signer => $pk) {
+            $edTrustedPqc[$signer] = ['algorithm' => 'ed25519', 'public_key_hex' => $pk];
+        }
+        $strictReject = json_decode(
+            Crypto::verifyQuorumStateProofWithPolicy(
+                $edQuorumJson,
+                json_encode($edTrustedPqc, JSON_THROW_ON_ERROR),
+                2,
+                'cnsa2_strict',
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertFalse($strictReject['valid']);
+    }
 }
