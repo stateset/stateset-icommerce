@@ -3829,6 +3829,7 @@ version = "2.6.0"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
+ "ed25519-dalek",
  "getrandom 0.2.17",
  "getrandom 0.4.2",
  "hex",
@@ -3836,6 +3837,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde-wasm-bindgen",
+ "serde_jcs",
  "serde_json",
  "sha2 0.10.9",
  "stateset-core",

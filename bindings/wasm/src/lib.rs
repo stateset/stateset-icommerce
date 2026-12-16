@@ -18,6 +18,7 @@
 
 #![allow(dead_code)]
 
+pub mod state_proof;
 pub mod ves_outbox;
 
 use chrono::{DateTime, Utc};

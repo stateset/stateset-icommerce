@@ -12,7 +12,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 stateset-core = { path = "../../crates/stateset-core", version = "2.6.0" }
 stateset-pricing = { path = "../../crates/stateset-pricing", version = "2.6.0" }
-stateset-crypto = { path = "../../crates/stateset-crypto", version = "2.6.0", default-features = false }
+stateset-crypto = { path = "../../crates/stateset-crypto", version = "2.6.0", features = ["pqc"] }
+ed25519-dalek = { workspace = true }
+serde_jcs = { workspace = true }
 serde_json = "1.0"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
