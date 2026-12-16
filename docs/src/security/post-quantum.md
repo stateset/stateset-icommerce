@@ -71,10 +71,15 @@ With strict mode active:
 1. **`GET /api/v1/kernel/state-proof?sign=mldsa87-sha384`** (or `?sign=cnsa2`,
    `?sign=ed25519+mldsa87-sha384`, `?sign=hybrid-sha384`) exports a full
    48-byte `SHA-384` CNSA 2.0 Level 5 signed proof.
-2. Classical (`?sign=ed25519`, `?sign=true`) and legacy truncated
-   (`?sign=mldsa87`, `?sign=ed25519+mldsa87`) requests are **rejected with
-   `400 Bad Request`**.
-3. **`POST /api/v1/kernel/state-proof/verify-quorum`** defaults to
+2. **`GET /api/v1/kernel/audit/checkpoint?sign=mldsa87-sha384`** (or
+   `?sign=ed25519+mldsa87-sha384`) exports a full 48-byte `SHA-384` signed
+   kernel audit checkpoint using the configured PQC signing seed (`STATESET_AUDIT_CHECKPOINT_KEY_ID`
+   controls the emitted `key_id`). Classical `?sign=ed25519` requests are
+   **rejected with `400 Bad Request`** under strict mode.
+3. Classical (`?sign=ed25519`, `?sign=true`) and legacy truncated
+   (`?sign=mldsa87`, `?sign=ed25519+mldsa87`) state-proof requests are
+   **rejected with `400 Bad Request`**.
+4. **`POST /api/v1/kernel/state-proof/verify-quorum`** defaults to
    `security_policy: "cnsa2_strict"` and accepts algorithm-agile
    `trusted_pqc_keys`:
 
@@ -116,10 +121,13 @@ windows (`valid_from` / `valid_until`), checkpoint hash integrity, required
 signer binding, and `StateProofSecurityPolicy` (`Cnsa2Strict` rejects classical
 Ed25519 checkpoints).
 
-## Cross-Binding Verification Parity
+## Cross-Binding & CLI Verification Parity
 
-All 10 language bindings share the same canonical golden test vectors under
-`bindings/test-vectors/`:
+All 10 language bindings (`Node`, `Python`, `Go`, `Java`, `Kotlin`, `.NET`,
+`Swift`, `Ruby`, `PHP`, and `WASM`) plus the standalone `stateset-verify` CLI
+and `audit_verify_state_proof` MCP tool expose full 48-byte `SHA-384` signing
+and policy-enforced verification (`legacy_compatible`, `post_quantum_required`,
+`cnsa2_strict`) against the canonical golden vectors under `bindings/test-vectors/`:
 
 - `state-proof-cnsa2-v1.json` — Unsigned CNSA 2.0 `SHA-384` Merkle proof with
   GL trial balance verification
@@ -127,6 +135,17 @@ All 10 language bindings share the same canonical golden test vectors under
 - `quorum-state-proof-ed25519-v1.json` — Classical 2-of-3 Ed25519 quorum
 - `quorum-state-proof-mldsa87-cnsa2-v1.json` — Pure CNSA 2.0 Level 5
   `mldsa87-sha384` 2-of-3 quorum verified under `cnsa2_strict`
+
+Verify the golden CNSA 2.0 quorum offline from the command line:
+
+```bash
+stateset-verify \
+  --verify-quorum-state-proof bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json \
+  --trusted-pqc-keys bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json \
+  --threshold 2 \
+  --security-policy cnsa2_strict \
+  --json
+```
 
 WebAssembly (`bindings/wasm`) compiles `ML-DSA-87` natively to
 `wasm32-unknown-unknown` with a 4 MiB stack configured in `.cargo/config.toml`

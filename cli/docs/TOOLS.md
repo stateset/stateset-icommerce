@@ -1036,7 +1036,7 @@ Tier: **extended**
 | `audit_export` | extended | admin | Export the full audit log for compliance purposes. Returns all entries with metadata for external archival. |
 | `audit_retention` | extended | admin | Run audit log retention cleanup. Removes entries older than the configured retention period (default: 90 days). |
 | `audit_export_state_proof` | extended | read | Export an offline-verifiable CNSA 2.0 (SHA-384) cryptographic Merkle state proof bundle over the live store (orders ledger, inventory on-hand, GL trial balance, and audit chain). |
-| `audit_verify_state_proof` | extended | read | Verify a CNSA 2.0 (SHA-384) store state proof, an Ed25519-signed state proof, or an M-of-N Ed25519 quorum state proof completely offline. |
+| `audit_verify_state_proof` | extended | read | Verify a CNSA 2.0 (SHA-384) store state proof, a signed state proof (Ed25519, ML-DSA-87, or hybrid), or an M-of-N algorithm-agile quorum state proof completely offline under an explicit security policy. |
 
 ## proofs
 

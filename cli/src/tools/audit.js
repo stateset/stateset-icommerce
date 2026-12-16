@@ -9,8 +9,8 @@ import { z } from 'zod';
 import {
   computeStateProofLeafSha384,
   computeStateProofMerkleRootSha384,
-  verifyQuorumStateProofOffline,
-  verifySignedStateProofOffline,
+  verifyQuorumStateProofWithPolicy,
+  verifySignedStateProofWithPolicy,
   verifyStateProofOffline,
 } from '../../bin/stateset-verify.js';
 
@@ -305,19 +305,25 @@ export const auditTools = [
   {
     name: 'audit_verify_state_proof',
     description:
-      'Verify a CNSA 2.0 (SHA-384) store state proof, an Ed25519-signed state proof, or an M-of-N Ed25519 quorum state proof completely offline.',
+      'Verify a CNSA 2.0 (SHA-384) store state proof, a signed state proof (Ed25519, ML-DSA-87, or hybrid), or an M-of-N algorithm-agile quorum state proof completely offline under an explicit security policy.',
     inputSchema: {
       proof: z.record(z.any()).optional().describe('Unsigned VerifiableStateProof JSON object'),
       signedProof: z
         .record(z.any())
         .optional()
-        .describe('Single-signer Ed25519 SignedStateProof JSON object'),
+        .describe('Single-signer SignedStateProof JSON object (Ed25519, ML-DSA-87, or hybrid)'),
       publicKeyHex: z
         .string()
         .min(64)
-        .max(64)
+        .max(5184)
         .optional()
-        .describe('64-char hex Ed25519 public key (required with signedProof)'),
+        .describe('Hex verifying key (64-char Ed25519 or 5184-char ML-DSA-87; with signedProof)'),
+      trustedKey: z
+        .record(z.any())
+        .optional()
+        .describe(
+          'Tagged QuorumTrustedKey object ({ algorithm, public_key_hex | ed25519_public_key_hex + mldsa87_public_key_hex }) for signedProof',
+        ),
       quorumProof: z
         .record(z.any())
         .optional()
@@ -325,32 +331,58 @@ export const auditTools = [
       trustedKeys: z
         .record(z.string())
         .optional()
-        .describe('Map of signer_id -> 64-char hex Ed25519 public key (required with quorumProof)'),
+        .describe('Map of signer_id -> 64-char hex Ed25519 public key (with quorumProof)'),
+      trustedPqcKeys: z
+        .record(z.record(z.any()))
+        .optional()
+        .describe(
+          'Map of signer_id -> QuorumTrustedKey (supports Ed25519, ML-DSA-87, and Ed25519+ML-DSA-87 quorums)',
+        ),
       requiredThreshold: z
         .number()
         .int()
         .positive()
         .optional()
         .describe('Required distinct trusted signers M (with quorumProof)'),
+      securityPolicy: z
+        .enum(['legacy_compatible', 'post_quantum_required', 'cnsa2_strict'])
+        .optional()
+        .describe(
+          'Signature enforcement policy: legacy_compatible (default), post_quantum_required, or cnsa2_strict',
+        ),
     },
     permission: 'read',
     handler: async ({ params }) => {
       try {
+        const policy = params.securityPolicy || 'legacy_compatible';
         if (params.quorumProof) {
           const threshold = params.requiredThreshold ?? params.quorumProof.threshold ?? 2;
-          const verification = verifyQuorumStateProofOffline(
+          const keys = params.trustedPqcKeys || params.trustedKeys || {};
+          const verification = verifyQuorumStateProofWithPolicy(
             params.quorumProof,
-            params.trustedKeys || {},
+            keys,
             threshold,
+            policy,
           );
-          return { success: verification.valid, mode: 'quorum', verification };
+          return {
+            success: verification.valid,
+            mode: 'quorum',
+            securityPolicy: policy,
+            verification,
+          };
         }
         if (params.signedProof) {
-          const verification = verifySignedStateProofOffline(
+          const verification = verifySignedStateProofWithPolicy(
             params.signedProof,
-            params.publicKeyHex || '',
+            params.trustedKey ?? params.publicKeyHex ?? '',
+            policy,
           );
-          return { success: verification.valid, mode: 'signed', verification };
+          return {
+            success: verification.valid,
+            mode: 'signed',
+            securityPolicy: policy,
+            verification,
+          };
         }
         if (params.proof) {
           const verification = verifyStateProofOffline(params.proof);
@@ -359,7 +391,7 @@ export const auditTools = [
         return {
           success: false,
           error:
-            'Provide one of proof, signedProof (+ publicKeyHex), or quorumProof (+ trustedKeys).',
+            'Provide one of proof, signedProof (+ publicKeyHex or trustedKey), or quorumProof (+ trustedKeys or trustedPqcKeys).',
         };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };

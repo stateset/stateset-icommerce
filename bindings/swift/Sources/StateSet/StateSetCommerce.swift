@@ -249,6 +249,37 @@ public final class StateSetCommerce {
         )
     }
 
+    /// Export a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest.
+    public func exportSignedStateProofMlDsa87Sha384(
+        signerID: String,
+        mldsa87SeedHex: String,
+        storeID: String? = nil
+    ) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(
+            stateset_kernel_audit_export_signed_state_proof_mldsa87_sha384(h, signerID, mldsa87SeedHex, storeID)
+        )
+    }
+
+    /// Export a hybrid Ed25519 + ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest.
+    public func exportSignedStateProofHybridSha384(
+        signerID: String,
+        ed25519SeedHex: String,
+        mldsa87SeedHex: String,
+        storeID: String? = nil
+    ) throws -> String {
+        let h = try getHandle()
+        return try readRawJSON(
+            stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(
+                h,
+                signerID,
+                ed25519SeedHex,
+                mldsa87SeedHex,
+                storeID
+            )
+        )
+    }
+
     /// Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
     public static func verifyStateProof(_ proofJSON: String) throws -> String {
         guard let ptr = stateset_kernel_audit_verify_state_proof(proofJSON) else {
@@ -295,6 +326,65 @@ public final class StateSetCommerce {
             quorumJSON,
             trustedKeysJSON,
             requiredThreshold
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Verify a pure ML-DSA-87 signed state proof offline under an explicit security policy
+    /// (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+    public static func verifySignedStateProofMlDsa87WithPolicy(
+        _ signedJSON: String,
+        mldsa87PublicKeyHex: String,
+        policy: String
+    ) throws -> String {
+        guard let ptr = stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(
+            signedJSON,
+            mldsa87PublicKeyHex,
+            policy
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Verify a hybrid Ed25519+ML-DSA-87 signed state proof offline under an explicit security policy.
+    public static func verifySignedStateProofHybridWithPolicy(
+        _ signedJSON: String,
+        ed25519PublicKeyHex: String,
+        mldsa87PublicKeyHex: String,
+        policy: String
+    ) throws -> String {
+        guard let ptr = stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(
+            signedJSON,
+            ed25519PublicKeyHex,
+            mldsa87PublicKeyHex,
+            policy
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Verify an algorithm-agile M-of-N quorum state proof offline under an explicit security policy.
+    public static func verifyQuorumStateProofWithPolicy(
+        _ quorumJSON: String,
+        trustedPqcKeysJSON: String,
+        requiredThreshold: Int,
+        policy: String
+    ) throws -> String {
+        guard requiredThreshold >= 0 else {
+            throw StateSetError.operationFailed("requiredThreshold must be non-negative")
+        }
+        guard let ptr = stateset_kernel_audit_verify_quorum_state_proof_with_policy(
+            quorumJSON,
+            trustedPqcKeysJSON,
+            requiredThreshold,
+            policy
         ) else {
             throw StateSetError.nullPointer
         }

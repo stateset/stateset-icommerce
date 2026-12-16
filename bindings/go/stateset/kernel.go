@@ -41,6 +41,14 @@ extern char* stateset_kernel_audit_verify_state_proof(const char* proof_json);
 extern char* stateset_kernel_audit_verify_signed_state_proof(const char* signed_json, const char* public_key_hex);
 extern char* stateset_kernel_audit_verify_signed_state_proof_mldsa87(const char* signed_json, const char* mldsa87_public_key_hex);
 extern char* stateset_kernel_audit_verify_quorum_state_proof(const char* quorum_json, const char* trusted_keys_json, size_t required_threshold);
+extern char* stateset_kernel_audit_export_signed_state_proof_mldsa87_sha384(StateSetHandle handle, const char* signer_id, const char* mldsa87_seed_hex, const char* store_id);
+extern char* stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(StateSetHandle handle, const char* signer_id, const char* ed25519_seed_hex, const char* mldsa87_seed_hex, const char* store_id);
+extern char* stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(const char* signed_json, const char* mldsa87_public_key_hex, const char* policy);
+extern char* stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(const char* signed_json, const char* ed25519_public_key_hex, const char* mldsa87_public_key_hex, const char* policy);
+extern char* stateset_kernel_audit_verify_quorum_state_proof_with_policy(const char* quorum_json, const char* trusted_pqc_keys_json, size_t required_threshold, const char* policy);
+extern char* stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(StateSetHandle handle, const char* signer_id, const char* key_id, const char* mldsa87_seed_hex);
+extern char* stateset_kernel_audit_signed_checkpoint_hybrid_sha384(StateSetHandle handle, const char* signer_id, const char* key_id, const char* ed25519_seed_hex, const char* mldsa87_seed_hex);
+extern int stateset_kernel_audit_verify_signed_checkpoint_pqc(const char* signed_checkpoint_json, const char* registry_json, const char* required_signer, const char* policy, const char* verify_at);
 
 // Autonomous economic agent runtime
 extern int stateset_agent_validate(StateSetHandle handle, const char* agent_json, const char* authority_json);
@@ -495,6 +503,190 @@ func VerifyQuorumStateProof(quorumJSON, trustedKeysJSON string, requiredThreshol
 		cKeys,
 		C.size_t(requiredThreshold),
 	))
+}
+
+// ExportSignedStateProofMlDsa87Sha384 exports a pure CNSA 2.0 Level 5 full 48-byte SHA-384
+// ML-DSA-87 signed state proof envelope (`mldsa87-sha384`) as JSON.
+func (api *KernelAuditAPI) ExportSignedStateProofMlDsa87Sha384(signerID, mldsa87SeedHex, storeID string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cSeed := C.CString(mldsa87SeedHex)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cSeed))
+
+	var cStore *C.char
+	if storeID != "" {
+		cStore = C.CString(storeID)
+		defer C.free(unsafe.Pointer(cStore))
+	}
+	return rawJSONResult(C.stateset_kernel_audit_export_signed_state_proof_mldsa87_sha384(
+		api.commerce.handle,
+		cSigner,
+		cSeed,
+		cStore,
+	))
+}
+
+// ExportSignedStateProofHybridSha384 exports a hybrid Ed25519+ML-DSA-87 signed state proof
+// envelope over the full 48-byte SHA-384 digest (`ed25519+mldsa87-sha384`) as JSON.
+func (api *KernelAuditAPI) ExportSignedStateProofHybridSha384(signerID, ed25519SeedHex, mldsa87SeedHex, storeID string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cEdSeed := C.CString(ed25519SeedHex)
+	cPqSeed := C.CString(mldsa87SeedHex)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cEdSeed))
+	defer C.free(unsafe.Pointer(cPqSeed))
+
+	var cStore *C.char
+	if storeID != "" {
+		cStore = C.CString(storeID)
+		defer C.free(unsafe.Pointer(cStore))
+	}
+	return rawJSONResult(C.stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(
+		api.commerce.handle,
+		cSigner,
+		cEdSeed,
+		cPqSeed,
+		cStore,
+	))
+}
+
+// VerifySignedStateProofMlDsa87WithPolicy verifies a pure ML-DSA-87 signed state proof offline
+// under an explicit security policy (`legacy_compatible`, `post_quantum_required`, `cnsa2_strict`).
+func VerifySignedStateProofMlDsa87WithPolicy(signedJSON, mldsa87PublicKeyHex, policy string) (string, error) {
+	cSigned := C.CString(signedJSON)
+	cPK := C.CString(mldsa87PublicKeyHex)
+	cPolicy := C.CString(policy)
+	defer C.free(unsafe.Pointer(cSigned))
+	defer C.free(unsafe.Pointer(cPK))
+	defer C.free(unsafe.Pointer(cPolicy))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(
+		cSigned,
+		cPK,
+		cPolicy,
+	))
+}
+
+// VerifySignedStateProofHybridWithPolicy verifies a hybrid Ed25519+ML-DSA-87 signed state proof
+// offline under an explicit security policy.
+func VerifySignedStateProofHybridWithPolicy(signedJSON, ed25519PublicKeyHex, mldsa87PublicKeyHex, policy string) (string, error) {
+	cSigned := C.CString(signedJSON)
+	cEdPK := C.CString(ed25519PublicKeyHex)
+	cPqPK := C.CString(mldsa87PublicKeyHex)
+	cPolicy := C.CString(policy)
+	defer C.free(unsafe.Pointer(cSigned))
+	defer C.free(unsafe.Pointer(cEdPK))
+	defer C.free(unsafe.Pointer(cPqPK))
+	defer C.free(unsafe.Pointer(cPolicy))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(
+		cSigned,
+		cEdPK,
+		cPqPK,
+		cPolicy,
+	))
+}
+
+// VerifyQuorumStateProofWithPolicy verifies an algorithm-agile M-of-N quorum state proof
+// (Ed25519, ML-DSA-87, or Hybrid) offline under an explicit security policy.
+func VerifyQuorumStateProofWithPolicy(quorumJSON, trustedPqcKeysJSON string, requiredThreshold int, policy string) (string, error) {
+	if requiredThreshold < 0 {
+		return "", errors.New("requiredThreshold must be non-negative")
+	}
+	cQuorum := C.CString(quorumJSON)
+	cKeys := C.CString(trustedPqcKeysJSON)
+	cPolicy := C.CString(policy)
+	defer C.free(unsafe.Pointer(cQuorum))
+	defer C.free(unsafe.Pointer(cKeys))
+	defer C.free(unsafe.Pointer(cPolicy))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_quorum_state_proof_with_policy(
+		cQuorum,
+		cKeys,
+		C.size_t(requiredThreshold),
+		cPolicy,
+	))
+}
+
+// SignedCheckpointMlDsa87Sha384 mints a kernel audit checkpoint signed with pure CNSA 2.0 Level 5
+// full 48-byte SHA-384 ML-DSA-87 (`mldsa87-sha384`).
+func (api *KernelAuditAPI) SignedCheckpointMlDsa87Sha384(signerID, keyID, mldsa87SeedHex string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cKeyID := C.CString(keyID)
+	cSeed := C.CString(mldsa87SeedHex)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cKeyID))
+	defer C.free(unsafe.Pointer(cSeed))
+
+	return rawJSONResult(C.stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(
+		api.commerce.handle,
+		cSigner,
+		cKeyID,
+		cSeed,
+	))
+}
+
+// SignedCheckpointHybridSha384 mints a kernel audit checkpoint signed with hybrid
+// `ed25519+mldsa87-sha384`.
+func (api *KernelAuditAPI) SignedCheckpointHybridSha384(signerID, keyID, ed25519SeedHex, mldsa87SeedHex string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cKeyID := C.CString(keyID)
+	cEdSeed := C.CString(ed25519SeedHex)
+	cPqSeed := C.CString(mldsa87SeedHex)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cKeyID))
+	defer C.free(unsafe.Pointer(cEdSeed))
+	defer C.free(unsafe.Pointer(cPqSeed))
+
+	return rawJSONResult(C.stateset_kernel_audit_signed_checkpoint_hybrid_sha384(
+		api.commerce.handle,
+		cSigner,
+		cKeyID,
+		cEdSeed,
+		cPqSeed,
+	))
+}
+
+// VerifySignedCheckpointPqc verifies a signed audit checkpoint JSON against a
+// PqcCheckpointKeyRegistry JSON under an explicit security policy. Pass "" for verifyAt to use now.
+func VerifySignedCheckpointPqc(signedCheckpointJSON, registryJSON, requiredSigner, policy, verifyAt string) (bool, error) {
+	cSigned := C.CString(signedCheckpointJSON)
+	cRegistry := C.CString(registryJSON)
+	cSigner := C.CString(requiredSigner)
+	cPolicy := C.CString(policy)
+	defer C.free(unsafe.Pointer(cSigned))
+	defer C.free(unsafe.Pointer(cRegistry))
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cPolicy))
+
+	var cAt *C.char
+	if verifyAt != "" {
+		cAt = C.CString(verifyAt)
+		defer C.free(unsafe.Pointer(cAt))
+	}
+	rc := C.stateset_kernel_audit_verify_signed_checkpoint_pqc(
+		cSigned,
+		cRegistry,
+		cSigner,
+		cPolicy,
+		cAt,
+	)
+	if rc < 0 {
+		return false, lastKernelError()
+	}
+	return rc == 1, nil
 }
 
 // =============================================================================

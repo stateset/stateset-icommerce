@@ -391,6 +391,28 @@ public sealed class StateSetCommerce : IDisposable
     }
 
     /// <summary>
+    /// Export a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest.
+    /// </summary>
+    public string ExportSignedStateProofMlDsa87Sha384(string signerId, string mldsa87SeedHex, string? storeId = null)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_export_signed_state_proof_mldsa87_sha384(handle, signerId, mldsa87SeedHex, storeId),
+            nameof(ExportSignedStateProofMlDsa87Sha384));
+    }
+
+    /// <summary>
+    /// Export a hybrid Ed25519 + ML-DSA-87 signed state proof over the full 48-byte SHA-384 digest.
+    /// </summary>
+    public string ExportSignedStateProofHybridSha384(string signerId, string ed25519SeedHex, string mldsa87SeedHex, string? storeId = null)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(handle, signerId, ed25519SeedHex, mldsa87SeedHex, storeId),
+            nameof(ExportSignedStateProofHybridSha384));
+    }
+
+    /// <summary>
     /// Verify a CNSA 2.0 (SHA-384) store state proof completely offline.
     /// </summary>
     public static string VerifyStateProof(string proofJson)
@@ -431,6 +453,40 @@ public sealed class StateSetCommerce : IDisposable
         return ReadRawJsonRequired(
             NativeMethods.stateset_kernel_audit_verify_quorum_state_proof(quorumJson, trustedKeysJson, (nuint)requiredThreshold),
             nameof(VerifyQuorumStateProof));
+    }
+
+    /// <summary>
+    /// Verify a pure ML-DSA-87 signed state proof offline under an explicit security policy
+    /// (<c>legacy_compatible</c>, <c>post_quantum_required</c>, or <c>cnsa2_strict</c>).
+    /// </summary>
+    public static string VerifySignedStateProofMlDsa87WithPolicy(string signedJson, string mldsa87PublicKeyHex, string policy)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(signedJson, mldsa87PublicKeyHex, policy),
+            nameof(VerifySignedStateProofMlDsa87WithPolicy));
+    }
+
+    /// <summary>
+    /// Verify a hybrid Ed25519+ML-DSA-87 signed state proof offline under an explicit security policy.
+    /// </summary>
+    public static string VerifySignedStateProofHybridWithPolicy(string signedJson, string ed25519PublicKeyHex, string mldsa87PublicKeyHex, string policy)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(signedJson, ed25519PublicKeyHex, mldsa87PublicKeyHex, policy),
+            nameof(VerifySignedStateProofHybridWithPolicy));
+    }
+
+    /// <summary>
+    /// Verify an algorithm-agile M-of-N quorum state proof offline under an explicit security policy.
+    /// </summary>
+    public static string VerifyQuorumStateProofWithPolicy(string quorumJson, string trustedPqcKeysJson, int requiredThreshold, string policy)
+    {
+        if (requiredThreshold < 0)
+            throw new ArgumentOutOfRangeException(nameof(requiredThreshold), "requiredThreshold must be non-negative");
+
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_quorum_state_proof_with_policy(quorumJson, trustedPqcKeysJson, (nuint)requiredThreshold, policy),
+            nameof(VerifyQuorumStateProofWithPolicy));
     }
 
     /// <summary>

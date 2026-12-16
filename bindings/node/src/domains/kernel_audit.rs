@@ -236,4 +236,234 @@ impl KernelAudit {
         })
         .await
     }
+
+    /// Export a pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` signed state proof over the
+    /// **full 48-byte `SHA-384` digest** (`mldsa87-sha384`, zero truncation).
+    #[napi]
+    pub async fn export_signed_state_proof_mldsa87_sha384(
+        &self,
+        signer_id: String,
+        mldsa87_seed_hex: String,
+        store_id: Option<String>,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let (public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_mldsa87_sha384_hex(
+                    store_id.as_deref(),
+                    signer_id,
+                    &mldsa87_seed_hex,
+                )
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+        .await
+    }
+
+    /// Export a hybrid `Ed25519 + ML-DSA-87` signed state proof over the **full 48-byte
+    /// `SHA-384` digest** (`ed25519+mldsa87-sha384`, zero truncation).
+    #[napi]
+    pub async fn export_signed_state_proof_hybrid_sha384(
+        &self,
+        signer_id: String,
+        ed25519_seed_hex: String,
+        mldsa87_seed_hex: String,
+        store_id: Option<String>,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_hybrid_sha384_hex(
+                    store_id.as_deref(),
+                    signer_id,
+                    &ed25519_seed_hex,
+                    &mldsa87_seed_hex,
+                )
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&serde_json::json!({
+                "ed25519_public_key_hex": ed25519_public_key_hex,
+                "mldsa87_public_key_hex": mldsa87_public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+        .await
+    }
+
+    /// Verify a pure `ML-DSA-87` signed state proof offline under an explicit security policy
+    /// (`legacy_compatible`, `post_quantum_required`, or `cnsa2_strict`).
+    #[napi]
+    pub async fn verify_signed_state_proof_mldsa87_with_policy(
+        signed_json: String,
+        mldsa87_public_key_hex: String,
+        policy: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let signed = serde_json::from_str(&signed_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid signed state proof JSON", e))?;
+            let parsed_policy: stateset_embedded::StateProofSecurityPolicy = policy
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid security policy", e))?;
+            let result =
+                stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex_with_policy(
+                    &signed,
+                    &mldsa87_public_key_hex,
+                    parsed_policy,
+                )
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&result)
+        })
+        .await
+    }
+
+    /// Verify a hybrid `ed25519+mldsa87` or `ed25519+mldsa87-sha384` signed state proof offline
+    /// under an explicit security policy.
+    #[napi]
+    pub async fn verify_signed_state_proof_hybrid_with_policy(
+        signed_json: String,
+        ed25519_public_key_hex: String,
+        mldsa87_public_key_hex: String,
+        policy: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let signed = serde_json::from_str(&signed_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid signed state proof JSON", e))?;
+            let parsed_policy: stateset_embedded::StateProofSecurityPolicy = policy
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid security policy", e))?;
+            let result =
+                stateset_embedded::KernelAudit::verify_signed_state_proof_hybrid_hex_with_policy(
+                    &signed,
+                    &ed25519_public_key_hex,
+                    &mldsa87_public_key_hex,
+                    parsed_policy,
+                )
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&result)
+        })
+        .await
+    }
+
+    /// Verify an algorithm-agile `M-of-N` quorum state proof (`Ed25519`, `ML-DSA-87`, or hybrid)
+    /// offline under an explicit security policy (`legacy_compatible`, `post_quantum_required`,
+    /// or `cnsa2_strict`).
+    #[napi]
+    pub async fn verify_quorum_state_proof_with_policy(
+        quorum_json: String,
+        trusted_pqc_keys_json: String,
+        required_threshold: u32,
+        policy: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let quorum = serde_json::from_str(&quorum_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid quorum state proof JSON", e))?;
+            let trusted_keys: std::collections::BTreeMap<
+                String,
+                stateset_embedded::QuorumTrustedKey,
+            > = serde_json::from_str(&trusted_pqc_keys_json)
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid trusted_pqc_keys JSON", e))?;
+            let parsed_policy: stateset_embedded::StateProofSecurityPolicy = policy
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid security policy", e))?;
+            let result = stateset_embedded::KernelAudit::verify_quorum_state_proof_with_policy(
+                &quorum,
+                &trusted_keys,
+                required_threshold as usize,
+                parsed_policy,
+            )
+            .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&result)
+        })
+        .await
+    }
+
+    /// Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
+    #[napi]
+    pub async fn signed_checkpoint_mldsa87_sha384(
+        &self,
+        signer_id: String,
+        key_id: String,
+        mldsa87_seed_hex: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let audit = commerce.kernel_audit().map_err(|e| from_cause(ErrCode::Internal, e))?;
+            let (public_key_hex, signed_checkpoint) = audit
+                .signed_checkpoint_mldsa87_sha384_hex(signer_id, key_id, &mldsa87_seed_hex)
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_checkpoint": signed_checkpoint,
+            }))
+        })
+        .await
+    }
+
+    /// Mint a kernel audit checkpoint signed with hybrid `ed25519+mldsa87-sha384`.
+    #[napi]
+    pub async fn signed_checkpoint_hybrid_sha384(
+        &self,
+        signer_id: String,
+        key_id: String,
+        ed25519_seed_hex: String,
+        mldsa87_seed_hex: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let audit = commerce.kernel_audit().map_err(|e| from_cause(ErrCode::Internal, e))?;
+            let (ed25519_public_key_hex, mldsa87_public_key_hex, signed_checkpoint) = audit
+                .signed_checkpoint_hybrid_sha384_hex(
+                    signer_id,
+                    key_id,
+                    &ed25519_seed_hex,
+                    &mldsa87_seed_hex,
+                )
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&serde_json::json!({
+                "ed25519_public_key_hex": ed25519_public_key_hex,
+                "mldsa87_public_key_hex": mldsa87_public_key_hex,
+                "signed_checkpoint": signed_checkpoint,
+            }))
+        })
+        .await
+    }
+
+    /// Verify a post-quantum, hybrid, or classical signed audit checkpoint JSON against a
+    /// `PqcCheckpointKeyRegistry` JSON under an explicit security policy.
+    #[napi]
+    pub async fn verify_signed_checkpoint_pqc(
+        signed_checkpoint_json: String,
+        registry_json: String,
+        required_signer: String,
+        policy: String,
+        verify_at: Option<String>,
+    ) -> Result<bool> {
+        guard_async(async move {
+            let parsed_policy: stateset_embedded::StateProofSecurityPolicy = policy
+                .parse()
+                .map_err(|e| wrap(ErrCode::Validation, "Invalid security policy", e))?;
+            let at = verify_at
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|raw| {
+                    chrono::DateTime::parse_from_rfc3339(raw)
+                        .map(|dt| dt.with_timezone(&chrono::Utc))
+                        .map_err(|e| {
+                            wrap(ErrCode::Validation, "Invalid verify_at RFC 3339 timestamp", e)
+                        })
+                })
+                .transpose()?;
+            stateset_embedded::KernelAudit::verify_signed_checkpoint_pqc_json(
+                &signed_checkpoint_json,
+                &registry_json,
+                &required_signer,
+                parsed_policy,
+                at,
+            )
+            .map_err(|e| from_cause(ErrCode::Validation, e))
+        })
+        .await
+    }
 }

@@ -198,7 +198,8 @@ describe('stateset-verify standalone zero-dependency CLI', () => {
         { encoding: 'utf8' },
       );
       assert.match(cbomMd, /Cryptographic Bill of Materials/);
-      assert.match(cbomMd, new RegExp(`${cbom.summary.score}/100 \\(${cbom.summary.grade}\\)`));
+      const escapedGrade = cbom.summary.grade.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      assert.match(cbomMd, new RegExp(`${cbom.summary.score}/100 \\(${escapedGrade}\\)`));
       assert.match(cbomMd, /Open CNSA 2\.0 Gaps/);
       assert.match(cbomMd, /MLKEM1024/);
       assert.match(cbomMd, /LMS-SHA256/);
@@ -275,6 +276,33 @@ describe('stateset-verify standalone zero-dependency CLI', () => {
       assert.equal(
         verifySignedCheckpoint(signedPqCp, pqRegistry, 'kernel:cnsa2', '2026-12-02T12:05:00Z'),
         true,
+      );
+      // Policy enforcement: post_quantum_required accepts legacy 32-byte mldsa87,
+      // while cnsa2_strict requires full 48-byte SHA-384 (mldsa87-sha384 / ed25519+mldsa87-sha384).
+      assert.equal(
+        verifySignedCheckpoint(signedPqCp, pqRegistry, 'kernel:cnsa2', '2026-12-02T12:05:00Z', {
+          securityPolicy: 'post_quantum_required',
+        }),
+        true,
+      );
+      assert.equal(
+        verifySignedCheckpoint(signedPqCp, pqRegistry, 'kernel:cnsa2', '2026-12-02T12:05:00Z', {
+          securityPolicy: 'cnsa2_strict',
+        }),
+        false,
+      );
+      // Classical Ed25519 signed checkpoints are rejected under post_quantum_required & cnsa2_strict
+      const validEdCp = vectors.signed_checkpoint.cases.find((c) => c.expected === 'valid');
+      assert.ok(validEdCp, 'valid Ed25519 checkpoint test vector must exist');
+      assert.equal(
+        verifySignedCheckpoint(
+          validEdCp.signed_checkpoint,
+          validEdCp.registry,
+          validEdCp.required_signer,
+          validEdCp.verify_at,
+          { securityPolicy: 'cnsa2_strict' },
+        ),
+        false,
       );
       assert.equal(
         verifySignedCheckpoint(
