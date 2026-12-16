@@ -193,5 +193,24 @@ describe('admin middleware', () => {
 
       expect(response.status).toBe(429);
     });
+
+    it('clamps Retry-After to at least 1 second when resetAt is in the past', async () => {
+      const spy = vi.spyOn(apiRateLimiter, 'consumeAsync').mockResolvedValueOnce({
+        allowed: false,
+        remaining: 0,
+        limit: 100,
+        resetAt: Date.now() - 5_000,
+      });
+
+      try {
+        const request = new NextRequest('http://localhost:3000/api/sessions');
+        const response = await middleware(request);
+
+        expect(response.status).toBe(429);
+        expect(response.headers.get('Retry-After')).toBe('1');
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 });

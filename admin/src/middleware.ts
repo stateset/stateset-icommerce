@@ -113,7 +113,7 @@ export async function middleware(request: NextRequest) {
     );
     response.headers.set(
       'Retry-After',
-      String(Math.ceil((rateLimitResult.resetAt - Date.now()) / 1000)),
+      String(Math.max(1, Math.ceil((rateLimitResult.resetAt - Date.now()) / 1000))),
     );
     response.headers.set('X-RateLimit-Limit', String(rateLimitResult.limit));
     response.headers.set('X-RateLimit-Remaining', '0');

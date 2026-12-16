@@ -10,6 +10,7 @@ export async function requireFinanceActor(): Promise<string> {
   const response = await fetch(`${getServerStateSetApiUrl()}/api/auth/me`, {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',
+    signal: AbortSignal.timeout(5_000),
   });
   if (!response.ok) throw AppError.unauthorized('Your session could not be verified');
   const body = await response.json();

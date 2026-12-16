@@ -6,8 +6,9 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
-import { withErrorHandler } from '@/lib/shared/with-error-handler';
+import { withErrorHandler, parseJsonBody } from '@/lib/shared/with-error-handler';
 import { AppError } from '@/lib/shared/errors';
+import { logger } from '@/lib/shared/logger';
 
 function createMockRequest(options: {
   method?: string;
@@ -142,6 +143,71 @@ describe('withErrorHandler', () => {
       const response = await handler(request);
 
       expect(response.headers.get('X-Request-Id')).toMatch(/^req_/);
+    });
+
+    it('sets X-Request-Id and logs actual status for plain Response objects', async () => {
+      const infoSpy = vi.spyOn(logger, 'info');
+      const handler = withErrorHandler(async () => {
+        return new Response('created', { status: 201 });
+      });
+
+      const request = createMockRequest({ method: 'POST' });
+      const response = await handler(request);
+
+      expect(response.status).toBe(201);
+      expect(response.headers.get('X-Request-Id')).toMatch(/^req_/);
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Request completed',
+        expect.objectContaining({ status: 201 })
+      );
+      infoSpy.mockRestore();
+    });
+
+    it('maps TimeoutError to 504 UPSTREAM_TIMEOUT with X-Request-Id', async () => {
+      const handler = withErrorHandler(async () => {
+        throw new DOMException('Request timed out', 'TimeoutError');
+      });
+
+      const request = createMockRequest({ method: 'GET' });
+      const response = await handler(request);
+      const data = await response.json();
+
+      expect(response.status).toBe(504);
+      expect(data.error.code).toBe('UPSTREAM_TIMEOUT');
+      expect(response.headers.get('X-Request-Id')).toMatch(/^req_/);
+    });
+
+    it('ignores non-numeric content-length when actual body is within limit', async () => {
+      const handler = withErrorHandler(
+        async () => NextResponse.json({ ok: true }),
+        { maxBodySize: 1024 }
+      );
+
+      const request = createMockRequest({
+        contentLength: 'not-a-number',
+        body: JSON.stringify({ small: true }),
+      });
+
+      const response = await handler(request);
+      expect(response.status).toBe(200);
+    });
+
+    it('parseJsonBody converts malformed JSON into 400 BAD_REQUEST', async () => {
+      const handler = withErrorHandler(async (req) => {
+        await parseJsonBody(req);
+        return NextResponse.json({ ok: true });
+      });
+
+      const request = createMockRequest({
+        method: 'POST',
+        body: '{invalid-json',
+      });
+
+      const response = await handler(request);
+      const data = await response.json();
+
+      expect(response.status).toBe(400);
+      expect(data.error.code).toBe('BAD_REQUEST');
     });
   });
 });

@@ -533,4 +533,171 @@ describe('POST /api/billing/webhook', () => {
     expect(body.success).toBe(true);
     expect(body.data.received).toBe(true);
   });
+
+  it('rejects non-numeric timestamps to prevent NaN replay-window bypass', async () => {
+    vi.resetModules();
+    vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'whsec_test_secret');
+
+    const { POST } = await import('@/app/api/billing/webhook/route');
+    const eventBody = JSON.stringify({ type: 'invoice.paid', id: 'evt-nan' });
+    const fakeTimestamp = 'notanumber';
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode('whsec_test_secret'),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sigBuffer = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      encoder.encode(`${fakeTimestamp}.${eventBody}`)
+    );
+    const validSig = Array.from(new Uint8Array(sigBuffer))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const { NextRequest } = await import('next/server');
+    const request = new NextRequest(
+      new Request('http://localhost:3000/api/billing/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'stripe-signature': `t=${fakeTimestamp},v1=${validSig}`,
+        },
+        body: eventBody,
+      })
+    );
+
+    const response = await POST(request);
+    const body = await parseResponse<{
+      success: boolean;
+      error: { message: string; code: string };
+    }>(response);
+
+    expect(response.status).toBe(400);
+    expect(body.success).toBe(false);
+    expect(body.error.code).toBe('WEBHOOK_INVALID');
+  });
+
+  it('rejects invalid HMAC signatures with 400 WEBHOOK_INVALID', async () => {
+    vi.resetModules();
+    vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'whsec_test_secret');
+
+    const { POST } = await import('@/app/api/billing/webhook/route');
+    const timestamp = Math.floor(Date.now() / 1000);
+    const { NextRequest } = await import('next/server');
+    const request = new NextRequest(
+      new Request('http://localhost:3000/api/billing/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'stripe-signature': `t=${timestamp},v1=${'0'.repeat(64)}`,
+        },
+        body: JSON.stringify({ type: 'invoice.paid', id: 'evt-bad-sig' }),
+      })
+    );
+
+    const response = await POST(request);
+    const body = await parseResponse<{
+      success: boolean;
+      error: { message: string; code: string };
+    }>(response);
+
+    expect(response.status).toBe(400);
+    expect(body.error.code).toBe('WEBHOOK_INVALID');
+  });
+
+  it('returns 400 WEBHOOK_INVALID when signed payload is malformed JSON', async () => {
+    vi.resetModules();
+    vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'whsec_test_secret');
+
+    const { POST } = await import('@/app/api/billing/webhook/route');
+    const rawBody = '{invalid json';
+    const timestamp = Math.floor(Date.now() / 1000);
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode('whsec_test_secret'),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sigBuffer = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      encoder.encode(`${timestamp}.${rawBody}`)
+    );
+    const validSig = Array.from(new Uint8Array(sigBuffer))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const { NextRequest } = await import('next/server');
+    const request = new NextRequest(
+      new Request('http://localhost:3000/api/billing/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'stripe-signature': `t=${timestamp},v1=${validSig}`,
+        },
+        body: rawBody,
+      })
+    );
+
+    const response = await POST(request);
+    const body = await parseResponse<{
+      success: boolean;
+      error: { message: string; code: string };
+    }>(response);
+
+    expect(response.status).toBe(400);
+    expect(body.error.code).toBe('WEBHOOK_INVALID');
+  });
+
+  it('returns 400 WEBHOOK_INVALID when signed JSON payload is not an object', async () => {
+    vi.resetModules();
+    vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'whsec_test_secret');
+
+    const { POST } = await import('@/app/api/billing/webhook/route');
+    const rawBody = JSON.stringify(['not', 'an', 'event']);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode('whsec_test_secret'),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sigBuffer = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      encoder.encode(`${timestamp}.${rawBody}`)
+    );
+    const validSig = Array.from(new Uint8Array(sigBuffer))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const { NextRequest } = await import('next/server');
+    const request = new NextRequest(
+      new Request('http://localhost:3000/api/billing/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'stripe-signature': `t=${timestamp},v1=${validSig}`,
+        },
+        body: rawBody,
+      })
+    );
+
+    const response = await POST(request);
+    const body = await parseResponse<{
+      success: boolean;
+      error: { message: string; code: string };
+    }>(response);
+
+    expect(response.status).toBe(400);
+    expect(body.error.code).toBe('WEBHOOK_INVALID');
+  });
 });

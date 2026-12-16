@@ -32,10 +32,37 @@ const ALLOWED_PREFIXES = [
 ];
 
 function isAllowedPath(path: string): boolean {
-  const normalized = path.replace(/\/+/g, '/').replace(/\/$/, '');
-  if (normalized.includes('..')) return false;
+  let decoded = path;
+  for (let i = 0; i < 3; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) break;
+    decoded = next;
+  }
+  if (/%[0-9a-f]{2}/i.test(decoded)) {
+    return false;
+  }
+  if (
+    path.includes('\\') ||
+    decoded.includes('\\') ||
+    path.includes('\0') ||
+    decoded.includes('\0')
+  ) {
+    return false;
+  }
+  const normalizedRaw = path.replace(/\/+/g, '/').replace(/\/$/, '');
+  const normalizedDecoded = decoded.replace(/\/+/g, '/').replace(/\/$/, '');
+  if (normalizedRaw.includes('..') || normalizedDecoded.includes('..')) {
+    return false;
+  }
   return ALLOWED_PREFIXES.some(
-    (prefix) => normalized === prefix || normalized.startsWith(prefix + '/'),
+    (prefix) =>
+      (normalizedRaw === prefix || normalizedRaw.startsWith(prefix + '/')) &&
+      (normalizedDecoded === prefix || normalizedDecoded.startsWith(prefix + '/')),
   );
 }
 
@@ -52,15 +79,19 @@ async function proxyToGateway(request: NextRequest, path: string): Promise<NextR
     throw AppError.forbidden(`Gateway path not allowed: ${path}`);
   }
 
+  const gatewayBase = new URL(GATEWAY_URL);
+  const url = new URL(path, gatewayBase);
+  if (url.origin !== gatewayBase.origin || !isAllowedPath(url.pathname)) {
+    throw AppError.forbidden(`Gateway path not allowed: ${path}`);
+  }
+  url.search = request.nextUrl.search;
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
   if (GATEWAY_API_KEY) {
     headers['Authorization'] = `Bearer ${GATEWAY_API_KEY}`;
   }
-
-  const url = new URL(path, GATEWAY_URL);
-  url.search = request.nextUrl.search;
 
   try {
     const response = await fetch(url.toString(), {
@@ -72,7 +103,30 @@ async function proxyToGateway(request: NextRequest, path: string): Promise<NextR
         : {}),
     });
 
-    const data = await response.json();
+    const contentType = response.headers?.get?.('content-type') || '';
+    if (contentType.startsWith('text/plain') && typeof response.text === 'function') {
+      const text = await response.text();
+      return new NextResponse(text, {
+        status: response.status,
+        headers: {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    let data: unknown;
+    if (typeof response.text === 'function') {
+      const rawText = await response.text();
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = { raw: rawText };
+      }
+    } else {
+      data = await response.json();
+    }
+
     return NextResponse.json(
       {
         success: response.ok,
@@ -85,7 +139,12 @@ async function proxyToGateway(request: NextRequest, path: string): Promise<NextR
       { status: response.status },
     );
   } catch (error) {
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'name' in error &&
+      (error as { name?: unknown }).name === 'TimeoutError'
+    ) {
       throw new AppError('Gateway timeout', 504, 'GATEWAY_TIMEOUT');
     }
     throw new AppError(

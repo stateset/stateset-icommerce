@@ -257,4 +257,22 @@ describe('GET /api/health', () => {
     expect(body).toHaveProperty('timestamp');
     expect(body).toHaveProperty('dependencies');
   });
+
+  it('sets Cache-Control: no-store on both healthy and unhealthy responses', async () => {
+    mockFetch.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ status: 'healthy' }),
+      })
+    );
+
+    const { GET } = await import('@/app/api/health/route');
+    const healthyResponse = await GET();
+    expect(healthyResponse.headers.get('cache-control')).toBe('no-store');
+
+    mockFetch.mockImplementation(() => Promise.reject(new Error('Down')));
+    const unhealthyResponse = await GET();
+    expect(unhealthyResponse.status).toBe(503);
+    expect(unhealthyResponse.headers.get('cache-control')).toBe('no-store');
+  });
 });

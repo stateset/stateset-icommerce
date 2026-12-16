@@ -1,5 +1,9 @@
 import { NextRequest } from 'next/server';
-import { withErrorHandler } from '@/lib/shared/with-error-handler';
+import {
+  withErrorHandler,
+  parseJsonBody,
+  UPSTREAM_TIMEOUT_MS,
+} from '@/lib/shared/with-error-handler';
 import { sendSuccess } from '@/lib/shared/response';
 import { AppError } from '@/lib/shared/errors';
 import { validateBody, registerSchema } from '@/lib/shared/schemas';
@@ -14,7 +18,7 @@ const API_URL = getServerStateSetApiUrl();
  */
 export const POST = withErrorHandler(
   async (request: NextRequest) => {
-    const body = await request.json();
+    const body = await parseJsonBody(request);
     const validation = validateBody(body, registerSchema);
     if (!validation.success) {
       throw AppError.validationError(
@@ -26,6 +30,7 @@ export const POST = withErrorHandler(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(validation.data),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!response.ok) {

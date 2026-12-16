@@ -120,8 +120,47 @@ describe('POST /api/auth/login', () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: 'test@example.com', password: 'Password1x' }),
+          signal: expect.any(AbortSignal),
         })
       );
+    });
+  });
+
+  describe('malformed JSON and timeouts', () => {
+    it('returns 400 BAD_REQUEST when request body is malformed JSON', async () => {
+      const { POST } = await import('@/app/api/auth/login/route');
+      const { NextRequest } = await import('next/server');
+
+      const request = new NextRequest(
+        new Request('http://localhost:3000/api/auth/login', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-csrf-token': 'test-csrf-token',
+            cookie: '__csrf=test-csrf-token',
+          },
+          body: '{broken-json',
+        })
+      );
+
+      const response = await POST(request, undefined as any);
+      await expectError(response, 400, 'BAD_REQUEST');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('returns 504 UPSTREAM_TIMEOUT when auth service times out', async () => {
+      mockFetch.mockRejectedValue(new DOMException('The operation timed out.', 'TimeoutError'));
+
+      const { POST } = await import('@/app/api/auth/login/route');
+
+      const request = createMockRequest({
+        method: 'POST',
+        url: 'http://localhost:3000/api/auth/login',
+        body: { email: 'test@example.com', password: 'Password1x' },
+      });
+
+      const response = await POST(request, undefined as any);
+      await expectError(response, 504, 'UPSTREAM_TIMEOUT');
     });
   });
 

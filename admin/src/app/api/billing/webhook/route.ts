@@ -51,9 +51,20 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
       );
     }
 
+    // Strictly reject non-numeric timestamps before tolerance comparison so NaN
+    // can never bypass the replay window.
+    if (!/^\d+$/.test(timestamp)) {
+      logger.warn('Billing webhook: non-numeric timestamp');
+      return NextResponse.json(
+        { success: false, error: { message: 'Invalid timestamp', code: 'WEBHOOK_INVALID' } },
+        { status: 400 },
+      );
+    }
+
+    const parsedTimestamp = Number(timestamp);
     // Check timestamp tolerance (5 minutes)
-    const timestampAge = Math.abs(Date.now() / 1000 - Number(timestamp));
-    if (timestampAge > 300) {
+    const timestampAge = Math.abs(Date.now() / 1000 - parsedTimestamp);
+    if (!Number.isFinite(timestampAge) || timestampAge > 300) {
       logger.warn('Billing webhook: timestamp too old', { age: timestampAge });
       return NextResponse.json(
         { success: false, error: { message: 'Timestamp too old', code: 'WEBHOOK_EXPIRED' } },
@@ -83,7 +94,23 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     }
 
     // Process the event
-    const event = JSON.parse(body);
+    let event: { type?: string; id?: string };
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return NextResponse.json(
+          { success: false, error: { message: 'Invalid JSON payload', code: 'WEBHOOK_INVALID' } },
+          { status: 400 },
+        );
+      }
+      event = parsed as { type?: string; id?: string };
+    } catch {
+      logger.warn('Billing webhook: invalid JSON body');
+      return NextResponse.json(
+        { success: false, error: { message: 'Invalid JSON payload', code: 'WEBHOOK_INVALID' } },
+        { status: 400 },
+      );
+    }
     logger.info('Billing webhook received', { type: event.type, id: event.id });
 
     switch (event.type) {
@@ -140,7 +167,7 @@ function parseSignatureHeader(header: string): {
 }
 
 function constantTimeHexEqual(expectedHex: string, candidateHex: string): boolean {
-  if (expectedHex.length !== candidateHex.length) {
+  if (expectedHex.length !== candidateHex.length || !/^[0-9a-f]+$/i.test(candidateHex)) {
     return false;
   }
 

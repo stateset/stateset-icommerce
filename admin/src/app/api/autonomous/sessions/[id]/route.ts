@@ -1,5 +1,9 @@
 import { NextRequest } from 'next/server';
-import { withErrorHandler } from '@/lib/shared/with-error-handler';
+import {
+  withErrorHandler,
+  parseJsonBody,
+  UPSTREAM_TIMEOUT_MS,
+} from '@/lib/shared/with-error-handler';
 import { sendSuccess } from '@/lib/shared/response';
 import { AppError } from '@/lib/shared/errors';
 import { validateBody, sessionActionSchema, safeIdSchema } from '@/lib/shared/schemas';
@@ -27,6 +31,7 @@ export const GET = withErrorHandler(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -60,7 +65,7 @@ export const POST = withErrorHandler(
     const id = idResult.data;
     const token = requireRequestSessionToken(request);
 
-    const body = await request.json();
+    const body = await parseJsonBody(request);
     const validation = validateBody(body, sessionActionSchema);
     if (!validation.success) {
       throw AppError.validationError(
@@ -76,6 +81,7 @@ export const POST = withErrorHandler(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!response.ok) {

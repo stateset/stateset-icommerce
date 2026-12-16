@@ -105,5 +105,8 @@ export async function GET() {
 
   const httpStatus = overallStatus === 'unhealthy' ? 503 : 200;
 
-  return NextResponse.json(body, { status: httpStatus });
+  return NextResponse.json(body, {
+    status: httpStatus,
+    headers: { 'Cache-Control': 'no-store' },
+  });
 }

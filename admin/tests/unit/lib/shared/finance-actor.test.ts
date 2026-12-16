@@ -21,10 +21,14 @@ it('uses only a verified administrator identity', async () => {
     });
   vi.stubGlobal('fetch', fetch);
   expect(await requireFinanceActor()).toBe('finance-admin');
-  expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/auth/me'), {
-    headers: { Authorization: 'Bearer session' },
-    cache: 'no-store',
-  });
+  expect(fetch).toHaveBeenCalledWith(
+    expect.stringContaining('/api/auth/me'),
+    expect.objectContaining({
+      headers: { Authorization: 'Bearer session' },
+      cache: 'no-store',
+      signal: expect.any(AbortSignal),
+    }),
+  );
 });
 it('rejects a valid session without administrator privilege', async () => {
   vi.stubGlobal(

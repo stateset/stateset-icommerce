@@ -14,7 +14,38 @@ import { requireCsrf } from './csrf';
 
 /** Default max request body size: 1MB */
 const DEFAULT_MAX_BODY_SIZE = 1_048_576;
+/** Default upstream HTTP request timeout: 10s */
+export const UPSTREAM_TIMEOUT_MS = 10_000;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * Parse a JSON request body, converting malformed JSON syntax errors into a
+ * structured 400 BAD_REQUEST instead of an unhandled 500.
+ */
+export async function parseJsonBody<T = unknown>(request: NextRequest): Promise<T> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    throw AppError.badRequest('Invalid JSON body');
+  }
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'TimeoutError'
+  );
+}
+
+function attachRequestId(response: NextResponse | Response, requestId: string): void {
+  try {
+    response.headers.set('X-Request-Id', requestId);
+  } catch {
+    // Some constructed Response instances have immutable headers.
+  }
+}
 
 interface ErrorHandlerOptions {
   /** When true, sends errors as SSE events instead of JSON (for streaming endpoints) */
@@ -134,19 +165,24 @@ export function withErrorHandler(
         // Enforce request body size limit
         const contentLength = request.headers.get('content-length');
         const maxSize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
-        if (contentLength && parseInt(contentLength, 10) > maxSize) {
-          return sendError(
+        const parsedLength = contentLength ? Number(contentLength.trim()) : NaN;
+        if (Number.isFinite(parsedLength) && parsedLength > maxSize) {
+          const tooLarge = sendError(
             413,
             `Request body exceeds maximum size of ${maxSize} bytes`,
             'PAYLOAD_TOO_LARGE',
           );
+          attachRequestId(tooLarge, requestId);
+          return tooLarge;
         }
         if (await requestBodyExceedsLimit(request, maxSize)) {
-          return sendError(
+          const tooLarge = sendError(
             413,
             `Request body exceeds maximum size of ${maxSize} bytes`,
             'PAYLOAD_TOO_LARGE',
           );
+          attachRequestId(tooLarge, requestId);
+          return tooLarge;
         }
 
         logger.info('Request started', {
@@ -164,13 +200,11 @@ export function withErrorHandler(
         const durationMs = Date.now() - startTime;
         logger.info('Request completed', {
           durationMs,
-          status: response instanceof NextResponse ? response.status : 200,
+          status: response.status,
         });
 
         // Add request ID to response headers
-        if (response instanceof NextResponse) {
-          response.headers.set('X-Request-Id', requestId);
-        }
+        attachRequestId(response, requestId);
 
         return response;
       } catch (error) {
@@ -186,7 +220,9 @@ export function withErrorHandler(
             return sseError(error.message, error.code, error.statusCode);
           }
 
-          return sendError(error.statusCode, error.message, error.code);
+          const errResponse = sendError(error.statusCode, error.message, error.code);
+          attachRequestId(errResponse, requestId);
+          return errResponse;
         }
 
         if (error instanceof AppError) {
@@ -209,7 +245,24 @@ export function withErrorHandler(
             return sseError(error.message, error.code, error.statusCode);
           }
 
-          return sendError(error.statusCode, error.message, error.code);
+          const errResponse = sendError(error.statusCode, error.message, error.code);
+          attachRequestId(errResponse, requestId);
+          return errResponse;
+        }
+
+        if (isTimeoutError(error)) {
+          logger.warn('Upstream request timeout', {
+            durationMs,
+            path: reqContext.path,
+          });
+
+          if (options.sse) {
+            return sseError('Upstream service timed out', 'UPSTREAM_TIMEOUT', 504);
+          }
+
+          const errResponse = sendError(504, 'Upstream service timed out', 'UPSTREAM_TIMEOUT');
+          attachRequestId(errResponse, requestId);
+          return errResponse;
         }
 
         // Unknown errors
@@ -226,7 +279,9 @@ export function withErrorHandler(
           return sseError('Internal server error', 'INTERNAL_ERROR', 500);
         }
 
-        return sendError(500, 'Internal server error', 'INTERNAL_ERROR');
+        const errResponse = sendError(500, 'Internal server error', 'INTERNAL_ERROR');
+        attachRequestId(errResponse, requestId);
+        return errResponse;
       }
     });
   };

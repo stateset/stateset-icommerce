@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { withErrorHandler } from '@/lib/shared/with-error-handler';
+import { withErrorHandler, UPSTREAM_TIMEOUT_MS } from '@/lib/shared/with-error-handler';
 import { sendSuccess } from '@/lib/shared/response';
 import { AppError } from '@/lib/shared/errors';
 import { validateBody, cancelSessionSchema, safeIdSchema } from '@/lib/shared/schemas';
@@ -39,6 +39,7 @@ export const GET = withErrorHandler(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -97,6 +98,7 @@ export const POST = withErrorHandler(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!response.ok) {
