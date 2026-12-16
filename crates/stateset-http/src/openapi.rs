@@ -118,6 +118,8 @@ use crate::state::AppState;
         crate::routes::health::deep_health,
         crate::routes::health::metrics,
         crate::routes::health::version,
+        crate::routes::health::poppy_manifest,
+        crate::routes::health::oauth_protected_resource,
         // Orders
         crate::routes::orders::create_order,
         crate::routes::orders::get_order,

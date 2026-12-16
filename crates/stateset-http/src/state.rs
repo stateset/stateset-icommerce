@@ -1070,6 +1070,22 @@ impl AppState {
         })?
     }
 
+    /// Run a synchronous closure against the default engine on Tokio's blocking pool.
+    ///
+    /// Used by non-tenant health probes (`/health/ready`, `/health/deep`) so they
+    /// neither stall async workers on SQLite nor panic on PostgreSQL's sync bridge,
+    /// even when per-tenant routing is enabled.
+    pub(crate) async fn run_blocking_default<F, T>(&self, f: F) -> Result<T, HttpError>
+    where
+        F: FnOnce(&Commerce) -> Result<T, HttpError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let commerce = Arc::clone(&self.commerce);
+        tokio::task::spawn_blocking(move || f(&commerce)).await.map_err(|join_error| {
+            HttpError::InternalError(format!("blocking commerce task failed: {join_error}"))
+        })?
+    }
+
     fn next_tenant_access_tick(&self) -> u64 {
         self.tenant_access_clock.fetch_add(1, Ordering::Relaxed)
     }

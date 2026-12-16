@@ -238,7 +238,7 @@ pub struct ExportStateProofQuery {
 /// (`{ public_key_hex, signed_state_proof }`; fails closed with `400` if key unset).
 #[utoipa::path(get, operation_id = "kernel_export_state_proof", path = "/api/v1/kernel/state-proof", tag = "kernel",
     params(ExportStateProofQuery),
-    responses((status = 200, description = "Verifiable CNSA 2.0 (SHA-384) store state proof or signed envelope (Ed25519 / ML-DSA-87)", body = serde_json::Value),
+    responses((status = 200, description = "Verifiable CNSA 2.0 (SHA-384) store state proof or signed envelope (Ed25519 / ML-DSA-87)"),
         (status = 400, body = ErrorBody), (status = 500, body = ErrorBody)))]
 #[tracing::instrument(skip(state, headers))]
 pub(crate) async fn export_state_proof(
@@ -281,9 +281,9 @@ pub struct VerifyQuorumStateProofRequest {
 /// quorum-signed CNSA 2.0 (`SHA-384`) store state proof completely offline.
 #[utoipa::path(post, operation_id = "kernel_verify_quorum_state_proof", path = "/api/v1/kernel/state-proof/verify-quorum", tag = "kernel",
     request_body = VerifyQuorumStateProofRequest,
-    responses((status = 200, description = "Quorum state proof verified valid", body = serde_json::Value),
+    responses((status = 200, description = "Quorum state proof verified valid"),
         (status = 400, body = ErrorBody),
-        (status = 422, description = "Quorum state proof failed verification", body = serde_json::Value),
+        (status = 422, description = "Quorum state proof failed verification"),
         (status = 500, body = ErrorBody)))]
 #[tracing::instrument(skip(req))]
 pub(crate) async fn verify_quorum_state_proof(

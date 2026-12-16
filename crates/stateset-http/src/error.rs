@@ -172,12 +172,14 @@ const MAX_REJECTION_BODY_BYTES: usize = 8 * 1024;
 /// is re-wrapped with its status and message intact.
 pub(crate) async fn json_client_errors(response: Response) -> Response {
     let status = response.status();
-    let is_plain_text = response
+    let content_type = response
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/plain"));
-    if !status.is_client_error() || !is_plain_text {
+        .and_then(|value| value.to_str().ok());
+    let is_plain_text = content_type.is_some_and(|value| value.starts_with("text/plain"));
+    let is_non_json_timeout = status == StatusCode::REQUEST_TIMEOUT
+        && !content_type.is_some_and(|value| value.starts_with("application/json"));
+    if !status.is_client_error() || (!is_plain_text && !is_non_json_timeout) {
         return response;
     }
     let (parts, body) = response.into_parts();
@@ -186,18 +188,19 @@ pub(crate) async fn json_client_errors(response: Response) -> Response {
     };
     let code = match status {
         StatusCode::BAD_REQUEST => "bad_request",
+        StatusCode::REQUEST_TIMEOUT => "request_timeout",
         StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
         StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
         StatusCode::UNPROCESSABLE_ENTITY => "validation_error",
         _ => "client_error",
     };
-    let body = ErrorBody {
-        error: ErrorDetail {
-            code: code.to_string(),
-            message: String::from_utf8_lossy(&bytes).into_owned(),
-            invariant: None,
-        },
+    let message = if bytes.is_empty() && status == StatusCode::REQUEST_TIMEOUT {
+        "Request timed out".to_string()
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
     };
+    let body =
+        ErrorBody { error: ErrorDetail { code: code.to_string(), message, invariant: None } };
     let mut rewritten = (status, axum::Json(body)).into_response();
     // Keep response metadata other layers set (request id, CORS, rate limit).
     for (name, value) in &parts.headers {
@@ -561,5 +564,21 @@ mod tests {
         let err = HttpError::NotFound("x".into());
         let dbg = format!("{err:?}");
         assert!(dbg.contains("NotFound"));
+    }
+
+    #[tokio::test]
+    async fn empty_408_timeout_becomes_json_error() {
+        let mut raw = StatusCode::REQUEST_TIMEOUT.into_response();
+        raw.headers_mut().insert("x-request-id", "req-timeout-1".parse().unwrap());
+        let rewritten = json_client_errors(raw).await;
+        assert_eq!(rewritten.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(
+            rewritten.headers().get("x-request-id").and_then(|v| v.to_str().ok()),
+            Some("req-timeout-1")
+        );
+        let bytes = axum::body::to_bytes(rewritten.into_body(), 1024).await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["error"]["code"], "request_timeout");
+        assert_eq!(parsed["error"]["message"], "Request timed out");
     }
 }

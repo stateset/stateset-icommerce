@@ -711,14 +711,37 @@ fn compute_etag(body: &[u8]) -> String {
     format!("W/\"{hash:016x}\"")
 }
 
+/// Standard HTTP security headers applied to every response.
+///
+/// Uses `entry(...).or_insert(...)` so route-specific overrides remain possible
+/// while guaranteeing baseline MIME-sniffing, clickjacking, and referrer
+/// protection across 2xx, 304, 4xx, and 5xx responses.
+async fn security_headers(request: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers
+        .entry(HeaderName::from_static("x-content-type-options"))
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(HeaderName::from_static("x-frame-options"))
+        .or_insert(HeaderValue::from_static("DENY"));
+    headers
+        .entry(HeaderName::from_static("referrer-policy"))
+        .or_insert(HeaderValue::from_static("no-referrer"));
+    response
+}
+
 /// Determine the `Cache-Control` value based on the request path.
 ///
-/// - Health endpoints: `no-cache` (always revalidate)
+/// - Kernel audit/state-proof/budget endpoints & `/metrics`: `no-store`
+/// - Health endpoints & SSE streams: `no-cache` (always revalidate)
 /// - List endpoints (`/api/v1/<resource>`): short TTL (10s) + revalidation
 /// - Single resource (`/api/v1/<resource>/<id>`): moderate TTL (60s) + revalidation
 /// - `OpenAPI` spec: long TTL (1 hour, public)
 fn cache_control_for_path(path: &str) -> &'static str {
-    if path.starts_with("/health") || path.ends_with("/events/stream") {
+    if path == "/metrics" || path == "/api/v1/kernel" || path.starts_with("/api/v1/kernel/") {
+        "no-store"
+    } else if path.starts_with("/health") || path.ends_with("/events/stream") {
         // Health endpoints always revalidate; SSE streams must not be cached.
         "no-cache"
     } else if path.contains("/openapi.json") {
@@ -741,7 +764,10 @@ fn cache_control_for_path(path: &str) -> &'static str {
 /// Middleware that adds `ETag` and `Cache-Control` headers to GET responses,
 /// and handles `If-None-Match` conditional requests (returns 304 Not Modified).
 ///
-/// Only applied to successful GET responses with a response body.
+/// Only applied to successful GET responses with a response body. Paths whose
+/// cache policy is `no-store` (such as `/api/v1/kernel/*` and `/metrics`) bypass
+/// `ETag` generation and `304` revalidation and receive `Cache-Control: no-store`
+/// plus `Pragma: no-cache`.
 async fn http_cache(request: Request<Body>, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -775,6 +801,13 @@ async fn http_cache(request: Request<Body>, next: Next) -> Response {
         return Response::from_parts(parts, body);
     }
 
+    let cache_control = cache_control_for_path(&path);
+    if cache_control == "no-store" {
+        parts.headers.insert("cache-control", HeaderValue::from_static("no-store"));
+        parts.headers.insert("pragma", HeaderValue::from_static("no-cache"));
+        return Response::from_parts(parts, body);
+    }
+
     // Collect the body bytes
     let body_bytes = match body.collect().await {
         Ok(collected) => collected.to_bytes(),
@@ -797,7 +830,7 @@ async fn http_cache(request: Request<Body>, next: Next) -> Response {
             );
             not_modified
                 .headers_mut()
-                .insert("cache-control", HeaderValue::from_static(cache_control_for_path(&path)));
+                .insert("cache-control", HeaderValue::from_static(cache_control));
             return not_modified;
         }
     }
@@ -806,7 +839,7 @@ async fn http_cache(request: Request<Body>, next: Next) -> Response {
     parts
         .headers
         .insert("etag", HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")));
-    parts.headers.insert("cache-control", HeaderValue::from_static(cache_control_for_path(&path)));
+    parts.headers.insert("cache-control", HeaderValue::from_static(cache_control));
 
     Response::from_parts(parts, Body::from(body_bytes))
 }
@@ -866,7 +899,9 @@ pub(crate) fn apply_middleware(
         router = router.layer(propagate_id).layer(set_id);
     }
 
-    router
+    // Security response headers (outermost so 2xx, 304, 4xx, and 5xx responses
+    // all carry MIME-sniffing, framing, and referrer protection).
+    router.layer(from_fn(security_headers))
 }
 
 #[cfg(test)]
@@ -1891,6 +1926,86 @@ mod tests {
         assert!(
             response.headers().get("etag").is_none(),
             "streaming responses should not have ETags"
+        );
+    }
+
+    #[test]
+    fn cache_control_kernel_and_metrics_are_no_store() {
+        assert_eq!(cache_control_for_path("/metrics"), "no-store");
+        assert_eq!(cache_control_for_path("/api/v1/kernel/audit"), "no-store");
+        assert_eq!(cache_control_for_path("/api/v1/kernel/state-proof"), "no-store");
+        assert_eq!(cache_control_for_path("/api/v1/kernel/budgets"), "no-store");
+    }
+
+    #[tokio::test]
+    async fn http_cache_does_not_etag_or_304_no_store_kernel_routes() {
+        let app: Router<()> = Router::new()
+            .route("/api/v1/kernel/state-proof", get(|| async { r#"{"valid":true}"# }))
+            .layer(from_fn(http_cache));
+
+        let response = app
+            .oneshot(
+                Request::get("/api/v1/kernel/state-proof")
+                    .header("if-none-match", "W/\"anything\"")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            response.headers().get("pragma").and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        assert!(response.headers().get("etag").is_none(), "no-store routes must not emit ETag");
+    }
+
+    #[tokio::test]
+    async fn security_headers_attached_to_success_and_error_responses() {
+        let router = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route("/api/v1/orders", get(|| async { "[]" }));
+        let app =
+            apply_middleware(router, false, false, Some(auth_bindings("secret")), None, None, None);
+
+        let ok_resp = app
+            .clone()
+            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(
+            ok_resp.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            ok_resp.headers().get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        assert_eq!(
+            ok_resp.headers().get("referrer-policy").and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+
+        let unauth_resp =
+            app.oneshot(Request::get("/api/v1/orders").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauth_resp.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            unauth_resp.headers().get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        assert_eq!(
+            unauth_resp.headers().get("referrer-policy").and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
         );
     }
 

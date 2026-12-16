@@ -7,8 +7,8 @@
   "openapiVersion": "3.1.0",
   "title": "StateSet Commerce API",
   "version": "1.0.4",
-  "totalPaths": 410,
-  "totalOperations": 542,
+  "totalPaths": 412,
+  "totalOperations": 544,
   "totalSchemas": 499,
   "totalTags": 67,
   "methods": [
@@ -18,7 +18,7 @@
     },
     {
       "name": "GET",
-      "count": 213
+      "count": 215
     },
     {
       "name": "PATCH",
@@ -137,7 +137,7 @@
     {
       "name": "health",
       "description": "Health check endpoints",
-      "count": 5
+      "count": 7
     },
     {
       "name": "inbound_shipments",
@@ -872,6 +872,24 @@
     "ZeroValuationItemResponse"
   ],
   "operations": [
+    {
+      "path": "/.well-known/oauth-protected-resource",
+      "method": "GET",
+      "operationId": "health_oauth_protected_resource",
+      "tags": [
+        "health"
+      ],
+      "summary": "`GET /.well-known/oauth-protected-resource` — RFC 9728 `OAuth` 2.0 Protected\nResource Metadata for Meta Muse, Instinct, and `OAuth`/`DPoP` personal agents."
+    },
+    {
+      "path": "/.well-known/poppy.json",
+      "method": "GET",
+      "operationId": "health_poppy_manifest",
+      "tags": [
+        "health"
+      ],
+      "summary": "`GET /.well-known/poppy.json` — Personal Agent Protocol (Poppy v1.0)\ndiscovery manifest for Meta Muse, Instinct, and other personal AI agents."
+    },
     {
       "path": "/api/v1/a2a/credit",
       "method": "GET",

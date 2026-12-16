@@ -3,8 +3,10 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    future::Future,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
+    time::Duration,
 };
 
 use axum::{Router, middleware::from_fn_with_state};
@@ -16,7 +18,7 @@ use uuid::Uuid;
 use crate::error::HttpError;
 use crate::middleware::{self, AuthzConfig, BearerAuthBinding, RateLimitConfig};
 use crate::ownership::{OwnershipConfig, enforce_ownership};
-use crate::routes::{self, DEFAULT_REQUEST_BODY_LIMIT_BYTES};
+use crate::routes::{self, DEFAULT_REQUEST_BODY_LIMIT_BYTES, DEFAULT_REQUEST_TIMEOUT};
 use crate::state::{AppState, IpCidr, MetricsHeaderLimits};
 use crate::sweeps::{SweepConfig, spawn_background_sweeps};
 
@@ -32,6 +34,7 @@ const METRICS_X_REAL_IP_HEADER_MAX_BYTES_ENV: &str = "STATESET_HTTP_METRICS_X_RE
 const METRICS_AUTHORIZATION_HEADER_MAX_BYTES_ENV: &str =
     "STATESET_HTTP_METRICS_AUTHORIZATION_MAX_BYTES";
 const REQUEST_BODY_MAX_BYTES_ENV: &str = "STATESET_HTTP_MAX_BODY_BYTES";
+const REQUEST_TIMEOUT_SECS_ENV: &str = "STATESET_HTTP_REQUEST_TIMEOUT_SECS";
 const ALLOW_UNAUTHENTICATED_ENV: &str = "STATESET_HTTP_ALLOW_UNAUTHENTICATED";
 const REQUIRE_IDEMPOTENCY_KEYS_ENV: &str = "STATESET_HTTP_REQUIRE_IDEMPOTENCY_KEYS";
 
@@ -149,6 +152,7 @@ pub struct ServerBuilder {
     additional_api_bearer_bindings: Vec<AdditionalApiBearerBinding>,
     generated_default_token: bool,
     max_request_body_bytes: usize,
+    request_timeout: Duration,
     authz_config: Option<AuthzConfig>,
     trust_actor_headers_for_authz: bool,
     authz_allow_unmapped_routes: bool,
@@ -179,6 +183,7 @@ impl fmt::Debug for ServerBuilder {
             .field("additional_api_bearer_bindings", &self.additional_api_bearer_bindings.len())
             .field("generated_default_token", &self.generated_default_token)
             .field("max_request_body_bytes", &self.max_request_body_bytes)
+            .field("request_timeout", &self.request_timeout)
             .field("authz_enabled", &self.authz_config.is_some())
             .field("trust_actor_headers_for_authz", &self.trust_actor_headers_for_authz)
             .field("authz_allow_unmapped_routes", &self.authz_allow_unmapped_routes)
@@ -328,6 +333,7 @@ impl ServerBuilder {
             additional_api_bearer_bindings: Vec::new(),
             generated_default_token: true,
             max_request_body_bytes: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
             authz_config: None,
             trust_actor_headers_for_authz: false,
             authz_allow_unmapped_routes: false,
@@ -389,6 +395,7 @@ impl ServerBuilder {
             .with_metrics_network_policy_from_env()?
             .with_metrics_header_limits_from_env()?
             .with_request_body_limit_from_env()?
+            .with_request_timeout_from_env()?
             .with_allow_unauthenticated_from_env()?
             .with_require_idempotency_keys_from_env()
     }
@@ -679,6 +686,23 @@ impl ServerBuilder {
         Ok(self)
     }
 
+    /// Apply the request timeout (in seconds) from `STATESET_HTTP_REQUEST_TIMEOUT_SECS`.
+    pub fn with_request_timeout_from_env(self) -> Result<Self, HttpError> {
+        let timeout_secs = std::env::var(REQUEST_TIMEOUT_SECS_ENV).ok();
+        self.with_request_timeout_from_value(timeout_secs.as_deref())
+    }
+
+    fn with_request_timeout_from_value(
+        mut self,
+        timeout_secs: Option<&str>,
+    ) -> Result<Self, HttpError> {
+        if let Some(raw) = timeout_secs {
+            let secs = parse_positive_usize_env(REQUEST_TIMEOUT_SECS_ENV, raw)?;
+            self.request_timeout = Duration::from_secs(secs as u64);
+        }
+        Ok(self)
+    }
+
     /// Disable trusted proxy checks for `/metrics`.
     #[must_use]
     pub fn without_metrics_trusted_proxies(mut self) -> Self {
@@ -840,6 +864,22 @@ impl ServerBuilder {
         self.max_request_body_bytes =
             if max_request_body_bytes == 0 { 1 } else { max_request_body_bytes };
         self
+    }
+
+    /// Set the per-request handler timeout duration (defaults to 30 seconds).
+    ///
+    /// A zero duration is clamped to 1 millisecond so requests cannot fail
+    /// instantaneously due to misconfiguration.
+    #[must_use]
+    pub const fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = if timeout.is_zero() { Duration::from_millis(1) } else { timeout };
+        self
+    }
+
+    /// Return the configured per-request timeout duration.
+    #[must_use]
+    pub const fn request_timeout(&self) -> Duration {
+        self.request_timeout
     }
 
     /// Enable request authorization for `/api/v1/*` using a provided authz engine.
@@ -1045,9 +1085,12 @@ impl ServerBuilder {
         let idempotency_layer = crate::idempotency::IdempotencyLayer::new()
             .with_required_keys(self.require_idempotency_keys)
             .with_app_state(self.state.clone());
-        let mut router =
-            routes::api_router_with_idempotency(self.max_request_body_bytes, idempotency_layer)
-                .with_state(self.state);
+        let mut router = routes::api_router_with_options(
+            self.max_request_body_bytes,
+            idempotency_layer,
+            self.request_timeout,
+        )
+        .with_state(self.state);
         if let Some(ownership) = ownership {
             router = router.layer(from_fn_with_state(ownership, enforce_ownership));
         }
@@ -1063,10 +1106,23 @@ impl ServerBuilder {
         )
     }
 
-    /// Build the router and start serving HTTP requests.
+    /// Build the router and start serving HTTP requests with graceful OS signal
+    /// shutdown (`Ctrl+C` and, on Unix, `SIGTERM`).
     ///
-    /// This method will block until the server is shut down.
+    /// In-flight requests are drained and background sweeps are shut down cleanly
+    /// before this method returns.
     pub async fn serve(self) -> Result<(), HttpError> {
+        self.serve_with_shutdown(os_shutdown_signal()).await
+    }
+
+    /// Build the router and serve HTTP requests until `shutdown` resolves.
+    ///
+    /// Drains in-flight HTTP connections and stops background sweeps cleanly
+    /// before returning.
+    pub async fn serve_with_shutdown<F>(self, shutdown: F) -> Result<(), HttpError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let token = self.api_bearer_token.clone();
         let api_token_count = self.api_bearer_bindings().len();
         let metrics_token = self.state.metrics_bearer_auth_token().map(ToOwned::to_owned);
@@ -1263,6 +1319,7 @@ impl ServerBuilder {
 
         let outcome =
             axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(shutdown)
                 .await
                 .map_err(|e| HttpError::InternalError(format!("Server error: {e}")));
 
@@ -1272,6 +1329,36 @@ impl ServerBuilder {
         outcome?;
 
         Ok(())
+    }
+}
+
+async fn os_shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "failed to install Ctrl+C handler");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut stream) => {
+                let _ = stream.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => tracing::info!("received Ctrl+C, draining StateSet HTTP server"),
+        () = terminate => tracing::info!("received SIGTERM, draining StateSet HTTP server"),
     }
 }
 
@@ -2296,5 +2383,55 @@ mod tests {
             .expect_err("should reject authz configuration without actor identity source");
 
         assert!(err.to_string().contains("binding every API bearer token"));
+    }
+
+    #[test]
+    fn builder_request_timeout_and_env_parsing() {
+        let builder = ServerBuilder::new(test_commerce());
+        assert_eq!(builder.request_timeout(), DEFAULT_REQUEST_TIMEOUT);
+
+        let custom =
+            ServerBuilder::new(test_commerce()).with_request_timeout(Duration::from_secs(12));
+        assert_eq!(custom.request_timeout(), Duration::from_secs(12));
+
+        let clamped = ServerBuilder::new(test_commerce()).with_request_timeout(Duration::ZERO);
+        assert_eq!(clamped.request_timeout(), Duration::from_millis(1));
+
+        let from_env = ServerBuilder::new(test_commerce())
+            .with_request_timeout_from_value(Some("45"))
+            .expect("valid timeout secs");
+        assert_eq!(from_env.request_timeout(), Duration::from_secs(45));
+
+        assert!(
+            ServerBuilder::new(test_commerce()).with_request_timeout_from_value(Some("0")).is_err()
+        );
+        assert!(
+            ServerBuilder::new(test_commerce())
+                .with_request_timeout_from_value(Some("not-a-number"))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn serve_with_shutdown_drains_cleanly_and_stops_background_sweeps() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let builder = ServerBuilder::new(test_commerce()).bind(addr);
+        let handle = tokio::spawn(async move {
+            builder
+                .serve_with_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = tx.send(());
+
+        let result = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("graceful shutdown must complete promptly")
+            .expect("server task should not panic");
+        assert!(result.is_ok(), "serve_with_shutdown returned error: {result:?}");
     }
 }
