@@ -1,0 +1,987 @@
+/**
+ * CNSA 2.0 Post-Quantum State Proof & Quorum Offline Verifier (Server-Side)
+ *
+ * Implements bit-for-bit identical verification to `stateset-crypto` and `stateset-verify`:
+ * - Unsigned `VerifiableStateProof` (`stateset.state_proof.v1`, `sha384-jcs-v1`, GL trial balance check)
+ * - Classical Ed25519 single-signer and M-of-N quorum state proofs via `node:crypto`
+ * - Post-quantum `mldsa87-sha384` / `ed25519+mldsa87-sha384` (full 48-byte SHA-384) and legacy
+ *   `mldsa87` / `ed25519+mldsa87` verification via native `@stateset/embedded` or `@stateset/embedded-wasm`
+ * - Explicit `StateProofSecurityPolicy` enforcement (`legacy_compatible`, `post_quantum_required`, `cnsa2_strict`)
+ */
+
+import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import type {
+  GovernancePqcPosture,
+  PqcVerifierEngine,
+  StateProofSecurityPolicy,
+  StateProofVerificationOutput,
+  VerifyStateProofInput,
+} from '@/lib/governance-types';
+
+const STATE_PROOF_SCHEMA_VERSION = 'stateset.state_proof.v1';
+const STATE_PROOF_HASH_ALGORITHM = 'sha384-jcs-v1';
+const STATE_PROOF_LEAF_SEP = Buffer.from('stateset.state_proof.leaf.v1:', 'utf8');
+const STATE_PROOF_NODE_SEP = Buffer.from('stateset.state_proof.node.v1:', 'utf8');
+const STATE_PROOF_ATTEST_SEP = Buffer.from('stateset.state_proof.attest.v1:', 'utf8');
+
+type UnknownRecord = Record<string, unknown>;
+
+interface TaggedTrustedKey {
+  algorithm: 'ed25519' | 'mldsa87' | 'ed25519+mldsa87';
+  public_key_hex?: string;
+  ed25519_public_key_hex?: string;
+  mldsa87_public_key_hex?: string;
+}
+
+interface NativePqcModule {
+  vesAgileVerifyEventSignature?: (
+    algorithm: string,
+    hash: Buffer,
+    edSig: Buffer | null,
+    pqSig: Buffer,
+    edPk: Buffer | null,
+    pqPk: Buffer,
+  ) => boolean;
+  vesAgileVerifySha384Digest?: (
+    algorithm: string,
+    digest: Buffer,
+    edSig: Buffer | null,
+    pqSig: Buffer,
+    edPk: Buffer | null,
+    pqPk: Buffer,
+  ) => boolean;
+}
+
+interface WasmPqcModule {
+  verifySignedStateProofWithPolicy?: (
+    signedJson: string,
+    trustedKeyJson: string,
+    policy: string,
+  ) => {
+    valid: boolean;
+    expected_root: string;
+    actual_root: string;
+    errors: string[];
+  };
+  verifyQuorumStateProofWithPolicy?: (
+    quorumJson: string,
+    trustedKeysJson: string,
+    requiredThreshold: number,
+    policy: string,
+  ) => {
+    valid: boolean;
+    threshold: number;
+    valid_signers: string[];
+    expected_root: string;
+    actual_root: string;
+    errors: string[];
+  };
+}
+
+let cachedNativePqc: NativePqcModule | null | undefined;
+let cachedWasmPqc: WasmPqcModule | null | undefined;
+
+function getRuntimeRequire(): NodeRequire {
+  return createRequire(path.join(process.cwd(), 'package.json'));
+}
+
+function getNativePqc(): NativePqcModule | null {
+  if (cachedNativePqc !== undefined) return cachedNativePqc;
+  try {
+    const req = getRuntimeRequire();
+    const pkgName = ['@stateset', 'embedded'].join('/');
+    const mod = req(pkgName) as NativePqcModule;
+    if (typeof mod?.vesAgileVerifyEventSignature === 'function') {
+      cachedNativePqc = mod;
+      return cachedNativePqc;
+    }
+  } catch {
+    // Native binding is optional.
+  }
+  cachedNativePqc = null;
+  return null;
+}
+
+function getWasmPqc(): WasmPqcModule | null {
+  if (cachedWasmPqc !== undefined) return cachedWasmPqc;
+  const req = getRuntimeRequire();
+  const candidates: string[] = [
+    ['@stateset', 'embedded-wasm'].join('/'),
+    path.resolve(process.cwd(), 'bindings', 'wasm', 'pkg-node', 'stateset_embedded_wasm.js'),
+    path.resolve(process.cwd(), '..', 'bindings', 'wasm', 'pkg-node', 'stateset_embedded_wasm.js'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (candidate.startsWith(path.sep) && !existsSync(candidate)) continue;
+      const mod = req(candidate) as WasmPqcModule;
+      if (typeof mod?.verifyQuorumStateProofWithPolicy === 'function') {
+        cachedWasmPqc = mod;
+        return cachedWasmPqc;
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
+  cachedWasmPqc = null;
+  return null;
+}
+
+export function detectVerifierEngine(): PqcVerifierEngine {
+  const native = getNativePqc();
+  if (native && typeof native.vesAgileVerifySha384Digest === 'function') {
+    return 'native';
+  }
+  if (getWasmPqc()) {
+    return 'wasm';
+  }
+  return 'classical-only';
+}
+
+export function isCnsa2StrictEnvEnabled(): boolean {
+  const profile = (process.env.STATESET_SECURITY_PROFILE ?? '').trim().toLowerCase();
+  const strictFlag = (process.env.STATESET_KERNEL_CNSA2_STRICT ?? '').trim().toLowerCase();
+  const globalStrict = (process.env.STATESET_CNSA2_STRICT ?? '').trim().toLowerCase();
+  return (
+    profile === 'cnsa-2.0' ||
+    profile === 'cnsa2' ||
+    profile === 'cnsa2_strict' ||
+    strictFlag === '1' ||
+    strictFlag === 'true' ||
+    globalStrict === '1' ||
+    globalStrict === 'true'
+  );
+}
+
+export function getGovernancePqcPosture(): GovernancePqcPosture {
+  const strictMode = isCnsa2StrictEnvEnabled();
+  const verifierEngine = detectVerifierEngine();
+  return {
+    strictMode,
+    defaultPolicy: strictMode ? 'cnsa2_strict' : 'legacy_compatible',
+    verifierEngine,
+    postQuantumAvailable: verifierEngine !== 'classical-only',
+    hashAlgorithm: 'sha384-jcs-v1',
+    signatureSuites: strictMode
+      ? ['mldsa87-sha384', 'ed25519+mldsa87-sha384']
+      : ['mldsa87-sha384', 'ed25519+mldsa87-sha384', 'ed25519'],
+    kemSuite: 'ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM',
+  };
+}
+
+export function parseSecurityPolicy(raw?: string): StateProofSecurityPolicy | null {
+  if (!raw) return 'legacy_compatible';
+  switch (raw.trim().toLowerCase()) {
+    case 'legacy':
+    case 'legacy_compatible':
+    case 'legacy-compatible':
+      return 'legacy_compatible';
+    case 'pq':
+    case 'pqc':
+    case 'post_quantum_required':
+    case 'post-quantum-required':
+      return 'post_quantum_required';
+    case 'cnsa2':
+    case 'cnsa-2.0':
+    case 'cnsa2_strict':
+    case 'cnsa2-strict':
+      return 'cnsa2_strict';
+    default:
+      return null;
+  }
+}
+
+export function policyAllowsSignatureAlgorithm(
+  policy: StateProofSecurityPolicy,
+  algorithm: string,
+): boolean {
+  if (policy === 'legacy_compatible') {
+    return (
+      algorithm === 'ed25519' ||
+      algorithm === 'mldsa87' ||
+      algorithm === 'ed25519+mldsa87' ||
+      algorithm === 'mldsa87-sha384' ||
+      algorithm === 'ed25519+mldsa87-sha384'
+    );
+  }
+  if (policy === 'post_quantum_required') {
+    return (
+      algorithm === 'mldsa87' ||
+      algorithm === 'ed25519+mldsa87' ||
+      algorithm === 'mldsa87-sha384' ||
+      algorithm === 'ed25519+mldsa87-sha384'
+    );
+  }
+  return algorithm === 'mldsa87-sha384' || algorithm === 'ed25519+mldsa87-sha384';
+}
+
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  if (value !== null && typeof value === 'object') {
+    const obj = value as UnknownRecord;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`)
+      .join(',')}}`;
+  }
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) {
+    throw new Error('Value has no canonical JSON representation');
+  }
+  return encoded;
+}
+
+export function computeStateProofLeafSha384(
+  domain: string,
+  recordCount: number,
+  summary: unknown,
+): string {
+  const canonical = canonicalJson({
+    domain,
+    record_count: recordCount,
+    summary,
+  });
+  return createHash('sha384')
+    .update(STATE_PROOF_LEAF_SEP)
+    .update(Buffer.from(canonical, 'utf8'))
+    .digest('hex');
+}
+
+export function computeStateProofMerkleRootSha384(
+  leaves: Array<{ domain: string; checksum_sha384: string }>,
+): string {
+  if (!Array.isArray(leaves) || leaves.length === 0) {
+    return createHash('sha384')
+      .update(STATE_PROOF_NODE_SEP)
+      .update(Buffer.from('empty', 'utf8'))
+      .digest('hex');
+  }
+  let level = leaves.map((leaf) => {
+    if (typeof leaf.checksum_sha384 !== 'string' || !/^[0-9a-f]{96}$/i.test(leaf.checksum_sha384)) {
+      throw new Error(`leaf ${leaf.domain} checksum must be 96-char hex SHA-384`);
+    }
+    return Buffer.from(leaf.checksum_sha384, 'hex');
+  });
+  while (level.length > 1) {
+    const next: Buffer[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      const left = level[i];
+      const right = level[i + 1] ?? left;
+      next.push(createHash('sha384').update(STATE_PROOF_NODE_SEP).update(left).update(right).digest());
+    }
+    level = next;
+  }
+  return level[0].toString('hex');
+}
+
+function normalizeDecimalForCompare(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(raw.trim())) return null;
+  const s = raw.trim();
+  const neg = s.startsWith('-');
+  const [intPartRaw, fracRaw = ''] = (neg ? s.slice(1) : s).split('.');
+  const intPart = intPartRaw.replace(/^0+(?=\d)/, '');
+  const fracPart = fracRaw.replace(/0+$/, '');
+  const normalized = fracPart ? `${intPart}.${fracPart}` : intPart;
+  return normalized === '0' ? '0' : `${neg ? '-' : ''}${normalized}`;
+}
+
+function verifyUnsignedStateProof(proof: UnknownRecord): {
+  valid: boolean;
+  expectedRoot: string;
+  actualRoot: string;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  if (proof.schema_version !== STATE_PROOF_SCHEMA_VERSION) {
+    errors.push(
+      `unsupported schema_version: expected ${STATE_PROOF_SCHEMA_VERSION}, got ${String(proof.schema_version)}`,
+    );
+  }
+  if (proof.hash_algorithm !== STATE_PROOF_HASH_ALGORITHM) {
+    errors.push(
+      `unsupported hash_algorithm: expected ${STATE_PROOF_HASH_ALGORITHM}, got ${String(proof.hash_algorithm)}`,
+    );
+  }
+  if (proof.audit_chain_valid === false) {
+    errors.push('embedded kernel audit chain reports invalid=true');
+  }
+
+  const leaves = Array.isArray(proof.leaves) ? (proof.leaves as UnknownRecord[]) : [];
+  if (leaves.length === 0) {
+    errors.push('state proof contains no domain leaves');
+  }
+
+  let prevDomain: string | null = null;
+  for (const leaf of leaves) {
+    const domain = typeof leaf?.domain === 'string' ? leaf.domain : '';
+    const recordCount = typeof leaf?.record_count === 'number' ? leaf.record_count : -1;
+    const checksum = typeof leaf?.checksum_sha384 === 'string' ? leaf.checksum_sha384 : '';
+    if (!domain) {
+      errors.push('leaf missing domain name');
+      continue;
+    }
+    if (prevDomain !== null && domain <= prevDomain) {
+      errors.push(`leaves not strictly sorted by domain (${prevDomain} >= ${domain})`);
+    }
+    prevDomain = domain;
+
+    const recomputed = computeStateProofLeafSha384(domain, recordCount, leaf.summary);
+    if (recomputed !== checksum) {
+      errors.push(`leaf ${domain} SHA-384 checksum mismatch`);
+    }
+
+    if (domain === 'gl_trial_balance' && leaf.summary && typeof leaf.summary === 'object') {
+      const summary = leaf.summary as UnknownRecord;
+      const debits = normalizeDecimalForCompare(summary.total_debits);
+      const credits = normalizeDecimalForCompare(summary.total_credits);
+      if (debits === null || credits === null) {
+        errors.push('gl_trial_balance leaf missing valid decimal total_debits/total_credits');
+      } else if (debits !== credits) {
+        errors.push(
+          `general ledger trial balance out of balance: debits (${String(summary.total_debits)}) != credits (${String(summary.total_credits)})`,
+        );
+      }
+    }
+  }
+
+  const expectedRoot = typeof proof.merkle_root_sha384 === 'string' ? proof.merkle_root_sha384 : '';
+  let actualRoot = '';
+  try {
+    actualRoot = computeStateProofMerkleRootSha384(
+      leaves.map((leaf) => ({
+        domain: String(leaf?.domain ?? ''),
+        checksum_sha384: String(leaf?.checksum_sha384 ?? ''),
+      })),
+    );
+    if (actualRoot !== expectedRoot) {
+      errors.push(`merkle_root_sha384 mismatch: expected ${expectedRoot}, computed ${actualRoot}`);
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+
+  return {
+    valid: errors.length === 0,
+    expectedRoot,
+    actualRoot,
+    errors,
+  };
+}
+
+function stateProofSigningBytes(proof: UnknownRecord, signerId: string, signedAt: string): Buffer {
+  const canonical = canonicalJson({
+    schema_version: proof.schema_version,
+    hash_algorithm: proof.hash_algorithm,
+    store_id: proof.store_id ?? null,
+    merkle_root_sha384: proof.merkle_root_sha384,
+    audit_chain_head: proof.audit_chain_head ?? null,
+    audit_chain_entries: proof.audit_chain_entries,
+    signer_id: signerId,
+    signed_at: signedAt,
+  });
+  return Buffer.concat([STATE_PROOF_ATTEST_SEP, Buffer.from(canonical, 'utf8')]);
+}
+
+function verifyEd25519Attestation(
+  proof: UnknownRecord,
+  signerId: string,
+  signedAt: string,
+  signatureHex: string,
+  publicKeyHex: string,
+): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(publicKeyHex) || !/^[0-9a-f]{128}$/i.test(signatureHex)) {
+    return false;
+  }
+  try {
+    const msg = stateProofSigningBytes(proof, signerId, signedAt);
+    const der = Buffer.concat([
+      Buffer.from('302a300506032b6570032100', 'hex'),
+      Buffer.from(publicKeyHex, 'hex'),
+    ]);
+    return cryptoVerify(
+      null,
+      msg,
+      createPublicKey({ key: der, format: 'der', type: 'spki' }),
+      Buffer.from(signatureHex, 'hex'),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function normalizeTrustedKey(entry: unknown): TaggedTrustedKey | null {
+  if (typeof entry === 'string') {
+    const trimmed = entry.trim();
+    if (/^[0-9a-f]{64}$/i.test(trimmed)) {
+      return { algorithm: 'ed25519', public_key_hex: trimmed };
+    }
+    if (/^[0-9a-f]{5184}$/i.test(trimmed)) {
+      return { algorithm: 'mldsa87', public_key_hex: trimmed };
+    }
+    return null;
+  }
+  if (!entry || typeof entry !== 'object') return null;
+  const obj = entry as UnknownRecord;
+  if (obj.algorithm === 'ed25519' && typeof obj.public_key_hex === 'string') {
+    return { algorithm: 'ed25519', public_key_hex: obj.public_key_hex };
+  }
+  if (
+    (obj.algorithm === 'mldsa87' || obj.algorithm === 'mldsa87-sha384') &&
+    typeof obj.public_key_hex === 'string'
+  ) {
+    return { algorithm: 'mldsa87', public_key_hex: obj.public_key_hex };
+  }
+  if (
+    (obj.algorithm === 'ed25519+mldsa87' || obj.algorithm === 'ed25519+mldsa87-sha384') &&
+    typeof obj.ed25519_public_key_hex === 'string' &&
+    typeof obj.mldsa87_public_key_hex === 'string'
+  ) {
+    return {
+      algorithm: 'ed25519+mldsa87',
+      ed25519_public_key_hex: obj.ed25519_public_key_hex,
+      mldsa87_public_key_hex: obj.mldsa87_public_key_hex,
+    };
+  }
+  return null;
+}
+
+function isEvenHex(str: unknown): str is string {
+  return typeof str === 'string' && str.length > 0 && str.length % 2 === 0 && /^[0-9a-f]+$/i.test(str);
+}
+
+function verifyPqcAttestationNative(
+  native: NativePqcModule,
+  proof: UnknownRecord,
+  signerId: string,
+  signedAt: string,
+  algorithm: string,
+  sigHex: string,
+  key: TaggedTrustedKey,
+): boolean | null {
+  const sha384 = createHash('sha384').update(stateProofSigningBytes(proof, signerId, signedAt)).digest();
+  if (algorithm === 'mldsa87-sha384') {
+    if (key.algorithm !== 'mldsa87' || !isEvenHex(sigHex) || !isEvenHex(key.public_key_hex)) {
+      return false;
+    }
+    if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
+    return Boolean(
+      native.vesAgileVerifySha384Digest(
+        'mldsa87-sha384',
+        sha384,
+        null,
+        Buffer.from(sigHex, 'hex'),
+        null,
+        Buffer.from(key.public_key_hex, 'hex'),
+      ),
+    );
+  }
+  if (algorithm === 'ed25519+mldsa87-sha384') {
+    if (
+      key.algorithm !== 'ed25519+mldsa87' ||
+      !isEvenHex(sigHex) ||
+      sigHex.length <= 128 ||
+      !/^[0-9a-f]{64}$/i.test(key.ed25519_public_key_hex ?? '') ||
+      !isEvenHex(key.mldsa87_public_key_hex)
+    ) {
+      return false;
+    }
+    if (typeof native.vesAgileVerifySha384Digest !== 'function') return null;
+    return Boolean(
+      native.vesAgileVerifySha384Digest(
+        'ed25519+mldsa87-sha384',
+        sha384,
+        Buffer.from(sigHex.slice(0, 128), 'hex'),
+        Buffer.from(sigHex.slice(128), 'hex'),
+        Buffer.from(key.ed25519_public_key_hex!, 'hex'),
+        Buffer.from(key.mldsa87_public_key_hex, 'hex'),
+      ),
+    );
+  }
+  if (typeof native.vesAgileVerifyEventSignature !== 'function') return null;
+  const digest32 = sha384.subarray(0, 32);
+  if (algorithm === 'mldsa87') {
+    if (key.algorithm !== 'mldsa87' || !isEvenHex(sigHex) || !isEvenHex(key.public_key_hex)) {
+      return false;
+    }
+    return Boolean(
+      native.vesAgileVerifyEventSignature(
+        'mldsa87',
+        digest32,
+        null,
+        Buffer.from(sigHex, 'hex'),
+        null,
+        Buffer.from(key.public_key_hex, 'hex'),
+      ),
+    );
+  }
+  if (algorithm === 'ed25519+mldsa87') {
+    if (
+      key.algorithm !== 'ed25519+mldsa87' ||
+      !isEvenHex(sigHex) ||
+      sigHex.length <= 128 ||
+      !/^[0-9a-f]{64}$/i.test(key.ed25519_public_key_hex ?? '') ||
+      !isEvenHex(key.mldsa87_public_key_hex)
+    ) {
+      return false;
+    }
+    return Boolean(
+      native.vesAgileVerifyEventSignature(
+        'ed25519+mldsa87',
+        digest32,
+        Buffer.from(sigHex.slice(0, 128), 'hex'),
+        Buffer.from(sigHex.slice(128), 'hex'),
+        Buffer.from(key.ed25519_public_key_hex!, 'hex'),
+        Buffer.from(key.mldsa87_public_key_hex, 'hex'),
+      ),
+    );
+  }
+  return false;
+}
+
+function parseOptionalJsonOrHex(raw?: string): unknown {
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (/^[0-9a-f]+$/i.test(trimmed)) return trimmed;
+  return JSON.parse(trimmed);
+}
+
+/**
+ * Verify an unsigned, single-signer, or M-of-N quorum CNSA 2.0 state proof offline
+ * under an explicit `StateProofSecurityPolicy`.
+ */
+export function verifyStateProofOfflineAdmin(
+  input: VerifyStateProofInput,
+): StateProofVerificationOutput {
+  const verifierEngine = detectVerifierEngine();
+  const parsedPolicy = parseSecurityPolicy(input.securityPolicy);
+  if (!parsedPolicy) {
+    return {
+      mode: 'unsigned',
+      valid: false,
+      securityPolicy: 'legacy_compatible',
+      verifierEngine,
+      storeId: null,
+      hashAlgorithm: null,
+      expectedRoot: '',
+      actualRoot: '',
+      signerId: null,
+      threshold: null,
+      validSigners: [],
+      errors: [
+        `Unsupported security policy '${String(input.securityPolicy)}' (expected legacy_compatible, post_quantum_required, or cnsa2_strict)`,
+      ],
+    };
+  }
+
+  let parsedDoc: UnknownRecord;
+  try {
+    const candidate = JSON.parse(input.documentJson);
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      throw new Error('Document must be a JSON object');
+    }
+    parsedDoc = candidate as UnknownRecord;
+  } catch (err) {
+    return {
+      mode: 'unsigned',
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      storeId: null,
+      hashAlgorithm: null,
+      expectedRoot: '',
+      actualRoot: '',
+      signerId: null,
+      threshold: null,
+      validSigners: [],
+      errors: [err instanceof Error ? `Invalid proof JSON: ${err.message}` : 'Invalid proof JSON'],
+    };
+  }
+
+  let parsedTrustedKeys: unknown = null;
+  try {
+    parsedTrustedKeys = parseOptionalJsonOrHex(input.trustedKeysJson);
+  } catch (err) {
+    return {
+      mode: 'unsigned',
+      valid: false,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      storeId: null,
+      hashAlgorithm: null,
+      expectedRoot: '',
+      actualRoot: '',
+      signerId: null,
+      threshold: null,
+      validSigners: [],
+      errors: [
+        err instanceof Error
+          ? `Invalid trusted keys JSON: ${err.message}`
+          : 'Invalid trusted keys JSON',
+      ],
+    };
+  }
+
+  // 1. Quorum proof (raw QuorumSignedStateProof or wrapper { quorum_state_proof, trusted_pqc_keys | trusted_keys })
+  const quorumCandidate =
+    parsedDoc.quorum_state_proof && typeof parsedDoc.quorum_state_proof === 'object'
+      ? (parsedDoc.quorum_state_proof as UnknownRecord)
+      : Array.isArray(parsedDoc.signatures) && parsedDoc.proof
+        ? parsedDoc
+        : null;
+
+  if (quorumCandidate && quorumCandidate.proof && typeof quorumCandidate.proof === 'object') {
+    const proof = quorumCandidate.proof as UnknownRecord;
+    const storeId = typeof proof.store_id === 'string' ? proof.store_id : null;
+    const hashAlgorithm = typeof proof.hash_algorithm === 'string' ? proof.hash_algorithm : null;
+    const rawKeyMap =
+      (parsedTrustedKeys && typeof parsedTrustedKeys === 'object'
+        ? (parsedTrustedKeys as UnknownRecord)
+        : null) ??
+      (parsedDoc.trusted_pqc_keys && typeof parsedDoc.trusted_pqc_keys === 'object'
+        ? (parsedDoc.trusted_pqc_keys as UnknownRecord)
+        : null) ??
+      (parsedDoc.trusted_keys && typeof parsedDoc.trusted_keys === 'object'
+        ? (parsedDoc.trusted_keys as UnknownRecord)
+        : null) ??
+      {};
+
+    const unwrappedKeys =
+      rawKeyMap.trusted_pqc_keys && typeof rawKeyMap.trusted_pqc_keys === 'object'
+        ? (rawKeyMap.trusted_pqc_keys as UnknownRecord)
+        : rawKeyMap;
+
+    const normalizedMap: Record<string, TaggedTrustedKey> = {};
+    for (const [signerId, rawKey] of Object.entries(unwrappedKeys)) {
+      const normalized = normalizeTrustedKey(rawKey);
+      if (normalized) normalizedMap[signerId] = normalized;
+    }
+
+    const requiredThreshold =
+      typeof input.requiredThreshold === 'number' && Number.isInteger(input.requiredThreshold)
+        ? input.requiredThreshold
+        : typeof parsedDoc.required_threshold === 'number'
+          ? parsedDoc.required_threshold
+          : typeof quorumCandidate.threshold === 'number'
+            ? quorumCandidate.threshold
+            : 2;
+
+    const wasm = getWasmPqc();
+    if (wasm && typeof wasm.verifyQuorumStateProofWithPolicy === 'function') {
+      try {
+        const res = wasm.verifyQuorumStateProofWithPolicy(
+          JSON.stringify(quorumCandidate),
+          JSON.stringify(normalizedMap),
+          requiredThreshold,
+          parsedPolicy,
+        );
+        return {
+          mode: 'quorum',
+          valid: res.valid === true,
+          securityPolicy: parsedPolicy,
+          verifierEngine: 'wasm',
+          storeId,
+          hashAlgorithm,
+          expectedRoot: res.expected_root ?? '',
+          actualRoot: res.actual_root ?? '',
+          signerId: null,
+          threshold: res.threshold ?? requiredThreshold,
+          validSigners: Array.isArray(res.valid_signers) ? res.valid_signers : [],
+          errors: Array.isArray(res.errors) ? res.errors : [],
+        };
+      } catch (err) {
+        const base = verifyUnsignedStateProof(proof);
+        return {
+          mode: 'quorum',
+          valid: false,
+          securityPolicy: parsedPolicy,
+          verifierEngine: 'wasm',
+          storeId,
+          hashAlgorithm,
+          expectedRoot: base.expectedRoot,
+          actualRoot: base.actualRoot,
+          signerId: null,
+          threshold: requiredThreshold,
+          validSigners: [],
+          errors: [...base.errors, err instanceof Error ? err.message : String(err)],
+        };
+      }
+    }
+
+    // Fallback: native PQC + node:crypto Ed25519
+    const base = verifyUnsignedStateProof(proof);
+    const errors = [...base.errors];
+    const validSigners: string[] = [];
+    const seen = new Set<string>();
+    const sigs = Array.isArray(quorumCandidate.signatures)
+      ? (quorumCandidate.signatures as UnknownRecord[])
+      : [];
+    const native = getNativePqc();
+
+    if (requiredThreshold < 1) {
+      errors.push('requiredThreshold must be a positive integer');
+    }
+    if ((typeof quorumCandidate.threshold === 'number' ? quorumCandidate.threshold : 0) < requiredThreshold) {
+      errors.push(
+        `proof threshold ${String(quorumCandidate.threshold ?? 0)} is below required threshold ${requiredThreshold}`,
+      );
+    }
+
+    for (const entry of sigs) {
+      const signerId = typeof entry?.signer_id === 'string' ? entry.signer_id : '';
+      const algorithm = typeof entry?.signature_algorithm === 'string' ? entry.signature_algorithm : '';
+      const signatureHex = typeof entry?.signature_hex === 'string' ? entry.signature_hex : '';
+      const signedAt = typeof entry?.signed_at === 'string' ? entry.signed_at : '';
+      if (!signerId.trim()) {
+        errors.push('quorum signature entry missing signer_id');
+        continue;
+      }
+      if (seen.has(signerId)) {
+        errors.push(`duplicate signer attestation for ${signerId}`);
+        continue;
+      }
+      seen.add(signerId);
+      if (!policyAllowsSignatureAlgorithm(parsedPolicy, algorithm)) {
+        errors.push(
+          `signer ${signerId} uses algorithm '${algorithm}' which violates security policy ${parsedPolicy}`,
+        );
+        continue;
+      }
+      const key = normalizedMap[signerId];
+      if (!key) continue;
+
+      if (algorithm === 'ed25519') {
+        if (key.algorithm === 'ed25519' && key.public_key_hex) {
+          if (verifyEd25519Attestation(proof, signerId, signedAt, signatureHex, key.public_key_hex)) {
+            validSigners.push(signerId);
+          } else {
+            errors.push(`ed25519 signature verification failed for signer ${signerId}`);
+          }
+        } else {
+          errors.push(`trusted key for ${signerId} is not an Ed25519 key`);
+        }
+        continue;
+      }
+
+      if (!native) {
+        errors.push(
+          `post-quantum verification for signer ${signerId} (${algorithm}) requires @stateset/embedded or @stateset/embedded-wasm`,
+        );
+        continue;
+      }
+      const ok = verifyPqcAttestationNative(native, proof, signerId, signedAt, algorithm, signatureHex, key);
+      if (ok === true) {
+        validSigners.push(signerId);
+      } else {
+        errors.push(`${algorithm} signature verification failed for signer ${signerId}`);
+      }
+    }
+
+    if (validSigners.length < requiredThreshold) {
+      errors.push(
+        `quorum not met: ${validSigners.length} valid trusted signer(s) < required threshold ${requiredThreshold}`,
+      );
+    }
+
+    return {
+      mode: 'quorum',
+      valid: errors.length === 0,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      storeId,
+      hashAlgorithm,
+      expectedRoot: base.expectedRoot,
+      actualRoot: base.actualRoot,
+      signerId: null,
+      threshold: requiredThreshold,
+      validSigners,
+      errors,
+    };
+  }
+
+  // 2. Single-signer SignedStateProof (raw or wrapper { signed_state_proof, public_key_hex })
+  const signedCandidate =
+    parsedDoc.signed_state_proof && typeof parsedDoc.signed_state_proof === 'object'
+      ? (parsedDoc.signed_state_proof as UnknownRecord)
+      : typeof parsedDoc.signature_algorithm === 'string' && parsedDoc.proof
+        ? parsedDoc
+        : null;
+
+  if (signedCandidate && signedCandidate.proof && typeof signedCandidate.proof === 'object') {
+    const proof = signedCandidate.proof as UnknownRecord;
+    const storeId = typeof proof.store_id === 'string' ? proof.store_id : null;
+    const hashAlgorithm = typeof proof.hash_algorithm === 'string' ? proof.hash_algorithm : null;
+    const signerId = typeof signedCandidate.signer_id === 'string' ? signedCandidate.signer_id : null;
+    const algorithm =
+      typeof signedCandidate.signature_algorithm === 'string'
+        ? signedCandidate.signature_algorithm
+        : '';
+    const signatureHex =
+      typeof signedCandidate.signature_hex === 'string' ? signedCandidate.signature_hex : '';
+    const signedAt = typeof signedCandidate.signed_at === 'string' ? signedCandidate.signed_at : '';
+
+    const rawKeyCandidate =
+      parsedTrustedKeys ??
+      (typeof parsedDoc.ed25519_public_key_hex === 'string' &&
+      typeof parsedDoc.mldsa87_public_key_hex === 'string'
+        ? {
+            algorithm: 'ed25519+mldsa87',
+            ed25519_public_key_hex: parsedDoc.ed25519_public_key_hex,
+            mldsa87_public_key_hex: parsedDoc.mldsa87_public_key_hex,
+          }
+        : parsedDoc.public_key_hex);
+    const normalizedKey = normalizeTrustedKey(rawKeyCandidate);
+    const base = verifyUnsignedStateProof(proof);
+
+    if (!policyAllowsSignatureAlgorithm(parsedPolicy, algorithm)) {
+      return {
+        mode: 'signed',
+        valid: false,
+        securityPolicy: parsedPolicy,
+        verifierEngine,
+        storeId,
+        hashAlgorithm,
+        expectedRoot: base.expectedRoot,
+        actualRoot: base.actualRoot,
+        signerId,
+        threshold: null,
+        validSigners: [],
+        errors: [
+          ...base.errors,
+          `signature algorithm '${algorithm}' violates security policy ${parsedPolicy}`,
+        ],
+      };
+    }
+
+    if (!normalizedKey) {
+      return {
+        mode: 'signed',
+        valid: false,
+        securityPolicy: parsedPolicy,
+        verifierEngine,
+        storeId,
+        hashAlgorithm,
+        expectedRoot: base.expectedRoot,
+        actualRoot: base.actualRoot,
+        signerId,
+        threshold: null,
+        validSigners: [],
+        errors: [...base.errors, 'provide a trusted verifying key (hex or QuorumTrustedKey JSON)'],
+      };
+    }
+
+    if (algorithm === 'ed25519') {
+      const errors = [...base.errors];
+      if (normalizedKey.algorithm !== 'ed25519' || !normalizedKey.public_key_hex) {
+        errors.push(`trusted key algorithm '${normalizedKey.algorithm}' does not match ed25519`);
+      } else if (
+        !signerId ||
+        !signedAt ||
+        !verifyEd25519Attestation(proof, signerId, signedAt, signatureHex, normalizedKey.public_key_hex)
+      ) {
+        errors.push('ed25519 state proof signature verification failed');
+      }
+      return {
+        mode: 'signed',
+        valid: errors.length === 0,
+        securityPolicy: parsedPolicy,
+        verifierEngine,
+        storeId,
+        hashAlgorithm,
+        expectedRoot: base.expectedRoot,
+        actualRoot: base.actualRoot,
+        signerId,
+        threshold: null,
+        validSigners: errors.length === 0 && signerId ? [signerId] : [],
+        errors,
+      };
+    }
+
+    const wasm = getWasmPqc();
+    if (wasm && typeof wasm.verifySignedStateProofWithPolicy === 'function') {
+      try {
+        const res = wasm.verifySignedStateProofWithPolicy(
+          JSON.stringify(signedCandidate),
+          JSON.stringify(normalizedKey),
+          parsedPolicy,
+        );
+        return {
+          mode: 'signed',
+          valid: res.valid === true,
+          securityPolicy: parsedPolicy,
+          verifierEngine: 'wasm',
+          storeId,
+          hashAlgorithm,
+          expectedRoot: res.expected_root ?? base.expectedRoot,
+          actualRoot: res.actual_root ?? base.actualRoot,
+          signerId,
+          threshold: null,
+          validSigners: res.valid === true && signerId ? [signerId] : [],
+          errors: Array.isArray(res.errors) ? res.errors : [],
+        };
+      } catch (err) {
+        return {
+          mode: 'signed',
+          valid: false,
+          securityPolicy: parsedPolicy,
+          verifierEngine: 'wasm',
+          storeId,
+          hashAlgorithm,
+          expectedRoot: base.expectedRoot,
+          actualRoot: base.actualRoot,
+          signerId,
+          threshold: null,
+          validSigners: [],
+          errors: [...base.errors, err instanceof Error ? err.message : String(err)],
+        };
+      }
+    }
+
+    const errors = [...base.errors];
+    const native = getNativePqc();
+    if (!native) {
+      errors.push(
+        `post-quantum verification for '${algorithm}' requires @stateset/embedded or @stateset/embedded-wasm`,
+      );
+    } else if (
+      !signerId ||
+      verifyPqcAttestationNative(native, proof, signerId, signedAt, algorithm, signatureHex, normalizedKey) !== true
+    ) {
+      errors.push(`${algorithm} state proof signature verification failed`);
+    }
+    return {
+      mode: 'signed',
+      valid: errors.length === 0,
+      securityPolicy: parsedPolicy,
+      verifierEngine,
+      storeId,
+      hashAlgorithm,
+      expectedRoot: base.expectedRoot,
+      actualRoot: base.actualRoot,
+      signerId,
+      threshold: null,
+      validSigners: errors.length === 0 && signerId ? [signerId] : [],
+      errors,
+    };
+  }
+
+  // 3. Unsigned VerifiableStateProof
+  const base = verifyUnsignedStateProof(parsedDoc);
+  return {
+    mode: 'unsigned',
+    valid: base.valid,
+    securityPolicy: parsedPolicy,
+    verifierEngine,
+    storeId: typeof parsedDoc.store_id === 'string' ? parsedDoc.store_id : null,
+    hashAlgorithm: typeof parsedDoc.hash_algorithm === 'string' ? parsedDoc.hash_algorithm : null,
+    expectedRoot: base.expectedRoot,
+    actualRoot: base.actualRoot,
+    signerId: null,
+    threshold: null,
+    validSigners: [],
+    errors: base.errors,
+  };
+}

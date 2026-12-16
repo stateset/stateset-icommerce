@@ -19,6 +19,9 @@ const exportGovernanceAuditBundle = vi.fn();
 const verifyGovernanceAuditBundle = vi.fn();
 const getGovernanceBudgetCommitments = vi.fn();
 const provisionGovernanceBudget = vi.fn();
+const getGovernancePqcPostureAction = vi.fn();
+const exportGovernanceStateProof = vi.fn();
+const verifyGovernanceStateProof = vi.fn();
 
 vi.mock('@/app/actions/governance', () => ({
   getGovernanceOverview: vi.fn(),
@@ -26,6 +29,9 @@ vi.mock('@/app/actions/governance', () => ({
   verifyGovernanceAuditBundle: (...args: unknown[]) => verifyGovernanceAuditBundle(...args),
   getGovernanceBudgetCommitments: (...args: unknown[]) => getGovernanceBudgetCommitments(...args),
   provisionGovernanceBudget: (...args: unknown[]) => provisionGovernanceBudget(...args),
+  getGovernancePqcPostureAction: (...args: unknown[]) => getGovernancePqcPostureAction(...args),
+  exportGovernanceStateProof: (...args: unknown[]) => exportGovernanceStateProof(...args),
+  verifyGovernanceStateProof: (...args: unknown[]) => verifyGovernanceStateProof(...args),
 }));
 
 import GovernanceClient from '@/components/governance/governance-client';
@@ -83,6 +89,15 @@ const sampleOverview = {
 };
 
 function mockOverview(refetch = vi.fn()) {
+  getGovernancePqcPostureAction.mockResolvedValue({
+    strictMode: true,
+    defaultPolicy: 'cnsa2_strict',
+    verifierEngine: 'wasm',
+    postQuantumAvailable: true,
+    hashAlgorithm: 'sha384-jcs-v1',
+    signatureSuites: ['mldsa87-sha384', 'ed25519+mldsa87-sha384'],
+    kemSuite: 'ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM',
+  });
   useEmbeddedDataMock.mockReturnValue({
     data: sampleOverview,
     isLoading: false,
@@ -93,7 +108,7 @@ function mockOverview(refetch = vi.fn()) {
 }
 
 describe('GovernanceClient', () => {
-  it('renders engine telemetry, verified audit chain status, and exact-decimal budgets', () => {
+  it('renders engine telemetry, verified audit chain status, and exact-decimal budgets', async () => {
     mockOverview();
     render(<GovernanceClient />);
 
@@ -102,6 +117,9 @@ describe('GovernanceClient', () => {
     expect(screen.getByText('8 sealed')).toBeInTheDocument();
     expect(screen.getByText('budget:ops:2026')).toBeInTheDocument();
     expect(screen.getByText('374.50 USD')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText(/CNSA 2\.0 Strict$/i)).toBeInTheDocument();
+    });
   });
 
   it('exports a portable bundle and verifies tampered vs valid results offline', async () => {
@@ -217,6 +235,50 @@ describe('GovernanceClient', () => {
         expect.objectContaining({ budgetId: 'budget:new:1', apply: true }),
       );
       expect(refetch).toHaveBeenCalled();
+    });
+  });
+
+  it('exports and verifies CNSA 2.0 SHA-384 state proofs and quorums under cnsa2_strict', async () => {
+    mockOverview();
+    exportGovernanceStateProof.mockResolvedValue(
+      '{"schema_version":"stateset.state_proof.v1","hash_algorithm":"sha384-jcs-v1"}',
+    );
+    verifyGovernanceStateProof.mockResolvedValue({
+      mode: 'quorum',
+      valid: true,
+      securityPolicy: 'cnsa2_strict',
+      verifierEngine: 'wasm',
+      storeId: 'store:prod',
+      hashAlgorithm: 'sha384-jcs-v1',
+      expectedRoot: 'a'.repeat(96),
+      actualRoot: 'a'.repeat(96),
+      signerId: null,
+      threshold: 2,
+      validSigners: ['cfo@stateset.example', 'auditor@stateset.example'],
+      errors: [],
+    });
+
+    render(<GovernanceClient />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/CNSA 2\.0 Strict$/i)).toBeInTheDocument();
+      expect(screen.getByText(/PQC Engine: wasm/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Export SHA-384 state proof/i }));
+    await waitFor(() => {
+      expect(exportGovernanceStateProof).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Verify state proof offline/i }));
+    await waitFor(() => {
+      expect(verifyGovernanceStateProof).toHaveBeenCalledWith(
+        expect.objectContaining({ securityPolicy: 'cnsa2_strict', requiredThreshold: 2 }),
+      );
+      expect(screen.getByText(/Proof Valid/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Verified signers \(2\/2\): cfo@stateset\.example, auditor@stateset\.example/i),
+      ).toBeInTheDocument();
     });
   });
 });

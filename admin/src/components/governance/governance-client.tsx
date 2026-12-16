@@ -9,6 +9,7 @@ import {
   DocumentArrowDownIcon,
 } from '@heroicons/react/24/outline';
 import { useEmbeddedData } from '@/hooks/use-embedded-data';
+import { PqcStateProofPanel } from '@/components/governance/pqc-state-proof-panel';
 import {
   exportGovernanceAuditBundle,
   getGovernanceBudgetCommitments,
@@ -385,6 +386,9 @@ export default function GovernanceClient() {
           )}
         </CardContent>
       </Card>
+
+      {/* CNSA 2.0 Post-Quantum State Proofs & Quorum Verifier */}
+      <PqcStateProofPanel />
 
       {/* Durable Economic Budgets Table */}
       <Card>

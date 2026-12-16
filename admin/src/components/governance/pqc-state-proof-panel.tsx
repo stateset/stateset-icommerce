@@ -1,0 +1,307 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { Card, CardContent, Badge, Button } from '@stateset/design';
+import {
+  DocumentArrowDownIcon,
+  ShieldCheckIcon,
+  LockClosedIcon,
+} from '@heroicons/react/24/outline';
+import {
+  exportGovernanceStateProof,
+  getGovernancePqcPostureAction,
+  verifyGovernanceStateProof,
+} from '@/app/actions/governance';
+import type {
+  GovernancePqcPosture,
+  StateProofSecurityPolicy,
+  StateProofVerificationOutput,
+} from '@/lib/governance-types';
+
+function shortDigest(hash: string | null): string {
+  if (!hash) return '—';
+  return hash.length > 24 ? `${hash.slice(0, 14)}…${hash.slice(-10)}` : hash;
+}
+
+const POLICY_OPTIONS: Array<{
+  value: StateProofSecurityPolicy;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'cnsa2_strict',
+    label: 'CNSA 2.0 Strict (mldsa87-sha384 / hybrid-sha384)',
+    description: 'Requires full 48-byte SHA-384 ML-DSA-87 or hybrid signatures; rejects classical Ed25519 and legacy 32-byte truncated PQC.',
+  },
+  {
+    value: 'post_quantum_required',
+    label: 'Post-Quantum Required (ML-DSA-87 / hybrid)',
+    description: 'Requires ML-DSA-87 (full or legacy); rejects classical-only Ed25519.',
+  },
+  {
+    value: 'legacy_compatible',
+    label: 'Legacy Compatible (Ed25519 + ML-DSA-87)',
+    description: 'Accepts Ed25519, legacy ML-DSA-87, and full 48-byte SHA-384 CNSA 2.0 signatures.',
+  },
+];
+
+export function PqcStateProofPanel() {
+  const [posture, setPosture] = useState<GovernancePqcPosture | null>(null);
+  const [policy, setPolicy] = useState<StateProofSecurityPolicy>('cnsa2_strict');
+  const [storeId, setStoreId] = useState('');
+  const [documentJson, setDocumentJson] = useState('');
+  const [trustedKeysJson, setTrustedKeysJson] = useState('');
+  const [thresholdInput, setThresholdInput] = useState('2');
+  const [exporting, setExporting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<StateProofVerificationOutput | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getGovernancePqcPostureAction()
+      .then((loaded) => {
+        if (!active) return;
+        setPosture(loaded);
+        setPolicy(loaded.strictMode ? 'cnsa2_strict' : loaded.defaultPolicy);
+      })
+      .catch(() => {
+        // Posture badge degrades gracefully when offline.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleExportStateProof = async () => {
+    setExporting(true);
+    setError(null);
+    try {
+      const json = await exportGovernanceStateProof(storeId || undefined);
+      setDocumentJson(json);
+      setResult(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export CNSA 2.0 state proof');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleVerifyStateProof = async () => {
+    if (!documentJson.trim()) return;
+    setVerifying(true);
+    setError(null);
+    try {
+      const parsedThreshold = Number.parseInt(thresholdInput, 10);
+      const output = await verifyGovernanceStateProof({
+        documentJson,
+        trustedKeysJson: trustedKeysJson.trim() || undefined,
+        requiredThreshold:
+          Number.isInteger(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : undefined,
+        securityPolicy: policy,
+      });
+      setResult(output);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'State proof verification failed');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const activePolicyMeta = POLICY_OPTIONS.find((item) => item.value === policy);
+
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <LockClosedIcon className="h-4 w-4 text-ds-accent" aria-hidden="true" />
+              <h2 className="text-base font-semibold">
+                CNSA 2.0 Post-Quantum State Proofs &amp; Quorum Verifier
+              </h2>
+              {posture && (
+                <Badge variant={posture.strictMode ? 'success' : 'accent'}>
+                  {posture.strictMode ? 'CNSA 2.0 Strict' : 'Crypto-Agile'}
+                </Badge>
+              )}
+              {posture && (
+                <Badge variant={posture.postQuantumAvailable ? 'success' : 'danger'}>
+                  PQC Engine: {posture.verifierEngine}
+                </Badge>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-ds-muted-foreground">
+              Export a CNSA 2.0 <code>sha384-jcs-v1</code> Merkle state proof or verify unsigned,
+              signed (<code>mldsa87-sha384</code>, <code>ed25519+mldsa87-sha384</code>,{' '}
+              <code>ed25519</code>), and M-of-N quorum proofs completely offline.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              aria-label="Store ID (optional)"
+              value={storeId}
+              onChange={(event) => setStoreId(event.target.value)}
+              placeholder="store:prod (optional)"
+              className="w-40 rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={exporting}
+              onClick={() => void handleExportStateProof()}
+            >
+              <DocumentArrowDownIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              {exporting ? 'Exporting…' : 'Export SHA-384 state proof'}
+            </Button>
+          </div>
+        </div>
+
+        {posture && (
+          <div className="grid gap-3 rounded-lg border border-ds-border bg-ds-muted/30 p-3 text-xs sm:grid-cols-3">
+            <div>
+              <span className="text-ds-muted-foreground">Merkle Hash Suite</span>
+              <p className="font-mono font-medium">{posture.hashAlgorithm}</p>
+            </div>
+            <div>
+              <span className="text-ds-muted-foreground">Allowed Signatures</span>
+              <p className="font-mono font-medium">{posture.signatureSuites.join(', ')}</p>
+            </div>
+            <div>
+              <span className="text-ds-muted-foreground">Payload Key Wrap</span>
+              <p className="font-mono font-medium">{posture.kemSuite}</p>
+            </div>
+          </div>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <label
+              htmlFor="pqc-security-policy"
+              className="mb-1 block text-xs font-medium text-ds-muted-foreground"
+            >
+              Signature Security Policy
+            </label>
+            <select
+              id="pqc-security-policy"
+              value={policy}
+              onChange={(event) => setPolicy(event.target.value as StateProofSecurityPolicy)}
+              className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 text-xs"
+            >
+              {POLICY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {activePolicyMeta && (
+              <p className="mt-1 text-[11px] text-ds-muted-foreground">
+                {activePolicyMeta.description}
+              </p>
+            )}
+          </div>
+          <div>
+            <label
+              htmlFor="pqc-quorum-threshold"
+              className="mb-1 block text-xs font-medium text-ds-muted-foreground"
+            >
+              Quorum Threshold (M)
+            </label>
+            <input
+              id="pqc-quorum-threshold"
+              type="number"
+              min={1}
+              value={thresholdInput}
+              onChange={(event) => setThresholdInput(event.target.value)}
+              className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <label
+            htmlFor="pqc-state-proof-json"
+            className="block text-xs font-medium text-ds-muted-foreground"
+          >
+            State Proof, Signed State Proof, or Quorum Vector JSON
+          </label>
+          <textarea
+            id="pqc-state-proof-json"
+            rows={5}
+            value={documentJson}
+            onChange={(event) => setDocumentJson(event.target.value)}
+            placeholder='Paste a VerifiableStateProof, SignedStateProof, or QuorumSignedStateProof JSON (or click "Export SHA-384 state proof")…'
+            className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <label
+            htmlFor="pqc-trusted-keys-json"
+            className="block text-xs font-medium text-ds-muted-foreground"
+          >
+            Trusted Verifying Keys (optional — hex public key, single QuorumTrustedKey JSON, or{' '}
+            <code>signer_id -&gt; QuorumTrustedKey</code> map; auto-read from conformance vectors)
+          </label>
+          <textarea
+            id="pqc-trusted-keys-json"
+            rows={3}
+            value={trustedKeysJson}
+            onChange={(event) => setTrustedKeysJson(event.target.value)}
+            placeholder='Optional: {"cfo@stateset.example": {"algorithm": "mldsa87", "public_key_hex": "..."}}'
+            className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            size="sm"
+            disabled={!documentJson.trim() || verifying}
+            onClick={() => void handleVerifyStateProof()}
+          >
+            <ShieldCheckIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            {verifying ? 'Verifying…' : 'Verify state proof offline'}
+          </Button>
+          {error && <span className="text-xs text-ds-status-error">{error}</span>}
+        </div>
+
+        {result && (
+          <div
+            role="status"
+            className="space-y-2 rounded-lg border border-ds-border bg-ds-muted/20 p-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={result.valid ? 'success' : 'danger'}>
+                {result.valid ? 'Proof Valid' : 'Verification Failed'}
+              </Badge>
+              <Badge variant="accent">mode: {result.mode}</Badge>
+              <Badge variant="accent">policy: {result.securityPolicy}</Badge>
+              <span className="font-mono text-ds-muted-foreground">
+                SHA-384 root: {shortDigest(result.actualRoot)}
+              </span>
+            </div>
+            {result.storeId && (
+              <p className="font-mono text-ds-muted-foreground">
+                Store: {result.storeId} · Verifier: {result.verifierEngine}
+              </p>
+            )}
+            {result.validSigners.length > 0 && (
+              <p className="font-mono text-ds-status-success">
+                Verified signers ({result.validSigners.length}
+                {result.threshold ? `/${result.threshold}` : ''}): {result.validSigners.join(', ')}
+              </p>
+            )}
+            {result.errors.length > 0 && (
+              <ul className="list-disc space-y-0.5 pl-4 text-ds-status-error">
+                {result.errors.map((errMsg, idx) => (
+                  <li key={`${idx}-${errMsg}`}>{errMsg}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

@@ -152,7 +152,18 @@ describe('Admin server actions against native @stateset/embedded SQLite', () => 
     parsedBundle.checkpoint.checkpoint_hash = '0'.repeat(64);
     const tampered = await governance.verifyGovernanceAuditBundle(JSON.stringify(parsedBundle));
     expect(tampered.valid).toBe(false);
-  });
+
+    // CNSA 2.0 SHA-384 state proof export + offline verification on real SQLite.
+    const proofJson = await governance.exportGovernanceStateProof('store:native-test');
+    const proofCheck = await governance.verifyGovernanceStateProof({
+      documentJson: proofJson,
+      securityPolicy: 'cnsa2_strict',
+    });
+    expect(proofCheck.valid).toBe(true);
+    expect(proofCheck.mode).toBe('unsigned');
+    expect(proofCheck.hashAlgorithm).toBe('sha384-jcs-v1');
+    expect(proofCheck.actualRoot).toHaveLength(96);
+  }, 20_000);
 
   it('creates, posts, and reverses exact-decimal manual journal entries on real SQLite', async () => {
     const engine = (await embedded.getCommerceEngine()) as unknown as NativeGlBootstrap;

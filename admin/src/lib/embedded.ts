@@ -10,6 +10,11 @@
  */
 
 import 'server-only';
+import { addDecimal } from '@/lib/finance/decimal';
+import {
+  computeStateProofLeafSha384,
+  computeStateProofMerkleRootSha384,
+} from '@/lib/governance-pqc';
 import type {
   AuditCheckpointResult,
   AuditVerificationResult,
@@ -5085,6 +5090,7 @@ interface NativeKernelAuditHandle {
   verifyChain: () => Promise<string>;
   checkpoint: () => Promise<string>;
   exportBundle: () => Promise<string>;
+  exportStateProof?: (storeId?: string | null) => Promise<string>;
 }
 
 interface NativeGovernanceSurface {
@@ -5291,6 +5297,75 @@ export const governanceApi = {
       throw new Error('Kernel audit bundle export is unavailable on this engine build');
     }
     return handle.exportBundle();
+  },
+
+  async exportStateProof(storeId?: string): Promise<string> {
+    const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
+    const handle = resolveKernelAuditHandle(commerce);
+    if (handle && typeof handle.exportStateProof === 'function') {
+      return handle.exportStateProof(storeId ?? null);
+    }
+
+    const overview = await governanceApi.getOverview();
+    const mock = getMockData();
+    const totalsByCurrency: Record<string, string> = {};
+    for (const order of mock.orders) {
+      const ccy = String(order.currency || 'USD').toUpperCase();
+      const current = totalsByCurrency[ccy] ?? '0.00';
+      const rawAmt = String(order.totalAmount ?? '0.00').trim();
+      totalsByCurrency[ccy] = /^-?\d+(?:\.\d+)?$/.test(rawAmt)
+        ? addDecimal(current, rawAmt)
+        : current;
+    }
+
+    const leaves = [
+      {
+        domain: 'gl_trial_balance',
+        record_count: 0,
+        summary: { total_debits: '0.00', total_credits: '0.00' },
+      },
+      {
+        domain: 'inventory_on_hand',
+        record_count: mock.inventory.length,
+        summary: {
+          on_hand_by_sku: Object.fromEntries(
+            mock.inventory.map((item) => [item.sku, String(item.quantity ?? 0)]),
+          ),
+        },
+      },
+      {
+        domain: 'kernel_audit_chain',
+        record_count: overview.audit?.entries ?? 0,
+        summary: {
+          valid: overview.audit?.valid ?? true,
+          head_hash: overview.audit?.headHash ?? null,
+          entries: overview.audit?.entries ?? 0,
+        },
+      },
+      {
+        domain: 'orders_ledger',
+        record_count: mock.orders.length,
+        summary: { totals_by_currency: totalsByCurrency },
+      },
+    ]
+      .sort((a, b) => a.domain.localeCompare(b.domain))
+      .map((leaf) => ({
+        ...leaf,
+        checksum_sha384: computeStateProofLeafSha384(leaf.domain, leaf.record_count, leaf.summary),
+      }));
+
+    const proof = {
+      schema_version: 'stateset.state_proof.v1',
+      hash_algorithm: 'sha384-jcs-v1',
+      store_id: storeId?.trim() || 'store:admin',
+      generated_at: new Date().toISOString(),
+      audit_chain_head: overview.audit?.headHash ?? null,
+      audit_chain_entries: overview.audit?.entries ?? 0,
+      audit_chain_valid: overview.audit?.valid ?? true,
+      leaves,
+      merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
+    };
+    return JSON.stringify(proof, null, 2);
   },
 
   async verifyAuditBundleOffline(bundleJson: string): Promise<OfflineBundleVerificationResult> {

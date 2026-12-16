@@ -16,13 +16,21 @@
 
 import { governanceApi } from '@/lib/embedded';
 import { isPositiveDecimal } from '@/lib/finance/decimal';
+import {
+  getGovernancePqcPosture,
+  parseSecurityPolicy,
+  verifyStateProofOfflineAdmin,
+} from '@/lib/governance-pqc';
 import type {
   GovernanceBudgetCommitment,
   GovernanceBudgetSummary,
   GovernanceOverview,
+  GovernancePqcPosture,
   OfflineBundleVerificationResult,
   ProvisionBudgetInput,
   ProvisionBudgetResult,
+  StateProofVerificationOutput,
+  VerifyStateProofInput,
 } from '@/lib/governance-types';
 import { requireAdminSession } from '@/lib/shared/auth-session';
 import { AppError } from '@/lib/shared/errors';
@@ -62,6 +70,45 @@ export async function verifyGovernanceAuditBundle(
   await requireAdminSession();
   const payload = requireNonEmpty(bundleJson, 'bundleJson');
   return governanceApi.verifyAuditBundleOffline(payload);
+}
+
+export async function getGovernancePqcPostureAction(): Promise<GovernancePqcPosture> {
+  await requireAdminSession();
+  return getGovernancePqcPosture();
+}
+
+export async function exportGovernanceStateProof(storeId?: string): Promise<string> {
+  await requireAdminSession();
+  const normalizedStoreId = storeId?.trim() || undefined;
+  return governanceApi.exportStateProof(normalizedStoreId);
+}
+
+export async function verifyGovernanceStateProof(
+  input: VerifyStateProofInput,
+): Promise<StateProofVerificationOutput> {
+  await requireAdminSession();
+  const documentJson = requireNonEmpty(input.documentJson, 'documentJson');
+  const posture = getGovernancePqcPosture();
+  const resolvedPolicy = input.securityPolicy
+    ? parseSecurityPolicy(input.securityPolicy)
+    : posture.defaultPolicy;
+  if (!resolvedPolicy) {
+    throw AppError.validationError(
+      'securityPolicy must be legacy_compatible, post_quantum_required, or cnsa2_strict',
+    );
+  }
+  if (
+    input.requiredThreshold !== undefined &&
+    (!Number.isInteger(input.requiredThreshold) || input.requiredThreshold < 1)
+  ) {
+    throw AppError.validationError('requiredThreshold must be a positive integer');
+  }
+  return verifyStateProofOfflineAdmin({
+    documentJson,
+    trustedKeysJson: input.trustedKeysJson?.trim() || undefined,
+    requiredThreshold: input.requiredThreshold,
+    securityPolicy: resolvedPolicy,
+  });
 }
 
 export async function getGovernanceBudgetCommitments(
