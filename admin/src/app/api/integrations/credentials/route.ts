@@ -1,5 +1,9 @@
 import { NextRequest } from 'next/server';
-import { withErrorHandler } from '@/lib/shared/with-error-handler';
+import {
+  withErrorHandler,
+  parseJsonBody,
+  UPSTREAM_TIMEOUT_MS,
+} from '@/lib/shared/with-error-handler';
 import { sendSuccess, sendPaginated } from '@/lib/shared/response';
 import { AppError } from '@/lib/shared/errors';
 import {
@@ -37,6 +41,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -67,7 +72,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
 export const POST = withErrorHandler(
   async (request: NextRequest) => {
     const token = requireRequestSessionToken(request);
-    const body = await request.json();
+    const body = await parseJsonBody(request);
     const validation = validateBody(body, integrationCredentialSchema);
     if (!validation.success) {
       throw AppError.validationError(
@@ -82,6 +87,7 @@ export const POST = withErrorHandler(
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(validation.data),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -123,6 +129,7 @@ export const DELETE = withErrorHandler(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!response.ok) {

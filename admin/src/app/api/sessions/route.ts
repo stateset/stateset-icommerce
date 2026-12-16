@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { withErrorHandler } from '@/lib/shared/with-error-handler';
+import { withErrorHandler, UPSTREAM_TIMEOUT_MS } from '@/lib/shared/with-error-handler';
 import { sendPaginated } from '@/lib/shared/response';
 import { validateQuery, listSessionsSchema } from '@/lib/shared/schemas';
 import { AppError } from '@/lib/shared/errors';
@@ -58,6 +58,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
 
   if (!response.ok) {

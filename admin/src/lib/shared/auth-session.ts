@@ -125,6 +125,7 @@ export async function validateSessionToken(token: string): Promise<boolean> {
         Authorization: `Bearer ${token}`,
       },
       cache: 'no-store',
+      signal: AbortSignal.timeout(5_000),
     });
     return response.ok;
   } catch {
