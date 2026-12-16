@@ -548,3 +548,142 @@ func TestEconomicAgentRuntimeAndIntrospection(t *testing.T) {
 		t.Fatalf("expected unsupported verb error, got %v", err)
 	}
 }
+
+func TestStateProofExportAndOfflineVerification(t *testing.T) {
+	c, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("open commerce: %v", err)
+	}
+	defer c.Close()
+
+	// 1. Export unsigned CNSA 2.0 (SHA-384) store state proof & verify offline.
+	proofJSON, err := c.KernelAudit().ExportStateProof("store:go-proof-test")
+	if err != nil {
+		t.Fatalf("export state proof: %v", err)
+	}
+	proof := mustParseMap(t, proofJSON)
+	if proof["schema_version"] != "stateset.state_proof.v1" || proof["hash_algorithm"] != "sha384-jcs-v1" {
+		t.Fatalf("unexpected state proof header: %s", proofJSON)
+	}
+	if proof["store_id"] != "store:go-proof-test" {
+		t.Fatalf("unexpected store_id: %v", proof["store_id"])
+	}
+
+	verifyRaw, err := VerifyStateProof(proofJSON)
+	if err != nil {
+		t.Fatalf("verify state proof: %v", err)
+	}
+	if valid, _ := mustParseMap(t, verifyRaw)["valid"].(bool); !valid {
+		t.Fatalf("expected valid state proof, got %s", verifyRaw)
+	}
+
+	// Tampering a leaf field must fail offline SHA-384 Merkle verification.
+	tamperedProof := strings.Replace(proofJSON, `"record_count":0`, `"record_count":99`, 1)
+	tamperedRaw, err := VerifyStateProof(tamperedProof)
+	if err != nil {
+		t.Fatalf("verify tampered proof: %v", err)
+	}
+	if valid, _ := mustParseMap(t, tamperedRaw)["valid"].(bool); valid {
+		t.Fatalf("tampered state proof must NOT verify valid: %s", tamperedRaw)
+	}
+
+	// 2. Ed25519 signed state proof export & offline verification.
+	edSeedHex := strings.Repeat("42", 32)
+	edEnvelopeRaw, err := c.KernelAudit().ExportSignedStateProof("operator:go-node", edSeedHex, "store:go-proof-test")
+	if err != nil {
+		t.Fatalf("export Ed25519 signed state proof: %v", err)
+	}
+	edEnv := mustParseMap(t, edEnvelopeRaw)
+	edPK, _ := edEnv["public_key_hex"].(string)
+	edSignedJSON := mustJSON(t, edEnv["signed_state_proof"])
+	edCheckRaw, err := VerifySignedStateProof(edSignedJSON, edPK)
+	if err != nil {
+		t.Fatalf("verify Ed25519 signed state proof: %v", err)
+	}
+	if valid, _ := mustParseMap(t, edCheckRaw)["valid"].(bool); !valid {
+		t.Fatalf("expected valid Ed25519 signed state proof, got %s", edCheckRaw)
+	}
+	// Tampering store_id must invalidate the Ed25519 signature.
+	edTamperedRaw, err := VerifySignedStateProof(strings.Replace(edSignedJSON, "store:go-proof-test", "store:go-tampered", 1), edPK)
+	if err != nil {
+		t.Fatalf("verify tampered Ed25519 proof: %v", err)
+	}
+	if valid, _ := mustParseMap(t, edTamperedRaw)["valid"].(bool); valid {
+		t.Fatalf("tampered Ed25519 proof must NOT verify valid: %s", edTamperedRaw)
+	}
+
+	// 3. CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof export & offline verification.
+	pqcSeedHex := strings.Repeat("55", 32)
+	pqcEnvelopeRaw, err := c.KernelAudit().ExportSignedStateProofMlDsa87("operator:go-cnsa2", pqcSeedHex, "store:go-proof-test")
+	if err != nil {
+		t.Fatalf("export ML-DSA-87 signed state proof: %v", err)
+	}
+	pqcEnv := mustParseMap(t, pqcEnvelopeRaw)
+	pqcPK, _ := pqcEnv["public_key_hex"].(string)
+	pqcSignedJSON := mustJSON(t, pqcEnv["signed_state_proof"])
+	pqcCheckRaw, err := VerifySignedStateProofMlDsa87(pqcSignedJSON, pqcPK)
+	if err != nil {
+		t.Fatalf("verify ML-DSA-87 signed state proof: %v", err)
+	}
+	if valid, _ := mustParseMap(t, pqcCheckRaw)["valid"].(bool); !valid {
+		t.Fatalf("expected valid ML-DSA-87 signed state proof, got %s", pqcCheckRaw)
+	}
+	// Tampering store_id must invalidate the ML-DSA-87 signature.
+	pqcTamperedRaw, err := VerifySignedStateProofMlDsa87(strings.Replace(pqcSignedJSON, "store:go-proof-test", "store:go-tampered", 1), pqcPK)
+	if err != nil {
+		t.Fatalf("verify tampered ML-DSA-87 proof: %v", err)
+	}
+	if valid, _ := mustParseMap(t, pqcTamperedRaw)["valid"].(bool); valid {
+		t.Fatalf("tampered ML-DSA-87 proof must NOT verify valid: %s", pqcTamperedRaw)
+	}
+
+	// 4. Golden cross-language Ed25519 signed state proof conformance vector.
+	vecRaw, err := os.ReadFile(filepath.Join("..", "..", "test-vectors", "signed-state-proof-ed25519-v1.json"))
+	if err != nil {
+		t.Fatalf("read signed state proof vector: %v", err)
+	}
+	var signedVec struct {
+		PublicKeyHex     string          `json:"public_key_hex"`
+		SignedStateProof json.RawMessage `json:"signed_state_proof"`
+	}
+	if err := json.Unmarshal(vecRaw, &signedVec); err != nil {
+		t.Fatalf("parse signed state proof vector: %v", err)
+	}
+	vecVerifyRaw, err := VerifySignedStateProof(string(signedVec.SignedStateProof), signedVec.PublicKeyHex)
+	if err != nil {
+		t.Fatalf("verify signed state proof vector: %v", err)
+	}
+	if valid, _ := mustParseMap(t, vecVerifyRaw)["valid"].(bool); !valid {
+		t.Fatalf("golden signed state proof vector failed: %s", vecVerifyRaw)
+	}
+
+	// 5. Golden cross-language 2-of-3 Ed25519 quorum state proof conformance vector.
+	quorumRaw, err := os.ReadFile(filepath.Join("..", "..", "test-vectors", "quorum-state-proof-ed25519-v1.json"))
+	if err != nil {
+		t.Fatalf("read quorum state proof vector: %v", err)
+	}
+	var quorumVec struct {
+		RequiredThreshold int             `json:"required_threshold"`
+		TrustedKeys       json.RawMessage `json:"trusted_keys"`
+		QuorumStateProof  json.RawMessage `json:"quorum_state_proof"`
+	}
+	if err := json.Unmarshal(quorumRaw, &quorumVec); err != nil {
+		t.Fatalf("parse quorum state proof vector: %v", err)
+	}
+	qPassRaw, err := VerifyQuorumStateProof(string(quorumVec.QuorumStateProof), string(quorumVec.TrustedKeys), quorumVec.RequiredThreshold)
+	if err != nil {
+		t.Fatalf("verify 2-of-3 quorum vector: %v", err)
+	}
+	if valid, _ := mustParseMap(t, qPassRaw)["valid"].(bool); !valid {
+		t.Fatalf("golden 2-of-3 quorum vector failed: %s", qPassRaw)
+	}
+
+	// Requiring 3-of-3 on the 2-signature vector must fail cleanly.
+	qShortRaw, err := VerifyQuorumStateProof(string(quorumVec.QuorumStateProof), string(quorumVec.TrustedKeys), 3)
+	if err != nil {
+		t.Fatalf("verify 3-of-3 shortfall: %v", err)
+	}
+	if valid, _ := mustParseMap(t, qShortRaw)["valid"].(bool); valid {
+		t.Fatalf("3-of-3 threshold must NOT pass with 2 signatures: %s", qShortRaw)
+	}
+}

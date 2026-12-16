@@ -525,6 +525,145 @@ pub extern "C" fn stateset_kernel_audit_verify_bundle(bundle_json: *const c_char
     json_result(result)
 }
 
+/// Export an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.
+/// Pass a null or empty `store_id` for the default store identifier.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_export_state_proof(
+    handle: *mut CommerceHandle,
+    store_id: *const c_char,
+) -> *mut c_char {
+    let store = cstr_to_opt_string(store_id).filter(|s| !s.trim().is_empty());
+    let result = use_handle(handle, |commerce| {
+        commerce.export_verifiable_state_proof(store.as_deref()).map_err(|e| e.to_string())
+    });
+    json_result(result)
+}
+
+/// Export an Ed25519-signed state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_export_signed_state_proof(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    signing_key_seed_hex: *const c_char,
+    store_id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let seed_hex =
+            cstr_to_string(signing_key_seed_hex).ok_or("Missing signing_key_seed_hex")?;
+        let store = cstr_to_opt_string(store_id).filter(|s| !s.trim().is_empty());
+        use_handle(handle, |commerce| {
+            let (public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_ed25519_hex(store.as_deref(), signer, &seed_hex)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+    })();
+    json_result(result)
+}
+
+/// Export a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof envelope as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_export_signed_state_proof_mldsa87(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    mldsa87_seed_hex: *const c_char,
+    store_id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let seed_hex = cstr_to_string(mldsa87_seed_hex).ok_or("Missing mldsa87_seed_hex")?;
+        let store = cstr_to_opt_string(store_id).filter(|s| !s.trim().is_empty());
+        use_handle(handle, |commerce| {
+            let (public_key_hex, signed_state_proof) = commerce
+                .export_signed_state_proof_mldsa87_hex(store.as_deref(), signer, &seed_hex)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_state_proof": signed_state_proof,
+            }))
+        })
+    })();
+    json_result(result)
+}
+
+/// Verify a CNSA 2.0 (SHA-384) store state proof completely offline (no Commerce handle required).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_state_proof(
+    proof_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(proof_json).ok_or("Missing state proof JSON")?;
+        let proof =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid state proof JSON: {e}"))?;
+        Ok(stateset_embedded::KernelAudit::verify_state_proof(&proof))
+    })();
+    json_result(result)
+}
+
+/// Verify an Ed25519-signed store state proof completely offline using a 64-char hex public key.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_signed_state_proof(
+    signed_json: *const c_char,
+    public_key_hex: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(signed_json).ok_or("Missing signed state proof JSON")?;
+        let pk_hex = cstr_to_string(public_key_hex).ok_or("Missing public_key_hex")?;
+        let signed = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+        stateset_embedded::KernelAudit::verify_signed_state_proof_hex(&signed, &pk_hex)
+            .map_err(|e| e.to_string())
+    })();
+    json_result(result)
+}
+
+/// Verify a pure CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed state proof completely offline.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_signed_state_proof_mldsa87(
+    signed_json: *const c_char,
+    mldsa87_public_key_hex: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(signed_json).ok_or("Missing signed state proof JSON")?;
+        let pk_hex =
+            cstr_to_string(mldsa87_public_key_hex).ok_or("Missing mldsa87_public_key_hex")?;
+        let signed = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid signed state proof JSON: {e}"))?;
+        stateset_embedded::KernelAudit::verify_signed_state_proof_mldsa87_hex(&signed, &pk_hex)
+            .map_err(|e| e.to_string())
+    })();
+    json_result(result)
+}
+
+/// Verify an M-of-N Ed25519 quorum state proof completely offline.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_quorum_state_proof(
+    quorum_json: *const c_char,
+    trusted_keys_json: *const c_char,
+    required_threshold: usize,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let raw = cstr_to_string(quorum_json).ok_or("Missing quorum state proof JSON")?;
+        let keys_raw = cstr_to_string(trusted_keys_json).ok_or("Missing trusted keys JSON")?;
+        let quorum = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid quorum state proof JSON: {e}"))?;
+        let trusted_keys: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&keys_raw)
+                .map_err(|e| format!("Invalid trusted keys JSON: {e}"))?;
+        stateset_embedded::KernelAudit::verify_quorum_state_proof_hex(
+            &quorum,
+            &trusted_keys,
+            required_threshold,
+        )
+        .map_err(|e| e.to_string())
+    })();
+    json_result(result)
+}
+
 // =============================================================================
 // Autonomous Economic Agent Runtime
 // =============================================================================

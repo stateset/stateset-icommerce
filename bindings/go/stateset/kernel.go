@@ -34,6 +34,13 @@ extern char* stateset_kernel_audit_signed_checkpoint(StateSetHandle handle, cons
 extern int stateset_kernel_audit_verify_checkpoint(StateSetHandle handle, const char* checkpoint_json);
 extern char* stateset_kernel_audit_export_bundle(StateSetHandle handle);
 extern char* stateset_kernel_audit_verify_bundle(const char* bundle_json);
+extern char* stateset_kernel_audit_export_state_proof(StateSetHandle handle, const char* store_id);
+extern char* stateset_kernel_audit_export_signed_state_proof(StateSetHandle handle, const char* signer_id, const char* signing_key_seed_hex, const char* store_id);
+extern char* stateset_kernel_audit_export_signed_state_proof_mldsa87(StateSetHandle handle, const char* signer_id, const char* mldsa87_seed_hex, const char* store_id);
+extern char* stateset_kernel_audit_verify_state_proof(const char* proof_json);
+extern char* stateset_kernel_audit_verify_signed_state_proof(const char* signed_json, const char* public_key_hex);
+extern char* stateset_kernel_audit_verify_signed_state_proof_mldsa87(const char* signed_json, const char* mldsa87_public_key_hex);
+extern char* stateset_kernel_audit_verify_quorum_state_proof(const char* quorum_json, const char* trusted_keys_json, size_t required_threshold);
 
 // Autonomous economic agent runtime
 extern int stateset_agent_validate(StateSetHandle handle, const char* agent_json, const char* authority_json);
@@ -378,6 +385,116 @@ func VerifyAuditBundle(bundleJSON string) (string, error) {
 	defer C.free(unsafe.Pointer(cBundle))
 
 	return rawJSONResult(C.stateset_kernel_audit_verify_bundle(cBundle))
+}
+
+// ExportStateProof exports an offline-verifiable CNSA 2.0 (SHA-384) store state proof as JSON.
+// Pass "" for storeID to use the default store identifier.
+func (api *KernelAuditAPI) ExportStateProof(storeID string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	var cStore *C.char
+	if storeID != "" {
+		cStore = C.CString(storeID)
+		defer C.free(unsafe.Pointer(cStore))
+	}
+	return rawJSONResult(C.stateset_kernel_audit_export_state_proof(api.commerce.handle, cStore))
+}
+
+// ExportSignedStateProof exports an Ed25519-signed state proof envelope
+// (`{ public_key_hex, signed_state_proof }`) as JSON using a 64-char hex seed.
+func (api *KernelAuditAPI) ExportSignedStateProof(signerID, signingKeySeedHex, storeID string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cSeed := C.CString(signingKeySeedHex)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cSeed))
+
+	var cStore *C.char
+	if storeID != "" {
+		cStore = C.CString(storeID)
+		defer C.free(unsafe.Pointer(cStore))
+	}
+	return rawJSONResult(C.stateset_kernel_audit_export_signed_state_proof(
+		api.commerce.handle,
+		cSigner,
+		cSeed,
+		cStore,
+	))
+}
+
+// ExportSignedStateProofMlDsa87 exports a CNSA 2.0 Level 5 FIPS 204 ML-DSA-87 signed
+// state proof envelope (`{ public_key_hex, signed_state_proof }`) as JSON.
+func (api *KernelAuditAPI) ExportSignedStateProofMlDsa87(signerID, mldsa87SeedHex, storeID string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cSeed := C.CString(mldsa87SeedHex)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cSeed))
+
+	var cStore *C.char
+	if storeID != "" {
+		cStore = C.CString(storeID)
+		defer C.free(unsafe.Pointer(cStore))
+	}
+	return rawJSONResult(C.stateset_kernel_audit_export_signed_state_proof_mldsa87(
+		api.commerce.handle,
+		cSigner,
+		cSeed,
+		cStore,
+	))
+}
+
+// VerifyStateProof verifies a CNSA 2.0 (SHA-384) store state proof completely offline.
+func VerifyStateProof(proofJSON string) (string, error) {
+	cProof := C.CString(proofJSON)
+	defer C.free(unsafe.Pointer(cProof))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_state_proof(cProof))
+}
+
+// VerifySignedStateProof verifies an Ed25519-signed state proof completely offline
+// using a 64-char hex Ed25519 public key.
+func VerifySignedStateProof(signedJSON, publicKeyHex string) (string, error) {
+	cSigned := C.CString(signedJSON)
+	cPK := C.CString(publicKeyHex)
+	defer C.free(unsafe.Pointer(cSigned))
+	defer C.free(unsafe.Pointer(cPK))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_signed_state_proof(cSigned, cPK))
+}
+
+// VerifySignedStateProofMlDsa87 verifies a pure CNSA 2.0 Level 5 ML-DSA-87 signed
+// state proof completely offline.
+func VerifySignedStateProofMlDsa87(signedJSON, mldsa87PublicKeyHex string) (string, error) {
+	cSigned := C.CString(signedJSON)
+	cPK := C.CString(mldsa87PublicKeyHex)
+	defer C.free(unsafe.Pointer(cSigned))
+	defer C.free(unsafe.Pointer(cPK))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_signed_state_proof_mldsa87(cSigned, cPK))
+}
+
+// VerifyQuorumStateProof verifies an M-of-N Ed25519 quorum state proof completely offline.
+// trustedKeysJSON is a JSON object mapping signer_id -> 64-char hex Ed25519 public key.
+func VerifyQuorumStateProof(quorumJSON, trustedKeysJSON string, requiredThreshold int) (string, error) {
+	if requiredThreshold < 0 {
+		return "", errors.New("requiredThreshold must be non-negative")
+	}
+	cQuorum := C.CString(quorumJSON)
+	cKeys := C.CString(trustedKeysJSON)
+	defer C.free(unsafe.Pointer(cQuorum))
+	defer C.free(unsafe.Pointer(cKeys))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_quorum_state_proof(
+		cQuorum,
+		cKeys,
+		C.size_t(requiredThreshold),
+	))
 }
 
 // =============================================================================
