@@ -26,7 +26,7 @@ import {
 } from '../../../bin/stateset-verify.js';
 
 export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
-    const {
+  const {
     store,
     commerce,
     eventBus,
@@ -988,7 +988,9 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
         const qty = Number(item.onHand ?? item.quantityOnHand ?? item.total_on_hand ?? 0);
         onHandBySku[item.sku] = String(prev + (Number.isFinite(qty) ? qty : 0));
       }
-      const chainCheck = vesSync ? vesSync.verifyOutboxChain() : { valid: true, entries: 0, headHash: null };
+      const chainCheck = vesSync
+        ? vesSync.verifyOutboxChain()
+        : { valid: true, entries: 0, headHash: null };
       const leaves = [
         {
           domain: 'gl_trial_balance',
@@ -1018,7 +1020,11 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
         .sort((a, b) => a.domain.localeCompare(b.domain))
         .map((leaf) => ({
           ...leaf,
-          checksum_sha384: computeStateProofLeafSha384(leaf.domain, leaf.record_count, leaf.summary),
+          checksum_sha384: computeStateProofLeafSha384(
+            leaf.domain,
+            leaf.record_count,
+            leaf.summary,
+          ),
         }));
 
       const proof = {
@@ -1032,7 +1038,8 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
         leaves,
         merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
       };
-      const wantSign = url.searchParams.get('sign') === 'true' || url.searchParams.get('sign') === '1';
+      const wantSign =
+        url.searchParams.get('sign') === 'true' || url.searchParams.get('sign') === '1';
       if (wantSign) {
         const seedHex =
           ctx.stateProofSigningKeyHex || process.env.STATESET_STATE_PROOF_SIGNING_KEY_HEX || '';
@@ -1064,7 +1071,9 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       const body = (await readJsonBody(req)) || {};
       const proof = body.proof || body.quorum_state_proof?.proof;
       if (!proof || typeof proof !== 'object') {
-        sendJson(res, 400, { error: 'Request body must include proof or quorum_state_proof.proof.' });
+        sendJson(res, 400, {
+          error: 'Request body must include proof or quorum_state_proof.proof.',
+        });
         return true;
       }
       const proofCheck = verifyStateProofOffline(proof);
@@ -1094,7 +1103,9 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
           ? body.quorum_state_proof.signatures
           : [];
       if (existing.some((s) => s?.signer_id === signerId)) {
-        sendJson(res, 409, { error: `Signer "${signerId}" has already cosigned this state proof.` });
+        sendJson(res, 409, {
+          error: `Signer "${signerId}" has already cosigned this state proof.`,
+        });
         return true;
       }
       const threshold = Number.isInteger(body.threshold)
@@ -1106,7 +1117,11 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
         sendJson(res, 400, { error: 'Quorum threshold must be a positive integer.' });
         return true;
       }
-      const { public_key_hex, signed_state_proof } = signStateProofEd25519(proof, signerId, seedHex);
+      const { public_key_hex, signed_state_proof } = signStateProofEd25519(
+        proof,
+        signerId,
+        seedHex,
+      );
       const signatures = [
         ...existing,
         {

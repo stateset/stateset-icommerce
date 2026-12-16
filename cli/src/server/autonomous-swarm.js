@@ -26,11 +26,7 @@ function toCents(amountStr) {
   return Math.round(num * 100);
 }
 
-export function createAutonomousSwarm({
-  storeId = 'store:default',
-  policy = {},
-  commerce,
-}) {
+export function createAutonomousSwarm({ storeId = 'store:default', policy = {}, commerce }) {
   if (!commerce) throw new Error('commerce adapter is required');
 
   const maxAutoSpendCents = toCents(policy.maxAutoSpend ?? '5000.00');
@@ -97,7 +93,8 @@ export function createAutonomousSwarm({
       const pending = (await commerce.returns?.listPending?.()) || [];
       for (const ret of pending) {
         const amountCents = toCents(ret.amount ?? '0.00');
-        const highRisk = amountCents > maxAutoRefundCents || Number(ret.customerReturnCount ?? 0) >= 5;
+        const highRisk =
+          amountCents > maxAutoRefundCents || Number(ret.customerReturnCount ?? 0) >= 5;
         if (highRisk) {
           escalations.push({
             type: 'manual_review_required',

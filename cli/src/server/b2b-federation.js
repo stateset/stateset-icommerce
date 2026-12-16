@@ -141,7 +141,8 @@ export function createB2bFederationNode({
     if (!peer) throw new Error(`Unknown peer org: ${toOrgId}`);
 
     const existing = getThreadEnvelopes(tradeId);
-    const prevHash = existing.length === 0 ? 'GENESIS' : existing[existing.length - 1].envelope_hash;
+    const prevHash =
+      existing.length === 0 ? 'GENESIS' : existing[existing.length - 1].envelope_hash;
     validateTransition(tradeId, eventType, prevHash);
 
     const envelopeId = crypto.randomUUID();
@@ -303,7 +304,9 @@ export function createB2bFederationNode({
     let expectedPrev = 'GENESIS';
     for (const env of envelopes) {
       if (env.prev_hash !== expectedPrev) {
-        errors.push(`Chain break at ${env.envelope_id}: expected prev ${expectedPrev}, got ${env.prev_hash}`);
+        errors.push(
+          `Chain break at ${env.envelope_id}: expected prev ${expectedPrev}, got ${env.prev_hash}`,
+        );
       }
       const recomputed = computeEnvelopeHash({
         envelopeId: env.envelope_id,

@@ -358,7 +358,8 @@ export const auditTools = [
         }
         return {
           success: false,
-          error: 'Provide one of proof, signedProof (+ publicKeyHex), or quorumProof (+ trustedKeys).',
+          error:
+            'Provide one of proof, signedProof (+ publicKeyHex), or quorumProof (+ trustedKeys).',
         };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };

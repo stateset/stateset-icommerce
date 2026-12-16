@@ -3338,7 +3338,10 @@ async function cmdProof(positionals, values) {
       ? { quorum_state_proof: raw.quorum_state_proof, ...(threshold ? { threshold } : {}) }
       : raw.signatures
         ? { quorum_state_proof: raw, ...(threshold ? { threshold } : {}) }
-        : { proof: raw.signed_state_proof?.proof || raw.proof || raw, ...(threshold ? { threshold } : {}) };
+        : {
+            proof: raw.signed_state_proof?.proof || raw.proof || raw,
+            ...(threshold ? { threshold } : {}),
+          };
     const result = await apiRequest(conn, '/api/ops/state-proof/cosign', {
       method: 'POST',
       body,
@@ -3400,9 +3403,8 @@ async function cmdProof(positionals, values) {
     fs.writeFileSync(path.resolve(values.out), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   }
   if (values.verify) {
-    const { verifyStateProofOffline, verifySignedStateProofOffline } = await import(
-      './stateset-verify.js'
-    );
+    const { verifyStateProofOffline, verifySignedStateProofOffline } =
+      await import('./stateset-verify.js');
     const check = values.sign
       ? verifySignedStateProofOffline(payload.signed_state_proof, payload.public_key_hex)
       : verifyStateProofOffline(payload);
@@ -3439,7 +3441,9 @@ async function cmdFleet(values) {
   console.log(chalk.bold(`StateSet iCommerce Fleet Summary — ${summary.server?.name || 'local'}`));
   console.log(`  Version:         ${summary.server?.version || 'unknown'}`);
   console.log(`  Write Mode:      ${summary.write_mode}`);
-  console.log(`  CNSA 2.0 Suite:  ${summary.cnsa2?.hash_algorithm || 'sha384-jcs-v1'} (${summary.cnsa2?.state_proof_endpoint || '/api/ops/state-proof'})`);
+  console.log(
+    `  CNSA 2.0 Suite:  ${summary.cnsa2?.hash_algorithm || 'sha384-jcs-v1'} (${summary.cnsa2?.state_proof_endpoint || '/api/ops/state-proof'})`,
+  );
   console.log(`  VES Sync:        ${summary.ves_sync?.configured ? 'configured' : 'local-only'}`);
   console.log(
     `  B2B Federation:  ${summary.b2b_federation?.configured ? `${summary.b2b_federation.org_id} (${summary.b2b_federation.security_profile})` : 'unconfigured'}`,
