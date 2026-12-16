@@ -1348,7 +1348,7 @@
       "exportedTypeCount": 727,
       "apiTypeCount": 70,
       "rootAccessorCount": 84,
-      "apiMethodCount": 1240,
+      "apiMethodCount": 1243,
       "exportedTypes": [
         "A2AAgentMessage",
         "A2AAgentMessageFilter",
@@ -2155,7 +2155,11 @@
         "MerkleRoot",
         "New",
         "PayloadPlainHash",
-        "VerifyAuditBundle"
+        "VerifyAuditBundle",
+        "VerifyQuorumStateProof",
+        "VerifySignedStateProof",
+        "VerifySignedStateProofMlDsa87",
+        "VerifyStateProof"
       ],
       "rootAccessors": [
         "AccountsPayable",
@@ -4279,6 +4283,18 @@
         {
           "receiver": "KernelAuditAPI",
           "name": "ExportBundle"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "ExportSignedStateProof"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "ExportSignedStateProofMlDsa87"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "ExportStateProof"
         },
         {
           "receiver": "KernelAuditAPI",
