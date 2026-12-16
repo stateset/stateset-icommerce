@@ -11,18 +11,18 @@ the embedded engine.
 
 ## Cryptographic Primitive Matrix
 
-| Surface | Primitive / Standard | Security Level | Implementation |
-| --- | --- | --- | --- |
-| Symmetric AEAD | `AES-256-GCM` | 128-bit quantum (Grover) | `crates/stateset-crypto/src/encrypt.rs`, `pqc.rs` |
-| Hashing & KDF | `SHA-384` (48-byte) + `HKDF-SHA-384` / `SHA-256` | CNSA 2.0 (192-bit collision) | `crates/stateset-crypto/src/pqc_agile.rs`, `state_proof.rs` |
-| Key Encapsulation (KEM) | `ML-KEM-1024` (FIPS 203) & Hybrid `X25519 + ML-KEM-1024` (`ML-KEM-768` also supported) | NIST Category 5 | `crates/stateset-crypto/src/pqc_backend.rs`, `pqc_agile.rs` |
-| Lattice Signatures | `ML-DSA-87` (FIPS 204) & Hybrid `Ed25519 + ML-DSA-87` (`ML-DSA-65` also supported) | NIST Category 5 | `crates/stateset-crypto/src/pqc_backend.rs`, `pqc_agile.rs` |
-| Stateless Hash-Based Signatures | `SLH-DSA-SHA2-128s` (FIPS 205) & Hybrid `Ed25519 + SLH-DSA-SHA2-128s` | Hash-only (lattice-independent) | `crates/stateset-crypto/src/pqc_backend.rs`, `pq_finality.rs` |
-| Stateful Hash-Based Signatures | `LMS / HSS` (RFC 8554 / SP 800-208) | Hash-only (CNSA 2.0 software/firmware) | `crates/stateset-crypto/src/lms.rs` |
-| Store State Proofs | `SHA-384` + RFC 8785 JCS Merkle tree, signed over **full 48-byte `SHA-384`** (`mldsa87-sha384`, `ed25519+mldsa87-sha384`) | CNSA 2.0 Level 5 | `crates/stateset-crypto/src/state_proof.rs`, `crates/stateset-db/src/kernel/state_proof.rs` |
-| Institutional Quorums | Algorithm-agile `M-of-N` (`mldsa87-sha384`, `ed25519+mldsa87-sha384`, `ed25519`) with anti-duplication | CNSA 2.0 Level 5 | `crates/stateset-crypto/src/state_proof.rs`, `crates/stateset-http/src/routes/kernel.rs` |
-| Kernel Audit Checkpoints | `SHA-384` checkpoint signing (`mldsa87-sha384`, `ed25519+mldsa87-sha384`) with key revocation & validity windows | CNSA 2.0 Level 5 | `crates/stateset-db/src/kernel_outbox.rs`, `crates/stateset-embedded/src/commerce/kernel.rs` |
-| Dual-Family Hard Finality | Quorum requiring independent `ML-DSA-87` (lattice) + `SLH-DSA-SHA2-128s` (hash-based) signers over `VES_PQ_FINALITY_SHA384_V1` | Dual mathematical assumption | `crates/stateset-crypto/src/pq_finality.rs` |
+| Surface                         | Primitive / Standard                                                                                                                                                                                                                   | Security Level                         | Implementation                                                                                                                                           |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Symmetric AEAD                  | `AES-256-GCM`                                                                                                                                                                                                                          | 128-bit quantum (Grover)               | `crates/stateset-crypto/src/encrypt.rs`, `pqc.rs`                                                                                                        |
+| Hashing & KDF                   | `SHA-384` (48-byte) + `HKDF-SHA-384` / `SHA-256`                                                                                                                                                                                       | CNSA 2.0 (192-bit collision)           | `crates/stateset-crypto/src/pqc_agile.rs`, `state_proof.rs`                                                                                              |
+| Key Encapsulation (KEM)         | `ML-KEM-1024` (FIPS 203) & Hybrid `X25519 + ML-KEM-1024` (`ML-KEM-768` also supported)                                                                                                                                                 | NIST Category 5                        | `crates/stateset-crypto/src/pqc_backend.rs`, `pqc_agile.rs`                                                                                              |
+| Lattice Signatures              | `ML-DSA-87` (FIPS 204) & Hybrid `Ed25519 + ML-DSA-87` (`ML-DSA-65` also supported)                                                                                                                                                     | NIST Category 5                        | `crates/stateset-crypto/src/pqc_backend.rs`, `pqc_agile.rs`                                                                                              |
+| Stateless Hash-Based Signatures | `SLH-DSA-SHA2-128s` (FIPS 205) & Hybrid `Ed25519 + SLH-DSA-SHA2-128s`                                                                                                                                                                  | Hash-only (lattice-independent)        | `crates/stateset-crypto/src/pqc_backend.rs`, `pq_finality.rs`                                                                                            |
+| Stateful Hash-Based Signatures  | `LMS / HSS` (RFC 8554 / SP 800-208)                                                                                                                                                                                                    | Hash-only (CNSA 2.0 software/firmware) | `crates/stateset-crypto/src/lms.rs`                                                                                                                      |
+| Store State Proofs              | `SHA-384` + RFC 8785 JCS Merkle tree, signed over **full 48-byte `SHA-384`** (`mldsa87-sha384`, `ed25519+mldsa87-sha384`)                                                                                                              | CNSA 2.0 Level 5                       | `crates/stateset-crypto/src/state_proof.rs`, `crates/stateset-db/src/kernel/state_proof.rs`                                                              |
+| Institutional Quorums           | Algorithm-agile `M-of-N` (`mldsa87-sha384`, `ed25519+mldsa87-sha384`, `ed25519`) with anti-duplication                                                                                                                                 | CNSA 2.0 Level 5                       | `crates/stateset-crypto/src/state_proof.rs`, `crates/stateset-http/src/routes/kernel.rs`                                                                 |
+| Kernel Audit Checkpoints        | `SHA-384` checkpoint signing (`mldsa87-sha384`, `ed25519+mldsa87-sha384`) with key revocation & validity windows                                                                                                                       | CNSA 2.0 Level 5                       | `crates/stateset-db/src/kernel_outbox.rs`, `crates/stateset-embedded/src/commerce/kernel.rs`                                                             |
+| Dual-Family Hard Finality       | Quorum requiring independent `ML-DSA-87` (lattice) + `LMS-SHA256`/`SLH-DSA-SHA2-128s` (hash-based) signers over `VES_PQ_FINALITY_SHA384_V1`, plus CNSA 2.0 `SHA-384` commitment manifests (`mldsa87-sha384`, `ed25519+mldsa87-sha384`) | Dual mathematical assumption           | `crates/stateset-crypto/src/pq_finality.rs`, `crates/stateset-sync/src/{commitment,finality}.rs`, `cli/src/sync/crypto.js`, `cli/bin/stateset-verify.js` |
 
 All core crypto code enforces `#![deny(unsafe_code)]`,
 `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`, strict Ed25519 signature
@@ -45,11 +45,11 @@ at 128 bits. StateSet iCommerce eliminates this truncation:
 Every state-proof, quorum, and kernel checkpoint verifier accepts a
 `StateProofSecurityPolicy`:
 
-| Policy | Accepts | Rejects |
-| --- | --- | --- |
-| `legacy_compatible` (default) | `ed25519`, `mldsa87`, `ed25519+mldsa87`, `mldsa87-sha384`, `ed25519+mldsa87-sha384` | Unknown algorithms |
-| `post_quantum_required` | `mldsa87`, `ed25519+mldsa87`, `mldsa87-sha384`, `ed25519+mldsa87-sha384` | Classical-only `ed25519` |
-| `cnsa2_strict` | **`mldsa87-sha384`**, **`ed25519+mldsa87-sha384`** only | Classical `ed25519` **and** legacy 32-byte-truncated `mldsa87` / `ed25519+mldsa87` |
+| Policy                        | Accepts                                                                             | Rejects                                                                            |
+| ----------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `legacy_compatible` (default) | `ed25519`, `mldsa87`, `ed25519+mldsa87`, `mldsa87-sha384`, `ed25519+mldsa87-sha384` | Unknown algorithms                                                                 |
+| `post_quantum_required`       | `mldsa87`, `ed25519+mldsa87`, `mldsa87-sha384`, `ed25519+mldsa87-sha384`            | Classical-only `ed25519`                                                           |
+| `cnsa2_strict`                | **`mldsa87-sha384`**, **`ed25519+mldsa87-sha384`** only                             | Classical `ed25519` **and** legacy 32-byte-truncated `mldsa87` / `ed25519+mldsa87` |
 
 ## Enforcing Strict CNSA 2.0 Mode Over HTTP
 
@@ -135,8 +135,12 @@ and policy-enforced verification (`legacy_compatible`, `post_quantum_required`,
 - `quorum-state-proof-ed25519-v1.json` — Classical 2-of-3 Ed25519 quorum
 - `quorum-state-proof-mldsa87-cnsa2-v1.json` — Pure CNSA 2.0 Level 5
   `mldsa87-sha384` 2-of-3 quorum verified under `cnsa2_strict`
+- `pq-finality-dual-family-v1.json` — Dual-family PQ hard-finality checkpoint
+  (`VES_PQ_FINALITY_SHA384_V1`) attested by independent FIPS 204 `ML-DSA-87`
+  (`module-lattice`) and FIPS 205 `SLH-DSA-SHA2-128s` (`hash-based`) witnesses
 
-Verify the golden CNSA 2.0 quorum offline from the command line:
+Verify the golden CNSA 2.0 quorum and dual-family PQ hard-finality checkpoint
+offline from the command line:
 
 ```bash
 stateset-verify \
@@ -145,7 +149,28 @@ stateset-verify \
   --threshold 2 \
   --security-policy cnsa2_strict \
   --json
+
+stateset-verify \
+  --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json \
+  --json
 ```
+
+## Sync Engine CNSA 2.0 Commitments & Dual-Family PQ Hard Finality
+
+`stateset-sync` supports CNSA 2.0 `SHA-384` batch commitment manifests
+(`mldsa87-sha384` and `ed25519+mldsa87-sha384`) alongside durable, epoch-chained
+dual-family PQ hard-finality anchoring (`SyncEngine::verify_pq_finality_checkpoint`,
+`SyncEngine::is_sequence_pq_finalized`, and `SyncState::finalized_epoch` /
+`finalized_sequence`):
+
+- Call `SyncConfig::with_cnsa2_strict_commitments()` to reject classical Ed25519
+  commitment manifests fail-closed.
+- Call `SyncConfig::with_pq_finality_policy(policy)` to require a dual-family
+  witness quorum (`module-lattice` + `hash-based`) before advancing local hard
+  finality across snapshot restarts.
+- In Node.js / CLI sync (`cli/src/sync/crypto.js`), use
+  `computePqFinalityDigestSha384`, `attestPqFinalityAgile`, and
+  `verifyPqFinalityCheckpoint` for byte-identical cross-language verification.
 
 WebAssembly (`bindings/wasm`) compiles `ML-DSA-87` natively to
 `wasm32-unknown-unknown` with a 4 MiB stack configured in `.cargo/config.toml`
@@ -178,7 +203,10 @@ following external boundaries:
 4. **External Blockchain & Wallet Rails:** On-chain integrations (`x402`,
    ERC-8004, Ethereum/Base `secp256k1`, Solana `Ed25519`) necessarily follow
    the classical signature curves required by those external L1/L2 networks.
-5. **Sequencer Hard Finality Rollout:** Dual-family PQ hard finality primitives
-   (`stateset_crypto::pq_finality`) are implemented and tested in Rust; full
-   network-wide sequencer enforcement remains tracked as an operational rollout
-   milestone in [`security/overview.md`](overview.md).
+5. **Sequencer Hard Finality Rollout:** Dual-family PQ hard finality
+   (`VES_PQ_FINALITY_SHA384_V1`) and CNSA 2.0 `SHA-384` commitment manifests are
+   implemented, cross-language tested (`bindings/test-vectors/pq-finality-dual-family-v1.json`),
+   and persisted across restarts in `stateset-sync`, `cli/src/sync/crypto.js`,
+   and `stateset-verify`; fleet-wide enforcement requires operators to enable
+   `with_cnsa2_strict_commitments()` and provision independent lattice +
+   hash-based witness keys in their `PqFinalityPolicy`.

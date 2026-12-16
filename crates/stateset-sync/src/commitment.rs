@@ -1,6 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
+use stateset_crypto::pqc::{
+    AgileSignatureBundle, AgileSigningPrivateKey, AgileSigningPublicKey, SignatureAlgorithm,
+    agile_sign_sha384_digest, agile_verify_sha384_digest, test_vector_ml_dsa_87_public_key,
+};
 use stateset_crypto::sign::{sign_event_hash, verify_event_signature};
 use stateset_crypto::u64_be;
 use thiserror::Error;
@@ -8,7 +12,19 @@ use thiserror::Error;
 use crate::state::SyncState;
 
 const COMMITMENT_MANIFEST_DOMAIN: &[u8] = b"STATESET_COMMITMENT_MANIFEST_V1";
-const ED25519_SIGNATURE_SCHEME: &str = "ed25519";
+const COMMITMENT_MANIFEST_SHA384_DOMAIN: &[u8] = b"STATESET_COMMITMENT_MANIFEST_SHA384_V1";
+/// Classical Ed25519 commitment manifest signature scheme.
+pub const ED25519_SIGNATURE_SCHEME: &str = "ed25519";
+/// CNSA 2.0 Level 5 pure FIPS 204 `ML-DSA-87` over full 48-byte `SHA-384`.
+pub const MLDSA87_SHA384_SIGNATURE_SCHEME: &str = "mldsa87-sha384";
+/// Hybrid `Ed25519 + ML-DSA-87` over full 48-byte `SHA-384`.
+pub const HYBRID_SHA384_SIGNATURE_SCHEME: &str = "ed25519+mldsa87-sha384";
+
+/// Return `true` if `scheme` satisfies CNSA 2.0 full 48-byte `SHA-384` post-quantum signing.
+#[must_use]
+pub fn is_cnsa2_commitment_scheme(scheme: &str) -> bool {
+    matches!(scheme, MLDSA87_SHA384_SIGNATURE_SCHEME | HYBRID_SHA384_SIGNATURE_SCHEME)
+}
 
 /// Signed commitment manifest published by a sequencer or counterparty.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -177,6 +193,53 @@ pub fn compute_commitment_manifest_hash(
     Ok(hasher.finalize().into())
 }
 
+/// Compute the deterministic full 48-byte CNSA 2.0 `SHA-384` signing digest for a commitment
+/// manifest (supports both 32-byte `SHA-256` and 48-byte `SHA-384` state roots).
+///
+/// # Errors
+///
+/// Returns [`ManifestVerificationError`] if `state_root` is neither 32 nor 48 bytes of valid hex.
+pub fn compute_commitment_manifest_hash_sha384(
+    manifest: &CommitmentManifest,
+) -> Result<[u8; 48], ManifestVerificationError> {
+    let trimmed = manifest.state_root.strip_prefix("0x").unwrap_or(&manifest.state_root);
+    let state_root = hex::decode(trimmed).map_err(|_| ManifestVerificationError::InvalidHex {
+        commitment_id: manifest.commitment_id.clone(),
+        field: "state_root".to_owned(),
+    })?;
+    if state_root.len() != 32 && state_root.len() != 48 {
+        return Err(ManifestVerificationError::InvalidHex {
+            commitment_id: manifest.commitment_id.clone(),
+            field: "state_root".to_owned(),
+        });
+    }
+
+    let mut hasher = Sha384::new();
+    hasher.update(COMMITMENT_MANIFEST_SHA384_DOMAIN);
+    hasher.update(u64_be(manifest.commitment_id.len() as u64));
+    hasher.update(manifest.commitment_id.as_bytes());
+
+    if let Some(previous_commitment_id) = manifest.previous_commitment_id.as_deref() {
+        hasher.update([1_u8]);
+        hasher.update(u64_be(previous_commitment_id.len() as u64));
+        hasher.update(previous_commitment_id.as_bytes());
+    } else {
+        hasher.update([0_u8]);
+    }
+
+    hasher.update(u64_be(state_root.len() as u64));
+    hasher.update(&state_root);
+    hasher.update(u64_be(manifest.remote_head));
+    hasher.update(u64_be(manifest.signer_id.len() as u64));
+    hasher.update(manifest.signer_id.as_bytes());
+    hasher.update(u64_be(manifest.signature_scheme.len() as u64));
+    hasher.update(manifest.signature_scheme.as_bytes());
+    let issued_at = manifest.issued_at.to_rfc3339();
+    hasher.update(u64_be(issued_at.len() as u64));
+    hasher.update(issued_at.as_bytes());
+    Ok(hasher.finalize().into())
+}
+
 /// Sign a commitment manifest with the provided Ed25519 private/public keypair.
 ///
 /// # Errors
@@ -193,6 +256,72 @@ pub fn sign_commitment_manifest(
     })?;
     manifest.signer_public_key = Some(hex::encode(public_key));
     manifest.signature = Some(hex::encode(signature));
+    Ok(manifest)
+}
+
+/// Sign a commitment manifest with pure CNSA 2.0 Level 5 FIPS 204 `ML-DSA-87` over the
+/// **full 48-byte `SHA-384` manifest digest** (`mldsa87-sha384`).
+///
+/// # Errors
+///
+/// Returns [`ManifestVerificationError`] if the manifest cannot be hashed or signed.
+pub fn sign_commitment_manifest_mldsa87_sha384(
+    mut manifest: CommitmentManifest,
+    mldsa87_seed: &[u8; 32],
+) -> Result<CommitmentManifest, ManifestVerificationError> {
+    manifest.signature_scheme = MLDSA87_SHA384_SIGNATURE_SCHEME.to_owned();
+    let digest = compute_commitment_manifest_hash_sha384(&manifest)?;
+    let public_key = test_vector_ml_dsa_87_public_key(mldsa87_seed);
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::MlDsa87,
+        ed25519_private_key: None,
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_sha384_digest(&digest, &private_key).map_err(|_| {
+        ManifestVerificationError::SignatureVerificationFailed(manifest.commitment_id.clone())
+    })?;
+    manifest.signer_public_key = Some(hex::encode(public_key));
+    manifest.signature = Some(hex::encode(bundle.pq_signature));
+    Ok(manifest)
+}
+
+/// Sign a commitment manifest with hybrid `Ed25519 + ML-DSA-87` over the **full 48-byte
+/// `SHA-384` manifest digest** (`ed25519+mldsa87-sha384`).
+///
+/// Encodes `signer_public_key` as `hex(ed25519_pub[32] || mldsa87_pub)` and
+/// `signature` as `hex(ed25519_sig[64] || mldsa87_sig)`.
+///
+/// # Errors
+///
+/// Returns [`ManifestVerificationError`] if the manifest cannot be hashed or signed.
+pub fn sign_commitment_manifest_hybrid_sha384(
+    mut manifest: CommitmentManifest,
+    ed25519_private_key: &[u8; 32],
+    ed25519_public_key: &[u8; 32],
+    mldsa87_seed: &[u8; 32],
+) -> Result<CommitmentManifest, ManifestVerificationError> {
+    manifest.signature_scheme = HYBRID_SHA384_SIGNATURE_SCHEME.to_owned();
+    let digest = compute_commitment_manifest_hash_sha384(&manifest)?;
+    let mldsa_pk = test_vector_ml_dsa_87_public_key(mldsa87_seed);
+    let private_key = AgileSigningPrivateKey {
+        algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+        ed25519_private_key: Some(*ed25519_private_key),
+        pq_seed: mldsa87_seed.to_vec(),
+    };
+    let bundle = agile_sign_sha384_digest(&digest, &private_key).map_err(|_| {
+        ManifestVerificationError::SignatureVerificationFailed(manifest.commitment_id.clone())
+    })?;
+    let ed_sig = bundle.ed25519_signature.ok_or_else(|| {
+        ManifestVerificationError::SignatureVerificationFailed(manifest.commitment_id.clone())
+    })?;
+    let mut combined_pk = Vec::with_capacity(32 + mldsa_pk.len());
+    combined_pk.extend_from_slice(ed25519_public_key);
+    combined_pk.extend_from_slice(&mldsa_pk);
+    let mut combined_sig = Vec::with_capacity(64 + bundle.pq_signature.len());
+    combined_sig.extend_from_slice(&ed_sig);
+    combined_sig.extend_from_slice(&bundle.pq_signature);
+    manifest.signer_public_key = Some(hex::encode(combined_pk));
+    manifest.signature = Some(hex::encode(combined_sig));
     Ok(manifest)
 }
 
@@ -219,12 +348,6 @@ pub fn sign_commitment_manifest(
 pub fn verify_commitment_manifest(
     manifest: &CommitmentManifest,
 ) -> Result<VerifiedCommitmentManifest, ManifestVerificationError> {
-    if manifest.signature_scheme != ED25519_SIGNATURE_SCHEME {
-        return Err(ManifestVerificationError::UnsupportedSignatureScheme(
-            manifest.signature_scheme.clone(),
-        ));
-    }
-
     let public_key_hex = manifest.signer_public_key.as_deref().ok_or_else(|| {
         ManifestVerificationError::MissingSignerPublicKey(manifest.commitment_id.clone())
     })?;
@@ -232,14 +355,86 @@ pub fn verify_commitment_manifest(
         ManifestVerificationError::MissingSignature(manifest.commitment_id.clone())
     })?;
 
-    let signing_hash = compute_commitment_manifest_hash(manifest)?;
-    let public_key =
-        decode_hex_array32(&manifest.commitment_id, "signer_public_key", public_key_hex)?;
-    let signature = decode_hex_array64(&manifest.commitment_id, "signature", signature_hex)?;
-    if !verify_event_signature(&signing_hash, &signature, &public_key) {
-        return Err(ManifestVerificationError::SignatureVerificationFailed(
-            manifest.commitment_id.clone(),
-        ));
+    match manifest.signature_scheme.as_str() {
+        ED25519_SIGNATURE_SCHEME => {
+            let signing_hash = compute_commitment_manifest_hash(manifest)?;
+            let public_key =
+                decode_hex_array32(&manifest.commitment_id, "signer_public_key", public_key_hex)?;
+            let signature =
+                decode_hex_array64(&manifest.commitment_id, "signature", signature_hex)?;
+            if !verify_event_signature(&signing_hash, &signature, &public_key) {
+                return Err(ManifestVerificationError::SignatureVerificationFailed(
+                    manifest.commitment_id.clone(),
+                ));
+            }
+        }
+        MLDSA87_SHA384_SIGNATURE_SCHEME => {
+            let digest = compute_commitment_manifest_hash_sha384(manifest)?;
+            let pq_pk =
+                decode_hex_vec(&manifest.commitment_id, "signer_public_key", public_key_hex)?;
+            let pq_sig = decode_hex_vec(&manifest.commitment_id, "signature", signature_hex)?;
+            let ok = agile_verify_sha384_digest(
+                &digest,
+                &AgileSignatureBundle {
+                    algorithm: SignatureAlgorithm::MlDsa87,
+                    ed25519_signature: None,
+                    pq_signature: pq_sig,
+                },
+                &AgileSigningPublicKey {
+                    algorithm: SignatureAlgorithm::MlDsa87,
+                    ed25519_public_key: None,
+                    pq_public_key: pq_pk,
+                },
+            );
+            if !ok {
+                return Err(ManifestVerificationError::SignatureVerificationFailed(
+                    manifest.commitment_id.clone(),
+                ));
+            }
+        }
+        HYBRID_SHA384_SIGNATURE_SCHEME => {
+            let digest = compute_commitment_manifest_hash_sha384(manifest)?;
+            let pk_bytes =
+                decode_hex_vec(&manifest.commitment_id, "signer_public_key", public_key_hex)?;
+            let sig_bytes = decode_hex_vec(&manifest.commitment_id, "signature", signature_hex)?;
+            if pk_bytes.len() <= 32 {
+                return Err(ManifestVerificationError::InvalidHex {
+                    commitment_id: manifest.commitment_id.clone(),
+                    field: "signer_public_key".to_owned(),
+                });
+            }
+            if sig_bytes.len() <= 64 {
+                return Err(ManifestVerificationError::InvalidHex {
+                    commitment_id: manifest.commitment_id.clone(),
+                    field: "signature".to_owned(),
+                });
+            }
+            let mut ed_pk = [0_u8; 32];
+            ed_pk.copy_from_slice(&pk_bytes[..32]);
+            let mut ed_sig = [0_u8; 64];
+            ed_sig.copy_from_slice(&sig_bytes[..64]);
+            let ok = agile_verify_sha384_digest(
+                &digest,
+                &AgileSignatureBundle {
+                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                    ed25519_signature: Some(ed_sig),
+                    pq_signature: sig_bytes[64..].to_vec(),
+                },
+                &AgileSigningPublicKey {
+                    algorithm: SignatureAlgorithm::Ed25519MlDsa87,
+                    ed25519_public_key: Some(ed_pk),
+                    pq_public_key: pk_bytes[32..].to_vec(),
+                },
+            );
+            if !ok {
+                return Err(ManifestVerificationError::SignatureVerificationFailed(
+                    manifest.commitment_id.clone(),
+                ));
+            }
+        }
+        other => {
+            return Err(ManifestVerificationError::UnsupportedSignatureScheme(other.to_owned()));
+        }
     }
 
     Ok(VerifiedCommitmentManifest {
@@ -307,6 +502,18 @@ fn default_signature_scheme() -> String {
     ED25519_SIGNATURE_SCHEME.to_owned()
 }
 
+fn decode_hex_vec(
+    commitment_id: &str,
+    field: &str,
+    value: &str,
+) -> Result<Vec<u8>, ManifestVerificationError> {
+    let trimmed = value.strip_prefix("0x").unwrap_or(value);
+    hex::decode(trimmed).map_err(|_| ManifestVerificationError::InvalidHex {
+        commitment_id: commitment_id.to_owned(),
+        field: field.to_owned(),
+    })
+}
+
 fn decode_hex_array32(
     commitment_id: &str,
     field: &str,
@@ -369,5 +576,52 @@ mod tests {
         assert_eq!(verified.commitment_id, "BATCH-1");
         assert_eq!(verified.remote_head, 7);
         assert_eq!(verified.signer_id, "sequencer-a");
+    }
+
+    #[test]
+    fn cnsa2_mldsa87_and_hybrid_sha384_commitment_manifests_verify_and_detect_tamper() {
+        let pq_seed = [0x42_u8; 32];
+        let (ed_priv, ed_pub) = generate_keypair();
+        let sha384_root = "ab".repeat(48);
+
+        let pq_manifest = sign_commitment_manifest_mldsa87_sha384(
+            CommitmentManifest::new("BATCH-PQ-1", &sha384_root, 12, "sequencer-cnsa2"),
+            &pq_seed,
+        )
+        .unwrap();
+        assert_eq!(pq_manifest.signature_scheme, MLDSA87_SHA384_SIGNATURE_SCHEME);
+        let pq_verified = verify_commitment_manifest(&pq_manifest).unwrap();
+        assert_eq!(pq_verified.state_root, sha384_root);
+        assert!(is_cnsa2_commitment_scheme(&pq_verified.signature_scheme));
+
+        // Flip remote_head -> must fail verification
+        let mut tampered_pq = pq_manifest;
+        tampered_pq.remote_head = 13;
+        assert!(matches!(
+            verify_commitment_manifest(&tampered_pq),
+            Err(ManifestVerificationError::SignatureVerificationFailed(_))
+        ));
+
+        let hybrid_manifest = sign_commitment_manifest_hybrid_sha384(
+            CommitmentManifest::new("BATCH-HYB-1", &sha384_root, 15, "sequencer-hybrid"),
+            &ed_priv,
+            &ed_pub,
+            &pq_seed,
+        )
+        .unwrap();
+        assert_eq!(hybrid_manifest.signature_scheme, HYBRID_SHA384_SIGNATURE_SCHEME);
+        let hyb_verified = verify_commitment_manifest(&hybrid_manifest).unwrap();
+        assert_eq!(hyb_verified.remote_head, 15);
+        assert!(is_cnsa2_commitment_scheme(&hyb_verified.signature_scheme));
+
+        // Corrupt Ed25519 half of hybrid signature -> must fail verification
+        let mut tampered_hyb = hybrid_manifest;
+        let orig_sig = tampered_hyb.signature.clone().unwrap();
+        let flipped = if orig_sig.starts_with("00") { "ff" } else { "00" };
+        tampered_hyb.signature = Some(format!("{flipped}{}", &orig_sig[2..]));
+        assert!(matches!(
+            verify_commitment_manifest(&tampered_hyb),
+            Err(ManifestVerificationError::SignatureVerificationFailed(_))
+        ));
     }
 }

@@ -66,6 +66,7 @@ impl SyncEngine {
             mut confirmations,
             mut attestations,
             mut manifests,
+            mut pq_finality_checkpoints,
             tofu_signer_pins,
             pending_outbox_removals,
             buffered_events,
@@ -77,6 +78,7 @@ impl SyncEngine {
                 snapshot.confirmations,
                 snapshot.attestations,
                 snapshot.manifests,
+                snapshot.pq_finality_checkpoints,
                 snapshot.tofu_signer_pins,
                 snapshot.pending_outbox_removals,
                 snapshot.buffered_events,
@@ -85,6 +87,7 @@ impl SyncEngine {
             (
                 SyncState::default(),
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -109,6 +112,10 @@ impl SyncEngine {
             let overflow = manifests.len() - confirmation_capacity;
             manifests.drain(0..overflow);
         }
+        if pq_finality_checkpoints.len() > confirmation_capacity {
+            let overflow = pq_finality_checkpoints.len() - confirmation_capacity;
+            pq_finality_checkpoints.drain(0..overflow);
+        }
 
         let mut engine = Self {
             config,
@@ -122,6 +129,7 @@ impl SyncEngine {
             confirmations,
             attestations,
             manifests,
+            pq_finality_checkpoints,
             tofu_signer_pins,
             pending_outbox_removals,
             initialized: true,
@@ -150,6 +158,8 @@ impl SyncEngine {
             last_push: self.state.last_push,
             last_pull: self.state.last_pull,
             buffered_events: self.buffer.len(),
+            finalized_epoch: self.state.finalized_epoch,
+            finalized_sequence: self.state.finalized_sequence,
         }
     }
 

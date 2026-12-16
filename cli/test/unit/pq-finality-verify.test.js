@@ -1,0 +1,229 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  attestPqFinalityAgile,
+  computePqFinalityDigestSha384,
+  generateAgileSigningKeypair,
+  verifyPqFinalityCheckpoint,
+} from '../../src/sync/crypto.js';
+import {
+  computePqFinalityDigestSha384 as verifyBinComputeDigestSha384,
+  runVerifyCli,
+  verifyPqFinalityCheckpointOffline,
+} from '../../bin/stateset-verify.js';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
+const GOLDEN_VECTOR_PATH = path.join(
+  REPO_ROOT,
+  'bindings/test-vectors/pq-finality-dual-family-v1.json',
+);
+
+describe('Dual-family PQ hard finality (VES_PQ_FINALITY_SHA384_V1)', () => {
+  it('verifies the shared Rust/Node golden conformance vector via sync/crypto, offline API, and CLI', () => {
+    const vector = JSON.parse(fs.readFileSync(GOLDEN_VECTOR_PATH, 'utf8'));
+    assert.equal(vector.schema_version, 'stateset.pq_finality_vector.v1');
+
+    // 1. Byte-identical SHA-384 digest across Rust, sync/crypto.js, and stateset-verify.js
+    const syncDigestHex = computePqFinalityDigestSha384(vector.checkpoint).toString('hex');
+    const cliDigestHex = verifyBinComputeDigestSha384(vector.checkpoint).toString('hex');
+    assert.equal(syncDigestHex, vector.expected_checkpoint_sha384);
+    assert.equal(cliDigestHex, vector.expected_checkpoint_sha384);
+
+    // 2. cli/src/sync/crypto.js verification
+    const syncVerdict = verifyPqFinalityCheckpoint(vector.checkpoint, vector.policy);
+    assert.equal(syncVerdict.finalized, true, syncVerdict.errors.join('; '));
+    assert.equal(syncVerdict.checkpoint_sha384, vector.expected_checkpoint_sha384);
+    assert.deepEqual(syncVerdict.verified_witnesses, [
+      'witness:hash-slh-dsa',
+      'witness:lattice-primary',
+    ]);
+    assert.deepEqual(syncVerdict.verified_families, ['hash-based', 'module-lattice']);
+    assert.deepEqual(syncVerdict.errors, []);
+
+    // 3. stateset-verify.js offline verification
+    const offlineVerdict = verifyPqFinalityCheckpointOffline(vector.checkpoint, vector.policy);
+    assert.equal(offlineVerdict.finalized, true, offlineVerdict.errors.join('; '));
+    assert.equal(offlineVerdict.checkpoint_sha384, vector.expected_checkpoint_sha384);
+    assert.deepEqual(offlineVerdict.verified_families, ['hash-based', 'module-lattice']);
+
+    // 4. CLI envelope mode (--verify-pq-finality <vector.json> --json)
+    const cliJson = runVerifyCli(['--verify-pq-finality', GOLDEN_VECTOR_PATH, '--json']);
+    assert.equal(cliJson.exitCode, 0, cliJson.stderr || cliJson.stdout);
+    const parsed = JSON.parse(cliJson.stdout);
+    assert.equal(parsed.finalized, true);
+    assert.equal(parsed.checkpoint_sha384, vector.expected_checkpoint_sha384);
+
+    // 5. CLI split-file mode (--verify-pq-finality checkpoint.json --finality-policy policy.json)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-pq-finality-'));
+    try {
+      const cpPath = path.join(tmpDir, 'checkpoint.json');
+      const polPath = path.join(tmpDir, 'policy.json');
+      fs.writeFileSync(cpPath, JSON.stringify(vector.checkpoint, null, 2));
+      fs.writeFileSync(polPath, JSON.stringify(vector.policy, null, 2));
+
+      const splitRes = runVerifyCli(['--verify-pq-finality', cpPath, '--finality-policy', polPath]);
+      assert.equal(splitRes.exitCode, 0, splitRes.stderr || splitRes.stdout);
+      assert.match(splitRes.stdout, /PASS: FINALIZED dual-family PQ checkpoint/);
+
+      // Missing policy when passing bare checkpoint fails with exitCode 2
+      const missingPolicy = runVerifyCli(['--verify-pq-finality', cpPath]);
+      assert.equal(missingPolicy.exitCode, 2);
+      assert.match(missingPolicy.stderr, /--finality-policy/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces dual-family quorum diversity (rejects lattice-only quorum) and verifies chained epochs', () => {
+    const lattice1 = generateAgileSigningKeypair('mldsa87');
+    const lattice2 = generateAgileSigningKeypair('mldsa87');
+    const hash1 = generateAgileSigningKeypair('slh-dsa-sha2-128s');
+
+    const policy = {
+      quorum_threshold: 2,
+      require_dual_family: true,
+      witnesses: {
+        'witness:lattice-1': {
+          type: 'ml-dsa87',
+          public_key: lattice1.pqPublicKey.toString('hex'),
+        },
+        'witness:lattice-2': {
+          type: 'ml-dsa87',
+          public_key: lattice2.pqPublicKey.toString('hex'),
+        },
+        'witness:hash-1': {
+          type: 'slh-dsa-sha2-128s',
+          public_key: hash1.pqPublicKey.toString('hex'),
+        },
+      },
+    };
+
+    const epoch1 = {
+      tenant_id: 'tenant:live-pq',
+      store_id: 'store:live-pq',
+      epoch: 1,
+      start_sequence: 1,
+      end_sequence: 250,
+      merkle_root_sha384: crypto.createHash('sha384').update('epoch-1-root').digest('hex'),
+      attestations: [],
+    };
+
+    const attL1 = attestPqFinalityAgile(epoch1, 'witness:lattice-1', 'ml-dsa87', lattice1);
+    const attL2 = attestPqFinalityAgile(epoch1, 'witness:lattice-2', 'ml-dsa87', lattice2);
+    const attH1 = attestPqFinalityAgile(epoch1, 'witness:hash-1', 'slh-dsa-sha2-128s', hash1);
+
+    // Two distinct ML-DSA-87 witnesses satisfy count >= 2, but MUST fail dual-family diversity
+    epoch1.attestations = [attL1, attL2];
+    const latticeOnly = verifyPqFinalityCheckpoint(epoch1, policy);
+    assert.equal(latticeOnly.finalized, false);
+    assert.deepEqual(latticeOnly.verified_witnesses, ['witness:lattice-1', 'witness:lattice-2']);
+    assert.deepEqual(latticeOnly.verified_families, ['module-lattice']);
+    assert.ok(latticeOnly.errors.some((e) => e.includes('dual-family')));
+
+    // Duplicate attestations from the same witness do not satisfy quorum count
+    const dupRes = verifyPqFinalityCheckpoint(
+      { ...epoch1, attestations: [attL1, attL1] },
+      { ...policy, require_dual_family: false },
+    );
+    assert.equal(dupRes.finalized, false);
+    assert.deepEqual(dupRes.verified_witnesses, ['witness:lattice-1']);
+
+    // Adding the FIPS 205 SLH-DSA-SHA2-128s hash-based witness achieves dual-family PQ hard finality
+    epoch1.attestations = [attL1, attH1];
+    const finalized1 = verifyPqFinalityCheckpoint(epoch1, policy);
+    assert.equal(finalized1.finalized, true, finalized1.errors.join('; '));
+    assert.deepEqual(finalized1.verified_families, ['hash-based', 'module-lattice']);
+
+    // Chain epoch 2 to epoch 1's SHA-384 digest
+    const epoch2 = {
+      tenant_id: 'tenant:live-pq',
+      store_id: 'store:live-pq',
+      epoch: 2,
+      start_sequence: 251,
+      end_sequence: 500,
+      merkle_root_sha384: crypto.createHash('sha384').update('epoch-2-root').digest('hex'),
+      previous_checkpoint_sha384: finalized1.checkpoint_sha384,
+      attestations: [],
+    };
+    epoch2.attestations = [
+      attestPqFinalityAgile(epoch2, 'witness:lattice-2', 'ml-dsa87', lattice2),
+      attestPqFinalityAgile(epoch2, 'witness:hash-1', 'slh-dsa-sha2-128s', hash1),
+    ];
+    const finalized2 = verifyPqFinalityCheckpointOffline(epoch2, policy);
+    assert.equal(finalized2.finalized, true, finalized2.errors.join('; '));
+    assert.notEqual(finalized2.checkpoint_sha384, finalized1.checkpoint_sha384);
+  });
+
+  it('rejects classical algorithms, tampered checkpoints, corrupted signatures, and digest mismatches', () => {
+    const vector = JSON.parse(fs.readFileSync(GOLDEN_VECTOR_PATH, 'utf8'));
+
+    // Reject non-strict algorithms when attesting
+    assert.throws(
+      () => attestPqFinalityAgile(vector.checkpoint, 'witness:bad', 'ed25519', {}),
+      /strict ml-dsa87 or slh-dsa-sha2-128s/,
+    );
+    assert.throws(
+      () => attestPqFinalityAgile(vector.checkpoint, 'witness:bad', 'ed25519+mldsa87', {}),
+      /strict ml-dsa87 or slh-dsa-sha2-128s/,
+    );
+
+    // Inverted sequence range fails closed
+    const badRange = structuredClone(vector.checkpoint);
+    badRange.start_sequence = 200;
+    badRange.end_sequence = 100;
+    const rangeRes = verifyPqFinalityCheckpoint(badRange, vector.policy);
+    assert.equal(rangeRes.finalized, false);
+    assert.ok(rangeRes.errors.some((e) => e.includes('start_sequence')));
+
+    // Tampered end_sequence invalidates signatures and returns CLI exitCode 1
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-pq-tamper-'));
+    try {
+      const tampered = structuredClone(vector);
+      tampered.checkpoint.end_sequence = 101;
+      const tamperedPath = path.join(tmpDir, 'tampered.json');
+      fs.writeFileSync(tamperedPath, JSON.stringify(tampered, null, 2));
+
+      const cliTampered = runVerifyCli(['--verify-pq-finality', tamperedPath, '--json']);
+      assert.equal(cliTampered.exitCode, 1);
+      const parsed = JSON.parse(cliTampered.stdout);
+      assert.equal(parsed.finalized, false);
+      assert.equal(parsed.verified_witnesses.length, 0);
+
+      // Corrupted signature byte on hash-based witness fails dual-family quorum
+      const corruptedSig = structuredClone(vector);
+      const origHex = corruptedSig.checkpoint.attestations[1].signature.signature;
+      corruptedSig.checkpoint.attestations[1].signature.signature =
+        (origHex.startsWith('00') ? 'ff' : '00') + origHex.slice(2);
+      const corruptedPath = path.join(tmpDir, 'corrupted-sig.json');
+      fs.writeFileSync(corruptedPath, JSON.stringify(corruptedSig, null, 2));
+
+      const cliCorrupted = runVerifyCli(['--verify-pq-finality', corruptedPath, '--json']);
+      assert.equal(cliCorrupted.exitCode, 1);
+      const parsedCorrupted = JSON.parse(cliCorrupted.stdout);
+      assert.equal(parsedCorrupted.finalized, false);
+      assert.deepEqual(parsedCorrupted.verified_witnesses, ['witness:lattice-primary']);
+      assert.ok(parsedCorrupted.rejected_attestations.length >= 1);
+
+      // Wrong expected_checkpoint_sha384 fails closed
+      const wrongDigest = structuredClone(vector);
+      wrongDigest.expected_checkpoint_sha384 = '00'.repeat(48);
+      const wrongDigestPath = path.join(tmpDir, 'wrong-digest.json');
+      fs.writeFileSync(wrongDigestPath, JSON.stringify(wrongDigest, null, 2));
+
+      const cliWrongDigest = runVerifyCli(['--verify-pq-finality', wrongDigestPath, '--json']);
+      assert.equal(cliWrongDigest.exitCode, 1);
+      assert.ok(
+        JSON.parse(cliWrongDigest.stdout).errors.some((e) =>
+          e.includes('expected_checkpoint_sha384 mismatch'),
+        ),
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
