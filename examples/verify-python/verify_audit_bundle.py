@@ -371,9 +371,42 @@ def verify_pq_finality_digest_and_policy(
             f"dual-family PQ quorum not satisfied: observed {sorted(matched_families)}, required both module-lattice and hash-based"
         )
 
+    # Automatically upgrade to full FIPS 204/205 + RFC 8554 cryptographic verification
+    # when the optional native `stateset_embedded` Python package is installed.
+    native_verify = None
+    try:
+        import stateset_embedded  # type: ignore[import-not-found]
+
+        kernel_audit_cls = getattr(stateset_embedded, "KernelAudit", None)
+        native_verify = getattr(kernel_audit_cls, "verify_pq_finality_checkpoint", None)
+    except Exception:
+        native_verify = None
+
+    if callable(native_verify):
+        native_raw = native_verify(json.dumps(checkpoint), json.dumps(policy))
+        native_report = json.loads(native_raw)
+        native_errors = list(errors) + list(native_report.get("errors", []))
+        finalized = bool(native_report.get("finalized")) and len(errors) == 0
+        return {
+            "finalized": finalized,
+            "digest_and_policy_valid": finalized,
+            "signature_verification": "cryptographic (stateset_embedded)",
+            "checkpoint_sha384": native_report.get("checkpoint_sha384", checkpoint_sha384),
+            "agile_digest_sha256": agile_digest32,
+            "epoch": checkpoint.get("epoch"),
+            "start_sequence": start_seq,
+            "end_sequence": end_seq,
+            "quorum_threshold": threshold,
+            "require_dual_family": require_dual,
+            "matched_witnesses": list(native_report.get("verified_witnesses", [])),
+            "matched_families": list(native_report.get("verified_families", [])),
+            "rejected_attestations": rejected,
+            "errors": native_errors,
+        }
+
     return {
         "digest_and_policy_valid": len(errors) == 0,
-        "signature_verification": "structural-only (use stateset-verify or Rust stateset-sync for FIPS 204/205 signature verification)",
+        "signature_verification": "structural-only (install stateset-embedded or use stateset-verify / Rust stateset-sync for FIPS 204/205 signature verification)",
         "checkpoint_sha384": checkpoint_sha384,
         "agile_digest_sha256": agile_digest32,
         "epoch": checkpoint.get("epoch"),

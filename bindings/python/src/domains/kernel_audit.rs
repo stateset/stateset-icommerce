@@ -403,4 +403,88 @@ impl KernelAudit {
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))
     }
+
+    /// Verify a dual-family post-quantum hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`:
+    /// `ML-DSA-87` lattice + `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based witness quorum)
+    /// completely offline. Returns a JSON verdict string.
+    #[staticmethod]
+    fn verify_pq_finality_checkpoint(
+        checkpoint_json: String,
+        policy_json: String,
+    ) -> PyResult<String> {
+        let checkpoint: stateset_crypto::pq_finality::PqFinalityCheckpoint =
+            serde_json::from_str(&checkpoint_json).map_err(|e| {
+                PyValueError::new_err(format!("Invalid PQ finality checkpoint JSON: {e}"))
+            })?;
+        let policy: stateset_crypto::pq_finality::PqFinalityPolicy =
+            serde_json::from_str(&policy_json).map_err(|e| {
+                PyValueError::new_err(format!("Invalid PQ finality policy JSON: {e}"))
+            })?;
+        let verdict =
+            stateset_crypto::pq_finality::verify_pq_finality_checkpoint(&checkpoint, &policy)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+        let checkpoint_sha384 = hex::encode(verdict.checkpoint_sha384);
+        let verified_witnesses: Vec<String> = verdict.verified_witnesses.into_iter().collect();
+        let mut verified_families: Vec<String> = verdict
+            .verified_families
+            .iter()
+            .map(|f| match f {
+                stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice => {
+                    "module-lattice".to_string()
+                }
+                stateset_crypto::pq_finality::PqWitnessFamily::HashBased => {
+                    "hash-based".to_string()
+                }
+            })
+            .collect();
+        verified_families.sort();
+
+        let mut errors = Vec::new();
+        if policy.quorum_threshold == 0 {
+            errors.push("policy quorum_threshold must be >= 1".to_string());
+        }
+        if checkpoint.start_sequence > checkpoint.end_sequence {
+            errors.push(format!(
+                "checkpoint start_sequence ({}) exceeds end_sequence ({})",
+                checkpoint.start_sequence, checkpoint.end_sequence
+            ));
+        }
+        if verified_witnesses.len() < policy.quorum_threshold {
+            errors.push(format!(
+                "insufficient valid PQ finality witnesses: got {}, required {}",
+                verified_witnesses.len(),
+                policy.quorum_threshold
+            ));
+        }
+        if policy.require_dual_family
+            && (!verdict
+                .verified_families
+                .contains(&stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice)
+                || !verdict
+                    .verified_families
+                    .contains(&stateset_crypto::pq_finality::PqWitnessFamily::HashBased))
+        {
+            errors.push(format!(
+                "dual-family PQ finality requirement not met: observed [{}], required both module-lattice and hash-based",
+                verified_families.join(", ")
+            ));
+        }
+
+        serialize_json(
+            &serde_json::json!({
+                "finalized": verdict.finalized,
+                "checkpoint_sha384": checkpoint_sha384,
+                "epoch": checkpoint.epoch,
+                "start_sequence": checkpoint.start_sequence,
+                "end_sequence": checkpoint.end_sequence,
+                "quorum_threshold": policy.quorum_threshold,
+                "require_dual_family": policy.require_dual_family,
+                "verified_witnesses": verified_witnesses,
+                "verified_families": verified_families,
+                "errors": errors,
+            }),
+            "pq finality verification",
+        )
+    }
 }

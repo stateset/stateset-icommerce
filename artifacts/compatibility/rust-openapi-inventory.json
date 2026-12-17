@@ -7,9 +7,9 @@
   "openapiVersion": "3.1.0",
   "title": "StateSet Commerce API",
   "version": "1.0.4",
-  "totalPaths": 412,
-  "totalOperations": 544,
-  "totalSchemas": 499,
+  "totalPaths": 413,
+  "totalOperations": 545,
+  "totalSchemas": 501,
   "totalTags": 67,
   "methods": [
     {
@@ -26,7 +26,7 @@
     },
     {
       "name": "POST",
-      "count": 274
+      "count": 275
     },
     {
       "name": "PUT",
@@ -167,7 +167,7 @@
     {
       "name": "kernel",
       "description": "Kernel receipt audit chain verification, portable bundle export, and durable economic budgets",
-      "count": 9
+      "count": 10
     },
     {
       "name": "lots",
@@ -848,6 +848,8 @@
     "VendorReturnItemResponse",
     "VendorReturnListResponse",
     "VendorReturnResponse",
+    "VerifyPqFinalityRequest",
+    "VerifyPqFinalityResponse",
     "VerifyQuorumStateProofRequest",
     "VerifyTaxExemptionRequest",
     "VersionResponse",
@@ -3060,6 +3062,15 @@
       "summary": "`GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget."
     },
     {
+      "path": "/api/v1/kernel/pq-finality/verify",
+      "method": "POST",
+      "operationId": "kernel_verify_pq_finality",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/pq-finality/verify` — verify a dual-family post-quantum\nhard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`: `ML-DSA-87` lattice +\n`LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum) offline."
+    },
+    {
       "path": "/api/v1/kernel/state-proof",
       "method": "GET",
       "operationId": "kernel_export_state_proof",
@@ -3075,7 +3086,7 @@
       "tags": [
         "kernel"
       ],
-      "summary": "`POST /api/v1/kernel/state-proof/verify-quorum` — verify an M-of-N Ed25519\nquorum-signed CNSA 2.0 (`SHA-384`) store state proof completely offline."
+      "summary": "`POST /api/v1/kernel/state-proof/verify-quorum` — verify an algorithm-agile M-of-N\n(Ed25519, pure CNSA 2.0 Level 5 ML-DSA-87, or Hybrid) quorum-signed state proof\ncompletely offline with optional CNSA 2.0 strict policy enforcement."
     },
     {
       "path": "/api/v1/lots",

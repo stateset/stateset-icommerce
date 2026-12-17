@@ -226,6 +226,7 @@
         "stateset-a2a",
         "stateset-authz",
         "stateset-core",
+        "stateset-crypto",
         "stateset-embedded",
         "stateset-jobs",
         "stateset-observability",
@@ -322,6 +323,26 @@
     ],
     "topFanIn": [
       {
+        "name": "stateset-crypto",
+        "dependentCount": 14,
+        "dependents": [
+          "stateset-core",
+          "stateset-db",
+          "stateset-dotnet",
+          "stateset-embedded-node",
+          "stateset-embedded-python",
+          "stateset-embedded-wasm",
+          "stateset-go",
+          "stateset-http",
+          "stateset-icp-iut",
+          "stateset-java",
+          "stateset-kotlin",
+          "stateset-sdk",
+          "stateset-swift",
+          "stateset-sync"
+        ]
+      },
+      {
         "name": "stateset-core",
         "dependentCount": 13,
         "dependents": [
@@ -338,25 +359,6 @@
           "stateset-kotlin",
           "stateset-sdk",
           "stateset-swift"
-        ]
-      },
-      {
-        "name": "stateset-crypto",
-        "dependentCount": 13,
-        "dependents": [
-          "stateset-core",
-          "stateset-db",
-          "stateset-dotnet",
-          "stateset-embedded-node",
-          "stateset-embedded-python",
-          "stateset-embedded-wasm",
-          "stateset-go",
-          "stateset-icp-iut",
-          "stateset-java",
-          "stateset-kotlin",
-          "stateset-sdk",
-          "stateset-swift",
-          "stateset-sync"
         ]
       },
       {

@@ -9,6 +9,7 @@ import { z } from 'zod';
 import {
   computeStateProofLeafSha384,
   computeStateProofMerkleRootSha384,
+  verifyPqFinalityCheckpointOffline,
   verifyQuorumStateProofWithPolicy,
   verifySignedStateProofWithPolicy,
   verifyStateProofOffline,
@@ -392,6 +393,86 @@ export const auditTools = [
           success: false,
           error:
             'Provide one of proof, signedProof (+ publicKeyHex or trustedKey), or quorumProof (+ trustedKeys or trustedPqcKeys).',
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'audit_verify_pq_finality',
+    description:
+      'Verify a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1: ML-DSA-87 lattice + LMS-SHA256/SLH-DSA-SHA2-128s hash-based witness quorum) completely offline.',
+    inputSchema: {
+      checkpoint: z
+        .record(z.any())
+        .optional()
+        .describe(
+          'PqFinalityCheckpoint JSON object or conformance vector envelope ({ checkpoint, policy, expected_checkpoint_sha384? })',
+        ),
+      policy: z
+        .record(z.any())
+        .optional()
+        .describe(
+          'PqFinalityPolicy JSON object ({ quorum_threshold, require_dual_family, witnesses }; optional if embedded in checkpoint envelope)',
+        ),
+      expectedCheckpointSha384: z
+        .string()
+        .length(96)
+        .optional()
+        .describe('Optional expected 96-char hex SHA-384 checkpoint digest to cross-check'),
+      enforceStrictDualFamily: z
+        .boolean()
+        .optional()
+        .describe('When true, rejects policies with require_dual_family=false fail-closed'),
+    },
+    permission: 'read',
+    handler: async ({ params }) => {
+      try {
+        if (!params.checkpoint || typeof params.checkpoint !== 'object') {
+          return {
+            success: false,
+            error:
+              'Provide checkpoint (PqFinalityCheckpoint or { checkpoint, policy } envelope) to verify.',
+          };
+        }
+        const doc = params.checkpoint;
+        const checkpoint =
+          doc.checkpoint && typeof doc.checkpoint === 'object' ? doc.checkpoint : doc;
+        const policyRaw = params.policy ?? doc.policy;
+        const policy =
+          policyRaw?.policy && typeof policyRaw.policy === 'object' ? policyRaw.policy : policyRaw;
+        if (!policy || typeof policy !== 'object') {
+          return {
+            success: false,
+            error:
+              'Provide policy ({ quorum_threshold, require_dual_family, witnesses }) or embed it in checkpoint envelope.',
+          };
+        }
+        const verification = verifyPqFinalityCheckpointOffline(checkpoint, policy);
+        if (
+          params.enforceStrictDualFamily === true &&
+          (policy.require_dual_family === false || policy.requireDualFamily === false)
+        ) {
+          verification.finalized = false;
+          verification.errors.push(
+            'CNSA 2.0 strict mode requires policy.require_dual_family = true',
+          );
+        }
+        const expected = params.expectedCheckpointSha384 ?? doc.expected_checkpoint_sha384;
+        if (
+          typeof expected === 'string' &&
+          expected.toLowerCase() !== String(verification.checkpoint_sha384 || '').toLowerCase()
+        ) {
+          verification.finalized = false;
+          verification.errors.push(
+            `expected_checkpoint_sha384 mismatch: expected ${expected}, got ${verification.checkpoint_sha384}`,
+          );
+        }
+        return {
+          success: verification.finalized,
+          verification,
         };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };

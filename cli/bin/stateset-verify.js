@@ -1159,10 +1159,61 @@ export function verifyPqFinalityCheckpointOffline(checkpoint, policy) {
     };
   }
 
+  const attestations = Array.isArray(checkpoint.attestations) ? checkpoint.attestations : [];
+  const hasLmsWitness =
+    Object.values(witnesses).some(
+      (w) => typeof w?.type === 'string' && w.type.trim().toLowerCase() === 'lms-sha256',
+    ) ||
+    attestations.some(
+      (a) =>
+        typeof a?.signature?.type === 'string' &&
+        a.signature.type.trim().toLowerCase() === 'lms-sha256',
+    );
+
   const native = getNativePqc();
+  const wasm = getWasmPqc();
+  if (
+    wasm &&
+    typeof wasm.verifyPqFinalityCheckpoint === 'function' &&
+    (hasLmsWitness || !native || typeof native.vesAgileVerifyEventSignature !== 'function')
+  ) {
+    try {
+      const wasmRes = wasm.verifyPqFinalityCheckpoint(
+        JSON.stringify(checkpoint),
+        JSON.stringify(policy),
+      );
+      return {
+        finalized: Boolean(wasmRes.finalized),
+        checkpoint_sha384: String(wasmRes.checkpoint_sha384 || checkpointHex),
+        quorum_threshold: Number(wasmRes.quorum_threshold ?? quorumThreshold),
+        require_dual_family: Boolean(wasmRes.require_dual_family ?? requireDualFamily),
+        verified_witnesses: Array.isArray(wasmRes.verified_witnesses)
+          ? wasmRes.verified_witnesses
+          : [],
+        verified_families: Array.isArray(wasmRes.verified_families)
+          ? wasmRes.verified_families
+          : [],
+        rejected_attestations: [],
+        errors: Array.isArray(wasmRes.errors) ? wasmRes.errors : [],
+      };
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+      return {
+        finalized: false,
+        checkpoint_sha384: checkpointHex,
+        quorum_threshold: quorumThreshold,
+        require_dual_family: requireDualFamily,
+        verified_witnesses: [],
+        verified_families: [],
+        rejected_attestations: [],
+        errors,
+      };
+    }
+  }
+
   if (!native || typeof native.vesAgileVerifyEventSignature !== 'function') {
     errors.push(
-      'dual-family PQ finality verification requires @stateset/embedded (vesAgileVerifyEventSignature)',
+      'dual-family PQ finality verification requires @stateset/embedded or @stateset/embedded-wasm',
     );
     return {
       finalized: false,
@@ -1182,7 +1233,6 @@ export function verifyPqFinalityCheckpointOffline(checkpoint, policy) {
     .digest();
   const verifiedWitnesses = new Set();
   const verifiedFamilies = new Set();
-  const attestations = Array.isArray(checkpoint.attestations) ? checkpoint.attestations : [];
 
   for (const att of attestations) {
     const witnessId = att?.witness_id ?? att?.witnessId;

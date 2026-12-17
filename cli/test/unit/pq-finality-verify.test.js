@@ -16,6 +16,7 @@ import {
   runVerifyCli,
   verifyPqFinalityCheckpointOffline,
 } from '../../bin/stateset-verify.js';
+import { auditTools } from '../../src/tools/audit.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 const GOLDEN_VECTOR_PATH = path.join(
@@ -225,5 +226,47 @@ describe('Dual-family PQ hard finality (VES_PQ_FINALITY_SHA384_V1)', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('verifies golden dual-family PQ hard finality via audit_verify_pq_finality MCP tool and enforces strict mode', async () => {
+    const vector = JSON.parse(fs.readFileSync(GOLDEN_VECTOR_PATH, 'utf8'));
+    const tool = auditTools.find((t) => t.name === 'audit_verify_pq_finality');
+    assert.ok(tool, 'audit_verify_pq_finality MCP tool must exist');
+    assert.equal(tool.permission, 'read');
+
+    // 1. Envelope verification succeeds
+    const ok = await tool.handler({
+      params: { checkpoint: vector, enforceStrictDualFamily: true },
+    });
+    assert.equal(ok.success, true);
+    assert.equal(ok.verification.finalized, true);
+    assert.deepEqual(ok.verification.verified_families, ['hash-based', 'module-lattice']);
+    assert.equal(ok.verification.checkpoint_sha384, vector.expected_checkpoint_sha384);
+
+    // 2. Split checkpoint + policy succeeds
+    const split = await tool.handler({
+      params: {
+        checkpoint: vector.checkpoint,
+        policy: vector.policy,
+        expectedCheckpointSha384: vector.expected_checkpoint_sha384,
+      },
+    });
+    assert.equal(split.success, true);
+
+    // 3. Strict dual-family mode rejects require_dual_family: false
+    const nonDual = await tool.handler({
+      params: {
+        checkpoint: vector.checkpoint,
+        policy: { ...vector.policy, require_dual_family: false },
+        enforceStrictDualFamily: true,
+      },
+    });
+    assert.equal(nonDual.success, false);
+    assert.ok(nonDual.verification.errors.some((e) => e.includes('require_dual_family')));
+
+    // 4. Clean refusal on empty params (fresh-store smoke gate)
+    const missing = await tool.handler({ params: {} });
+    assert.equal(missing.success, false);
+    assert.match(missing.error, /Provide checkpoint/);
   });
 });

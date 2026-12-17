@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:7f19f6eefd33d2f92b5dbdfa9ca1f4943a7d659454821a73b40cef4f9126cfc1",
+  "digest": "sha256:d4f47421f8995bf8dd995bc08c6295e0a56ed2eff0b605cb3ee738d007b00def",
   "counts": {
-    "total": 1078,
-    "readOnly": 554,
+    "total": 1079,
+    "readOnly": 555,
     "mutations": 524,
     "governed": 522,
     "governedComposite": 2,
@@ -1914,6 +1914,13 @@
     },
     {
       "name": "audit_summary",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "audit_verify_pq_finality",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
