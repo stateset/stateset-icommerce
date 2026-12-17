@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   buildCryptoInventory,
+  verifyPqFinalityCheckpointOffline,
   verifyQuorumStateProofWithPolicy,
   verifySignedCheckpoint,
 } from '../../cli/bin/stateset-verify.js';
@@ -277,7 +278,34 @@ async function main() {
       'revoked checkpoint key must fail closed',
     );
 
-    // 7. Live CNSA 2.0 strict CBOM score
+    // 7. Dual-family PQ hard finality (VES_PQ_FINALITY_SHA384_V1: ML-DSA-87 + SLH-DSA-SHA2-128s)
+    const finalityVector = JSON.parse(
+      readFileSync(
+        join(repoRoot, 'bindings', 'test-vectors', 'pq-finality-dual-family-v1.json'),
+        'utf8',
+      ),
+    );
+    const finalityOk = verifyPqFinalityCheckpointOffline(
+      finalityVector.checkpoint,
+      finalityVector.policy,
+    );
+    assert.equal(finalityOk.finalized, true, finalityOk.errors.join('; '));
+    assert.equal(finalityOk.checkpoint_sha384, finalityVector.expected_checkpoint_sha384);
+    assert.deepEqual(finalityOk.verified_families, ['hash-based', 'module-lattice']);
+
+    const latticeOnlyCp = structuredClone(finalityVector.checkpoint);
+    latticeOnlyCp.attestations = [finalityVector.checkpoint.attestations[0]];
+    const latticeOnlyCheck = verifyPqFinalityCheckpointOffline(
+      latticeOnlyCp,
+      finalityVector.policy,
+    );
+    assert.equal(
+      latticeOnlyCheck.finalized,
+      false,
+      'lattice-only PQ finality quorum must fail closed when dual-family diversity is required',
+    );
+
+    // 8. Live CNSA 2.0 strict CBOM score
     const cbom = buildCryptoInventory({ rootDir: repoRoot, cnsa2Strict: true });
     assert.equal(cbom.summary.score, 100);
     assert.equal(cbom.summary.grade, 'A+');
@@ -302,6 +330,13 @@ async function main() {
         hybridSha384Valid: true,
         revokedKeyRejected: true,
       },
+      pqHardFinality: {
+        finalized: finalityOk.finalized,
+        verifiedFamilies: finalityOk.verified_families,
+        verifiedWitnesses: finalityOk.verified_witnesses,
+        latticeOnlyRejected: !latticeOnlyCheck.finalized,
+        checkpointSha384: finalityOk.checkpoint_sha384,
+      },
       cbom: {
         score: cbom.summary.score,
         grade: cbom.summary.grade,
@@ -319,6 +354,7 @@ async function main() {
       console.log('  Legacy truncated mldsa87:     REJECTED under cnsa2_strict (fail closed)');
       console.log(`  Golden 2-of-3 PQ quorum:      PASS (${summary.goldenPqQuorum.validSigners.join(', ')})`);
       console.log('  PQ & hybrid audit checkpoint: PASS (revoked key rejected)');
+      console.log(`  Dual-family PQ hard finality: PASS (${summary.pqHardFinality.verifiedFamilies.join(' + ')}; lattice-only rejected)`);
       console.log(`  Live CBOM (strict):           ${summary.cbom.score}/100 (${summary.cbom.grade}, ${summary.cbom.cnsa2Complete} complete)`);
     }
   } finally {

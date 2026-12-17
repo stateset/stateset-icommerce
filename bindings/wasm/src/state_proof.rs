@@ -543,6 +543,108 @@ pub fn sign_state_proof_quorum_with_seeds_js(
     serde_json::to_string(&quorum).map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// Serializable dual-family PQ hard-finality verification report (`VES_PQ_FINALITY_SHA384_V1`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PqFinalityVerificationReport {
+    pub finalized: bool,
+    pub checkpoint_sha384: String,
+    pub epoch: u64,
+    pub start_sequence: u64,
+    pub end_sequence: u64,
+    pub quorum_threshold: usize,
+    pub require_dual_family: bool,
+    pub verified_witnesses: Vec<String>,
+    pub verified_families: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Verify a dual-family PQ hard-finality checkpoint JSON against a `PqFinalityPolicy` JSON
+/// (supports FIPS 204 `ML-DSA-87`, FIPS 205 `SLH-DSA-SHA2-128s`, and RFC 8554 `LMS-SHA256`).
+pub fn verify_pq_finality_checkpoint_json(
+    checkpoint_json: &str,
+    policy_json: &str,
+) -> Result<PqFinalityVerificationReport, String> {
+    let checkpoint: stateset_crypto::pq_finality::PqFinalityCheckpoint =
+        serde_json::from_str(checkpoint_json)
+            .map_err(|e| format!("invalid PQ finality checkpoint JSON: {e}"))?;
+    let policy: stateset_crypto::pq_finality::PqFinalityPolicy = serde_json::from_str(policy_json)
+        .map_err(|e| format!("invalid PQ finality policy JSON: {e}"))?;
+    let verdict = stateset_crypto::pq_finality::verify_pq_finality_checkpoint(&checkpoint, &policy)
+        .map_err(|e| e.to_string())?;
+
+    let checkpoint_sha384 = hex::encode(verdict.checkpoint_sha384);
+    let verified_witnesses: Vec<String> = verdict.verified_witnesses.into_iter().collect();
+    let mut verified_families: Vec<String> = verdict
+        .verified_families
+        .iter()
+        .map(|f| match f {
+            stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice => {
+                "module-lattice".to_string()
+            }
+            stateset_crypto::pq_finality::PqWitnessFamily::HashBased => "hash-based".to_string(),
+        })
+        .collect();
+    verified_families.sort();
+
+    let mut errors = Vec::new();
+    if policy.quorum_threshold == 0 {
+        errors.push("policy quorum_threshold must be >= 1".to_string());
+    }
+    if checkpoint.start_sequence > checkpoint.end_sequence {
+        errors.push(format!(
+            "checkpoint start_sequence ({}) exceeds end_sequence ({})",
+            checkpoint.start_sequence, checkpoint.end_sequence
+        ));
+    }
+    if verified_witnesses.len() < policy.quorum_threshold {
+        errors.push(format!(
+            "insufficient valid PQ finality witnesses: got {}, required {}",
+            verified_witnesses.len(),
+            policy.quorum_threshold
+        ));
+    }
+    if policy.require_dual_family
+        && (!verdict
+            .verified_families
+            .contains(&stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice)
+            || !verdict
+                .verified_families
+                .contains(&stateset_crypto::pq_finality::PqWitnessFamily::HashBased))
+    {
+        errors.push(format!(
+            "dual-family PQ finality requirement not met: observed [{}], required both module-lattice and hash-based",
+            verified_families.join(", ")
+        ));
+    }
+
+    Ok(PqFinalityVerificationReport {
+        finalized: verdict.finalized,
+        checkpoint_sha384,
+        epoch: checkpoint.epoch,
+        start_sequence: checkpoint.start_sequence,
+        end_sequence: checkpoint.end_sequence,
+        quorum_threshold: policy.quorum_threshold,
+        require_dual_family: policy.require_dual_family,
+        verified_witnesses,
+        verified_families,
+        errors,
+    })
+}
+
+/// Verify a dual-family PQ hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`)
+/// completely offline in WebAssembly — supports `ML-DSA-87`, `SLH-DSA-SHA2-128s`, and `LMS-SHA256`.
+/// Returns `{ finalized, checkpoint_sha384, epoch, start_sequence, end_sequence, quorum_threshold,
+/// require_dual_family, verified_witnesses, verified_families, errors }`.
+#[wasm_bindgen(js_name = verifyPqFinalityCheckpoint)]
+pub fn verify_pq_finality_checkpoint_js(
+    checkpoint_json: &str,
+    policy_json: &str,
+) -> Result<JsValue, JsError> {
+    let report = verify_pq_finality_checkpoint_json(checkpoint_json, policy_json)
+        .map_err(|e| JsError::new(&e))?;
+    to_js_json_value(&report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,6 +658,8 @@ mod tests {
         include_str!("../../test-vectors/quorum-state-proof-ed25519-v1.json");
     const GOLDEN_QUORUM_MLDSA87: &str =
         include_str!("../../test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json");
+    const GOLDEN_PQ_FINALITY: &str =
+        include_str!("../../test-vectors/pq-finality-dual-family-v1.json");
 
     #[test]
     fn golden_cnsa2_state_proof_vector_verifies_and_catches_tamper() {
@@ -828,5 +932,28 @@ mod tests {
         .expect("verify golden pq quorum");
         assert!(ok.valid, "errors: {:?}", ok.errors);
         assert_eq!(ok.valid_signers, vec!["cfo@stateset.example", "auditor@stateset.example"]);
+    }
+
+    #[test]
+    fn golden_dual_family_pq_finality_vector_verifies_in_wasm_module() {
+        let vec: serde_json::Value =
+            serde_json::from_str(GOLDEN_PQ_FINALITY).expect("parse golden pq finality");
+        let cp_json = vec["checkpoint"].to_string();
+        let pol_json = vec["policy"].to_string();
+
+        let ok = verify_pq_finality_checkpoint_json(&cp_json, &pol_json).expect("verify ok");
+        assert!(ok.finalized, "errors: {:?}", ok.errors);
+        assert_eq!(ok.checkpoint_sha384, vec["expected_checkpoint_sha384"].as_str().unwrap());
+        assert_eq!(ok.verified_families, vec!["hash-based", "module-lattice"]);
+        assert_eq!(ok.verified_witnesses, vec!["witness:hash-slh-dsa", "witness:lattice-primary"]);
+
+        // Dropping hash-based witness fails dual-family quorum
+        let mut lattice_only = vec["checkpoint"].clone();
+        lattice_only["attestations"] = serde_json::json!([vec["checkpoint"]["attestations"][0]]);
+        let bad = verify_pq_finality_checkpoint_json(&lattice_only.to_string(), &pol_json)
+            .expect("verify lattice only");
+        assert!(!bad.finalized);
+        assert_eq!(bad.verified_families, vec!["module-lattice"]);
+        assert!(bad.errors.iter().any(|e| e.contains("dual-family")));
     }
 }

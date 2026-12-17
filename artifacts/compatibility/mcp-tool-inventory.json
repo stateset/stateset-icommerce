@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1096,
+  "totalTools": 1097,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1078
+      "count": 1079
     },
     {
       "name": "stateset-scaffold",
@@ -75,7 +75,7 @@
     },
     {
       "name": "audit",
-      "count": 6
+      "count": 7
     },
     {
       "name": "backorders",
@@ -397,7 +397,7 @@
     },
     {
       "name": "read",
-      "count": 563
+      "count": 564
     },
     {
       "name": "write",
@@ -407,7 +407,7 @@
   "permissionCounts": {
     "admin": 102,
     "delete": 20,
-    "read": 563,
+    "read": 564,
     "write": 411
   },
   "tools": [
@@ -2635,8 +2635,17 @@
       "permission": "read"
     },
     {
+      "name": "audit_verify_pq_finality",
+      "description": "Verify a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1: ML-DSA-87 lattice + LMS-SHA256/SLH-DSA-SHA2-128s hash-based witness quorum) completely offline.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__audit_verify_pq_finality",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
       "name": "audit_verify_state_proof",
-      "description": "Verify a CNSA 2.0 (SHA-384) store state proof, an Ed25519-signed state proof, or an M-of-N Ed25519 quorum state proof completely offline.",
+      "description": "Verify a CNSA 2.0 (SHA-384) store state proof, a signed state proof (Ed25519, ML-DSA-87, or hybrid), or an M-of-N algorithm-agile quorum state proof completely offline under an explicit security policy.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__audit_verify_state_proof",

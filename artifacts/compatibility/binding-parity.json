@@ -8,7 +8,7 @@
   },
   "engine": {
     "domainCount": 70,
-    "methodCount": 1262,
+    "methodCount": 1273,
     "accessorAliases": [
       {
         "accessor": "custom_states",
@@ -40,6 +40,12 @@
             ]
           },
           "execute_kernel_command",
+          "export_signed_state_proof_ed25519",
+          "export_signed_state_proof_ed25519_hex",
+          "export_signed_state_proof_hybrid_sha384_hex",
+          "export_signed_state_proof_mldsa87_hex",
+          "export_signed_state_proof_mldsa87_sha384_hex",
+          "export_verifiable_state_proof",
           "finish_kernel_host_effect",
           "health_check",
           "kernel_executor",
@@ -791,6 +797,11 @@
           "checkpoint",
           "export_bundle",
           "signed_checkpoint",
+          "signed_checkpoint_ed25519_hex",
+          "signed_checkpoint_hybrid_sha384",
+          "signed_checkpoint_hybrid_sha384_hex",
+          "signed_checkpoint_mldsa87_sha384",
+          "signed_checkpoint_mldsa87_sha384_hex",
           "verify_chain",
           "verify_checkpoint"
         ]
@@ -1855,13 +1866,13 @@
       "evidence": "traced: #[napi] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1243,
-      "applicableCount": 1254,
-      "coverage": 99.1,
+      "exposedCount": 1250,
+      "applicableCount": 1265,
+      "coverage": 98.8,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 81.8,
+          "coverage": 82.1,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -1869,6 +1880,11 @@
             "economic_budget_status",
             "emit_event",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "health_check",
             "list_economic_budget_commitments",
             "list_economic_budgets",
@@ -1884,6 +1900,7 @@
           ],
           "missing": [
             "begin_kernel_host_effect",
+            "export_signed_state_proof_ed25519",
             "finish_kernel_host_effect",
             "reconcile_kernel_host_effect",
             "transactions"
@@ -2548,15 +2565,21 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 100,
+          "coverage": 70,
           "exposed": [
             "checkpoint",
             "export_bundle",
             "signed_checkpoint",
+            "signed_checkpoint_hybrid_sha384_hex",
+            "signed_checkpoint_mldsa87_sha384_hex",
             "verify_chain",
             "verify_checkpoint"
           ],
-          "missing": []
+          "missing": [
+            "signed_checkpoint_ed25519_hex",
+            "signed_checkpoint_hybrid_sha384",
+            "signed_checkpoint_mldsa87_sha384"
+          ]
         },
         "lots": {
           "coverage": 100,
@@ -3546,13 +3569,13 @@
       "evidence": "traced: #[pymethods] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1246,
-      "applicableCount": 1254,
-      "coverage": 99.4,
+      "exposedCount": 1253,
+      "applicableCount": 1265,
+      "coverage": 99.1,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 95.5,
+          "coverage": 92.9,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -3561,6 +3584,11 @@
             "economic_budget_status",
             "emit_event",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "finish_kernel_host_effect",
             "health_check",
             "list_economic_budget_commitments",
@@ -3577,6 +3605,7 @@
             "webhook_deliveries"
           ],
           "missing": [
+            "export_signed_state_proof_ed25519",
             "transactions"
           ]
         },
@@ -4239,15 +4268,21 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 100,
+          "coverage": 70,
           "exposed": [
             "checkpoint",
             "export_bundle",
             "signed_checkpoint",
+            "signed_checkpoint_hybrid_sha384_hex",
+            "signed_checkpoint_mldsa87_sha384_hex",
             "verify_chain",
             "verify_checkpoint"
           ],
-          "missing": []
+          "missing": [
+            "signed_checkpoint_ed25519_hex",
+            "signed_checkpoint_hybrid_sha384",
+            "signed_checkpoint_mldsa87_sha384"
+          ]
         },
         "lots": {
           "coverage": 100,
@@ -5237,13 +5272,13 @@
       "evidence": "traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1246,
-      "applicableCount": 1254,
-      "coverage": 99.4,
+      "exposedCount": 1253,
+      "applicableCount": 1265,
+      "coverage": 99.1,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 95.5,
+          "coverage": 92.9,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -5252,6 +5287,11 @@
             "economic_budget_status",
             "emit_event",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "finish_kernel_host_effect",
             "health_check",
             "list_economic_budget_commitments",
@@ -5268,6 +5308,7 @@
             "webhook_deliveries"
           ],
           "missing": [
+            "export_signed_state_proof_ed25519",
             "transactions"
           ]
         },
@@ -5930,15 +5971,21 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 100,
+          "coverage": 70,
           "exposed": [
             "checkpoint",
             "export_bundle",
             "signed_checkpoint",
+            "signed_checkpoint_hybrid_sha384_hex",
+            "signed_checkpoint_mldsa87_sha384_hex",
             "verify_chain",
             "verify_checkpoint"
           ],
-          "missing": []
+          "missing": [
+            "signed_checkpoint_ed25519_hex",
+            "signed_checkpoint_hybrid_sha384",
+            "signed_checkpoint_mldsa87_sha384"
+          ]
         },
         "lots": {
           "coverage": 100,
@@ -6928,16 +6975,21 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 52,
-      "applicableCount": 1254,
-      "coverage": 4.1,
+      "exposedCount": 57,
+      "applicableCount": 1265,
+      "coverage": 4.5,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
         "commerce": {
-          "coverage": 18.2,
+          "coverage": 32.1,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "finish_kernel_host_effect",
             "reconcile_kernel_host_effect"
           ]
@@ -7093,16 +7145,21 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 81,
-      "applicableCount": 1254,
-      "coverage": 6.5,
+      "exposedCount": 86,
+      "applicableCount": 1265,
+      "coverage": 6.8,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
         "commerce": {
-          "coverage": 18.2,
+          "coverage": 32.1,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "finish_kernel_host_effect",
             "reconcile_kernel_host_effect"
           ]
@@ -7292,16 +7349,21 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 65,
-      "applicableCount": 1254,
-      "coverage": 5.2,
+      "exposedCount": 70,
+      "applicableCount": 1265,
+      "coverage": 5.5,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
         "commerce": {
-          "coverage": 18.2,
+          "coverage": 32.1,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "finish_kernel_host_effect",
             "reconcile_kernel_host_effect"
           ]
@@ -7470,16 +7532,21 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 182,
-      "applicableCount": 1254,
-      "coverage": 14.5,
+      "exposedCount": 187,
+      "applicableCount": 1265,
+      "coverage": 14.8,
       "notes": "engine linkage is behind an optional cargo feature",
       "domains": {
         "commerce": {
-          "coverage": 18.2,
+          "coverage": 32.1,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "finish_kernel_host_effect",
             "reconcile_kernel_host_effect"
           ]
@@ -7821,7 +7888,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1254,
+      "applicableCount": 1265,
       "coverage": 0,
       "notes": "does not depend on stateset-embedded",
       "domains": {}
@@ -7832,16 +7899,21 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 55,
-      "applicableCount": 1254,
-      "coverage": 4.4,
+      "exposedCount": 60,
+      "applicableCount": 1265,
+      "coverage": 4.7,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
         "commerce": {
-          "coverage": 18.2,
+          "coverage": 32.1,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
+            "export_signed_state_proof_ed25519_hex",
+            "export_signed_state_proof_hybrid_sha384_hex",
+            "export_signed_state_proof_mldsa87_hex",
+            "export_signed_state_proof_mldsa87_sha384_hex",
+            "export_verifiable_state_proof",
             "finish_kernel_host_effect",
             "reconcile_kernel_host_effect"
           ]
@@ -8001,7 +8073,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1254,
+      "applicableCount": 1265,
       "coverage": 0,
       "notes": "in-memory reimplementation; does not link stateset-embedded",
       "domains": {}
@@ -8009,8 +8081,8 @@
   ],
   "parityVsReference": {
     "python": {
-      "shared": 1243,
-      "referenceExposed": 1243,
+      "shared": 1250,
+      "referenceExposed": 1250,
       "parity": 100,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8019,8 +8091,8 @@
       ]
     },
     "go": {
-      "shared": 1243,
-      "referenceExposed": 1243,
+      "shared": 1250,
+      "referenceExposed": 1250,
       "parity": 100,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8029,9 +8101,9 @@
       ]
     },
     "dotnet": {
-      "shared": 49,
-      "referenceExposed": 1243,
-      "parity": 3.9,
+      "shared": 54,
+      "referenceExposed": 1250,
+      "parity": 4.3,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8039,9 +8111,9 @@
       ]
     },
     "java": {
-      "shared": 78,
-      "referenceExposed": 1243,
-      "parity": 6.3,
+      "shared": 83,
+      "referenceExposed": 1250,
+      "parity": 6.6,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8049,9 +8121,9 @@
       ]
     },
     "kotlin": {
-      "shared": 62,
-      "referenceExposed": 1243,
-      "parity": 5,
+      "shared": 67,
+      "referenceExposed": 1250,
+      "parity": 5.4,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8059,9 +8131,9 @@
       ]
     },
     "php": {
-      "shared": 179,
-      "referenceExposed": 1243,
-      "parity": 14.4,
+      "shared": 184,
+      "referenceExposed": 1250,
+      "parity": 14.7,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8070,14 +8142,14 @@
     },
     "ruby": {
       "shared": 0,
-      "referenceExposed": 1243,
+      "referenceExposed": 1250,
       "parity": 0,
       "beyondReference": []
     },
     "swift": {
-      "shared": 52,
-      "referenceExposed": 1243,
-      "parity": 4.2,
+      "shared": 57,
+      "referenceExposed": 1250,
+      "parity": 4.6,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8086,7 +8158,7 @@
     },
     "wasm": {
       "shared": 0,
-      "referenceExposed": 1243,
+      "referenceExposed": 1250,
       "parity": 0,
       "beyondReference": []
     }
@@ -8099,8 +8171,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 220,
-      "applicableCount": 1254,
-      "coverage": 17.5,
+      "applicableCount": 1265,
+      "coverage": 17.4,
       "notes": null,
       "hostMethodCount": 245,
       "mappedTypes": {
@@ -8518,8 +8590,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 71,
-      "applicableCount": 1254,
-      "coverage": 5.7,
+      "applicableCount": 1265,
+      "coverage": 5.6,
       "notes": null,
       "hostMethodCount": 71,
       "mappedTypes": {
@@ -8710,8 +8782,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 134,
-      "applicableCount": 1254,
-      "coverage": 10.7,
+      "applicableCount": 1265,
+      "coverage": 10.6,
       "notes": null,
       "hostMethodCount": 148,
       "mappedTypes": {
@@ -9126,7 +9198,7 @@
       {
         "className": "KernelAudit",
         "domain": "kernel_audit",
-        "methodCount": 6
+        "methodCount": 21
       },
       {
         "className": "Lots",
@@ -9693,7 +9765,7 @@
       {
         "className": "KernelAudit",
         "domain": "kernel_audit",
-        "methodCount": 6
+        "methodCount": 22
       },
       {
         "className": "LotsApi",
@@ -10290,7 +10362,7 @@
       {
         "className": "KernelAuditAPI",
         "domain": "kernel_audit",
-        "methodCount": 5
+        "methodCount": 12
       },
       {
         "className": "LotsAPI",
@@ -10602,6 +10674,69 @@
     },
     {
       "binding": "go",
+      "hostMethod": "KernelAuditAPI.ExportSignedStateProof",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_ed25519_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
+      "hostMethod": "KernelAuditAPI.ExportSignedStateProofHybridSha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_hybrid_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
+      "hostMethod": "KernelAuditAPI.ExportSignedStateProofMlDsa87",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_mldsa87_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
+      "hostMethod": "KernelAuditAPI.ExportSignedStateProofMlDsa87Sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_mldsa87_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
+      "hostMethod": "KernelAuditAPI.ExportStateProof",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_verifiable_state_proof"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
+      "hostMethod": "KernelAuditAPI.SignedCheckpointHybridSha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.signed_checkpoint_hybrid_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
+      "hostMethod": "KernelAuditAPI.SignedCheckpointMlDsa87Sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.signed_checkpoint_mldsa87_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
       "hostMethod": "OrdersAPI.ShipWithTracking",
       "domain": "orders",
       "engineMethods": [
@@ -10886,6 +11021,69 @@
     },
     {
       "binding": "node",
+      "hostMethod": "KernelAudit.exportSignedStateProof",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_ed25519_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
+      "hostMethod": "KernelAudit.exportSignedStateProofHybridSha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_hybrid_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
+      "hostMethod": "KernelAudit.exportSignedStateProofMldsa87",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_mldsa87_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
+      "hostMethod": "KernelAudit.exportSignedStateProofMldsa87Sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_mldsa87_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
+      "hostMethod": "KernelAudit.exportStateProof",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_verifiable_state_proof"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
+      "hostMethod": "KernelAudit.signedCheckpointHybridSha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.signed_checkpoint_hybrid_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
+      "hostMethod": "KernelAudit.signedCheckpointMldsa87Sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.signed_checkpoint_mldsa87_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
       "hostMethod": "Maintenance.backup",
       "domain": "maintenance",
       "engineMethods": [
@@ -11145,6 +11343,69 @@
       "domain": "warehouse",
       "engineMethods": [
         "warehouse.start_cycle_count"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.export_signed_state_proof",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_ed25519_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.export_signed_state_proof_hybrid_sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_hybrid_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.export_signed_state_proof_mldsa87",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_mldsa87_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.export_signed_state_proof_mldsa87_sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_signed_state_proof_mldsa87_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.export_state_proof",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "commerce.export_verifiable_state_proof"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.signed_checkpoint_hybrid_sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.signed_checkpoint_hybrid_sha384_hex"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.signed_checkpoint_mldsa87_sha384",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.signed_checkpoint_mldsa87_sha384_hex"
       ],
       "documented": false
     },

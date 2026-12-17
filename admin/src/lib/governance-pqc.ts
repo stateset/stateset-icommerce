@@ -92,6 +92,21 @@ interface WasmPqcModule {
     actual_root: string;
     errors: string[];
   };
+  verifyPqFinalityCheckpoint?: (
+    checkpointJson: string,
+    policyJson: string,
+  ) => {
+    finalized: boolean;
+    checkpoint_sha384: string;
+    epoch: number;
+    start_sequence: number;
+    end_sequence: number;
+    quorum_threshold: number;
+    require_dual_family: boolean;
+    verified_witnesses: string[];
+    verified_families: Array<'module-lattice' | 'hash-based'>;
+    errors: string[];
+  };
 }
 
 let cachedNativePqc: NativePqcModule | null | undefined;
@@ -1614,10 +1629,74 @@ export function verifyPqFinalityOfflineAdmin(
     );
   }
 
+  const attestations = Array.isArray(checkpointRaw.attestations) ? checkpointRaw.attestations : [];
+  const hasLmsWitness =
+    Object.values(witnesses).some(
+      (w) =>
+        typeof (w as UnknownRecord)?.type === 'string' &&
+        String((w as UnknownRecord).type).trim().toLowerCase() === 'lms-sha256',
+    ) ||
+    attestations.some((a) => {
+      const sig = (a as UnknownRecord)?.signature as UnknownRecord | undefined;
+      return typeof sig?.type === 'string' && sig.type.trim().toLowerCase() === 'lms-sha256';
+    });
+
   const native = getNativePqc();
+  const wasm = getWasmPqc();
+  if (
+    wasm &&
+    typeof wasm.verifyPqFinalityCheckpoint === 'function' &&
+    (hasLmsWitness || !native || typeof native.vesAgileVerifyEventSignature !== 'function')
+  ) {
+    try {
+      const wasmRes = wasm.verifyPqFinalityCheckpoint(
+        JSON.stringify(checkpointRaw),
+        JSON.stringify(policyRaw),
+      );
+      const mergedErrors = [
+        ...errors,
+        ...(Array.isArray(wasmRes.errors) ? wasmRes.errors : []),
+      ];
+      return {
+        finalized: Boolean(wasmRes.finalized) && errors.length === 0,
+        verifierEngine: 'wasm',
+        checkpointSha384: String(wasmRes.checkpoint_sha384 || checkpointSha384),
+        epoch: epochNum,
+        startSequence: Number(startSeq),
+        endSequence: Number(endSeq),
+        quorumThreshold: Number(wasmRes.quorum_threshold ?? quorumThreshold),
+        requireDualFamily: Boolean(wasmRes.require_dual_family ?? requireDualFamily),
+        verifiedWitnesses: Array.isArray(wasmRes.verified_witnesses)
+          ? wasmRes.verified_witnesses
+          : [],
+        verifiedFamilies: Array.isArray(wasmRes.verified_families)
+          ? wasmRes.verified_families
+          : [],
+        rejectedAttestations,
+        errors: mergedErrors,
+      };
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+      return {
+        finalized: false,
+        verifierEngine: 'wasm',
+        checkpointSha384,
+        epoch: epochNum,
+        startSequence: Number(startSeq),
+        endSequence: Number(endSeq),
+        quorumThreshold,
+        requireDualFamily,
+        verifiedWitnesses: [],
+        verifiedFamilies: [],
+        rejectedAttestations,
+        errors,
+      };
+    }
+  }
+
   if (!native || typeof native.vesAgileVerifyEventSignature !== 'function') {
     errors.push(
-      'Dual-family PQ finality verification requires native @stateset/embedded (vesAgileVerifyEventSignature)',
+      'Dual-family PQ finality verification requires @stateset/embedded or @stateset/embedded-wasm',
     );
     return {
       finalized: false,
@@ -1641,7 +1720,6 @@ export function verifyPqFinalityOfflineAdmin(
     .digest();
   const verifiedWitnesses = new Set<string>();
   const verifiedFamilies = new Set<'module-lattice' | 'hash-based'>();
-  const attestations = Array.isArray(checkpointRaw.attestations) ? checkpointRaw.attestations : [];
 
   for (const rawAtt of attestations) {
     const att = rawAtt as UnknownRecord;
