@@ -1517,6 +1517,12 @@ Class `KernelAudit`.
   Verify a post-quantum, hybrid, or classical signed audit checkpoint JSON against a
   `PqcCheckpointKeyRegistry` JSON under an explicit security policy.
 
+- **`static verifyPqFinalityCheckpoint(checkpointJson: string, policyJson: string): Promise<string>`**
+
+  Verify a dual-family post-quantum hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`:
+  `ML-DSA-87` module-lattice + `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum)
+  completely offline. Returns a JSON verdict string.
+
 ### commerce.orders
 
 Class `Orders`.

@@ -490,6 +490,16 @@ public sealed class StateSetCommerce : IDisposable
     }
 
     /// <summary>
+    /// Verify a dual-family PQ hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) offline.
+    /// </summary>
+    public static string VerifyPqFinalityCheckpoint(string checkpointJson, string policyJson)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_verify_pq_finality_checkpoint(checkpointJson, policyJson),
+            nameof(VerifyPqFinalityCheckpoint));
+    }
+
+    /// <summary>
     /// Dispose of the commerce instance and release native resources
     /// </summary>
     public void Dispose()

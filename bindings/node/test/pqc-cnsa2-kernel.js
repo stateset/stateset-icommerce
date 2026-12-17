@@ -228,3 +228,31 @@ test('KernelAudit native CNSA 2.0 state proofs, policy enforcement, golden PQ qu
     false,
   );
 });
+
+test('KernelAudit.verifyPqFinalityCheckpoint verifies golden dual-family vector and rejects lattice-only quorum', async () => {
+  const vecPath = path.join(__dirname, '..', '..', 'test-vectors', 'pq-finality-dual-family-v1.json');
+  const vec = JSON.parse(fs.readFileSync(vecPath, 'utf8'));
+
+  const ok = JSON.parse(
+    await KernelAudit.verifyPqFinalityCheckpoint(
+      JSON.stringify(vec.checkpoint),
+      JSON.stringify(vec.policy),
+    ),
+  );
+  assert.equal(ok.finalized, true, `unexpected errors: ${JSON.stringify(ok.errors)}`);
+  assert.equal(ok.checkpoint_sha384, vec.expected_checkpoint_sha384);
+  assert.deepEqual(ok.verified_families, ['hash-based', 'module-lattice']);
+  assert.deepEqual(ok.verified_witnesses, ['witness:hash-slh-dsa', 'witness:lattice-primary']);
+
+  // Dropping hash-based witness fails dual-family quorum
+  const latticeOnly = structuredClone(vec.checkpoint);
+  latticeOnly.attestations = [vec.checkpoint.attestations[0]];
+  const bad = JSON.parse(
+    await KernelAudit.verifyPqFinalityCheckpoint(
+      JSON.stringify(latticeOnly),
+      JSON.stringify(vec.policy),
+    ),
+  );
+  assert.equal(bad.finalized, false);
+  assert.deepEqual(bad.verified_families, ['module-lattice']);
+});

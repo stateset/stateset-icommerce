@@ -14,6 +14,7 @@ autobenches = false
 
 [dependencies]
 stateset-core = { workspace = true }
+stateset-crypto = { workspace = true }
 stateset-db = { workspace = true }
 stateset-observability = { workspace = true }
 uuid = { workspace = true }
@@ -66,7 +67,6 @@ vector = ["stateset-db/vector", "stateset-core/embeddings"]
 
 [dev-dependencies]
 stateset-test-utils = { workspace = true }
-stateset-crypto = { workspace = true }
 tempfile = "3.10"
 rusqlite = { workspace = true }
 rust_decimal_macros = "1.36"

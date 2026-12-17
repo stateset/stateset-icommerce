@@ -327,6 +327,100 @@ fn crypto_verify_quorum_state_proof_with_policy(
     })
 }
 
+fn crypto_verify_pq_finality_checkpoint(
+    checkpoint_json: String,
+    policy_json: String,
+) -> Result<String, Error> {
+    use std::fmt::Write as _;
+
+    let checkpoint: ::stateset_crypto::pq_finality::PqFinalityCheckpoint =
+        serde_json::from_str(&checkpoint_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid PQ finality checkpoint JSON: {e}"),
+            )
+        })?;
+    let policy: ::stateset_crypto::pq_finality::PqFinalityPolicy =
+        serde_json::from_str(&policy_json).map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid PQ finality policy JSON: {e}"),
+            )
+        })?;
+    let verdict =
+        ::stateset_crypto::pq_finality::verify_pq_finality_checkpoint(&checkpoint, &policy)
+            .map_err(|e| {
+                Error::new(
+                    magnus::exception::arg_error(),
+                    format!("verify_pq_finality_checkpoint: {e}"),
+                )
+            })?;
+    let mut checkpoint_sha384 = String::with_capacity(96);
+    for byte in verdict.checkpoint_sha384 {
+        let _ = write!(&mut checkpoint_sha384, "{byte:02x}");
+    }
+    let verified_witnesses: Vec<String> = verdict.verified_witnesses.into_iter().collect();
+    let mut verified_families: Vec<String> = verdict
+        .verified_families
+        .iter()
+        .map(|f| match f {
+            ::stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice => {
+                "module-lattice".to_string()
+            }
+            ::stateset_crypto::pq_finality::PqWitnessFamily::HashBased => "hash-based".to_string(),
+        })
+        .collect();
+    verified_families.sort();
+    let mut errors = Vec::new();
+    if policy.quorum_threshold == 0 {
+        errors.push("policy quorum_threshold must be >= 1".to_string());
+    }
+    if checkpoint.start_sequence > checkpoint.end_sequence {
+        errors.push(format!(
+            "checkpoint start_sequence ({}) exceeds end_sequence ({})",
+            checkpoint.start_sequence, checkpoint.end_sequence
+        ));
+    }
+    if verified_witnesses.len() < policy.quorum_threshold {
+        errors.push(format!(
+            "insufficient valid PQ finality witnesses: got {}, required {}",
+            verified_witnesses.len(),
+            policy.quorum_threshold
+        ));
+    }
+    if policy.require_dual_family
+        && (!verdict
+            .verified_families
+            .contains(&::stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice)
+            || !verdict
+                .verified_families
+                .contains(&::stateset_crypto::pq_finality::PqWitnessFamily::HashBased))
+    {
+        errors.push(format!(
+            "dual-family PQ finality requirement not met: observed [{}], required both module-lattice and hash-based",
+            verified_families.join(", ")
+        ));
+    }
+    serde_json::to_string(&serde_json::json!({
+        "finalized": verdict.finalized,
+        "checkpoint_sha384": checkpoint_sha384,
+        "epoch": checkpoint.epoch,
+        "start_sequence": checkpoint.start_sequence,
+        "end_sequence": checkpoint.end_sequence,
+        "quorum_threshold": policy.quorum_threshold,
+        "require_dual_family": policy.require_dual_family,
+        "verified_witnesses": verified_witnesses,
+        "verified_families": verified_families,
+        "errors": errors,
+    }))
+    .map_err(|e| {
+        Error::new(
+            magnus::exception::runtime_error(),
+            format!("serialize PQ finality verification: {e}"),
+        )
+    })
+}
+
 fn crypto_sign_state_proof_mldsa87_sha384(
     proof_json: String,
     signer_id: String,
@@ -1408,6 +1502,10 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     crypto_module.define_singleton_method(
         "verify_quorum_state_proof_with_policy",
         function!(crypto_verify_quorum_state_proof_with_policy, 4),
+    )?;
+    crypto_module.define_singleton_method(
+        "verify_pq_finality_checkpoint",
+        function!(crypto_verify_pq_finality_checkpoint, 2),
     )?;
     crypto_module.define_singleton_method(
         "sign_state_proof_mldsa87_sha384",

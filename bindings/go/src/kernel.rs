@@ -918,6 +918,34 @@ pub extern "C" fn stateset_kernel_audit_verify_signed_checkpoint_pqc(
     }
 }
 
+/// Verify a dual-family PQ hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`)
+/// JSON against a `PqFinalityPolicy` JSON completely offline.
+/// Returns a newly allocated JSON verdict string (free with `stateset_free_string`), or null on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_verify_pq_finality_checkpoint(
+    checkpoint_json: *const c_char,
+    policy_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<String, String> {
+        let cp = cstr_to_string(checkpoint_json).ok_or("Missing checkpoint_json")?;
+        let pol = cstr_to_string(policy_json).ok_or("Missing policy_json")?;
+        let report = stateset_embedded::KernelAudit::verify_pq_finality_checkpoint_json(&cp, &pol)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&report)
+            .map_err(|e| format!("Failed to serialize PQ finality verdict: {e}"))
+    })();
+    match result {
+        Ok(json) => {
+            clear_last_error();
+            string_to_cstr(json)
+        }
+        Err(error) => {
+            set_last_error(error);
+            ptr::null_mut()
+        }
+    }
+}
+
 // =============================================================================
 // Autonomous Economic Agent Runtime
 // =============================================================================
@@ -1147,6 +1175,23 @@ mod cnsa2_ffi_tests {
                 std::ptr::null(),
             ),
             1
+        );
+
+        let pq_vec: serde_json::Value = serde_json::from_str(include_str!(
+            "../../test-vectors/pq-finality-dual-family-v1.json"
+        ))
+        .unwrap();
+        let fin_cp = CString::new(pq_vec["checkpoint"].to_string()).unwrap();
+        let fin_pol = CString::new(pq_vec["policy"].to_string()).unwrap();
+        let fin_res = take_json(stateset_kernel_audit_verify_pq_finality_checkpoint(
+            fin_cp.as_ptr(),
+            fin_pol.as_ptr(),
+        ));
+        assert_eq!(fin_res["finalized"], true);
+        assert_eq!(fin_res["checkpoint_sha384"], pq_vec["expected_checkpoint_sha384"]);
+        assert_eq!(
+            fin_res["verified_families"],
+            serde_json::json!(["hash-based", "module-lattice"])
         );
 
         crate::stateset_free(handle);

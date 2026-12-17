@@ -9198,7 +9198,7 @@
       {
         "className": "KernelAudit",
         "domain": "kernel_audit",
-        "methodCount": 21
+        "methodCount": 22
       },
       {
         "className": "Lots",

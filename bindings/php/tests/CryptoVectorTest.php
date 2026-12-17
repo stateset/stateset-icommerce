@@ -221,4 +221,27 @@ class CryptoVectorTest extends TestCase
         );
         $this->assertFalse($strictReject['valid']);
     }
+
+    public function testDualFamilyPqHardFinalityCheckpointVerifiesOffline(): void
+    {
+        $vectorsDir = __DIR__ . '/../../test-vectors';
+        $vec = json_decode(
+            (string) file_get_contents($vectorsDir . '/pq-finality-dual-family-v1.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $verdict = json_decode(
+            Crypto::verifyPqFinalityCheckpoint(
+                json_encode($vec['checkpoint'], JSON_THROW_ON_ERROR),
+                json_encode($vec['policy'], JSON_THROW_ON_ERROR),
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertTrue($verdict['finalized']);
+        $this->assertSame($vec['expected_checkpoint_sha384'], $verdict['checkpoint_sha384']);
+        $this->assertSame(['hash-based', 'module-lattice'], $verdict['verified_families']);
+    }
 }

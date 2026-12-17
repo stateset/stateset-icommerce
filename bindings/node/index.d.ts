@@ -9451,6 +9451,12 @@ export declare class KernelAudit {
    * `PqcCheckpointKeyRegistry` JSON under an explicit security policy.
    */
   static verifySignedCheckpointPqc(signedCheckpointJson: string, registryJson: string, requiredSigner: string, policy: string, verifyAt?: string | undefined | null): Promise<boolean>
+  /**
+   * Verify a dual-family post-quantum hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`:
+   * `ML-DSA-87` module-lattice + `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum)
+   * completely offline. Returns a JSON verdict string.
+   */
+  static verifyPqFinalityCheckpoint(checkpointJson: string, policyJson: string): Promise<string>
 }
 export declare class Lots {
   /** Create a new lot */

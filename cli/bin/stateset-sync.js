@@ -48,7 +48,7 @@ import { createSequencerClient } from '../src/sync/client.js';
 import { getKeyManager } from '../src/sync/keys.js';
 import { getRotationPolicyManager } from '../src/sync/rotation-policy.js';
 import { getGroupManager } from '../src/sync/groups.js';
-import { bufferToHex } from '../src/sync/crypto.js';
+import { bufferToHex, verifyPqFinalityCheckpoint } from '../src/sync/crypto.js';
 import { CLI_VERSION } from '../src/config.js';
 import { installShutdownHandlers } from '../src/graceful-shutdown.js';
 installShutdownHandlers('stateset-sync');
@@ -495,6 +495,140 @@ program
       console.log(chalk.dim('when on-chain anchoring is implemented.'));
     } catch (error) {
       spinner.fail(`Verification failed: ${error.message}`);
+      process.exit(1);
+    }
+  });
+
+// ============================================================================
+// finality-status & verify-finality commands (Dual-Family PQ Hard Finality)
+// ============================================================================
+program
+  .command('finality-status')
+  .description('Show durably anchored dual-family PQ hard-finality epoch and sequence watermark')
+  .option('--db <path>', 'Database path', './store.db')
+  .option('--json', 'Output as JSON')
+  .option('--output <file>', 'Write JSON output to file (implies --json)')
+  .action(async (options) => {
+    const jsonOutput = wantsJsonOutput(options);
+    const config = loadSyncConfig();
+    const dbPath = options.db || config?.local?.dbPath || './store.db';
+    const db = new Database(dbPath);
+    try {
+      const outbox = createOutbox(db);
+      const checkpoints = outbox.getPqFinalityCheckpoints();
+      const latest = outbox.getLatestPqFinalityCheckpoint();
+      const summary = {
+        dbPath,
+        totalCheckpoints: checkpoints.length,
+        finalizedEpoch: latest?.epoch ?? null,
+        finalizedSequence: latest?.endSequence ?? 0,
+        latestCheckpointSha384: latest?.checkpointSha384 ?? null,
+        verifiedFamilies: latest?.verifiedFamilies ?? [],
+        verifiedWitnesses: latest?.verifiedWitnesses ?? [],
+      };
+      if (jsonOutput) {
+        writeJsonOutput(options, summary);
+      } else if (!latest) {
+        console.log(chalk.yellow('No dual-family PQ hard-finality checkpoints anchored yet.'));
+      } else {
+        console.log(chalk.bold('Dual-Family PQ Hard Finality Status'));
+        console.log(`  Finalized Epoch:    #${latest.epoch}`);
+        console.log(`  Finalized Sequence: ${latest.startSequence}..=${latest.endSequence}`);
+        console.log(`  SHA-384 Digest:     ${latest.checkpointSha384}`);
+        console.log(`  Verified Families:  ${latest.verifiedFamilies.join(', ')}`);
+        console.log(`  Verified Witnesses: ${latest.verifiedWitnesses.join(', ')}`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('verify-finality <checkpoint-file>')
+  .description(
+    'Verify a dual-family PQ hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) and optionally anchor it locally',
+  )
+  .option('--policy <file>', 'PQ finality policy JSON file (optional if embedded in envelope)')
+  .option('--db <path>', 'Database path (used with --anchor)', './store.db')
+  .option('--anchor', 'Persist verified checkpoint into local SQLite finality chain')
+  .option('--json', 'Output as JSON')
+  .option('--output <file>', 'Write JSON output to file (implies --json)')
+  .action(async (checkpointFile, options) => {
+    const jsonOutput = wantsJsonOutput(options);
+    try {
+      const doc = JSON.parse(fs.readFileSync(checkpointFile, 'utf8'));
+      const checkpoint =
+        doc?.checkpoint && typeof doc.checkpoint === 'object' ? doc.checkpoint : doc;
+      const policyDoc = options.policy ? JSON.parse(fs.readFileSync(options.policy, 'utf8')) : null;
+      const policy = policyDoc ? (policyDoc.policy ?? policyDoc) : doc?.policy;
+      if (!policy || typeof policy !== 'object') {
+        throw new Error('PQ finality policy required (--policy <file> or embedded policy object)');
+      }
+
+      const verdict = verifyPqFinalityCheckpoint(checkpoint, policy);
+      if (
+        typeof doc?.expected_checkpoint_sha384 === 'string' &&
+        doc.expected_checkpoint_sha384.toLowerCase() !== verdict.checkpoint_sha384.toLowerCase()
+      ) {
+        verdict.finalized = false;
+        verdict.errors.push(
+          `expected_checkpoint_sha384 mismatch: expected ${doc.expected_checkpoint_sha384}, got ${verdict.checkpoint_sha384}`,
+        );
+      }
+
+      let anchoredRecord = null;
+      if (verdict.finalized && options.anchor === true) {
+        const config = loadSyncConfig();
+        const dbPath = options.db || config?.local?.dbPath || './store.db';
+        const db = new Database(dbPath);
+        try {
+          const outbox = createOutbox(db);
+          anchoredRecord = outbox.recordPqFinalityCheckpoint({
+            checkpoint,
+            checkpointSha384: verdict.checkpoint_sha384,
+            verifiedWitnesses: verdict.verified_witnesses,
+            verifiedFamilies: verdict.verified_families,
+          });
+        } finally {
+          db.close();
+        }
+      }
+
+      const payload = {
+        mode: options.anchor === true ? 'anchored' : 'preview',
+        finalized: verdict.finalized,
+        verdict,
+        anchoredRecord,
+      };
+      if (jsonOutput) {
+        writeJsonOutput(options, payload);
+      } else if (verdict.finalized) {
+        console.log(
+          chalk.green(
+            `PASS: Dual-family PQ checkpoint finalized (${verdict.verified_families.join(' + ')}; sha384=${verdict.checkpoint_sha384})`,
+          ),
+        );
+        if (anchoredRecord) {
+          console.log(
+            chalk.dim(
+              `Anchored epoch #${anchoredRecord.epoch} (sequences ${anchoredRecord.startSequence}..=${anchoredRecord.endSequence})`,
+            ),
+          );
+        } else {
+          console.log(chalk.dim('Preview only — pass --anchor to persist into local SQLite.'));
+        }
+      } else {
+        console.error(chalk.red(`FAIL: ${verdict.errors.join('; ')}`));
+      }
+      if (!verdict.finalized) {
+        process.exit(1);
+      }
+    } catch (error) {
+      if (jsonOutput) {
+        writeJsonOutput(options, { finalized: false, error: error.message });
+      } else {
+        console.error(chalk.red(`PQ finality verification failed: ${error.message}`));
+      }
       process.exit(1);
     }
   });

@@ -665,4 +665,9 @@ internal static partial class NativeMethods
         [MarshalAs(UnmanagedType.LPUTF8Str)] string trustedPqcKeysJson,
         nuint requiredThreshold,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string policy);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_verify_pq_finality_checkpoint(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string checkpointJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson);
 }

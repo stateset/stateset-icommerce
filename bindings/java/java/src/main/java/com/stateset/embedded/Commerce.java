@@ -286,6 +286,14 @@ public class Commerce implements AutoCloseable {
     }
 
     /**
+     * Verify a dual-family PQ hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1:
+     * ML-DSA-87 lattice + LMS-SHA256 / SLH-DSA-SHA2-128s hash-based quorum) offline.
+     */
+    public static String verifyPqFinalityCheckpoint(String checkpointJson, String policyJson) {
+        return nativeVerifyPqFinalityCheckpoint(checkpointJson, policyJson);
+    }
+
+    /**
      * Close the commerce instance and release native resources.
      */
     @Override
@@ -328,4 +336,6 @@ public class Commerce implements AutoCloseable {
             String quorumJson, String trustedKeysJson, int requiredThreshold);
     private static native String nativeVerifyQuorumStateProofWithPolicy(
             String quorumJson, String trustedPqcKeysJson, int requiredThreshold, String policy);
+    private static native String nativeVerifyPqFinalityCheckpoint(
+            String checkpointJson, String policyJson);
 }

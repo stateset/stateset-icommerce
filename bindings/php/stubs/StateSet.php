@@ -2371,6 +2371,18 @@ class Crypto
     ): string {}
 
     /**
+     * Verify a dual-family PQ hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) offline.
+     *
+     * @param string $checkpointJson JSON-encoded PqFinalityCheckpoint
+     * @param string $policyJson JSON-encoded PqFinalityPolicy
+     * @return string JSON-encoded PQ finality verification verdict
+     */
+    public static function verifyPqFinalityCheckpoint(
+        string $checkpointJson,
+        string $policyJson
+    ): string {}
+
+    /**
      * Sign a verifiable state proof JSON with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
      *
      * @param string $proofJson JSON-encoded VerifiableStateProof

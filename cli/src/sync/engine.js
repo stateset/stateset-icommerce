@@ -22,6 +22,7 @@ import {
   decryptPayloadHybrid,
   decryptPayloadStrict,
   hexToBuffer,
+  verifyPqFinalityCheckpoint,
 } from './crypto.js';
 import {
   KEY_WRAP_SCHEME_ML_KEM_768,
@@ -1476,6 +1477,84 @@ export class SyncEngine extends EventEmitter {
   }
 
   /**
+   * Verify a dual-family PQ hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`)
+   * against `policy` and durably anchor it into the local SQLite outbox chain
+   * (enforcing epoch monotonicity, chain continuity, and equivocation protection).
+   *
+   * @param {Object} checkpointOrEnvelope
+   * @param {Object} [policyOverride]
+   * @param {{ skipScopeCheck?: boolean, anchor?: boolean }} [options]
+   */
+  verifyPqFinalityCheckpoint(checkpointOrEnvelope, policyOverride = null, options = {}) {
+    const checkpoint =
+      checkpointOrEnvelope?.checkpoint && typeof checkpointOrEnvelope.checkpoint === 'object'
+        ? checkpointOrEnvelope.checkpoint
+        : checkpointOrEnvelope;
+    const policy =
+      policyOverride ?? this.config?.pqFinalityPolicy ?? checkpointOrEnvelope?.policy ?? null;
+    if (!policy || typeof policy !== 'object') {
+      throw new Error(
+        'PQ finality policy is required (pass policy argument, configure pqFinalityPolicy, or embed policy in envelope)',
+      );
+    }
+    if (!options.skipScopeCheck && this.config?.tenantId && this.config?.storeId) {
+      const cpTenant = checkpoint?.tenant_id ?? checkpoint?.tenantId;
+      const cpStore = checkpoint?.store_id ?? checkpoint?.storeId;
+      if (cpTenant !== this.config.tenantId || cpStore !== this.config.storeId) {
+        throw new Error(
+          `PQ finality checkpoint scope (${cpTenant}, ${cpStore}) does not match configured store (${this.config.tenantId}, ${this.config.storeId})`,
+        );
+      }
+    }
+
+    const verdict = verifyPqFinalityCheckpoint(checkpoint, policy);
+    if (!verdict.finalized) {
+      const reason = verdict.errors.join('; ') || 'quorum or dual-family requirement not satisfied';
+      throw new Error(`PQ hard finality verification failed: ${reason}`);
+    }
+
+    let anchoredRecord = null;
+    if (options.anchor !== false) {
+      anchoredRecord = this.outbox.recordPqFinalityCheckpoint({
+        checkpoint,
+        checkpointSha384: verdict.checkpoint_sha384,
+        verifiedWitnesses: verdict.verified_witnesses,
+        verifiedFamilies: verdict.verified_families,
+      });
+      this.emit('pq-finality:anchored', anchoredRecord);
+    }
+
+    return {
+      finalized: true,
+      verdict,
+      record: anchoredRecord,
+    };
+  }
+
+  /**
+   * List all durably anchored PQ hard-finality checkpoints ordered by epoch ascending.
+   */
+  getPqFinalityCheckpoints() {
+    return this.outbox.getPqFinalityCheckpoints();
+  }
+
+  /**
+   * Return the latest durably anchored PQ hard-finality checkpoint, or null.
+   */
+  getLatestPqFinalityCheckpoint() {
+    return this.outbox.getLatestPqFinalityCheckpoint();
+  }
+
+  /**
+   * Return true iff `sequence` is covered by a durably anchored dual-family PQ finality checkpoint.
+   * @param {number} sequence
+   * @returns {boolean}
+   */
+  isSequencePqFinalized(sequence) {
+    return this.outbox.isSequencePqFinalized(sequence);
+  }
+
+  /**
    * Get transport capabilities
    * @returns {Object}
    */
@@ -1487,6 +1566,7 @@ export class SyncEngine extends EventEmitter {
       entitySubscription: this.supportsStreaming(),
       batchPush: true,
       inclusionProofs: true,
+      pqHardFinality: true,
     };
   }
 }

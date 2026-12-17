@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 
 import {
   attestPqFinalityAgile,
@@ -11,6 +13,8 @@ import {
   generateAgileSigningKeypair,
   verifyPqFinalityCheckpoint,
 } from '../../src/sync/crypto.js';
+import { createOutbox } from '../../src/sync/outbox.js';
+import { readSyncStatus } from '../../src/sync/status.js';
 import {
   computePqFinalityDigestSha384 as verifyBinComputeDigestSha384,
   runVerifyCli,
@@ -268,5 +272,105 @@ describe('Dual-family PQ hard finality (VES_PQ_FINALITY_SHA384_V1)', () => {
     const missing = await tool.handler({ params: {} });
     assert.equal(missing.success, false);
     assert.match(missing.error, /Provide checkpoint/);
+  });
+
+  it('persists verified PQ finality checkpoints in SQLite Outbox, surfaces status, rejects equivocation, and works via stateset-sync CLI', () => {
+    const vector = JSON.parse(fs.readFileSync(GOLDEN_VECTOR_PATH, 'utf8'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-sync-finality-'));
+    const dbPath = path.join(tmpDir, 'store.db');
+    const syncBin = path.join(REPO_ROOT, 'cli/bin/stateset-sync.js');
+
+    try {
+      // 1. CLI preview mode verifies without writing to SQLite
+      const previewRaw = execFileSync(
+        process.execPath,
+        [syncBin, 'verify-finality', GOLDEN_VECTOR_PATH, '--json'],
+        { encoding: 'utf8' },
+      );
+      const preview = JSON.parse(previewRaw);
+      assert.equal(preview.mode, 'preview');
+      assert.equal(preview.finalized, true);
+      assert.equal(preview.anchoredRecord, null);
+
+      // 2. CLI --anchor persists epoch #1 durably into SQLite
+      const anchorRaw = execFileSync(
+        process.execPath,
+        [syncBin, 'verify-finality', GOLDEN_VECTOR_PATH, '--anchor', '--db', dbPath, '--json'],
+        { encoding: 'utf8' },
+      );
+      const anchored = JSON.parse(anchorRaw);
+      assert.equal(anchored.mode, 'anchored');
+      assert.equal(anchored.finalized, true);
+      assert.equal(anchored.anchoredRecord.epoch, 1);
+      assert.equal(anchored.anchoredRecord.endSequence, 100);
+
+      // 3. CLI finality-status reflects anchored epoch across fresh process restart
+      const statusCliRaw = execFileSync(
+        process.execPath,
+        [syncBin, 'finality-status', '--db', dbPath, '--json'],
+        { encoding: 'utf8' },
+      );
+      const statusCli = JSON.parse(statusCliRaw);
+      assert.equal(statusCli.finalizedEpoch, 1);
+      assert.equal(statusCli.finalizedSequence, 100);
+      assert.equal(statusCli.latestCheckpointSha384, vector.expected_checkpoint_sha384);
+      assert.deepEqual(statusCli.verifiedFamilies, ['hash-based', 'module-lattice']);
+
+      // 4. Outbox API + readSyncStatus + idempotent replay + equivocation & chain protection
+      const db = new Database(dbPath);
+      try {
+        const outbox = createOutbox(db);
+        assert.equal(outbox.isSequencePqFinalized(1), true);
+        assert.equal(outbox.isSequencePqFinalized(100), true);
+        assert.equal(outbox.isSequencePqFinalized(101), false);
+
+        const syncStatus = readSyncStatus(outbox, { connected: false });
+        assert.equal(syncStatus.pqFinality.finalizedEpoch, 1);
+        assert.equal(syncStatus.pqFinality.finalizedSequence, 100);
+
+        // Idempotent replay of same epoch + digest succeeds
+        const replay = outbox.recordPqFinalityCheckpoint({
+          checkpoint: vector.checkpoint,
+          checkpointSha384: vector.expected_checkpoint_sha384,
+          verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+          verifiedFamilies: ['hash-based', 'module-lattice'],
+        });
+        assert.equal(replay.epoch, 1);
+
+        // Equivocation (same epoch, different SHA-384 digest) MUST fail closed
+        assert.throws(
+          () =>
+            outbox.recordPqFinalityCheckpoint({
+              checkpoint: vector.checkpoint,
+              checkpointSha384: 'ff'.repeat(48),
+              verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+              verifiedFamilies: ['hash-based', 'module-lattice'],
+            }),
+          /equivocation/,
+        );
+
+        // Epoch 2 with wrong previous_checkpoint_sha384 MUST fail closed
+        assert.throws(
+          () =>
+            outbox.recordPqFinalityCheckpoint({
+              checkpoint: {
+                ...vector.checkpoint,
+                epoch: 2,
+                start_sequence: 101,
+                end_sequence: 200,
+                previous_checkpoint_sha384: '00'.repeat(48),
+              },
+              checkpointSha384: 'aa'.repeat(48),
+              verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+              verifiedFamilies: ['hash-based', 'module-lattice'],
+            }),
+          /chain mismatch/,
+        );
+      } finally {
+        db.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

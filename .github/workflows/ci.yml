@@ -644,6 +644,16 @@ jobs:
         working-directory: bindings/node
         run: node --test test/cross-binding-vectors.js
 
+      - name: CNSA 2.0 & dual-family PQ hard finality conformance gate
+        # Verifies end-to-end strict CNSA 2.0 commerce proofs, signed checkpoints,
+        # live CBOM score, and cross-language Rust/Node/Python dual-family PQ hard finality.
+        run: |
+          npm run test:cnsa2-strict
+          node cli/bin/stateset-verify.js --verify-quorum-state-proof bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json --trusted-pqc-keys bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json --threshold 2 --security-policy cnsa2_strict --json
+          node cli/bin/stateset-verify.js --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json --json
+          python3 examples/verify-python/verify_audit_bundle.py --self-test
+          python3 examples/verify-python/verify_audit_bundle.py --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json --json
+
   python-bindings:
     name: Python Bindings
     runs-on: ubuntu-latest

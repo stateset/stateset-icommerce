@@ -42,7 +42,7 @@ and 'stateset-test-utils') so the runtime/product graph is easier to read.
 
 | Package | Direct dependents |
 | --- | --- |
-| `stateset-crypto` | 14 |
+| `stateset-crypto` | 15 |
 | `stateset-core` | 13 |
 | `stateset-embedded` | 10 |
 | `stateset-primitives` | 7 |
