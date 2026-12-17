@@ -173,3 +173,27 @@ export interface SignedCheckpointVerificationOutput {
   entries: number | null;
   error?: string;
 }
+
+export interface VerifyPqFinalityInput {
+  /** `PqFinalityCheckpoint` JSON or `{ checkpoint, policy, expected_checkpoint_sha384? }` vector envelope. */
+  checkpointJson: string;
+  /** Optional `PqFinalityPolicy` JSON (auto-read from conformance vector envelope when omitted). */
+  policyJson?: string;
+  /** Optional override to require dual-family diversity (`module-lattice` + `hash-based`). */
+  enforceStrictDualFamily?: boolean;
+}
+
+export interface PqFinalityVerificationOutput {
+  finalized: boolean;
+  verifierEngine: PqcVerifierEngine;
+  checkpointSha384: string;
+  epoch: number | null;
+  startSequence: number | null;
+  endSequence: number | null;
+  quorumThreshold: number;
+  requireDualFamily: boolean;
+  verifiedWitnesses: string[];
+  verifiedFamilies: Array<'module-lattice' | 'hash-based'>;
+  rejectedAttestations: string[];
+  errors: string[];
+}

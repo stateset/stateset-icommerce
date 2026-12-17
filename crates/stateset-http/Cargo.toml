@@ -13,6 +13,7 @@ categories = ["web-programming::http-server"]
 
 [dependencies]
 stateset-core = { workspace = true }
+stateset-crypto = { workspace = true }
 stateset-embedded = { workspace = true }
 stateset-primitives = { workspace = true }
 stateset-a2a = { workspace = true }
@@ -37,6 +38,7 @@ http-body-util = "0.1"
 utoipa = { version = "5", features = ["chrono", "uuid"] }
 base64 = "0.22"
 sha2 = { workspace = true }
+hex = { workspace = true }
 subtle = "2"
 
 [lints]

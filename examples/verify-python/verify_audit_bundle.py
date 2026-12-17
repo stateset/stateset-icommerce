@@ -1,22 +1,30 @@
 #!/usr/bin/env python3
 """
 Zero-dependency offline verifier for StateSet iCommerce Trust Kernel audit bundles
-(`sha256-jcs-v1`, contract v1.0).
+(`sha256-jcs-v1` & CNSA 2.0 `sha384-jcs-v1`, contract v1.0) and dual-family
+post-quantum hard finality checkpoints (`VES_PQ_FINALITY_SHA384_V1`).
 
-Uses ONLY the Python 3 standard library (`hashlib`, `json`, `argparse`) — zero pip
-installs, zero Rust/native bindings — so third-party auditors, Python AI teams,
-and air-gapped compliance pipelines can verify exported `KernelAudit` bundles
-independently with byte-for-byte parity against `stateset-verify` (Node.js) and
-the browser Web Crypto verifier.
+Uses ONLY the Python 3 standard library (`hashlib`, `json`, `struct`, `argparse`) —
+zero pip installs, zero Rust/native bindings — so third-party auditors, Python AI
+teams, and air-gapped compliance pipelines can verify exported `KernelAudit`
+bundles independently with byte-for-byte parity against `stateset-verify` (Node.js)
+and the Rust engine.
+
+For `--verify-pq-finality`, stdlib Python recomputes the exact 48-byte `SHA-384`
+checkpoint digest (`VES_PQ_FINALITY_SHA384_V1`), verifies `expected_checkpoint_sha384`
+if present, and validates quorum & dual-family (`module-lattice` + `hash-based`)
+policy structure; full FIPS 204/205 cryptographic signature verification requires
+`stateset-verify` (Node.js + `@stateset/embedded`) or Rust `stateset-sync`.
 
 Exit codes:
-  0  Valid audit bundle (and valid checkpoint pin if provided)
-  1  Invalid / tampered audit bundle or checkpoint fork/truncation
+  0  Valid audit bundle (and valid checkpoint pin if provided) or valid PQ finality digest/structure
+  1  Invalid / tampered audit bundle, checkpoint fork/truncation, or PQ finality policy/digest mismatch
   2  Usage, IO, or JSON parse error
 
 Usage:
   python3 examples/verify-python/verify_audit_bundle.py --bundle ./audit-bundle.json
   python3 examples/verify-python/verify_audit_bundle.py --bundle ./audit-bundle.json --pin ./checkpoint.json
+  python3 examples/verify-python/verify_audit_bundle.py --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json --json
   python3 examples/verify-python/verify_audit_bundle.py --self-test
 """
 
@@ -25,6 +33,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import struct
 import sys
 from typing import Any
 
@@ -177,6 +187,207 @@ def verify_checkpoint_pin(bundle: dict[str, Any], pinned_checkpoint: Any) -> dic
     return {"valid": True, "reason": None}
 
 
+PQ_FINALITY_DOMAIN = b"VES_PQ_FINALITY_SHA384_V1"
+
+_WITNESS_FAMILY_MAP = {
+    "ml-dsa87": ("ml-dsa87", "module-lattice"),
+    "mldsa87": ("ml-dsa87", "module-lattice"),
+    "slh-dsa-sha2-128s": ("slh-dsa-sha2-128s", "hash-based"),
+    "slh_dsa_sha2_128s": ("slh-dsa-sha2-128s", "hash-based"),
+    "lms-sha256": ("lms-sha256", "hash-based"),
+}
+
+
+def _encode_ves_string(value: str) -> bytes:
+    raw = value.encode("utf-8")
+    return struct.pack(">I", len(raw)) + raw
+
+
+def _parse_hex_bytes(value: Any, label: str) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a hex string")
+    cleaned = value[2:] if value.startswith(("0x", "0X")) else value
+    if not cleaned or len(cleaned) % 2 != 0:
+        raise ValueError(f"{label} must be valid non-empty hex")
+    try:
+        return bytes.fromhex(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"{label} contains invalid hex: {exc}") from exc
+
+
+def _parse_u64(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value >= (1 << 64):
+        raise ValueError(f"{label} must be an unsigned 64-bit integer")
+    return value
+
+
+def compute_pq_finality_digest_sha384(checkpoint: Any) -> bytes:
+    """Compute the 48-byte SHA-384 digest of a `PqFinalityCheckpoint` (`VES_PQ_FINALITY_SHA384_V1`).
+
+    Byte-identical to Rust `stateset_crypto::pq_finality::compute_pq_finality_digest_sha384`
+    and Node.js `stateset-verify.js` `computePqFinalityDigestSha384`.
+    """
+    if not isinstance(checkpoint, dict):
+        raise ValueError("checkpoint must be a JSON object")
+    tenant_id = checkpoint.get("tenant_id", checkpoint.get("tenantId"))
+    store_id = checkpoint.get("store_id", checkpoint.get("storeId"))
+    if not isinstance(tenant_id, str) or not isinstance(store_id, str):
+        raise ValueError("checkpoint tenant_id and store_id must be strings")
+
+    epoch = _parse_u64(checkpoint.get("epoch"), "epoch")
+    start_seq = _parse_u64(
+        checkpoint.get("start_sequence", checkpoint.get("startSequence")), "start_sequence"
+    )
+    end_seq = _parse_u64(
+        checkpoint.get("end_sequence", checkpoint.get("endSequence")), "end_sequence"
+    )
+    merkle_root = _parse_hex_bytes(
+        checkpoint.get("merkle_root_sha384", checkpoint.get("merkleRootSha384")),
+        "merkle_root_sha384",
+    )
+    if len(merkle_root) != 48:
+        raise ValueError(f"merkle_root_sha384 must be 48 bytes, got {len(merkle_root)}")
+
+    prev_raw = checkpoint.get(
+        "previous_checkpoint_sha384", checkpoint.get("previousCheckpointSha384")
+    )
+    prev_bytes: bytes | None = None
+    if prev_raw is not None:
+        prev_bytes = _parse_hex_bytes(prev_raw, "previous_checkpoint_sha384")
+        if len(prev_bytes) != 48:
+            raise ValueError(f"previous_checkpoint_sha384 must be 48 bytes, got {len(prev_bytes)}")
+
+    h = hashlib.sha384()
+    h.update(PQ_FINALITY_DOMAIN)
+    h.update(_encode_ves_string(tenant_id))
+    h.update(_encode_ves_string(store_id))
+    h.update(struct.pack(">QQQ", epoch, start_seq, end_seq))
+    h.update(merkle_root)
+    if prev_bytes is not None:
+        h.update(b"\x01")
+        h.update(prev_bytes)
+    else:
+        h.update(b"\x00")
+    return h.digest()
+
+
+def verify_pq_finality_digest_and_policy(
+    doc: Any, explicit_policy: Any = None
+) -> dict[str, Any]:
+    """Validate `VES_PQ_FINALITY_SHA384_V1` SHA-384 digest, sequence bounds, and dual-family policy.
+
+    Note: Pure stdlib Python does not implement FIPS 204/205 signature verification;
+    cryptographic witness signatures must be verified with `stateset-verify` or Rust `stateset-sync`.
+    """
+    if not isinstance(doc, dict):
+        raise ValueError("PQ finality document must be a JSON object")
+    checkpoint = doc["checkpoint"] if isinstance(doc.get("checkpoint"), dict) else doc
+    policy = explicit_policy if explicit_policy is not None else doc.get("policy")
+    if isinstance(policy, dict) and isinstance(policy.get("policy"), dict):
+        policy = policy["policy"]
+    if not isinstance(policy, dict):
+        raise ValueError(
+            "PQ finality policy is required (pass --finality-policy or embed policy in envelope)"
+        )
+
+    sha384_bytes = compute_pq_finality_digest_sha384(checkpoint)
+    checkpoint_sha384 = sha384_bytes.hex()
+    agile_digest32 = hashlib.sha256(PQ_FINALITY_DOMAIN + sha384_bytes).hexdigest()
+
+    errors: list[str] = []
+    rejected: list[str] = []
+
+    expected = doc.get("expected_checkpoint_sha384")
+    if isinstance(expected, str) and expected.lower() != checkpoint_sha384.lower():
+        errors.append(
+            f"expected_checkpoint_sha384 mismatch: expected {expected}, got {checkpoint_sha384}"
+        )
+
+    start_seq = _parse_u64(
+        checkpoint.get("start_sequence", checkpoint.get("startSequence")), "start_sequence"
+    )
+    end_seq = _parse_u64(
+        checkpoint.get("end_sequence", checkpoint.get("endSequence")), "end_sequence"
+    )
+    if start_seq > end_seq:
+        errors.append(f"checkpoint start_sequence ({start_seq}) exceeds end_sequence ({end_seq})")
+
+    threshold = policy.get("quorum_threshold", policy.get("quorumThreshold", 0))
+    if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1:
+        errors.append("policy quorum_threshold must be a positive integer")
+        threshold = 0
+    require_dual = bool(policy.get("require_dual_family", policy.get("requireDualFamily", True)))
+    witnesses = policy.get("witnesses") if isinstance(policy.get("witnesses"), dict) else {}
+
+    matched_witnesses: set[str] = set()
+    matched_families: set[str] = set()
+    attestations = checkpoint.get("attestations")
+    if not isinstance(attestations, list):
+        attestations = []
+
+    for att in attestations:
+        if not isinstance(att, dict):
+            rejected.append("malformed attestation entry")
+            continue
+        wid = att.get("witness_id", att.get("witnessId"))
+        if not isinstance(wid, str) or not wid.strip():
+            rejected.append("attestation missing witness_id")
+            continue
+        if wid not in witnesses or not isinstance(witnesses[wid], dict):
+            rejected.append(f"unknown witness_id '{wid}'")
+            continue
+        pub_entry = witnesses[wid]
+        sig_entry = att.get("signature") if isinstance(att.get("signature"), dict) else {}
+        pub_spec = _WITNESS_FAMILY_MAP.get(str(pub_entry.get("type", "")).strip().lower())
+        sig_spec = _WITNESS_FAMILY_MAP.get(str(sig_entry.get("type", "")).strip().lower())
+        if not pub_spec or not sig_spec:
+            rejected.append(f"unsupported witness algorithm for '{wid}'")
+            continue
+        if pub_spec[0] != sig_spec[0]:
+            rejected.append(
+                f"witness '{wid}' algorithm mismatch (policy={pub_spec[0]}, sig={sig_spec[0]})"
+            )
+            continue
+        if pub_spec[0] in ("ml-dsa87", "slh-dsa-sha2-128s"):
+            try:
+                _parse_hex_bytes(
+                    pub_entry.get("public_key", pub_entry.get("publicKey")), f"{wid}.public_key"
+                )
+                _parse_hex_bytes(sig_entry.get("signature"), f"{wid}.signature")
+            except ValueError as exc:
+                rejected.append(str(exc))
+                continue
+        matched_witnesses.add(wid)
+        matched_families.add(pub_spec[1])
+
+    if threshold >= 1 and len(matched_witnesses) < threshold:
+        errors.append(
+            f"insufficient structurally valid witnesses: got {len(matched_witnesses)}, required {threshold}"
+        )
+    if require_dual and not (
+        "module-lattice" in matched_families and "hash-based" in matched_families
+    ):
+        errors.append(
+            f"dual-family PQ quorum not satisfied: observed {sorted(matched_families)}, required both module-lattice and hash-based"
+        )
+
+    return {
+        "digest_and_policy_valid": len(errors) == 0,
+        "signature_verification": "structural-only (use stateset-verify or Rust stateset-sync for FIPS 204/205 signature verification)",
+        "checkpoint_sha384": checkpoint_sha384,
+        "agile_digest_sha256": agile_digest32,
+        "epoch": checkpoint.get("epoch"),
+        "start_sequence": start_seq,
+        "end_sequence": end_seq,
+        "quorum_threshold": threshold,
+        "require_dual_family": require_dual,
+        "matched_witnesses": sorted(matched_witnesses),
+        "matched_families": sorted(matched_families),
+        "rejected_attestations": rejected,
+        "errors": errors,
+    }
+
+
 def build_sample_bundle() -> dict[str, Any]:
     records = [
         (
@@ -248,24 +459,106 @@ def run_self_test() -> int:
     assert trunc_pin["valid"] is False
     assert "bundle_truncated" in trunc_pin["reason"]
 
+    # Verify CNSA 2.0 sha384-jcs-v1 audit bundle as well
+    cp384_entries = []
+    prev384 = None
+    req384 = hash_hex({"command_type": "orders.create"}, "sha384-jcs-v1")
+    rcpt384 = {"receipt_id": "r384", "status": "succeeded"}
+    h384 = receipt_audit_hash(prev384, req384, rcpt384, "sha384-jcs-v1")
+    cp384_entries.append(
+        {
+            "sequence": 1,
+            "previous_audit_hash": None,
+            "request_hash": req384,
+            "audit_hash": h384,
+            "receipt": rcpt384,
+        }
+    )
+    cp384_base = {
+        "contract_version": "1.0",
+        "algorithm": "sha384-jcs-v1",
+        "entries": 1,
+        "head_hash": h384,
+        "generated_at": "2026-12-16T00:00:00Z",
+    }
+    bundle384 = {
+        "contract_version": "1.0",
+        "algorithm": "sha384-jcs-v1",
+        "entries": cp384_entries,
+        "checkpoint": {**cp384_base, "checkpoint_hash": hash_hex(cp384_base, "sha384-jcs-v1")},
+    }
+    res384 = verify_audit_bundle(bundle384)
+    assert res384["valid"] is True and len(res384["head_hash"]) == 96
+
+    # Cross-check golden dual-family PQ hard finality vector SHA-384 digest if available
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    golden_pq_path = os.path.join(
+        repo_root, "bindings", "test-vectors", "pq-finality-dual-family-v1.json"
+    )
+    pq_note = ""
+    if os.path.exists(golden_pq_path):
+        with open(golden_pq_path, "r", encoding="utf-8") as fh:
+            golden_pq = json.load(fh)
+        pq_res = verify_pq_finality_digest_and_policy(golden_pq)
+        assert pq_res["digest_and_policy_valid"] is True, f"Golden PQ finality failed: {pq_res}"
+        assert pq_res["checkpoint_sha384"] == golden_pq["expected_checkpoint_sha384"]
+        assert pq_res["matched_families"] == ["hash-based", "module-lattice"]
+        pq_note = f", PQ finality SHA-384={pq_res['checkpoint_sha384'][:16]}..."
+
     print(
-        f"PYTHON OFFLINE VERIFIER SELF-TEST: PASS (entries={res['entries']}, head={res['head_hash'][:16]}..., 1c tamper & truncation caught)"
+        f"PYTHON OFFLINE VERIFIER SELF-TEST: PASS (entries={res['entries']}, head={res['head_hash'][:16]}..., sha384-jcs-v1 ok, 1c tamper & truncation caught{pq_note})"
     )
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Zero-dependency Python offline verifier for StateSet sha256-jcs-v1 audit bundles"
+        description="Zero-dependency Python offline verifier for StateSet audit bundles (sha256/sha384-jcs-v1) & PQ finality digests"
     )
     parser.add_argument("--bundle", help="Path to exported KernelAudit bundle JSON")
     parser.add_argument("--pin", help="Optional path to externally retained checkpoint JSON")
+    parser.add_argument(
+        "--verify-pq-finality",
+        help="Path to VES_PQ_FINALITY_SHA384_V1 checkpoint or conformance vector JSON",
+    )
+    parser.add_argument(
+        "--finality-policy",
+        help="Optional path to PqFinalityPolicy JSON (when not embedded in --verify-pq-finality envelope)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     parser.add_argument("--self-test", action="store_true", help="Run built-in verification self-test")
     args = parser.parse_args()
 
     if args.self_test:
         return run_self_test()
+
+    if args.verify_pq_finality:
+        try:
+            with open(args.verify_pq_finality, "r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+            explicit_policy = None
+            if args.finality_policy:
+                with open(args.finality_policy, "r", encoding="utf-8") as fh:
+                    explicit_policy = json.load(fh)
+            pq_res = verify_pq_finality_digest_and_policy(doc, explicit_policy)
+        except Exception as exc:
+            if args.json:
+                print(json.dumps({"digest_and_policy_valid": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"verify_audit_bundle error: {exc}", file=sys.stderr)
+            return 2
+
+        if args.json:
+            print(json.dumps(pq_res, indent=2))
+        elif pq_res["digest_and_policy_valid"]:
+            print(
+                f"PASS: VALID PQ finality SHA-384 digest & dual-family policy structure "
+                f"(families={', '.join(pq_res['matched_families'])}, sha384={pq_res['checkpoint_sha384']}; "
+                f"verify FIPS 204/205 signatures via stateset-verify)"
+            )
+        else:
+            print(f"FAIL: {'; '.join(pq_res['errors'])}", file=sys.stderr)
+        return 0 if pq_res["digest_and_policy_valid"] else 1
 
     if not args.bundle:
         parser.print_help()

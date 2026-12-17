@@ -213,6 +213,7 @@ pub fn router() -> Router<AppState> {
         .route("/kernel/audit/bundle", get(export_audit_bundle))
         .route("/kernel/state-proof", get(export_state_proof))
         .route("/kernel/state-proof/verify-quorum", post(verify_quorum_state_proof))
+        .route("/kernel/pq-finality/verify", post(verify_pq_finality))
         .route("/kernel/budgets", get(list_economic_budgets).post(provision_economic_budget))
         .route("/kernel/budgets/{budget_id}", get(get_economic_budget))
         .route("/kernel/budgets/{budget_id}/commitments", get(list_economic_budget_commitments))
@@ -350,6 +351,151 @@ pub(crate) async fn verify_quorum_state_proof(
         HttpError::InternalError(format!("quorum verification serialization failed: {err}"))
     })?;
     Ok((status, Json(body)))
+}
+
+/// Request body for `POST /api/v1/kernel/pq-finality/verify`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct VerifyPqFinalityRequest {
+    /// Chain-linked `VES_PQ_FINALITY_SHA384_V1` checkpoint JSON (`PqFinalityCheckpoint`).
+    #[schema(value_type = Object)]
+    pub checkpoint: serde_json::Value,
+    /// Trusted dual-family PQ witness policy JSON (`PqFinalityPolicy`).
+    #[schema(value_type = Object)]
+    pub policy: serde_json::Value,
+    /// Optional expected 96-character hex SHA-384 checkpoint digest to cross-check.
+    #[serde(default)]
+    pub expected_checkpoint_sha384: Option<String>,
+}
+
+/// Verification verdict returned by `POST /api/v1/kernel/pq-finality/verify`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct VerifyPqFinalityResponse {
+    /// Whether the checkpoint achieved PQ hard finality under the policy.
+    pub finalized: bool,
+    /// 96-character hex SHA-384 checkpoint digest for epoch chaining.
+    pub checkpoint_sha384: String,
+    /// Monotonic checkpoint epoch number.
+    pub epoch: u64,
+    /// Inclusive starting event sequence number.
+    pub start_sequence: u64,
+    /// Inclusive ending event sequence number.
+    pub end_sequence: u64,
+    /// Minimum distinct valid witnesses required by policy.
+    pub quorum_threshold: usize,
+    /// Whether policy required both module-lattice and hash-based witnesses.
+    pub require_dual_family: bool,
+    /// Distinct valid witness IDs that attested this checkpoint.
+    pub verified_witnesses: Vec<String>,
+    /// Distinct mathematical hardness families verified (`"module-lattice"`, `"hash-based"`).
+    pub verified_families: Vec<String>,
+    /// Failure reasons when `finalized == false`.
+    pub errors: Vec<String>,
+}
+
+/// `POST /api/v1/kernel/pq-finality/verify` — verify a dual-family post-quantum
+/// hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`: `ML-DSA-87` lattice +
+/// `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum) offline.
+#[utoipa::path(post, operation_id = "kernel_verify_pq_finality", path = "/api/v1/kernel/pq-finality/verify", tag = "kernel",
+    request_body = VerifyPqFinalityRequest,
+    responses((status = 200, description = "Dual-family PQ hard-finality checkpoint verified finalized", body = VerifyPqFinalityResponse),
+        (status = 400, body = ErrorBody),
+        (status = 422, description = "Checkpoint did not achieve PQ hard finality", body = VerifyPqFinalityResponse),
+        (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(req))]
+pub(crate) async fn verify_pq_finality(
+    Json(req): Json<VerifyPqFinalityRequest>,
+) -> Result<(StatusCode, Json<VerifyPqFinalityResponse>), HttpError> {
+    verify_pq_finality_with_opts(req, is_http_cnsa2_strict_enabled())
+}
+
+fn verify_pq_finality_with_opts(
+    req: VerifyPqFinalityRequest,
+    strict_cnsa2: bool,
+) -> Result<(StatusCode, Json<VerifyPqFinalityResponse>), HttpError> {
+    let checkpoint: stateset_crypto::pq_finality::PqFinalityCheckpoint =
+        serde_json::from_value(req.checkpoint)
+            .map_err(|err| HttpError::BadRequest(format!("invalid checkpoint JSON: {err}")))?;
+    let policy: stateset_crypto::pq_finality::PqFinalityPolicy = serde_json::from_value(req.policy)
+        .map_err(|err| HttpError::BadRequest(format!("invalid policy JSON: {err}")))?;
+
+    let verdict = stateset_crypto::pq_finality::verify_pq_finality_checkpoint(&checkpoint, &policy)
+        .map_err(|err| HttpError::BadRequest(err.to_string()))?;
+
+    let checkpoint_sha384 = hex::encode(verdict.checkpoint_sha384);
+    let verified_witnesses: Vec<String> = verdict.verified_witnesses.into_iter().collect();
+    let mut verified_families: Vec<String> = verdict
+        .verified_families
+        .iter()
+        .map(|f| match f {
+            stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice => {
+                "module-lattice".to_string()
+            }
+            stateset_crypto::pq_finality::PqWitnessFamily::HashBased => "hash-based".to_string(),
+        })
+        .collect();
+    verified_families.sort();
+
+    let mut errors = Vec::new();
+    let mut finalized = verdict.finalized;
+
+    if strict_cnsa2 && !policy.require_dual_family {
+        finalized = false;
+        errors.push("CNSA 2.0 strict mode requires policy.require_dual_family = true".to_string());
+    }
+    if policy.quorum_threshold == 0 {
+        errors.push("policy quorum_threshold must be >= 1".to_string());
+    }
+    if checkpoint.start_sequence > checkpoint.end_sequence {
+        errors.push(format!(
+            "checkpoint start_sequence ({}) exceeds end_sequence ({})",
+            checkpoint.start_sequence, checkpoint.end_sequence
+        ));
+    }
+    if verified_witnesses.len() < policy.quorum_threshold {
+        errors.push(format!(
+            "insufficient valid PQ finality witnesses: got {}, required {}",
+            verified_witnesses.len(),
+            policy.quorum_threshold
+        ));
+    }
+    if policy.require_dual_family
+        && (!verdict
+            .verified_families
+            .contains(&stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice)
+            || !verdict
+                .verified_families
+                .contains(&stateset_crypto::pq_finality::PqWitnessFamily::HashBased))
+    {
+        errors.push(format!(
+            "dual-family PQ finality requirement not met: observed [{}], required both module-lattice and hash-based",
+            verified_families.join(", ")
+        ));
+    }
+    if let Some(expected) = req.expected_checkpoint_sha384 {
+        if !expected.eq_ignore_ascii_case(&checkpoint_sha384) {
+            finalized = false;
+            errors.push(format!(
+                "expected_checkpoint_sha384 mismatch: expected {expected}, got {checkpoint_sha384}"
+            ));
+        }
+    }
+
+    let status = if finalized { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+    Ok((
+        status,
+        Json(VerifyPqFinalityResponse {
+            finalized,
+            checkpoint_sha384,
+            epoch: checkpoint.epoch,
+            start_sequence: checkpoint.start_sequence,
+            end_sequence: checkpoint.end_sequence,
+            quorum_threshold: policy.quorum_threshold,
+            require_dual_family: policy.require_dual_family,
+            verified_witnesses,
+            verified_families,
+            errors,
+        }),
+    ))
 }
 
 #[cfg(test)]
@@ -1407,5 +1553,81 @@ mod tests {
         .await
         .expect("hybrid-sha384 checkpoint");
         assert_eq!(cp_hybrid["signed_checkpoint"]["algorithm"], "ed25519+mldsa87-sha384");
+    }
+
+    #[tokio::test]
+    async fn kernel_verify_pq_finality_endpoint_verifies_golden_vector_and_rejects_tamper() {
+        let router = test_router();
+        let vector_raw =
+            include_str!("../../../../bindings/test-vectors/pq-finality-dual-family-v1.json");
+        let vector: serde_json::Value = serde_json::from_str(vector_raw).expect("parse vector");
+
+        // 1. Golden dual-family vector verifies -> 200 OK
+        let (status, body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/verify")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(vector.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "golden pq finality: {body}");
+        assert_eq!(body["finalized"], true);
+        assert_eq!(body["checkpoint_sha384"], vector["expected_checkpoint_sha384"]);
+        assert_eq!(body["verified_families"], json!(["hash-based", "module-lattice"]));
+        assert_eq!(
+            body["verified_witnesses"],
+            json!(["witness:hash-slh-dsa", "witness:lattice-primary"])
+        );
+
+        // 2. Dropping the hash-based attestation fails dual-family quorum -> 422
+        let mut lattice_only = vector.clone();
+        lattice_only["checkpoint"]["attestations"] =
+            json!([vector["checkpoint"]["attestations"][0].clone()]);
+        let (l_status, l_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/verify")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(lattice_only.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(l_status, StatusCode::UNPROCESSABLE_ENTITY, "lattice only: {l_body}");
+        assert_eq!(l_body["finalized"], false);
+        assert_eq!(l_body["verified_families"], json!(["module-lattice"]));
+
+        // 3. Tampering end_sequence invalidates attestations and expected digest -> 422
+        let mut tampered = vector.clone();
+        tampered["checkpoint"]["end_sequence"] = json!(101);
+        let (t_status, t_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/verify")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(tampered.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(t_status, StatusCode::UNPROCESSABLE_ENTITY, "tampered: {t_body}");
+        assert_eq!(t_body["finalized"], false);
+        assert_eq!(t_body["verified_witnesses"], json!([]));
+
+        // 4. CNSA 2.0 strict mode rejects require_dual_family: false fail-closed -> 422
+        let mut non_dual_req: VerifyPqFinalityRequest =
+            serde_json::from_value(vector).expect("deserialize req");
+        non_dual_req.policy["require_dual_family"] = json!(false);
+        let (s_status, Json(s_body)) =
+            verify_pq_finality_with_opts(non_dual_req, true).expect("strict check");
+        assert_eq!(s_status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!s_body.finalized);
+        assert!(s_body.errors.iter().any(|e| e.contains("require_dual_family")));
     }
 }

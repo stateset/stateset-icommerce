@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  computePqFinalityDigestSha384Admin,
   getGovernancePqcPosture,
+  verifyPqFinalityOfflineAdmin,
   verifySignedCheckpointOfflineAdmin,
   verifyStateProofOfflineAdmin,
 } from '@/lib/governance-pqc';
@@ -196,5 +198,76 @@ describe('governance-pqc offline verifier & CNSA 2.0 posture', () => {
     });
     expect(strictRejected.valid).toBe(false);
     expect(strictRejected.error).toMatch(/violates security policy/i);
+  });
+
+  it('verifies the golden dual-family PQ hard finality vector and rejects tamper or single-family quorum', () => {
+    const raw = readVector('pq-finality-dual-family-v1.json');
+    const parsed = JSON.parse(raw) as {
+      expected_checkpoint_sha384: string;
+      policy: Record<string, unknown>;
+      checkpoint: {
+        end_sequence: number;
+        attestations: Array<Record<string, unknown>>;
+      };
+    };
+
+    // 1. Byte-identical SHA-384 checkpoint digest
+    const digestHex = computePqFinalityDigestSha384Admin(
+      parsed.checkpoint as unknown as Record<string, unknown>,
+    ).toString('hex');
+    expect(digestHex).toBe(parsed.expected_checkpoint_sha384);
+
+    // 2. Direct conformance envelope verifies finalized under dual-family quorum
+    const ok = verifyPqFinalityOfflineAdmin({
+      checkpointJson: raw,
+      enforceStrictDualFamily: true,
+    });
+    expect(ok.finalized).toBe(true);
+    expect(ok.checkpointSha384).toBe(parsed.expected_checkpoint_sha384);
+    expect(ok.epoch).toBe(1);
+    expect(ok.startSequence).toBe(1);
+    expect(ok.endSequence).toBe(100);
+    expect(ok.verifiedFamilies).toEqual(['hash-based', 'module-lattice']);
+    expect(ok.verifiedWitnesses).toEqual(['witness:hash-slh-dsa', 'witness:lattice-primary']);
+    expect(ok.errors).toEqual([]);
+
+    // 3. Separate checkpoint + policy JSON inputs also verify
+    const split = verifyPqFinalityOfflineAdmin({
+      checkpointJson: JSON.stringify(parsed.checkpoint),
+      policyJson: JSON.stringify(parsed.policy),
+      enforceStrictDualFamily: true,
+    });
+    expect(split.finalized).toBe(true);
+
+    // 4. Lattice-only attestation fails closed under require_dual_family
+    const latticeOnly = structuredClone(parsed);
+    latticeOnly.checkpoint.attestations = [parsed.checkpoint.attestations[0]];
+    const latticeRes = verifyPqFinalityOfflineAdmin({
+      checkpointJson: JSON.stringify(latticeOnly),
+      enforceStrictDualFamily: true,
+    });
+    expect(latticeRes.finalized).toBe(false);
+    expect(latticeRes.verifiedFamilies).toEqual(['module-lattice']);
+    expect(latticeRes.errors.some((e) => e.includes('Dual-family'))).toBe(true);
+
+    // 5. Tampering end_sequence fails closed
+    const tampered = structuredClone(parsed);
+    tampered.checkpoint.end_sequence = 101;
+    const tamperedRes = verifyPqFinalityOfflineAdmin({
+      checkpointJson: JSON.stringify(tampered),
+      enforceStrictDualFamily: true,
+    });
+    expect(tamperedRes.finalized).toBe(false);
+    expect(tamperedRes.verifiedWitnesses).toEqual([]);
+
+    // 6. Strict mode rejects policy.require_dual_family = false
+    const nonDual = structuredClone(parsed);
+    nonDual.policy.require_dual_family = false;
+    const nonDualRes = verifyPqFinalityOfflineAdmin({
+      checkpointJson: JSON.stringify(nonDual),
+      enforceStrictDualFamily: true,
+    });
+    expect(nonDualRes.finalized).toBe(false);
+    expect(nonDualRes.errors.some((e) => e.includes('require_dual_family'))).toBe(true);
   });
 });

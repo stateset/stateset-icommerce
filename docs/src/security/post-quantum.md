@@ -82,6 +82,10 @@ With strict mode active:
 4. **`POST /api/v1/kernel/state-proof/verify-quorum`** defaults to
    `security_policy: "cnsa2_strict"` and accepts algorithm-agile
    `trusted_pqc_keys`:
+5. **`POST /api/v1/kernel/pq-finality/verify`** verifies dual-family
+   `VES_PQ_FINALITY_SHA384_V1` hard-finality checkpoints (`ML-DSA-87` lattice +
+   `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum) and rejects policies
+   with `require_dual_family: false` fail-closed under strict mode.
 
 ```json
 {
@@ -153,7 +157,15 @@ stateset-verify \
 stateset-verify \
   --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json \
   --json
+
+python3 examples/verify-python/verify_audit_bundle.py \
+  --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json \
+  --json
 ```
+
+The Admin Dashboard (`/governance`) also provides a built-in **Dual-Family PQ Hard
+Finality** verifier tab alongside **State Proofs & M-of-N Quorums** and **Signed
+Audit Checkpoints**.
 
 ## Sync Engine CNSA 2.0 Commitments & Dual-Family PQ Hard Finality
 
