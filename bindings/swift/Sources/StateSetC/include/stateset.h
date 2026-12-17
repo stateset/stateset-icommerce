@@ -133,6 +133,10 @@ char *stateset_kernel_audit_verify_quorum_state_proof_with_policy(
     size_t required_threshold,
     const char *policy);
 
+char *stateset_kernel_audit_verify_pq_finality_checkpoint(
+    const char *checkpoint_json,
+    const char *policy_json);
+
 #ifdef __cplusplus
 }
 #endif

@@ -8,6 +8,10 @@ export function readSyncStatus(outbox, { connected = false, remoteHead } = {}) {
     const state = outbox.getSyncState();
     const stats = outbox.getStats();
     const receive = outbox.getReceiveSummary();
+    const latestFinality =
+      typeof outbox.getLatestPqFinalityCheckpoint === 'function'
+        ? outbox.getLatestPqFinalityCheckpoint()
+        : null;
     const reasons = [];
     if (!connected) reasons.push('offline');
 
@@ -37,6 +41,8 @@ export function readSyncStatus(outbox, { connected = false, remoteHead } = {}) {
         lastPulledSequence: state.lastPulledSequence,
         lastSyncAt: state.lastSyncAt,
         lastPullAt: state.lastPullAt,
+        finalizedEpoch: latestFinality?.epoch ?? null,
+        finalizedSequence: latestFinality?.endSequence ?? 0,
       },
       localHead,
       nextPullCursor,
@@ -45,6 +51,12 @@ export function readSyncStatus(outbox, { connected = false, remoteHead } = {}) {
       pending: stats.pending ?? 0,
       outbox: stats,
       receive,
+      pqFinality: {
+        finalizedEpoch: latestFinality?.epoch ?? null,
+        finalizedSequence: latestFinality?.endSequence ?? 0,
+        latestCheckpointSha384: latestFinality?.checkpointSha384 ?? null,
+        verifiedFamilies: latestFinality?.verifiedFamilies ?? [],
+      },
       health: !connected ? 'offline' : reasons.length ? 'degraded' : 'healthy',
       healthReasons: reasons,
     };

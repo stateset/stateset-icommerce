@@ -20,6 +20,7 @@ const {
   verifySignedStateProofWithPolicy,
   verifyQuorumStateProof,
   verifyQuorumStateProofWithPolicy,
+  verifyPqFinalityCheckpoint,
   buildStateProof,
   signStateProofEd25519,
   signStateProofMlDsa87,
@@ -366,4 +367,27 @@ test('WasmCheckoutOutbox recomputes SHA-384 JCS digests and detects payload tamp
   // buildStateProof rejects non-integer / negative audit_chain_entries
   assert.throws(() => buildStateProof('store:bad', null, -1, true, '[]'), /safe integer/);
   assert.throws(() => buildStateProof('store:bad', null, 1.5, true, '[]'), /safe integer/);
+});
+
+test('verifyPqFinalityCheckpoint verifies golden dual-family vector in WASM and rejects lattice-only quorum', () => {
+  const vec = JSON.parse(
+    fs.readFileSync(path.join(VECTORS_DIR, 'pq-finality-dual-family-v1.json'), 'utf8'),
+  );
+  const ok = verifyPqFinalityCheckpoint(
+    JSON.stringify(vec.checkpoint),
+    JSON.stringify(vec.policy),
+  );
+  assert.equal(ok.finalized, true, `unexpected errors: ${JSON.stringify(ok.errors)}`);
+  assert.equal(ok.checkpoint_sha384, vec.expected_checkpoint_sha384);
+  assert.deepEqual(ok.verified_families, ['hash-based', 'module-lattice']);
+  assert.deepEqual(ok.verified_witnesses, ['witness:hash-slh-dsa', 'witness:lattice-primary']);
+
+  const latticeOnly = structuredClone(vec.checkpoint);
+  latticeOnly.attestations = [vec.checkpoint.attestations[0]];
+  const bad = verifyPqFinalityCheckpoint(
+    JSON.stringify(latticeOnly),
+    JSON.stringify(vec.policy),
+  );
+  assert.equal(bad.finalized, false);
+  assert.deepEqual(bad.verified_families, ['module-lattice']);
 });

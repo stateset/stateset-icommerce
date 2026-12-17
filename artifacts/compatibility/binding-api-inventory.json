@@ -2156,6 +2156,7 @@
         "New",
         "PayloadPlainHash",
         "VerifyAuditBundle",
+        "VerifyPqFinalityCheckpoint",
         "VerifyQuorumStateProof",
         "VerifyQuorumStateProofWithPolicy",
         "VerifySignedCheckpointPqc",

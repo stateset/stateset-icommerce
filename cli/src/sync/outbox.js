@@ -373,11 +373,28 @@ CREATE TABLE IF NOT EXISTS _ves_peer_key_pins (
     PRIMARY KEY (agent_id, key_id)
 );
 
+-- Dual-family PQ hard-finality checkpoints (VES_PQ_FINALITY_SHA384_V1)
+CREATE TABLE IF NOT EXISTS _ves_pq_finality_checkpoints (
+    epoch INTEGER PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    start_sequence INTEGER NOT NULL,
+    end_sequence INTEGER NOT NULL,
+    checkpoint_sha384 TEXT UNIQUE NOT NULL,
+    previous_checkpoint_sha384 TEXT,
+    verified_witnesses_json TEXT NOT NULL CHECK(json_valid(verified_witnesses_json)),
+    verified_families_json TEXT NOT NULL CHECK(json_valid(verified_families_json)),
+    checkpoint_json TEXT NOT NULL CHECK(json_valid(checkpoint_json)),
+    verified_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Initialize default sync state
 INSERT OR IGNORE INTO _ves_sync_state (key, value, updated_at) VALUES
     ('last_pushed_sequence', '0', datetime('now')),
     ('last_pulled_sequence', '0', datetime('now')),
-    ('head_sequence', '0', datetime('now'));
+    ('head_sequence', '0', datetime('now')),
+    ('finalized_epoch', '', datetime('now')),
+    ('finalized_sequence', '0', datetime('now'));
 `;
 
 /**
@@ -2036,6 +2053,162 @@ export class Outbox {
     `);
 
     stmt.run(tenantId, storeId, entityType, entityId, newVersion);
+  }
+
+  /**
+   * Durably record a verified dual-family PQ hard-finality checkpoint
+   * (`VES_PQ_FINALITY_SHA384_V1`), enforcing strict epoch monotonicity,
+   * SHA-384 chain continuity, and equivocation protection inside a transaction.
+   *
+   * @param {{
+   *   checkpoint: Object,
+   *   checkpointSha384: string,
+   *   verifiedWitnesses: string[],
+   *   verifiedFamilies: string[],
+   * }} record
+   */
+  recordPqFinalityCheckpoint(record) {
+    this.initialize();
+    const cp = record.checkpoint;
+    const epoch = Number(cp.epoch);
+    const tenantId = String(cp.tenant_id ?? cp.tenantId);
+    const storeId = String(cp.store_id ?? cp.storeId);
+    const startSequence = Number(cp.start_sequence ?? cp.startSequence);
+    const endSequence = Number(cp.end_sequence ?? cp.endSequence);
+    const checkpointSha384 = String(record.checkpointSha384).toLowerCase();
+    const previousRaw = cp.previous_checkpoint_sha384 ?? cp.previousCheckpointSha384 ?? null;
+    const previousSha384 = previousRaw ? String(previousRaw).toLowerCase() : null;
+
+    return this.db.transaction(() => {
+      const existingAtEpoch = this.db
+        .prepare('SELECT * FROM _ves_pq_finality_checkpoints WHERE epoch = ?')
+        .get(epoch);
+      if (existingAtEpoch) {
+        if (String(existingAtEpoch.checkpoint_sha384).toLowerCase() === checkpointSha384) {
+          return this._rowToPqFinality(existingAtEpoch);
+        }
+        throw new Error(
+          `PQ finality equivocation detected at epoch ${epoch}: stored ${existingAtEpoch.checkpoint_sha384} != incoming ${checkpointSha384}`,
+        );
+      }
+
+      const latest = this.db
+        .prepare('SELECT * FROM _ves_pq_finality_checkpoints ORDER BY epoch DESC LIMIT 1')
+        .get();
+      if (latest) {
+        if (tenantId !== latest.tenant_id || storeId !== latest.store_id) {
+          throw new Error(
+            `PQ finality scope mismatch: expected (${latest.tenant_id}, ${latest.store_id}), got (${tenantId}, ${storeId})`,
+          );
+        }
+        if (epoch <= latest.epoch) {
+          throw new Error(
+            `PQ finality epoch must strictly advance: incoming ${epoch} <= latest ${latest.epoch}`,
+          );
+        }
+        if (startSequence <= latest.end_sequence) {
+          throw new Error(
+            `PQ finality sequence range overlaps prior finalized epoch: start ${startSequence} <= latest end ${latest.end_sequence}`,
+          );
+        }
+        const expectedPrev = String(latest.checkpoint_sha384).toLowerCase();
+        if (!previousSha384 || previousSha384 !== expectedPrev) {
+          throw new Error(
+            `PQ finality chain mismatch at epoch ${epoch}: expected previous_checkpoint_sha384=${expectedPrev}, got ${previousSha384 ?? 'null'}`,
+          );
+        }
+      } else if (previousSha384) {
+        throw new Error(
+          `Initial PQ finality epoch ${epoch} must not reference a missing previous_checkpoint_sha384`,
+        );
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO _ves_pq_finality_checkpoints (
+            epoch, tenant_id, store_id, start_sequence, end_sequence,
+            checkpoint_sha384, previous_checkpoint_sha384,
+            verified_witnesses_json, verified_families_json, checkpoint_json, verified_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+        )
+        .run(
+          epoch,
+          tenantId,
+          storeId,
+          startSequence,
+          endSequence,
+          checkpointSha384,
+          previousSha384,
+          JSON.stringify(record.verifiedWitnesses ?? []),
+          JSON.stringify(record.verifiedFamilies ?? []),
+          JSON.stringify(cp),
+        );
+
+      const upsertState = this.db.prepare(`
+        INSERT INTO _ves_sync_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+      `);
+      upsertState.run('finalized_epoch', String(epoch));
+      upsertState.run('finalized_sequence', String(endSequence));
+
+      const inserted = this.db
+        .prepare('SELECT * FROM _ves_pq_finality_checkpoints WHERE epoch = ?')
+        .get(epoch);
+      return this._rowToPqFinality(inserted);
+    })();
+  }
+
+  /**
+   * List all durably anchored PQ hard-finality checkpoints ordered by epoch ascending.
+   */
+  getPqFinalityCheckpoints() {
+    this.initialize();
+    const rows = this.db
+      .prepare('SELECT * FROM _ves_pq_finality_checkpoints ORDER BY epoch ASC')
+      .all();
+    return rows.map((row) => this._rowToPqFinality(row));
+  }
+
+  /**
+   * Return the highest-epoch durably anchored PQ hard-finality checkpoint, or null.
+   */
+  getLatestPqFinalityCheckpoint() {
+    this.initialize();
+    const row = this.db
+      .prepare('SELECT * FROM _ves_pq_finality_checkpoints ORDER BY epoch DESC LIMIT 1')
+      .get();
+    return row ? this._rowToPqFinality(row) : null;
+  }
+
+  /**
+   * Return true iff `sequence` is covered by a durably anchored dual-family PQ finality checkpoint.
+   * @param {number} sequence
+   * @returns {boolean}
+   */
+  isSequencePqFinalized(sequence) {
+    if (!Number.isInteger(sequence) || sequence < 1) return false;
+    const latest = this.getLatestPqFinalityCheckpoint();
+    return Boolean(latest && sequence <= latest.endSequence);
+  }
+
+  /**
+   * Convert a `_ves_pq_finality_checkpoints` row into a camelCase record.
+   * @private
+   */
+  _rowToPqFinality(row) {
+    return {
+      epoch: row.epoch,
+      tenantId: row.tenant_id,
+      storeId: row.store_id,
+      startSequence: row.start_sequence,
+      endSequence: row.end_sequence,
+      checkpointSha384: row.checkpoint_sha384,
+      previousCheckpointSha384: row.previous_checkpoint_sha384 ?? null,
+      verifiedWitnesses: JSON.parse(row.verified_witnesses_json),
+      verifiedFamilies: JSON.parse(row.verified_families_json),
+      checkpoint: JSON.parse(row.checkpoint_json),
+      verifiedAt: row.verified_at,
+    };
   }
 
   /**

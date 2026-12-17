@@ -185,5 +185,18 @@ RSpec.describe StateSet::Crypto do
       )
       expect(hyb_ok['valid']).to be(true), "unexpected errors: #{hyb_ok['errors']}"
     end
+
+    it 'verifies dual-family PQ hard-finality checkpoint (ML-DSA-87 + LMS-SHA256) offline' do
+      vec = JSON.parse(File.read(File.join(vectors_dir, 'pq-finality-dual-family-v1.json')))
+      verdict = JSON.parse(
+        StateSet::Crypto.verify_pq_finality_checkpoint(
+          vec['checkpoint'].to_json,
+          vec['policy'].to_json
+        )
+      )
+      expect(verdict['finalized']).to be(true), "unexpected errors: #{verdict['errors']}"
+      expect(verdict['checkpoint_sha384']).to eq(vec['expected_checkpoint_sha384'])
+      expect(verdict['verified_families']).to eq(['hash-based', 'module-lattice'])
+    end
   end
 end

@@ -105,6 +105,13 @@ class StateSetCommerce(dbPath: String) : Closeable {
             policy
         )
 
+        /** Verify a dual-family PQ hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) offline. */
+        @JvmStatic
+        fun verifyPqFinalityCheckpoint(
+            checkpointJson: String,
+            policyJson: String
+        ): String = nativeVerifyPqFinalityCheckpoint(checkpointJson, policyJson)
+
         @JvmStatic
         private external fun nativeVerifyStateProof(proofJson: String): String
 
@@ -148,6 +155,12 @@ class StateSetCommerce(dbPath: String) : Closeable {
             trustedPqcKeysJson: String,
             requiredThreshold: Int,
             policy: String
+        ): String
+
+        @JvmStatic
+        private external fun nativeVerifyPqFinalityCheckpoint(
+            checkpointJson: String,
+            policyJson: String
         ): String
     }
 

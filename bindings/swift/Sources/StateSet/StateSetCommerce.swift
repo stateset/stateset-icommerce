@@ -391,6 +391,21 @@ public final class StateSetCommerce {
         defer { stateset_string_free(ptr) }
         return String(cString: ptr)
     }
+
+    /// Verify a dual-family PQ hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) offline.
+    public static func verifyPqFinalityCheckpoint(
+        _ checkpointJSON: String,
+        policyJSON: String
+    ) throws -> String {
+        guard let ptr = stateset_kernel_audit_verify_pq_finality_checkpoint(
+            checkpointJSON,
+            policyJSON
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
 }
 
 /// StateSet error types

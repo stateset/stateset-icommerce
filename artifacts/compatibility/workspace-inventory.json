@@ -189,6 +189,7 @@
       ],
       "stateset-embedded": [
         "stateset-core",
+        "stateset-crypto",
         "stateset-db",
         "stateset-observability"
       ],
@@ -324,11 +325,12 @@
     "topFanIn": [
       {
         "name": "stateset-crypto",
-        "dependentCount": 14,
+        "dependentCount": 15,
         "dependents": [
           "stateset-core",
           "stateset-db",
           "stateset-dotnet",
+          "stateset-embedded",
           "stateset-embedded-node",
           "stateset-embedded-python",
           "stateset-embedded-wasm",

@@ -49,6 +49,7 @@ extern char* stateset_kernel_audit_verify_quorum_state_proof_with_policy(const c
 extern char* stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(StateSetHandle handle, const char* signer_id, const char* key_id, const char* mldsa87_seed_hex);
 extern char* stateset_kernel_audit_signed_checkpoint_hybrid_sha384(StateSetHandle handle, const char* signer_id, const char* key_id, const char* ed25519_seed_hex, const char* mldsa87_seed_hex);
 extern int stateset_kernel_audit_verify_signed_checkpoint_pqc(const char* signed_checkpoint_json, const char* registry_json, const char* required_signer, const char* policy, const char* verify_at);
+extern char* stateset_kernel_audit_verify_pq_finality_checkpoint(const char* checkpoint_json, const char* policy_json);
 
 // Autonomous economic agent runtime
 extern int stateset_agent_validate(StateSetHandle handle, const char* agent_json, const char* authority_json);
@@ -687,6 +688,21 @@ func VerifySignedCheckpointPqc(signedCheckpointJSON, registryJSON, requiredSigne
 		return false, lastKernelError()
 	}
 	return rc == 1, nil
+}
+
+// VerifyPqFinalityCheckpoint verifies a dual-family PQ hard-finality checkpoint
+// (VES_PQ_FINALITY_SHA384_V1: ML-DSA-87 lattice + LMS-SHA256 / SLH-DSA-SHA2-128s
+// hash-based witness quorum) completely offline and returns the JSON verdict.
+func VerifyPqFinalityCheckpoint(checkpointJSON, policyJSON string) (string, error) {
+	cCheckpoint := C.CString(checkpointJSON)
+	cPolicy := C.CString(policyJSON)
+	defer C.free(unsafe.Pointer(cCheckpoint))
+	defer C.free(unsafe.Pointer(cPolicy))
+
+	return rawJSONResult(C.stateset_kernel_audit_verify_pq_finality_checkpoint(
+		cCheckpoint,
+		cPolicy,
+	))
 }
 
 // =============================================================================

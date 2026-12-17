@@ -4042,6 +4042,33 @@ pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeVerifyQuorumSta
     )
 }
 
+fn verify_pq_finality_checkpoint_json(
+    checkpoint_json: &str,
+    policy_json: &str,
+) -> Result<String, String> {
+    let report = stateset_embedded::KernelAudit::verify_pq_finality_checkpoint_json(
+        checkpoint_json,
+        policy_json,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&report)
+        .map_err(|e| format!("Failed to serialize PQ finality verdict: {e}"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeVerifyPqFinalityCheckpoint<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    checkpoint_json: JString<'local>,
+    policy_json: JString<'local>,
+) -> JString<'local> {
+    let cp = get_string(&mut env, &checkpoint_json);
+    let pol = get_string(&mut env, &policy_json);
+    jstring_result(&mut env, verify_pq_finality_checkpoint_json(&cp, &pol))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4240,6 +4267,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pq_q_ok["valid"], true);
+
+        let finality_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-vectors/pq-finality-dual-family-v1.json");
+        let finality_vec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(finality_path).unwrap()).unwrap();
+        let finality_cp = serde_json::to_string(&finality_vec["checkpoint"]).unwrap();
+        let finality_pol = serde_json::to_string(&finality_vec["policy"]).unwrap();
+        let finality_ok: serde_json::Value = serde_json::from_str(
+            &verify_pq_finality_checkpoint_json(&finality_cp, &finality_pol).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(finality_ok["finalized"], true);
+        assert_eq!(finality_ok["checkpoint_sha384"], finality_vec["expected_checkpoint_sha384"]);
+        assert_eq!(
+            finality_ok["verified_families"],
+            serde_json::json!(["hash-based", "module-lattice"])
+        );
 
         destroy_handle(handle);
     }

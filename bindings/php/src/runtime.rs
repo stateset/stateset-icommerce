@@ -5775,6 +5775,20 @@ impl Crypto {
             .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
     }
 
+    /// Verify a dual-family PQ hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`) offline.
+    pub fn verify_pq_finality_checkpoint(
+        checkpoint_json: String,
+        policy_json: String,
+    ) -> PhpResult<String> {
+        let report = ::stateset_embedded::KernelAudit::verify_pq_finality_checkpoint_json(
+            &checkpoint_json,
+            &policy_json,
+        )
+        .map_err(|e| PhpException::from_message(format!("verify_pq_finality_checkpoint: {e}")))?;
+        serde_json::to_string(&report)
+            .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
+    }
+
     /// Sign a verifiable state proof JSON with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
     pub fn sign_state_proof_mldsa87_sha384(
         proof_json: String,

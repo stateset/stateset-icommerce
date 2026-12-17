@@ -466,4 +466,24 @@ impl KernelAudit {
         })
         .await
     }
+
+    /// Verify a dual-family post-quantum hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`:
+    /// `ML-DSA-87` module-lattice + `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum)
+    /// completely offline. Returns a JSON verdict string.
+    #[napi]
+    pub async fn verify_pq_finality_checkpoint(
+        checkpoint_json: String,
+        policy_json: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let report = stateset_embedded::KernelAudit::verify_pq_finality_checkpoint_json(
+                &checkpoint_json,
+                &policy_json,
+            )
+            .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            serde_json::to_string(&report)
+                .map_err(|e| wrap(ErrCode::Internal, "Serialize PQ finality verdict", e))
+        })
+        .await
+    }
 }
