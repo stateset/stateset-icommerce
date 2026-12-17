@@ -8,14 +8,18 @@ import {
   LockClosedIcon,
 } from '@heroicons/react/24/outline';
 import {
+  anchorGovernancePqFinalityCheckpoint,
   exportGovernanceStateProof,
   getGovernancePqcPostureAction,
+  listGovernancePqFinalityCheckpoints,
   verifyGovernancePqFinality,
   verifyGovernanceSignedCheckpoint,
   verifyGovernanceStateProof,
 } from '@/app/actions/governance';
 import type {
+  AnchorPqFinalityOutput,
   GovernancePqcPosture,
+  PqFinalityTimelineSummary,
   PqFinalityVerificationOutput,
   SignedCheckpointVerificationOutput,
   StateProofSecurityPolicy,
@@ -73,12 +77,24 @@ export function PqcStateProofPanel() {
   const [cpError, setCpError] = useState<string | null>(null);
   const [cpResult, setCpResult] = useState<SignedCheckpointVerificationOutput | null>(null);
 
-  // Dual-family PQ hard finality verifier state
+  // Dual-family PQ hard finality verifier & anchored timeline state
   const [finalityCheckpointJson, setFinalityCheckpointJson] = useState('');
   const [finalityPolicyJson, setFinalityPolicyJson] = useState('');
   const [verifyingFinality, setVerifyingFinality] = useState(false);
+  const [anchoringFinality, setAnchoringFinality] = useState(false);
   const [finalityError, setFinalityError] = useState<string | null>(null);
   const [finalityResult, setFinalityResult] = useState<PqFinalityVerificationOutput | null>(null);
+  const [anchorOutcome, setAnchorOutcome] = useState<AnchorPqFinalityOutput | null>(null);
+  const [finalityTimeline, setFinalityTimeline] = useState<PqFinalityTimelineSummary | null>(null);
+
+  const refreshFinalityTimeline = async () => {
+    try {
+      const summary = await listGovernancePqFinalityCheckpoints(100);
+      setFinalityTimeline(summary);
+    } catch {
+      // Timeline degrades gracefully if session/store is unavailable.
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -90,6 +106,14 @@ export function PqcStateProofPanel() {
       })
       .catch(() => {
         // Posture badge degrades gracefully when offline.
+      });
+    void Promise.resolve(listGovernancePqFinalityCheckpoints(100))
+      .then((summary) => {
+        if (!active || !summary) return;
+        setFinalityTimeline(summary);
+      })
+      .catch(() => {
+        // Timeline degrades gracefully when offline.
       });
     return () => {
       active = false;
@@ -155,6 +179,7 @@ export function PqcStateProofPanel() {
     if (!finalityCheckpointJson.trim()) return;
     setVerifyingFinality(true);
     setFinalityError(null);
+    setAnchorOutcome(null);
     try {
       const output = await verifyGovernancePqFinality({
         checkpointJson: finalityCheckpointJson,
@@ -168,6 +193,31 @@ export function PqcStateProofPanel() {
       );
     } finally {
       setVerifyingFinality(false);
+    }
+  };
+
+  const handleAnchorPqFinality = async () => {
+    if (!finalityCheckpointJson.trim()) return;
+    setAnchoringFinality(true);
+    setFinalityError(null);
+    try {
+      const output = await anchorGovernancePqFinalityCheckpoint({
+        checkpointJson: finalityCheckpointJson,
+        policyJson: finalityPolicyJson.trim() || undefined,
+        enforceStrictDualFamily: policy === 'cnsa2_strict',
+        apply: true,
+      });
+      setAnchorOutcome(output);
+      setFinalityResult(output.verification);
+      if (output.anchored) {
+        await refreshFinalityTimeline();
+      }
+    } catch (err) {
+      setFinalityError(
+        err instanceof Error ? err.message : 'Failed to anchor dual-family PQ finality checkpoint',
+      );
+    } finally {
+      setAnchoringFinality(false);
     }
   };
 
@@ -570,14 +620,41 @@ export function PqcStateProofPanel() {
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 size="sm"
-                disabled={!finalityCheckpointJson.trim() || verifyingFinality}
+                disabled={!finalityCheckpointJson.trim() || verifyingFinality || anchoringFinality}
                 onClick={() => void handleVerifyPqFinality()}
               >
                 <ShieldCheckIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
                 {verifyingFinality ? 'Verifying…' : 'Verify PQ hard finality'}
               </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!finalityCheckpointJson.trim() || verifyingFinality || anchoringFinality}
+                onClick={() => void handleAnchorPqFinality()}
+              >
+                <LockClosedIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                {anchoringFinality ? 'Anchoring…' : 'Anchor verified checkpoint'}
+              </Button>
               {finalityError && <span className="text-xs text-ds-status-error">{finalityError}</span>}
             </div>
+
+            {anchorOutcome && anchorOutcome.anchored && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-ds-border bg-ds-muted/20 px-3 py-2 text-xs"
+              >
+                <Badge variant="success">
+                  {anchorOutcome.idempotentReplay ? 'Already Anchored (Idempotent)' : 'Anchored'}
+                </Badge>
+                {anchorOutcome.record && (
+                  <span className="font-mono text-ds-muted-foreground">
+                    epoch #{anchorOutcome.record.epoch} ({anchorOutcome.record.startSequence}..=
+                    {anchorOutcome.record.endSequence}) · SHA-384:{' '}
+                    {shortDigest(anchorOutcome.record.checkpointSha384)}
+                  </span>
+                )}
+              </div>
+            )}
 
             {finalityResult && (
               <div
@@ -623,6 +700,56 @@ export function PqcStateProofPanel() {
                 )}
               </div>
             )}
+
+            <div className="space-y-2 rounded-lg border border-ds-border bg-ds-muted/10 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">Anchored PQ Hard Finality Timeline</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={finalityTimeline?.finalizedEpoch ? 'success' : 'accent'}>
+                    {finalityTimeline?.finalizedEpoch
+                      ? `Finalized Epoch #${finalityTimeline.finalizedEpoch} (seq ≤ ${finalityTimeline.finalizedSequence})`
+                      : 'No checkpoints anchored yet'}
+                  </Badge>
+                  {finalityTimeline?.latestCheckpointSha384 && (
+                    <span className="font-mono text-ds-muted-foreground">
+                      Head: {shortDigest(finalityTimeline.latestCheckpointSha384)}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {finalityTimeline && finalityTimeline.checkpoints.length > 0 ? (
+                <ul className="space-y-1.5">
+                  {finalityTimeline.checkpoints.map((cp) => (
+                    <li
+                      key={`${cp.epoch}-${cp.checkpointSha384}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-ds-border/60 bg-ds-background px-2.5 py-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="success">epoch #{cp.epoch}</Badge>
+                        <span className="font-mono">
+                          seq {cp.startSequence}..={cp.endSequence}
+                        </span>
+                        {cp.verifiedFamilies.map((fam) => (
+                          <Badge key={fam} variant="accent">
+                            {fam}
+                          </Badge>
+                        ))}
+                      </div>
+                      <span className="font-mono text-ds-muted-foreground">
+                        SHA-384: {shortDigest(cp.checkpointSha384)} · {cp.verifiedWitnesses.length}/
+                        {cp.quorumThreshold} witnesses
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-ds-muted-foreground">
+                  Verify and anchor a dual-family (<code>ML-DSA-87</code> +{' '}
+                  <code>LMS-SHA256</code> / <code>SLH-DSA-SHA2-128s</code>) checkpoint to establish
+                  an irreversible hard-finality watermark for this store.
+                </p>
+              )}
+            </div>
           </>
         ) : null}
       </CardContent>

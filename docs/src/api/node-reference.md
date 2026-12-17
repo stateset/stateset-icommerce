@@ -1523,6 +1523,16 @@ Class `KernelAudit`.
   `ML-DSA-87` module-lattice + `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum)
   completely offline. Returns a JSON verdict string.
 
+- **`anchorPqFinalityCheckpoint(checkpointJson: string, policyJson: string, expectedCheckpointSha384?: string | undefined | null, strictCnsa2?: boolean | undefined | null): Promise<string>`**
+
+  Verify a dual-family PQ hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`)
+  and durably anchor it into the store database, enforcing epoch monotonicity,
+  SHA-384 chain continuity, idempotent replay, and equivocation rejection.
+
+- **`listPqFinalityCheckpoints(limit?: number | undefined | null): Promise<string>`**
+
+  List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+
 ### commerce.orders
 
 Class `Orders`.

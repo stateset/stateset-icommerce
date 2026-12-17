@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::commitment::CommitmentManifest;
 use crate::error::SyncError;
 use crate::event::SyncEvent;
+use stateset_crypto::pq_finality::PqFinalityCheckpoint;
 
 /// Per-event acknowledgement returned after a successful push.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -140,13 +141,23 @@ pub struct RemoteHead {
     /// Optional signed commitment manifest associated with the remote head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commitment_manifest: Option<CommitmentManifest>,
+    /// Optional dual-family post-quantum hard finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`)
+    /// associated with the remote head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_finality_checkpoint: Option<PqFinalityCheckpoint>,
 }
 
 impl RemoteHead {
     /// Create a minimal remote-head snapshot.
     #[must_use]
     pub const fn new(remote_head: u64) -> Self {
-        Self { remote_head, state_root: None, last_commitment_id: None, commitment_manifest: None }
+        Self {
+            remote_head,
+            state_root: None,
+            last_commitment_id: None,
+            commitment_manifest: None,
+            pq_finality_checkpoint: None,
+        }
     }
 
     /// Attach an optional state-root value.
@@ -173,6 +184,13 @@ impl RemoteHead {
             self.last_commitment_id = Some(manifest.commitment_id.clone());
         }
         self.commitment_manifest = Some(manifest);
+        self
+    }
+
+    /// Attach an optional dual-family PQ hard finality checkpoint.
+    #[must_use]
+    pub fn with_pq_finality_checkpoint(mut self, checkpoint: PqFinalityCheckpoint) -> Self {
+        self.pq_finality_checkpoint = Some(checkpoint);
         self
     }
 }
@@ -302,6 +320,23 @@ pub trait Transport: Send + Sync + std::fmt::Debug {
         let observed_cursor = derive_next_cursor(since, &result.events);
         let next_cursor = if result.has_more { observed_cursor } else { None };
         Ok(PullPage { result, next_cursor, observed_cursor })
+    }
+
+    /// Fetch dual-family post-quantum hard finality checkpoints (`VES_PQ_FINALITY_SHA384_V1`)
+    /// with `epoch > after_epoch` ordered by ascending epoch.
+    ///
+    /// Default implementation returns an empty vector so transports that do not
+    /// publish PQ finality checkpoints remain fully compatible.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::Transport`] if the transport request fails.
+    async fn fetch_pq_finality_checkpoints(
+        &self,
+        _after_epoch: u64,
+        _limit: usize,
+    ) -> Result<Vec<PqFinalityCheckpoint>, SyncError> {
+        Ok(Vec::new())
     }
 }
 

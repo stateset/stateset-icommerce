@@ -1348,7 +1348,7 @@
       "exportedTypeCount": 727,
       "apiTypeCount": 70,
       "rootAccessorCount": 84,
-      "apiMethodCount": 1247,
+      "apiMethodCount": 1249,
       "exportedTypes": [
         "A2AAgentMessage",
         "A2AAgentMessageFilter",
@@ -2151,6 +2151,9 @@
         "X402API"
       ],
       "topLevelFunctions": [
+        "DecryptPayloadCnsa2",
+        "EncryptPayloadCnsa2",
+        "GenerateMlKem1024Keypair",
         "JCSCanonicalize",
         "MerkleRoot",
         "New",
@@ -4283,6 +4286,10 @@
         },
         {
           "receiver": "KernelAuditAPI",
+          "name": "AnchorPqFinalityCheckpoint"
+        },
+        {
+          "receiver": "KernelAuditAPI",
           "name": "Checkpoint"
         },
         {
@@ -4308,6 +4315,10 @@
         {
           "receiver": "KernelAuditAPI",
           "name": "ExportStateProof"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "ListPqFinalityCheckpoints"
         },
         {
           "receiver": "KernelAuditAPI",

@@ -255,4 +255,40 @@ test('KernelAudit.verifyPqFinalityCheckpoint verifies golden dual-family vector 
   );
   assert.equal(bad.finalized, false);
   assert.deepEqual(bad.verified_families, ['module-lattice']);
+
+  // Durable anchoring + idempotent replay + listing in SQLite via instance method
+  const commerce = new Commerce(':memory:');
+  const audit = commerce.kernelAudit;
+  const emptyList = JSON.parse(await audit.listPqFinalityCheckpoints(10));
+  assert.equal(emptyList.total, 0);
+  assert.equal(emptyList.finalized_sequence, 0);
+
+  const anchored = JSON.parse(
+    await audit.anchorPqFinalityCheckpoint(
+      JSON.stringify(vec.checkpoint),
+      JSON.stringify(vec.policy),
+      vec.expected_checkpoint_sha384,
+      true,
+    ),
+  );
+  assert.equal(anchored.anchored, true);
+  assert.equal(anchored.idempotent_replay, false);
+  assert.equal(anchored.record.epoch, 1);
+
+  const replayed = JSON.parse(
+    await audit.anchorPqFinalityCheckpoint(
+      JSON.stringify(vec.checkpoint),
+      JSON.stringify(vec.policy),
+      vec.expected_checkpoint_sha384,
+      true,
+    ),
+  );
+  assert.equal(replayed.anchored, true);
+  assert.equal(replayed.idempotent_replay, true);
+
+  const listAfter = JSON.parse(await audit.listPqFinalityCheckpoints(10));
+  assert.equal(listAfter.total, 1);
+  assert.equal(listAfter.finalized_epoch, 1);
+  assert.equal(listAfter.finalized_sequence, 100);
+  assert.equal(listAfter.latest_checkpoint_sha384, vec.expected_checkpoint_sha384);
 });

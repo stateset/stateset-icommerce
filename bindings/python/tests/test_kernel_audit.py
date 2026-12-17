@@ -53,3 +53,72 @@ def test_exports_real_governed_receipt_and_rejects_tampering():
     assert json.loads(KernelAudit.verify_bundle(encoded))["valid"]
     bundle["entries"][0]["receipt"]["result"]["amount"] = "12.35"
     assert not json.loads(KernelAudit.verify_bundle(json.dumps(bundle)))["valid"]
+
+
+def test_pq_finality_and_cnsa2_mlkem1024_golden_vectors():
+    vectors_dir = Path(__file__).resolve().parents[2] / "test-vectors"
+
+    # 1. Dual-family PQ hard finality verification + durable SQLite anchoring
+    pq_vec = json.loads((vectors_dir / "pq-finality-dual-family-v1.json").read_text())
+    verdict = json.loads(
+        KernelAudit.verify_pq_finality_checkpoint(
+            json.dumps(pq_vec["checkpoint"]),
+            json.dumps(pq_vec["policy"]),
+        )
+    )
+    assert verdict["finalized"] is True
+    assert verdict["checkpoint_sha384"] == pq_vec["expected_checkpoint_sha384"]
+    assert verdict["verified_families"] == ["hash-based", "module-lattice"]
+
+    commerce = Commerce(":memory:")
+    audit = commerce.kernel_audit
+    anchored = json.loads(
+        audit.anchor_pq_finality_checkpoint(
+            json.dumps(pq_vec["checkpoint"]),
+            json.dumps(pq_vec["policy"]),
+            pq_vec["expected_checkpoint_sha384"],
+            True,
+        )
+    )
+    assert anchored["anchored"] is True
+    assert anchored["idempotent_replay"] is False
+    listed = json.loads(audit.list_pq_finality_checkpoints(10))
+    assert listed["finalized_epoch"] == 1
+    assert listed["finalized_sequence"] == 100
+
+    # 2. CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM golden vector & roundtrip
+    kem_vec = json.loads((vectors_dir / "cnsa2-mlkem1024-payload-v1.json").read_text())
+    decrypted = json.loads(
+        KernelAudit.decrypt_payload_cnsa2(
+            json.dumps(kem_vec["payload_encrypted"]),
+            kem_vec["expected_payload_aad_hex"],
+            kem_vec["recipient"]["kid"],
+            kem_vec["recipient"]["pq_seed_hex"],
+            kem_vec["expected_payload_plain_hash_hex"],
+        )
+    )
+    assert decrypted == kem_vec["plaintext_payload"]
+
+    kp = json.loads(KernelAudit.generate_mlkem1024_keypair(55))
+    assert kp["algorithm"] == "mlkem1024"
+    enc = json.loads(
+        KernelAudit.encrypt_payload_cnsa2(
+            json.dumps({"order_id": "ORD-PY-1024", "total": "77.00"}),
+            json.dumps(kem_vec["aad_params"]),
+            json.dumps([
+                {"kid": 55, "algorithm": "mlkem1024", "pq_public_key_hex": kp["pq_public_key_hex"]}
+            ]),
+        )
+    )
+    assert enc["profile"] == "cnsa-2.0"
+    assert enc["payload_encrypted"]["hpke"]["kdf"] == "HKDF-SHA384"
+    rt = json.loads(
+        KernelAudit.decrypt_payload_cnsa2(
+            json.dumps(enc["payload_encrypted"]),
+            enc["payload_aad_hex"],
+            55,
+            kp["pq_seed_hex"],
+            enc["payload_plain_hash_hex"],
+        )
+    )
+    assert rt["order_id"] == "ORD-PY-1024"

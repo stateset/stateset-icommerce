@@ -50,6 +50,11 @@ extern char* stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(StateSetHand
 extern char* stateset_kernel_audit_signed_checkpoint_hybrid_sha384(StateSetHandle handle, const char* signer_id, const char* key_id, const char* ed25519_seed_hex, const char* mldsa87_seed_hex);
 extern int stateset_kernel_audit_verify_signed_checkpoint_pqc(const char* signed_checkpoint_json, const char* registry_json, const char* required_signer, const char* policy, const char* verify_at);
 extern char* stateset_kernel_audit_verify_pq_finality_checkpoint(const char* checkpoint_json, const char* policy_json);
+extern char* stateset_kernel_audit_anchor_pq_finality_checkpoint(StateSetHandle handle, const char* checkpoint_json, const char* policy_json, const char* expected_checkpoint_sha384, int strict_cnsa2);
+extern char* stateset_kernel_audit_list_pq_finality_checkpoints(StateSetHandle handle, int limit);
+extern char* stateset_kernel_audit_generate_mlkem1024_keypair(uint32_t kid);
+extern char* stateset_kernel_audit_encrypt_payload_cnsa2(const char* payload_json, const char* aad_params_json, const char* recipients_json);
+extern char* stateset_kernel_audit_decrypt_payload_cnsa2(const char* payload_encrypted_json, const char* aad_hex, uint32_t recipient_kid, const char* pq_seed_hex, const char* expected_plain_hash_hex);
 
 // Autonomous economic agent runtime
 extern int stateset_agent_validate(StateSetHandle handle, const char* agent_json, const char* authority_json);
@@ -702,6 +707,94 @@ func VerifyPqFinalityCheckpoint(checkpointJSON, policyJSON string) (string, erro
 	return rawJSONResult(C.stateset_kernel_audit_verify_pq_finality_checkpoint(
 		cCheckpoint,
 		cPolicy,
+	))
+}
+
+// AnchorPqFinalityCheckpoint verifies and durably anchors a dual-family PQ hard-finality
+// checkpoint into the store database.
+func (api *KernelAuditAPI) AnchorPqFinalityCheckpoint(
+	checkpointJSON, policyJSON, expectedCheckpointSha384 string,
+	strictCnsa2 bool,
+) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cCheckpoint := C.CString(checkpointJSON)
+	cPolicy := C.CString(policyJSON)
+	defer C.free(unsafe.Pointer(cCheckpoint))
+	defer C.free(unsafe.Pointer(cPolicy))
+
+	var cExpected *C.char
+	if expectedCheckpointSha384 != "" {
+		cExpected = C.CString(expectedCheckpointSha384)
+		defer C.free(unsafe.Pointer(cExpected))
+	}
+	strictFlag := C.int(0)
+	if strictCnsa2 {
+		strictFlag = 1
+	}
+	return rawJSONResult(C.stateset_kernel_audit_anchor_pq_finality_checkpoint(
+		api.commerce.handle,
+		cCheckpoint,
+		cPolicy,
+		cExpected,
+		strictFlag,
+	))
+}
+
+// ListPqFinalityCheckpoints lists durably anchored dual-family PQ hard-finality checkpoints
+// ordered by ascending epoch.
+func (api *KernelAuditAPI) ListPqFinalityCheckpoints(limit int) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	return rawJSONResult(C.stateset_kernel_audit_list_pq_finality_checkpoints(
+		api.commerce.handle,
+		C.int(limit),
+	))
+}
+
+// GenerateMlKem1024Keypair generates a CNSA 2.0 Level 5 FIPS 203 ML-KEM-1024 recipient
+// keypair as JSON (`{ kid, algorithm, pq_public_key_hex, pq_seed_hex }`).
+func GenerateMlKem1024Keypair(kid uint32) (string, error) {
+	return rawJSONResult(C.stateset_kernel_audit_generate_mlkem1024_keypair(C.uint32_t(kid)))
+}
+
+// EncryptPayloadCnsa2 encrypts a JSON payload using CNSA 2.0 Level 5
+// ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM.
+func EncryptPayloadCnsa2(payloadJSON, aadParamsJSON, recipientsJSON string) (string, error) {
+	cPayload := C.CString(payloadJSON)
+	cAad := C.CString(aadParamsJSON)
+	cRecipients := C.CString(recipientsJSON)
+	defer C.free(unsafe.Pointer(cPayload))
+	defer C.free(unsafe.Pointer(cAad))
+	defer C.free(unsafe.Pointer(cRecipients))
+
+	return rawJSONResult(C.stateset_kernel_audit_encrypt_payload_cnsa2(cPayload, cAad, cRecipients))
+}
+
+// DecryptPayloadCnsa2 decrypts a CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM
+// payload JSON, refusing envelopes below CNSA 2.0 fail-closed.
+func DecryptPayloadCnsa2(
+	payloadEncryptedJSON, aadHex string,
+	recipientKid uint32,
+	pqSeedHex, expectedPlainHashHex string,
+) (string, error) {
+	cEnc := C.CString(payloadEncryptedJSON)
+	cAad := C.CString(aadHex)
+	cSeed := C.CString(pqSeedHex)
+	cPlainHash := C.CString(expectedPlainHashHex)
+	defer C.free(unsafe.Pointer(cEnc))
+	defer C.free(unsafe.Pointer(cAad))
+	defer C.free(unsafe.Pointer(cSeed))
+	defer C.free(unsafe.Pointer(cPlainHash))
+
+	return rawJSONResult(C.stateset_kernel_audit_decrypt_payload_cnsa2(
+		cEnc,
+		cAad,
+		C.uint32_t(recipientKid),
+		cSeed,
+		cPlainHash,
 	))
 }
 

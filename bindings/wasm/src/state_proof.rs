@@ -645,6 +645,195 @@ pub fn verify_pq_finality_checkpoint_js(
     to_js_json_value(&report)
 }
 
+/// Generate a CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024` recipient keypair.
+pub fn generate_mlkem1024_keypair_json(kid: u32) -> Result<serde_json::Value, String> {
+    let kp = stateset_crypto::pqc::generate_agile_recipient_keypair(
+        kid,
+        stateset_crypto::pqc::KemAlgorithm::MlKem1024,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "kid": kp.public.kid,
+        "algorithm": "mlkem1024",
+        "pq_public_key_hex": hex::encode(&kp.public.pq_public_key),
+        "pq_seed_hex": hex::encode(&kp.private.pq_seed),
+    }))
+}
+
+/// Encrypt a JSON payload for CNSA 2.0 Level 5 (`ML-KEM-1024` + `HKDF-SHA384` + `AES-256-GCM`).
+pub fn encrypt_payload_cnsa2_json(
+    payload_json: &str,
+    aad_params_json: &str,
+    recipients_json: &str,
+) -> Result<serde_json::Value, String> {
+    #[derive(Deserialize)]
+    struct AadInput {
+        ves_version: u32,
+        tenant_id: String,
+        store_id: String,
+        event_id: String,
+        source_agent_id: String,
+        agent_key_id: u32,
+        entity_type: String,
+        entity_id: String,
+        event_type: String,
+        created_at: String,
+    }
+    #[derive(Deserialize)]
+    struct RecipientInput {
+        kid: u32,
+        algorithm: String,
+        pq_public_key_hex: String,
+        #[serde(default)]
+        x25519_public_key_hex: Option<String>,
+    }
+
+    let payload: serde_json::Value =
+        serde_json::from_str(payload_json).map_err(|e| format!("invalid payload JSON: {e}"))?;
+    let aad_in: AadInput = serde_json::from_str(aad_params_json)
+        .map_err(|e| format!("invalid aad_params JSON: {e}"))?;
+    let recipients_in: Vec<RecipientInput> = serde_json::from_str(recipients_json)
+        .map_err(|e| format!("invalid recipients JSON: {e}"))?;
+
+    let mut recipients = Vec::with_capacity(recipients_in.len());
+    for r in recipients_in {
+        let algorithm: stateset_crypto::pqc::KemAlgorithm =
+            r.algorithm.parse().map_err(|e| format!("invalid KEM algorithm: {e}"))?;
+        let pq_public_key = hex::decode(
+            r.pq_public_key_hex.trim().strip_prefix("0x").unwrap_or(r.pq_public_key_hex.trim()),
+        )
+        .map_err(|e| format!("invalid pq_public_key_hex: {e}"))?;
+        let x25519_public_key = match r.x25519_public_key_hex {
+            Some(ref h) if !h.trim().is_empty() => {
+                let bytes = hex::decode(h.trim().strip_prefix("0x").unwrap_or(h.trim()))
+                    .map_err(|e| format!("invalid x25519_public_key_hex: {e}"))?;
+                let arr: [u8; 32] = bytes
+                    .try_into()
+                    .map_err(|_| "x25519_public_key_hex must be 32 bytes".to_string())?;
+                Some(arr)
+            }
+            _ => None,
+        };
+        recipients.push(stateset_crypto::pqc::AgileRecipientPublicKey {
+            kid: r.kid,
+            algorithm,
+            x25519_public_key,
+            pq_public_key,
+        });
+    }
+
+    let zero_hash = [0u8; 32];
+    let aad_params = stateset_crypto::hash::PayloadAadParams {
+        ves_version: aad_in.ves_version,
+        tenant_id: &aad_in.tenant_id,
+        store_id: &aad_in.store_id,
+        event_id: &aad_in.event_id,
+        source_agent_id: &aad_in.source_agent_id,
+        agent_key_id: aad_in.agent_key_id,
+        entity_type: &aad_in.entity_type,
+        entity_id: &aad_in.entity_id,
+        event_type: &aad_in.event_type,
+        created_at: &aad_in.created_at,
+        payload_plain_hash: &zero_hash,
+    };
+    let encrypted = stateset_crypto::pqc::encrypt_payload_cnsa2(&payload, &aad_params, &recipients)
+        .map_err(|e| e.to_string())?;
+    let actual_aad =
+        stateset_crypto::hash::compute_payload_aad(&stateset_crypto::hash::PayloadAadParams {
+            payload_plain_hash: &encrypted.payload_plain_hash,
+            ..aad_params
+        })
+        .map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "algorithm": encrypted.algorithm.as_str(),
+        "profile": "cnsa-2.0",
+        "payload_encrypted": encrypted.payload_encrypted,
+        "payload_plain_hash_hex": hex::encode(encrypted.payload_plain_hash),
+        "payload_cipher_hash_hex": hex::encode(encrypted.payload_cipher_hash),
+        "payload_aad_hex": hex::encode(actual_aad),
+    }))
+}
+
+/// Decrypt a CNSA 2.0 (`ML-KEM-1024` + `HKDF-SHA384` + `AES-256-GCM`) encrypted payload JSON.
+pub fn decrypt_payload_cnsa2_json(
+    payload_encrypted_json: &str,
+    aad_hex: &str,
+    recipient_kid: u32,
+    pq_seed_hex: &str,
+    expected_plain_hash_hex: &str,
+) -> Result<serde_json::Value, String> {
+    let payload_encrypted: serde_json::Value = serde_json::from_str(payload_encrypted_json)
+        .map_err(|e| format!("invalid payload_encrypted JSON: {e}"))?;
+    let aad: [u8; 32] = hex::decode(aad_hex.trim().strip_prefix("0x").unwrap_or(aad_hex.trim()))
+        .map_err(|e| format!("invalid aad_hex: {e}"))?
+        .try_into()
+        .map_err(|_| "aad_hex must be 32 bytes".to_string())?;
+    let plain_hash: [u8; 32] = hex::decode(
+        expected_plain_hash_hex.trim().strip_prefix("0x").unwrap_or(expected_plain_hash_hex.trim()),
+    )
+    .map_err(|e| format!("invalid expected_plain_hash_hex: {e}"))?
+    .try_into()
+    .map_err(|_| "expected_plain_hash_hex must be 32 bytes".to_string())?;
+    let pq_seed = hex::decode(pq_seed_hex.trim().strip_prefix("0x").unwrap_or(pq_seed_hex.trim()))
+        .map_err(|e| format!("invalid pq_seed_hex: {e}"))?;
+    if pq_seed.len() != 64 {
+        return Err("ML-KEM-1024 pq_seed_hex must be 64 bytes".to_string());
+    }
+    let private_key = stateset_crypto::pqc::AgileRecipientPrivateKey {
+        algorithm: stateset_crypto::pqc::KemAlgorithm::MlKem1024,
+        x25519_private_key: None,
+        pq_seed,
+    };
+    stateset_crypto::pqc::decrypt_payload_cnsa2(
+        &payload_encrypted,
+        &aad,
+        recipient_kid,
+        &private_key,
+        &plain_hash,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Generate a CNSA 2.0 Level 5 `ML-KEM-1024` recipient keypair in WebAssembly.
+#[wasm_bindgen(js_name = generateMlKem1024Keypair)]
+pub fn generate_mlkem1024_keypair_js(kid: u32) -> Result<String, JsError> {
+    let val = generate_mlkem1024_keypair_json(kid).map_err(|e| JsError::new(&e))?;
+    serde_json::to_string(&val).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Encrypt a JSON payload with CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` in WebAssembly.
+#[wasm_bindgen(js_name = encryptPayloadCnsa2)]
+pub fn encrypt_payload_cnsa2_js(
+    payload_json: &str,
+    aad_params_json: &str,
+    recipients_json: &str,
+) -> Result<String, JsError> {
+    let val = encrypt_payload_cnsa2_json(payload_json, aad_params_json, recipients_json)
+        .map_err(|e| JsError::new(&e))?;
+    serde_json::to_string(&val).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Decrypt a CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` payload in WebAssembly.
+#[wasm_bindgen(js_name = decryptPayloadCnsa2)]
+pub fn decrypt_payload_cnsa2_js(
+    payload_encrypted_json: &str,
+    aad_hex: &str,
+    recipient_kid: u32,
+    pq_seed_hex: &str,
+    expected_plain_hash_hex: &str,
+) -> Result<String, JsError> {
+    let val = decrypt_payload_cnsa2_json(
+        payload_encrypted_json,
+        aad_hex,
+        recipient_kid,
+        pq_seed_hex,
+        expected_plain_hash_hex,
+    )
+    .map_err(|e| JsError::new(&e))?;
+    serde_json::to_string(&val).map_err(|e| JsError::new(&e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +849,8 @@ mod tests {
         include_str!("../../test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json");
     const GOLDEN_PQ_FINALITY: &str =
         include_str!("../../test-vectors/pq-finality-dual-family-v1.json");
+    const GOLDEN_MLKEM1024_PAYLOAD: &str =
+        include_str!("../../test-vectors/cnsa2-mlkem1024-payload-v1.json");
 
     #[test]
     fn golden_cnsa2_state_proof_vector_verifies_and_catches_tamper() {
@@ -955,5 +1146,49 @@ mod tests {
         assert!(!bad.finalized);
         assert_eq!(bad.verified_families, vec!["module-lattice"]);
         assert!(bad.errors.iter().any(|e| e.contains("dual-family")));
+    }
+
+    #[test]
+    fn golden_cnsa2_mlkem1024_payload_vector_and_roundtrip_work_in_wasm_module() {
+        let vec: serde_json::Value =
+            serde_json::from_str(GOLDEN_MLKEM1024_PAYLOAD).expect("parse mlkem1024 vector");
+
+        let decrypted = decrypt_payload_cnsa2_json(
+            &vec["payload_encrypted"].to_string(),
+            vec["expected_payload_aad_hex"].as_str().unwrap(),
+            u32::try_from(vec["recipient"]["kid"].as_u64().unwrap()).unwrap(),
+            vec["recipient"]["pq_seed_hex"].as_str().unwrap(),
+            vec["expected_payload_plain_hash_hex"].as_str().unwrap(),
+        )
+        .expect("decrypt golden mlkem1024 payload");
+        assert_eq!(decrypted, vec["plaintext_payload"]);
+
+        // Fresh keypair + CNSA 2.0 encrypt/decrypt roundtrip
+        let kp = generate_mlkem1024_keypair_json(19).expect("keygen mlkem1024");
+        assert_eq!(kp["algorithm"], "mlkem1024");
+        let recipients = serde_json::json!([{
+            "kid": 19,
+            "algorithm": "mlkem1024",
+            "pq_public_key_hex": kp["pq_public_key_hex"],
+        }]);
+        let enc = encrypt_payload_cnsa2_json(
+            &serde_json::json!({"order_id": "ORD-WASM-1024", "total": "99.00"}).to_string(),
+            &vec["aad_params"].to_string(),
+            &recipients.to_string(),
+        )
+        .expect("encrypt cnsa2");
+        assert_eq!(enc["profile"], "cnsa-2.0");
+        assert_eq!(enc["payload_encrypted"]["hpke"]["kem"], "mlkem1024");
+        assert_eq!(enc["payload_encrypted"]["hpke"]["kdf"], "HKDF-SHA384");
+
+        let dec = decrypt_payload_cnsa2_json(
+            &enc["payload_encrypted"].to_string(),
+            enc["payload_aad_hex"].as_str().unwrap(),
+            19,
+            kp["pq_seed_hex"].as_str().unwrap(),
+            enc["payload_plain_hash_hex"].as_str().unwrap(),
+        )
+        .expect("decrypt cnsa2 roundtrip");
+        assert_eq!(dec["order_id"], "ORD-WASM-1024");
     }
 }

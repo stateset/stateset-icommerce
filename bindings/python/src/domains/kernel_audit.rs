@@ -487,4 +487,81 @@ impl KernelAudit {
             "pq finality verification",
         )
     }
+
+    /// Verify and durably anchor a dual-family PQ hard-finality checkpoint into the store DB.
+    #[pyo3(signature = (checkpoint_json, policy_json, expected_checkpoint_sha384=None, strict_cnsa2=false))]
+    fn anchor_pq_finality_checkpoint(
+        &self,
+        checkpoint_json: &str,
+        policy_json: &str,
+        expected_checkpoint_sha384: Option<&str>,
+        strict_cnsa2: bool,
+    ) -> PyResult<String> {
+        let commerce = self.commerce.lock().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let audit = commerce.kernel_audit().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let result = audit
+            .anchor_pq_finality_checkpoint_json(
+                checkpoint_json,
+                policy_json,
+                expected_checkpoint_sha384,
+                strict_cnsa2,
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(&result, "pq finality anchor result")
+    }
+
+    /// List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+    #[pyo3(signature = (limit=None))]
+    fn list_pq_finality_checkpoints(&self, limit: Option<u32>) -> PyResult<String> {
+        let commerce = self.commerce.lock().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let audit = commerce.kernel_audit().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let list = audit
+            .list_pq_finality_checkpoints_json(limit)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        serialize_json(&list, "pq finality checkpoints")
+    }
+
+    /// Generate a CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024` recipient keypair as JSON.
+    #[staticmethod]
+    fn generate_mlkem1024_keypair(kid: u32) -> PyResult<String> {
+        let kp = ::stateset_embedded::KernelAudit::generate_mlkem1024_keypair_json(kid)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(&kp, "mlkem1024 keypair")
+    }
+
+    /// Encrypt a JSON payload using CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM`.
+    #[staticmethod]
+    fn encrypt_payload_cnsa2(
+        payload_json: &str,
+        aad_params_json: &str,
+        recipients_json: &str,
+    ) -> PyResult<String> {
+        let enc = ::stateset_embedded::KernelAudit::encrypt_payload_cnsa2_json(
+            payload_json,
+            aad_params_json,
+            recipients_json,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(&enc, "cnsa2 encrypted payload")
+    }
+
+    /// Decrypt a CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` payload JSON.
+    #[staticmethod]
+    fn decrypt_payload_cnsa2(
+        payload_encrypted_json: &str,
+        aad_hex: &str,
+        recipient_kid: u32,
+        pq_seed_hex: &str,
+        expected_plain_hash_hex: &str,
+    ) -> PyResult<String> {
+        let plain = ::stateset_embedded::KernelAudit::decrypt_payload_cnsa2_json(
+            payload_encrypted_json,
+            aad_hex,
+            recipient_kid,
+            pq_seed_hex,
+            expected_plain_hash_hex,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serialize_json(&plain, "cnsa2 decrypted payload")
+    }
 }

@@ -54,6 +54,7 @@ impl SyncEngine {
         let previous_state = self.state.clone();
         let previous_manifests = self.manifests.clone();
         let previous_tofu_signer_pins = self.tofu_signer_pins.clone();
+        let previous_pq_finality = self.pq_finality_checkpoints.clone();
         let mut next_state = self.state.clone();
 
         match observed.remote_head.cmp(&previous_state.remote_head) {
@@ -110,12 +111,31 @@ impl SyncEngine {
             }
         }
 
+        if let Some(checkpoint) = observed.pq_finality_checkpoint.as_ref() {
+            match self.stage_pq_finality_checkpoint(checkpoint, true) {
+                Ok(Some(record)) => {
+                    next_state.finalized_epoch = Some(record.epoch);
+                    next_state.finalized_sequence =
+                        next_state.finalized_sequence.max(record.end_sequence);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.state = previous_state;
+                    self.manifests = previous_manifests;
+                    self.tofu_signer_pins = previous_tofu_signer_pins;
+                    self.pq_finality_checkpoints = previous_pq_finality;
+                    return Err(SyncError::Trust(error.to_string()));
+                }
+            }
+        }
+
         self.state = next_state;
         let head = self.remote_head_snapshot();
         if let Err(error) = self.persist_runtime_state() {
             self.state = previous_state;
             self.manifests = previous_manifests;
             self.tofu_signer_pins = previous_tofu_signer_pins;
+            self.pq_finality_checkpoints = previous_pq_finality;
             return Err(error);
         }
         Ok(head)

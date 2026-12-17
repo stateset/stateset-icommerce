@@ -78,15 +78,15 @@ pub use capability_matrix::{
 };
 pub use http_idempotency::{HttpIdempotencyRecord, HttpIdempotencyRepository, PendingHttpReceipt};
 pub use kernel_outbox::{
-    CHECKPOINT_ALG_ED25519, CHECKPOINT_ALG_HYBRID_SHA384, CHECKPOINT_ALG_MLDSA87_SHA384,
-    CheckpointKey, CheckpointKeyRecord, CheckpointKeyRegistry, CheckpointVerificationKey,
-    KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint, KernelAuditVerification,
-    KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord, PqcCheckpointKey,
-    PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry, SignedKernelAuditCheckpoint,
-    checkpoint_signing_hash, checkpoint_signing_hash_sha384, parse_checkpoint_key_registry,
-    parse_pqc_checkpoint_key_registry, sign_checkpoint, sign_checkpoint_hybrid_sha384,
-    sign_checkpoint_mldsa87_sha384, verify_audit_bundle, verify_signed_checkpoint,
-    verify_signed_checkpoint_pqc,
+    AnchoredPqFinalityCheckpoint, CHECKPOINT_ALG_ED25519, CHECKPOINT_ALG_HYBRID_SHA384,
+    CHECKPOINT_ALG_MLDSA87_SHA384, CheckpointKey, CheckpointKeyRecord, CheckpointKeyRegistry,
+    CheckpointVerificationKey, KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint,
+    KernelAuditVerification, KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord,
+    PqFinalityAnchorResult, PqcCheckpointKey, PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry,
+    SignedKernelAuditCheckpoint, checkpoint_signing_hash, checkpoint_signing_hash_sha384,
+    parse_checkpoint_key_registry, parse_pqc_checkpoint_key_registry, sign_checkpoint,
+    sign_checkpoint_hybrid_sha384, sign_checkpoint_mldsa87_sha384, verify_audit_bundle,
+    verify_signed_checkpoint, verify_signed_checkpoint_pqc,
 };
 
 #[cfg(feature = "sqlite")]

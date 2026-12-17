@@ -486,4 +486,50 @@ impl KernelAudit {
         })
         .await
     }
+
+    /// Verify a dual-family PQ hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`)
+    /// and durably anchor it into the store database, enforcing epoch monotonicity,
+    /// SHA-384 chain continuity, idempotent replay, and equivocation rejection.
+    #[napi]
+    pub async fn anchor_pq_finality_checkpoint(
+        &self,
+        checkpoint_json: String,
+        policy_json: String,
+        expected_checkpoint_sha384: Option<String>,
+        strict_cnsa2: Option<bool>,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let audit = commerce.kernel_audit().map_err(|e| from_cause(ErrCode::Internal, e))?;
+            let result = audit
+                .anchor_pq_finality_checkpoint_json(
+                    &checkpoint_json,
+                    &policy_json,
+                    expected_checkpoint_sha384.as_deref(),
+                    strict_cnsa2.unwrap_or(false),
+                )
+                .map_err(|e| match e {
+                    stateset_embedded::CommerceError::Conflict(_) => {
+                        from_cause(ErrCode::Conflict, e)
+                    }
+                    other => from_cause(ErrCode::Validation, other),
+                })?;
+            audit_json(&result)
+        })
+        .await
+    }
+
+    /// List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+    #[napi]
+    pub async fn list_pq_finality_checkpoints(&self, limit: Option<u32>) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let audit = commerce.kernel_audit().map_err(|e| from_cause(ErrCode::Internal, e))?;
+            let list = audit
+                .list_pq_finality_checkpoints_json(limit)
+                .map_err(|e| from_cause(ErrCode::Internal, e))?;
+            audit_json(&list)
+        })
+        .await
+    }
 }

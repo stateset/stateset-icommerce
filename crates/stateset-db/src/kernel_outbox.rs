@@ -201,6 +201,96 @@ pub fn verify_audit_bundle(bundle: &KernelAuditBundle) -> Result<KernelAuditVeri
     })
 }
 
+/// A verified dual-family post-quantum hard finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`)
+/// durably anchored in `kernel_pq_finality_checkpoints`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnchoredPqFinalityCheckpoint {
+    pub epoch: u64,
+    pub tenant_id: String,
+    pub store_id: String,
+    pub start_sequence: u64,
+    pub end_sequence: u64,
+    pub merkle_root_sha384: String,
+    pub previous_checkpoint_sha384: Option<String>,
+    pub checkpoint_sha384: String,
+    pub quorum_threshold: u32,
+    pub require_dual_family: bool,
+    pub verified_witnesses: Vec<String>,
+    pub verified_families: Vec<String>,
+    pub checkpoint_json: Value,
+    pub anchored_at: DateTime<Utc>,
+}
+
+/// Outcome of anchoring a dual-family PQ hard finality checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PqFinalityAnchorResult {
+    pub record: AnchoredPqFinalityCheckpoint,
+    /// `true` when the identical checkpoint for this epoch was already durably anchored.
+    pub idempotent_replay: bool,
+}
+
+/// Pure backend-neutral continuity & equivocation check used identically by
+/// SQLite and PostgreSQL transactions before inserting into
+/// `kernel_pq_finality_checkpoints`.
+///
+/// Returns `Ok(Some(existing))` for an exact idempotent replay, `Ok(None)` when
+/// the caller should insert `candidate`, or `Err(CommerceError::Conflict(_))`
+/// on equivocation, scope mismatch, epoch regression, sequence regression, or
+/// broken `previous_checkpoint_sha384` link.
+pub(crate) fn validate_pq_finality_anchor(
+    candidate: &AnchoredPqFinalityCheckpoint,
+    existing_same_epoch: Option<AnchoredPqFinalityCheckpoint>,
+    latest: Option<&AnchoredPqFinalityCheckpoint>,
+) -> Result<Option<AnchoredPqFinalityCheckpoint>> {
+    if let Some(existing) = existing_same_epoch {
+        if existing.checkpoint_sha384.eq_ignore_ascii_case(&candidate.checkpoint_sha384)
+            && existing.tenant_id == candidate.tenant_id
+            && existing.store_id == candidate.store_id
+            && existing.start_sequence == candidate.start_sequence
+            && existing.end_sequence == candidate.end_sequence
+        {
+            return Ok(Some(existing));
+        }
+        return Err(CommerceError::Conflict(format!(
+            "PQ finality equivocation detected at epoch {}: anchored digest {} conflicts with {}",
+            candidate.epoch, existing.checkpoint_sha384, candidate.checkpoint_sha384
+        )));
+    }
+
+    if let Some(prev) = latest {
+        if candidate.tenant_id != prev.tenant_id || candidate.store_id != prev.store_id {
+            return Err(CommerceError::Conflict(format!(
+                "PQ finality scope mismatch: anchored ({}, {}), got ({}, {})",
+                prev.tenant_id, prev.store_id, candidate.tenant_id, candidate.store_id
+            )));
+        }
+        if candidate.epoch <= prev.epoch {
+            return Err(CommerceError::Conflict(format!(
+                "PQ finality epoch regression: latest anchored epoch is {}, got {}",
+                prev.epoch, candidate.epoch
+            )));
+        }
+        if candidate.start_sequence <= prev.end_sequence {
+            return Err(CommerceError::Conflict(format!(
+                "PQ finality sequence regression: latest anchored end_sequence is {}, got start_sequence {}",
+                prev.end_sequence, candidate.start_sequence
+            )));
+        }
+        let expected_prev = prev.checkpoint_sha384.as_str();
+        let actual_prev = candidate.previous_checkpoint_sha384.as_deref().unwrap_or_default();
+        if !actual_prev.eq_ignore_ascii_case(expected_prev) {
+            return Err(CommerceError::Conflict(format!(
+                "PQ finality chain mismatch at epoch {}: expected previous_checkpoint_sha384 {}, got {}",
+                candidate.epoch,
+                expected_prev,
+                if actual_prev.is_empty() { "null" } else { actual_prev }
+            )));
+        }
+    }
+
+    Ok(None)
+}
+
 /// An audit checkpoint carrying an Ed25519 signature by its operator.
 ///
 /// The unsigned checkpoint proves internal consistency. This wrapper also

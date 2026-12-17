@@ -21,6 +21,9 @@ const {
   verifyQuorumStateProof,
   verifyQuorumStateProofWithPolicy,
   verifyPqFinalityCheckpoint,
+  generateMlKem1024Keypair,
+  encryptPayloadCnsa2,
+  decryptPayloadCnsa2,
   buildStateProof,
   signStateProofEd25519,
   signStateProofMlDsa87,
@@ -390,4 +393,60 @@ test('verifyPqFinalityCheckpoint verifies golden dual-family vector in WASM and 
   );
   assert.equal(bad.finalized, false);
   assert.deepEqual(bad.verified_families, ['module-lattice']);
+});
+
+test('CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM golden vector & roundtrip in WASM', () => {
+  const vec = readVector('cnsa2-mlkem1024-payload-v1.json');
+  const dec = JSON.parse(
+    decryptPayloadCnsa2(
+      JSON.stringify(vec.payload_encrypted),
+      vec.expected_payload_aad_hex,
+      vec.recipient.kid,
+      vec.recipient.pq_seed_hex,
+      vec.expected_payload_plain_hash_hex,
+    ),
+  );
+  assert.deepEqual(dec, vec.plaintext_payload);
+
+  // Tampered AAD must fail closed
+  const badAad =
+    (vec.expected_payload_aad_hex.startsWith('ff') ? '00' : 'ff') +
+    vec.expected_payload_aad_hex.slice(2);
+  assert.throws(() =>
+    decryptPayloadCnsa2(
+      JSON.stringify(vec.payload_encrypted),
+      badAad,
+      vec.recipient.kid,
+      vec.recipient.pq_seed_hex,
+      vec.expected_payload_plain_hash_hex,
+    ),
+  );
+
+  // Live WASM ML-KEM-1024 keygen + encrypt + decrypt roundtrip
+  const kp = JSON.parse(generateMlKem1024Keypair(41));
+  assert.equal(kp.algorithm, 'mlkem1024');
+  assert.equal(kp.pq_public_key_hex.length, 1568 * 2);
+  const enc = JSON.parse(
+    encryptPayloadCnsa2(
+      JSON.stringify({ order_id: 'ORD-WASM-LIVE', total: '125.00' }),
+      JSON.stringify(vec.aad_params),
+      JSON.stringify([
+        { kid: 41, algorithm: 'mlkem1024', pq_public_key_hex: kp.pq_public_key_hex },
+      ]),
+    ),
+  );
+  assert.equal(enc.profile, 'cnsa-2.0');
+  assert.equal(enc.payload_encrypted.hpke.kem, 'mlkem1024');
+  assert.equal(enc.payload_encrypted.hpke.kdf, 'HKDF-SHA384');
+
+  const rt = JSON.parse(
+    decryptPayloadCnsa2(
+      JSON.stringify(enc.payload_encrypted),
+      enc.payload_aad_hex,
+      41,
+      kp.pq_seed_hex,
+      enc.payload_plain_hash_hex,
+    ),
+  );
+  assert.deepEqual(rt, { order_id: 'ORD-WASM-LIVE', total: '125.00' });
 });

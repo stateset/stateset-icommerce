@@ -42,7 +42,13 @@ async function main() {
   process.env.STATESET_CNSA2_STRICT = '1';
   process.env.STATESET_SECURITY_PROFILE = 'cnsa-2.0';
 
-  const { Commerce, KernelAudit } = require(join(repoRoot, 'bindings', 'node'));
+  const {
+    Commerce,
+    KernelAudit,
+    vesCnsa2DecryptPayload,
+    vesCnsa2EncryptPayload,
+    vesAgileGenerateRecipientKeypair,
+  } = require(join(repoRoot, 'bindings', 'node'));
   assert.equal(
     typeof KernelAudit?.verifySignedCheckpointPqc,
     'function',
@@ -305,7 +311,62 @@ async function main() {
       'lattice-only PQ finality quorum must fail closed when dual-family diversity is required',
     );
 
-    // 8. Live CNSA 2.0 strict CBOM score
+    // 7b. Durable PQ finality anchoring in SQLite via KernelAudit
+    const anchoredRes = JSON.parse(
+      await audit.anchorPqFinalityCheckpoint(
+        JSON.stringify(finalityVector.checkpoint),
+        JSON.stringify(finalityVector.policy),
+        finalityVector.expected_checkpoint_sha384,
+        true,
+      ),
+    );
+    assert.equal(anchoredRes.anchored, true);
+    assert.equal(anchoredRes.idempotent_replay, false);
+    const anchoredList = JSON.parse(await audit.listPqFinalityCheckpoints(10));
+    assert.equal(anchoredList.finalized_epoch, 1);
+    assert.equal(anchoredList.finalized_sequence, 100);
+
+    // 8. CNSA 2.0 Level 5 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM confidential payload vector + roundtrip
+    const kemVector = JSON.parse(
+      readFileSync(
+        join(repoRoot, 'bindings', 'test-vectors', 'cnsa2-mlkem1024-payload-v1.json'),
+        'utf8',
+      ),
+    );
+    const kemDecrypted = JSON.parse(
+      vesCnsa2DecryptPayload(
+        JSON.stringify(kemVector.payload_encrypted),
+        Buffer.from(kemVector.expected_payload_aad_hex, 'hex'),
+        kemVector.recipient.kid,
+        { algorithm: 'mlkem1024', pqSeed: Buffer.from(kemVector.recipient.pq_seed_hex, 'hex') },
+        Buffer.from(kemVector.expected_payload_plain_hash_hex, 'hex'),
+      ),
+    );
+    assert.deepEqual(kemDecrypted, kemVector.plaintext_payload);
+    const liveKemKp = vesAgileGenerateRecipientKeypair(31, 'mlkem1024');
+    const liveEnc = vesCnsa2EncryptPayload(
+      JSON.stringify({ order_id: checkout.orderId, currency: 'USD', profile: 'cnsa-2.0' }),
+      {
+        vesVersion: 1,
+        tenantId: kemVector.aad_params.tenant_id,
+        storeId: kemVector.aad_params.store_id,
+        eventId: kemVector.aad_params.event_id,
+        sourceAgentId: kemVector.aad_params.source_agent_id,
+        agentKeyId: 1,
+        entityType: 'order',
+        entityId: checkout.orderId,
+        eventType: 'order.created',
+        createdAt: '2026-12-17T00:00:00Z',
+        payloadPlainHash: Buffer.alloc(32, 0),
+      },
+      [{ kid: 31, algorithm: 'mlkem1024', pqPublicKey: liveKemKp.pqPublicKey }],
+    );
+    const liveEnv = JSON.parse(liveEnc.payloadEncryptedJson);
+    assert.equal(liveEnv.profile, 'cnsa-2.0');
+    assert.equal(liveEnv.hpke.kem, 'mlkem1024');
+    assert.equal(liveEnv.hpke.kdf, 'HKDF-SHA384');
+
+    // 9. Live CNSA 2.0 strict CBOM score
     const cbom = buildCryptoInventory({ rootDir: repoRoot, cnsa2Strict: true });
     assert.equal(cbom.summary.score, 100);
     assert.equal(cbom.summary.grade, 'A+');
@@ -332,10 +393,19 @@ async function main() {
       },
       pqHardFinality: {
         finalized: finalityOk.finalized,
+        anchoredEpoch: anchoredList.finalized_epoch,
+        anchoredSequence: anchoredList.finalized_sequence,
         verifiedFamilies: finalityOk.verified_families,
         verifiedWitnesses: finalityOk.verified_witnesses,
         latticeOnlyRejected: !latticeOnlyCheck.finalized,
         checkpointSha384: finalityOk.checkpoint_sha384,
+      },
+      mlKem1024Confidentiality: {
+        goldenVectorVerified: true,
+        liveOrderEncrypted: true,
+        kem: liveEnv.hpke.kem,
+        kdf: liveEnv.hpke.kdf,
+        aead: liveEnv.hpke.aead,
       },
       cbom: {
         score: cbom.summary.score,
@@ -354,7 +424,8 @@ async function main() {
       console.log('  Legacy truncated mldsa87:     REJECTED under cnsa2_strict (fail closed)');
       console.log(`  Golden 2-of-3 PQ quorum:      PASS (${summary.goldenPqQuorum.validSigners.join(', ')})`);
       console.log('  PQ & hybrid audit checkpoint: PASS (revoked key rejected)');
-      console.log(`  Dual-family PQ hard finality: PASS (${summary.pqHardFinality.verifiedFamilies.join(' + ')}; lattice-only rejected)`);
+      console.log(`  Dual-family PQ hard finality: PASS (${summary.pqHardFinality.verifiedFamilies.join(' + ')}; anchored epoch #${summary.pqHardFinality.anchoredEpoch}; lattice-only rejected)`);
+      console.log(`  ML-KEM-1024 confidentiality:  PASS (${summary.mlKem1024Confidentiality.kem} + ${summary.mlKem1024Confidentiality.kdf} + ${summary.mlKem1024Confidentiality.aead})`);
       console.log(`  Live CBOM (strict):           ${summary.cbom.score}/100 (${summary.cbom.grade}, ${summary.cbom.cnsa2Complete} complete)`);
     }
   } finally {

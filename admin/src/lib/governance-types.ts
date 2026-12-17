@@ -197,3 +197,40 @@ export interface PqFinalityVerificationOutput {
   rejectedAttestations: string[];
   errors: string[];
 }
+
+export interface AnchoredPqFinalityCheckpoint {
+  epoch: number;
+  tenantId: string;
+  storeId: string;
+  startSequence: number;
+  endSequence: number;
+  merkleRootSha384: string;
+  previousCheckpointSha384: string | null;
+  checkpointSha384: string;
+  quorumThreshold: number;
+  requireDualFamily: boolean;
+  verifiedWitnesses: string[];
+  verifiedFamilies: Array<'module-lattice' | 'hash-based'>;
+  anchoredAt: string;
+}
+
+export interface PqFinalityTimelineSummary {
+  finalizedEpoch: number | null;
+  finalizedSequence: number;
+  latestCheckpointSha384: string | null;
+  total: number;
+  checkpoints: AnchoredPqFinalityCheckpoint[];
+}
+
+export interface AnchorPqFinalityInput extends VerifyPqFinalityInput {
+  /** Must be `true` to durably persist; omitted or `false` previews verification only. */
+  apply?: boolean;
+}
+
+export interface AnchorPqFinalityOutput {
+  mode: 'preview' | 'applied';
+  anchored: boolean;
+  idempotentReplay: boolean;
+  verification: PqFinalityVerificationOutput;
+  record: AnchoredPqFinalityCheckpoint | null;
+}

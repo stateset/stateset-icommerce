@@ -248,6 +248,11 @@
         "economic_budget_status",
         "emit_event",
         "execute_kernel_command",
+        "export_signed_state_proof_ed25519_hex",
+        "export_signed_state_proof_hybrid_sha384_hex",
+        "export_signed_state_proof_mldsa87_hex",
+        "export_signed_state_proof_mldsa87_sha384_hex",
+        "export_verifiable_state_proof",
         "health_check",
         "list_economic_budget_commitments",
         "list_economic_budgets",
@@ -628,9 +633,13 @@
         "write_off"
       ],
       "kernel_audit": [
+        "anchor_pq_finality_checkpoint_json",
         "checkpoint",
         "export_bundle",
+        "list_pq_finality_checkpoints_json",
         "signed_checkpoint",
+        "signed_checkpoint_hybrid_sha384_hex",
+        "signed_checkpoint_mldsa87_sha384_hex",
         "verify_chain",
         "verify_checkpoint"
       ],
@@ -1634,6 +1643,11 @@
         "economic_budget_status",
         "emit_event",
         "execute_kernel_command",
+        "export_signed_state_proof_ed25519_hex",
+        "export_signed_state_proof_hybrid_sha384_hex",
+        "export_signed_state_proof_mldsa87_hex",
+        "export_signed_state_proof_mldsa87_sha384_hex",
+        "export_verifiable_state_proof",
         "finish_kernel_host_effect",
         "health_check",
         "list_economic_budget_commitments",
@@ -2016,9 +2030,13 @@
         "write_off"
       ],
       "kernel_audit": [
+        "anchor_pq_finality_checkpoint_json",
         "checkpoint",
         "export_bundle",
+        "list_pq_finality_checkpoints_json",
         "signed_checkpoint",
+        "signed_checkpoint_hybrid_sha384_hex",
+        "signed_checkpoint_mldsa87_sha384_hex",
         "verify_chain",
         "verify_checkpoint"
       ],
@@ -3022,6 +3040,11 @@
         "economic_budget_status",
         "emit_event",
         "execute_kernel_command",
+        "export_signed_state_proof_ed25519_hex",
+        "export_signed_state_proof_hybrid_sha384_hex",
+        "export_signed_state_proof_mldsa87_hex",
+        "export_signed_state_proof_mldsa87_sha384_hex",
+        "export_verifiable_state_proof",
         "finish_kernel_host_effect",
         "health_check",
         "list_economic_budget_commitments",
@@ -3404,9 +3427,13 @@
         "write_off"
       ],
       "kernel_audit": [
+        "anchor_pq_finality_checkpoint_json",
         "checkpoint",
         "export_bundle",
+        "list_pq_finality_checkpoints_json",
         "signed_checkpoint",
+        "signed_checkpoint_hybrid_sha384_hex",
+        "signed_checkpoint_mldsa87_sha384_hex",
         "verify_chain",
         "verify_checkpoint"
       ],

@@ -371,8 +371,9 @@ pub use stateset_db::Database;
 #[cfg(feature = "sqlite")]
 pub use stateset_db::kernel::{QuorumSignerSeed, QuorumTrustedKey, StateProofSecurityPolicy};
 pub use stateset_db::{
-    CHECKPOINT_ALG_ED25519, CHECKPOINT_ALG_HYBRID_SHA384, CHECKPOINT_ALG_MLDSA87_SHA384,
-    CheckpointVerificationKey, PqcCheckpointKey, PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry,
+    AnchoredPqFinalityCheckpoint, CHECKPOINT_ALG_ED25519, CHECKPOINT_ALG_HYBRID_SHA384,
+    CHECKPOINT_ALG_MLDSA87_SHA384, CheckpointVerificationKey, PqFinalityAnchorResult,
+    PqcCheckpointKey, PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry,
     parse_pqc_checkpoint_key_registry,
 };
 // Re-export the durable HTTP idempotency store types for the HTTP layer

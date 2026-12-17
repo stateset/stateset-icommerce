@@ -7,9 +7,9 @@
   "openapiVersion": "3.1.0",
   "title": "StateSet Commerce API",
   "version": "1.0.4",
-  "totalPaths": 413,
-  "totalOperations": 545,
-  "totalSchemas": 501,
+  "totalPaths": 414,
+  "totalOperations": 547,
+  "totalSchemas": 504,
   "totalTags": 67,
   "methods": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "name": "GET",
-      "count": 215
+      "count": 216
     },
     {
       "name": "PATCH",
@@ -26,7 +26,7 @@
     },
     {
       "name": "POST",
-      "count": 275
+      "count": 276
     },
     {
       "name": "PUT",
@@ -167,7 +167,7 @@
     {
       "name": "kernel",
       "description": "Kernel receipt audit chain verification, portable bundle export, and durable economic budgets",
-      "count": 10
+      "count": 12
     },
     {
       "name": "lots",
@@ -384,6 +384,8 @@
     "AgingBucketResponse",
     "AgingLayerRequest",
     "AllocateBackorderRequest",
+    "AnchorPqFinalityResponse",
+    "AnchoredPqFinalityCheckpointResponse",
     "ApAgingResponse",
     "ApBillListResponse",
     "ApBillResponse",
@@ -653,6 +655,7 @@
     "KernelAuditVerificationResponse",
     "LastCostRequest",
     "LinkBillRequest",
+    "ListPqFinalityCheckpointsResponse",
     "LocationInventoryListResponse",
     "LocationInventoryResponse",
     "LocationListResponse",
@@ -3060,6 +3063,24 @@
         "kernel"
       ],
       "summary": "`GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget."
+    },
+    {
+      "path": "/api/v1/kernel/pq-finality/checkpoints",
+      "method": "GET",
+      "operationId": "kernel_list_pq_finality_checkpoints",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/pq-finality/checkpoints` — list durably anchored dual-family\npost-quantum hard-finality checkpoints ordered by ascending epoch."
+    },
+    {
+      "path": "/api/v1/kernel/pq-finality/checkpoints",
+      "method": "POST",
+      "operationId": "kernel_anchor_pq_finality_checkpoint",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/pq-finality/checkpoints` — verify a dual-family post-quantum\nhard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`) and durably anchor it into the\nstore database, enforcing epoch monotonicity, SHA-384 chain continuity, idempotent\nreplay, and equivocation rejection."
     },
     {
       "path": "/api/v1/kernel/pq-finality/verify",

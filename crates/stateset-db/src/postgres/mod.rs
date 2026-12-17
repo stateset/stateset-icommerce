@@ -682,6 +682,10 @@ impl PostgresDatabase {
             "134_catalog_exact_decimals",
             include_str!("migrations/134_catalog_exact_decimals.sql"),
         ));
+        migrations.push((
+            "135_kernel_pq_finality_checkpoints",
+            include_str!("migrations/135_kernel_pq_finality_checkpoints.sql"),
+        ));
         migrations
     }
 

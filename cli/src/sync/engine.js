@@ -469,6 +469,9 @@ export class SyncEngine extends EventEmitter {
       validatePullPage(result, fromSequence, limit);
 
       if (result.events.length === 0) {
+        const pqFinalityAnchored = options.dryRun
+          ? []
+          : await this._ingestPulledPqFinalityCheckpoints(result, options);
         return {
           success: true,
           pulled: 0,
@@ -478,6 +481,7 @@ export class SyncEngine extends EventEmitter {
           // Not computed on this branch: null, never a made-up 0. See PullResult.
           conflicts: null,
           sequenceNumbers: options.includeEvents ? [] : undefined,
+          ...(pqFinalityAnchored.length > 0 ? { pqFinalityAnchored } : {}),
         };
       }
 
@@ -682,6 +686,7 @@ export class SyncEngine extends EventEmitter {
         );
       }
 
+      const pqFinalityAnchored = await this._ingestPulledPqFinalityCheckpoints(result, options);
       const conflicts = (await this.detectConflicts()).length;
       const summary = {
         pulled: result.events.length,
@@ -689,6 +694,7 @@ export class SyncEngine extends EventEmitter {
         quarantined: quarantinedCount,
         stored: storedRecords.length,
         conflicts,
+        ...(pqFinalityAnchored.length > 0 ? { pqFinalityAnchored } : {}),
       };
       this.emit('pull', summary);
 
@@ -1529,6 +1535,92 @@ export class SyncEngine extends EventEmitter {
       verdict,
       record: anchoredRecord,
     };
+  }
+
+  /**
+   * Automatically verify and durably anchor any dual-family PQ hard-finality
+   * checkpoints supplied inline by a pull response or fetched from the sequencer
+   * when `pqFinalityPolicy` is configured. Fails closed on verification or
+   * equivocation errors.
+   *
+   * @private
+   * @param {Object} pullResult
+   * @param {Object} [options]
+   * @returns {Promise<Array<Object>>}
+   */
+  async _ingestPulledPqFinalityCheckpoints(pullResult, options = {}) {
+    const inline = [];
+    if (Array.isArray(pullResult?.pqFinalityCheckpoints)) {
+      inline.push(...pullResult.pqFinalityCheckpoints);
+    } else if (Array.isArray(pullResult?.pq_finality_checkpoints)) {
+      inline.push(...pullResult.pq_finality_checkpoints);
+    } else if (pullResult?.pqFinalityCheckpoint) {
+      inline.push(pullResult.pqFinalityCheckpoint);
+    } else if (pullResult?.pq_finality_checkpoint) {
+      inline.push(pullResult.pq_finality_checkpoint);
+    }
+
+    const configuredPolicy = options.pqFinalityPolicy ?? this.config?.pqFinalityPolicy ?? null;
+    let checkpoints = inline;
+    if (
+      checkpoints.length === 0 &&
+      configuredPolicy &&
+      options.fetchPqFinality !== false &&
+      typeof this.client?.getPqFinalityCheckpoints === 'function'
+    ) {
+      const state = this.outbox.getSyncState();
+      const fromEpoch = state.finalizedEpoch ?? 0;
+      const fetched = await this.client.getPqFinalityCheckpoints({
+        fromEpoch,
+        limit: options.pqFinalityLimit ?? 100,
+      });
+      if (Array.isArray(fetched) && fetched.length > 0) {
+        checkpoints = fetched;
+      }
+    }
+
+    if (checkpoints.length === 0) {
+      return [];
+    }
+
+    const anchored = [];
+    for (const entry of checkpoints) {
+      const result = this.verifyPqFinalityCheckpoint(entry, configuredPolicy, { anchor: true });
+      if (result.record) {
+        anchored.push(result.record);
+      }
+    }
+    return anchored;
+  }
+
+  /**
+   * Fetch, verify, and durably anchor any new dual-family PQ hard-finality
+   * checkpoints (`VES_PQ_FINALITY_SHA384_V1`) from the sequencer.
+   *
+   * @param {{ policy?: Object, limit?: number }} [options]
+   * @returns {Promise<Array<Object>>}
+   */
+  async syncPqFinalityCheckpoints(options = {}) {
+    const policy = options.policy ?? this.config?.pqFinalityPolicy ?? null;
+    if (!policy) {
+      throw new Error('PQ finality policy is required to sync PQ finality checkpoints');
+    }
+    if (typeof this.client?.getPqFinalityCheckpoints !== 'function') {
+      return [];
+    }
+    const state = this.outbox.getSyncState();
+    const fetched = await this.client.getPqFinalityCheckpoints({
+      fromEpoch: state.finalizedEpoch ?? 0,
+      limit: options.limit ?? 100,
+    });
+    const anchored = [];
+    for (const cp of fetched || []) {
+      const result = this.verifyPqFinalityCheckpoint(cp, policy, { anchor: true });
+      if (result.record) {
+        anchored.push(result.record);
+      }
+    }
+    return anchored;
   }
 
   /**

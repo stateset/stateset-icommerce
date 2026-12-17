@@ -1,8 +1,9 @@
 use crate::kernel::SealedAuditEntry;
 use crate::kernel_outbox::{
-    KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint, KernelAuditVerification,
-    KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord, audit_checkpoint_hash_is_valid,
-    build_audit_bundle, build_audit_checkpoint, receipt_audit_hash,
+    AnchoredPqFinalityCheckpoint, KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint,
+    KernelAuditVerification, KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord,
+    PqFinalityAnchorResult, audit_checkpoint_hash_is_valid, build_audit_bundle,
+    build_audit_checkpoint, receipt_audit_hash, validate_pq_finality_anchor,
 };
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -818,5 +819,178 @@ impl crate::kernel::KernelAuditChain for SqliteKernelOutboxRepository {
 
     fn export_bundle(&self) -> Result<crate::kernel_outbox::KernelAuditBundle> {
         Self::export_audit_bundle(self)
+    }
+
+    fn anchor_pq_finality_checkpoint(
+        &self,
+        record: &AnchoredPqFinalityCheckpoint,
+    ) -> Result<PqFinalityAnchorResult> {
+        Self::anchor_pq_finality_checkpoint_impl(self, record)
+    }
+
+    fn list_pq_finality_checkpoints(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<Vec<AnchoredPqFinalityCheckpoint>> {
+        Self::list_pq_finality_checkpoints_impl(self, limit)
+    }
+}
+
+fn decode_sqlite_pq_finality_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<AnchoredPqFinalityCheckpoint> {
+    let epoch_i64: i64 = row.get("epoch")?;
+    let start_i64: i64 = row.get("start_sequence")?;
+    let end_i64: i64 = row.get("end_sequence")?;
+    let threshold_i64: i64 = row.get("quorum_threshold")?;
+    let dual_i64: i64 = row.get("require_dual_family")?;
+    let witnesses_str: String = row.get("verified_witnesses_json")?;
+    let families_str: String = row.get("verified_families_json")?;
+    let checkpoint_str: String = row.get("checkpoint_json")?;
+    let anchored_at_str: String = row.get("anchored_at")?;
+
+    let verified_witnesses: Vec<String> = serde_json::from_str(&witnesses_str).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let verified_families: Vec<String> = serde_json::from_str(&families_str).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let checkpoint_json: serde_json::Value =
+        serde_json::from_str(&checkpoint_str).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
+        })?;
+    let anchored_at =
+        parse_datetime_row(&anchored_at_str, "kernel_pq_finality_checkpoints", "anchored_at")?;
+
+    Ok(AnchoredPqFinalityCheckpoint {
+        epoch: u64::try_from(epoch_i64).unwrap_or(0),
+        tenant_id: row.get("tenant_id")?,
+        store_id: row.get("store_id")?,
+        start_sequence: u64::try_from(start_i64).unwrap_or(0),
+        end_sequence: u64::try_from(end_i64).unwrap_or(0),
+        merkle_root_sha384: row.get("merkle_root_sha384")?,
+        previous_checkpoint_sha384: row.get("previous_checkpoint_sha384")?,
+        checkpoint_sha384: row.get("checkpoint_sha384")?,
+        quorum_threshold: u32::try_from(threshold_i64).unwrap_or(0),
+        require_dual_family: dual_i64 != 0,
+        verified_witnesses,
+        verified_families,
+        checkpoint_json,
+        anchored_at,
+    })
+}
+
+impl SqliteKernelOutboxRepository {
+    /// Transactionally persist a verified dual-family PQ hard-finality checkpoint.
+    pub fn anchor_pq_finality_checkpoint_impl(
+        &self,
+        record: &AnchoredPqFinalityCheckpoint,
+    ) -> Result<PqFinalityAnchorResult> {
+        let mut conn =
+            self.pool.get().map_err(|error| CommerceError::DatabaseError(error.to_string()))?;
+        let epoch_i64 = i64::try_from(record.epoch).map_err(|_| {
+            CommerceError::ValidationError("PQ finality epoch exceeds i64 range".into())
+        })?;
+        let start_i64 = i64::try_from(record.start_sequence).map_err(|_| {
+            CommerceError::ValidationError("PQ finality start_sequence exceeds i64 range".into())
+        })?;
+        let end_i64 = i64::try_from(record.end_sequence).map_err(|_| {
+            CommerceError::ValidationError("PQ finality end_sequence exceeds i64 range".into())
+        })?;
+        let witnesses_json = serde_json::to_string(&record.verified_witnesses)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let families_json = serde_json::to_string(&record.verified_families)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let checkpoint_json = serde_json::to_string(&record.checkpoint_json)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let anchored_at = record.anchored_at.to_rfc3339();
+
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(map_db_error)?;
+
+        let existing_same = tx
+            .query_row(
+                "SELECT epoch, tenant_id, store_id, start_sequence, end_sequence,
+                        merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                        quorum_threshold, require_dual_family, verified_witnesses_json,
+                        verified_families_json, checkpoint_json, anchored_at
+                 FROM kernel_pq_finality_checkpoints WHERE epoch = ?",
+                params![epoch_i64],
+                decode_sqlite_pq_finality_row,
+            )
+            .optional()
+            .map_err(map_db_error)?;
+
+        let latest = tx
+            .query_row(
+                "SELECT epoch, tenant_id, store_id, start_sequence, end_sequence,
+                        merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                        quorum_threshold, require_dual_family, verified_witnesses_json,
+                        verified_families_json, checkpoint_json, anchored_at
+                 FROM kernel_pq_finality_checkpoints ORDER BY epoch DESC LIMIT 1",
+                [],
+                decode_sqlite_pq_finality_row,
+            )
+            .optional()
+            .map_err(map_db_error)?;
+
+        if let Some(replayed) = validate_pq_finality_anchor(record, existing_same, latest.as_ref())?
+        {
+            tx.commit().map_err(map_db_error)?;
+            return Ok(PqFinalityAnchorResult { record: replayed, idempotent_replay: true });
+        }
+
+        tx.execute(
+            "INSERT INTO kernel_pq_finality_checkpoints (
+                epoch, tenant_id, store_id, start_sequence, end_sequence,
+                merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                quorum_threshold, require_dual_family, verified_witnesses_json,
+                verified_families_json, checkpoint_json, anchored_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                epoch_i64,
+                record.tenant_id,
+                record.store_id,
+                start_i64,
+                end_i64,
+                record.merkle_root_sha384,
+                record.previous_checkpoint_sha384,
+                record.checkpoint_sha384,
+                i64::from(record.quorum_threshold),
+                i64::from(u8::from(record.require_dual_family)),
+                witnesses_json,
+                families_json,
+                checkpoint_json,
+                anchored_at,
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        tx.commit().map_err(map_db_error)?;
+        Ok(PqFinalityAnchorResult { record: record.clone(), idempotent_replay: false })
+    }
+
+    /// List durably anchored dual-family PQ hard-finality checkpoints ordered by epoch ascending.
+    pub fn list_pq_finality_checkpoints_impl(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<Vec<AnchoredPqFinalityCheckpoint>> {
+        let conn =
+            self.pool.get().map_err(|error| CommerceError::DatabaseError(error.to_string()))?;
+        let capped = i64::from(limit.unwrap_or(200).clamp(1, 1000));
+        let mut stmt = conn
+            .prepare(
+                "SELECT epoch, tenant_id, store_id, start_sequence, end_sequence,
+                        merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                        quorum_threshold, require_dual_family, verified_witnesses_json,
+                        verified_families_json, checkpoint_json, anchored_at
+                 FROM kernel_pq_finality_checkpoints
+                 ORDER BY epoch ASC LIMIT ?",
+            )
+            .map_err(map_db_error)?;
+        let rows =
+            stmt.query_map(params![capped], decode_sqlite_pq_finality_row).map_err(map_db_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_db_error)
     }
 }

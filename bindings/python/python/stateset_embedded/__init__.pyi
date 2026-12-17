@@ -17,6 +17,32 @@ class KernelAudit:
     def export_bundle(self) -> str: ...
     @staticmethod
     def verify_bundle(bundle_json: str) -> str: ...
+    @staticmethod
+    def verify_pq_finality_checkpoint(checkpoint_json: str, policy_json: str) -> str: ...
+    def anchor_pq_finality_checkpoint(
+        self,
+        checkpoint_json: str,
+        policy_json: str,
+        expected_checkpoint_sha384: Optional[str] = None,
+        strict_cnsa2: bool = False,
+    ) -> str: ...
+    def list_pq_finality_checkpoints(self, limit: Optional[int] = None) -> str: ...
+    @staticmethod
+    def generate_mlkem1024_keypair(kid: int) -> str: ...
+    @staticmethod
+    def encrypt_payload_cnsa2(
+        payload_json: str,
+        aad_params_json: str,
+        recipients_json: str,
+    ) -> str: ...
+    @staticmethod
+    def decrypt_payload_cnsa2(
+        payload_encrypted_json: str,
+        aad_hex: str,
+        recipient_kid: int,
+        pq_seed_hex: str,
+        expected_plain_hash_hex: str,
+    ) -> str: ...
 
 class RedSnapshot:
     requests: int
