@@ -10,11 +10,13 @@ import {
 import {
   exportGovernanceStateProof,
   getGovernancePqcPostureAction,
+  verifyGovernancePqFinality,
   verifyGovernanceSignedCheckpoint,
   verifyGovernanceStateProof,
 } from '@/app/actions/governance';
 import type {
   GovernancePqcPosture,
+  PqFinalityVerificationOutput,
   SignedCheckpointVerificationOutput,
   StateProofSecurityPolicy,
   StateProofVerificationOutput,
@@ -48,7 +50,9 @@ const POLICY_OPTIONS: Array<{
 ];
 
 export function PqcStateProofPanel() {
-  const [activeTab, setActiveTab] = useState<'state-proof' | 'checkpoint'>('state-proof');
+  const [activeTab, setActiveTab] = useState<'state-proof' | 'checkpoint' | 'pq-finality'>(
+    'state-proof',
+  );
   const [posture, setPosture] = useState<GovernancePqcPosture | null>(null);
   const [policy, setPolicy] = useState<StateProofSecurityPolicy>('cnsa2_strict');
   const [storeId, setStoreId] = useState('');
@@ -68,6 +72,13 @@ export function PqcStateProofPanel() {
   const [verifyingCp, setVerifyingCp] = useState(false);
   const [cpError, setCpError] = useState<string | null>(null);
   const [cpResult, setCpResult] = useState<SignedCheckpointVerificationOutput | null>(null);
+
+  // Dual-family PQ hard finality verifier state
+  const [finalityCheckpointJson, setFinalityCheckpointJson] = useState('');
+  const [finalityPolicyJson, setFinalityPolicyJson] = useState('');
+  const [verifyingFinality, setVerifyingFinality] = useState(false);
+  const [finalityError, setFinalityError] = useState<string | null>(null);
+  const [finalityResult, setFinalityResult] = useState<PqFinalityVerificationOutput | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -137,6 +148,26 @@ export function PqcStateProofPanel() {
       setCpError(err instanceof Error ? err.message : 'Signed checkpoint verification failed');
     } finally {
       setVerifyingCp(false);
+    }
+  };
+
+  const handleVerifyPqFinality = async () => {
+    if (!finalityCheckpointJson.trim()) return;
+    setVerifyingFinality(true);
+    setFinalityError(null);
+    try {
+      const output = await verifyGovernancePqFinality({
+        checkpointJson: finalityCheckpointJson,
+        policyJson: finalityPolicyJson.trim() || undefined,
+        enforceStrictDualFamily: policy === 'cnsa2_strict',
+      });
+      setFinalityResult(output);
+    } catch (err) {
+      setFinalityError(
+        err instanceof Error ? err.message : 'Dual-family PQ finality verification failed',
+      );
+    } finally {
+      setVerifyingFinality(false);
     }
   };
 
@@ -238,6 +269,19 @@ export function PqcStateProofPanel() {
           >
             Signed Audit Checkpoints
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'pq-finality'}
+            onClick={() => setActiveTab('pq-finality')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === 'pq-finality'
+                ? 'bg-ds-accent/15 text-ds-accent'
+                : 'text-ds-muted-foreground hover:text-ds-foreground'
+            }`}
+          >
+            Dual-Family PQ Hard Finality
+          </button>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
@@ -283,7 +327,7 @@ export function PqcStateProofPanel() {
                 className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
               />
             </div>
-          ) : (
+          ) : activeTab === 'checkpoint' ? (
             <div>
               <label
                 htmlFor="pqc-checkpoint-signer"
@@ -299,6 +343,14 @@ export function PqcStateProofPanel() {
                 placeholder="operator:prod-cnsa2"
                 className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
               />
+            </div>
+          ) : (
+            <div className="rounded-lg border border-ds-border bg-ds-muted/30 p-2.5 text-[11px] text-ds-muted-foreground">
+              <span className="font-medium text-ds-foreground">VES_PQ_FINALITY_SHA384_V1</span>
+              <p className="mt-0.5">
+                Requires independent FIPS 204 <code>ML-DSA-87</code> (module-lattice) + FIPS 205{' '}
+                <code>SLH-DSA-SHA2-128s</code> (hash-based) witnesses.
+              </p>
             </div>
           )}
         </div>
@@ -390,7 +442,7 @@ export function PqcStateProofPanel() {
               </div>
             )}
           </>
-        ) : (
+        ) : activeTab === 'checkpoint' ? (
           <>
             <div className="space-y-2">
               <label
@@ -478,7 +530,101 @@ export function PqcStateProofPanel() {
               </div>
             )}
           </>
-        )}
+        ) : activeTab === 'pq-finality' ? (
+          <>
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-finality-checkpoint-json"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                Dual-Family PQ Hard Finality Checkpoint or Conformance Vector JSON (
+                <code>VES_PQ_FINALITY_SHA384_V1</code>)
+              </label>
+              <textarea
+                id="pqc-finality-checkpoint-json"
+                rows={5}
+                value={finalityCheckpointJson}
+                onChange={(event) => setFinalityCheckpointJson(event.target.value)}
+                placeholder='Paste a PqFinalityCheckpoint JSON or bindings/test-vectors/pq-finality-dual-family-v1.json…'
+                className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-finality-policy-json"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                PQ Finality Witness Policy JSON (optional when embedded in vector envelope)
+              </label>
+              <textarea
+                id="pqc-finality-policy-json"
+                rows={3}
+                value={finalityPolicyJson}
+                onChange={(event) => setFinalityPolicyJson(event.target.value)}
+                placeholder='Optional: {"quorum_threshold":2,"require_dual_family":true,"witnesses":{...}}'
+                className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                size="sm"
+                disabled={!finalityCheckpointJson.trim() || verifyingFinality}
+                onClick={() => void handleVerifyPqFinality()}
+              >
+                <ShieldCheckIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                {verifyingFinality ? 'Verifying…' : 'Verify PQ hard finality'}
+              </Button>
+              {finalityError && <span className="text-xs text-ds-status-error">{finalityError}</span>}
+            </div>
+
+            {finalityResult && (
+              <div
+                role="status"
+                className="space-y-2 rounded-lg border border-ds-border bg-ds-muted/20 p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={finalityResult.finalized ? 'success' : 'danger'}>
+                    {finalityResult.finalized ? 'PQ Hard Finalized' : 'Not Finalized'}
+                  </Badge>
+                  {finalityResult.verifiedFamilies.map((family) => (
+                    <Badge key={family} variant="accent">
+                      {family}
+                    </Badge>
+                  ))}
+                  {finalityResult.epoch !== null && (
+                    <Badge variant="accent">
+                      epoch #{finalityResult.epoch} ({finalityResult.startSequence}..=
+                      {finalityResult.endSequence})
+                    </Badge>
+                  )}
+                  <span className="font-mono text-ds-muted-foreground">
+                    SHA-384: {shortDigest(finalityResult.checkpointSha384)}
+                  </span>
+                </div>
+                {finalityResult.verifiedWitnesses.length > 0 && (
+                  <p className="font-mono text-ds-status-success">
+                    Verified witnesses ({finalityResult.verifiedWitnesses.length}/
+                    {finalityResult.quorumThreshold}): {finalityResult.verifiedWitnesses.join(', ')}
+                  </p>
+                )}
+                {finalityResult.rejectedAttestations.length > 0 && (
+                  <p className="font-mono text-ds-muted-foreground">
+                    Rejected attestations: {finalityResult.rejectedAttestations.join('; ')}
+                  </p>
+                )}
+                {finalityResult.errors.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-ds-status-error">
+                    {finalityResult.errors.map((errMsg, idx) => (
+                      <li key={`${idx}-${errMsg}`}>{errMsg}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </>
+        ) : null}
       </CardContent>
     </Card>
   );

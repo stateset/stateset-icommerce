@@ -15,10 +15,12 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import type {
   GovernancePqcPosture,
+  PqFinalityVerificationOutput,
   PqcVerifierEngine,
   SignedCheckpointVerificationOutput,
   StateProofSecurityPolicy,
   StateProofVerificationOutput,
+  VerifyPqFinalityInput,
   VerifySignedCheckpointInput,
   VerifyStateProofInput,
 } from '@/lib/governance-types';
@@ -1377,5 +1379,357 @@ export async function verifySignedCheckpointOfflineAdmin(
     checkpointHash,
     entries,
     error: `Unsupported checkpoint signature algorithm '${algorithm}'`,
+  };
+}
+
+const PQ_FINALITY_DOMAIN = Buffer.from('VES_PQ_FINALITY_SHA384_V1', 'utf8');
+
+function encodePqFinalityString(s: string): Buffer {
+  const bytes = Buffer.from(s, 'utf8');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(bytes.length >>> 0, 0);
+  return Buffer.concat([len, bytes]);
+}
+
+const U64_ZERO = BigInt(0);
+const U64_MAX = BigInt('0xffffffffffffffff');
+
+function parsePqFinalityU64(value: unknown, label: string): bigint {
+  if (typeof value === 'bigint') {
+    if (value < U64_ZERO || value > U64_MAX) {
+      throw new Error(`${label} out of u64 range`);
+    }
+    return value;
+  }
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return BigInt(value);
+  }
+  throw new Error(`${label} must be a non-negative integer`);
+}
+
+function encodePqFinalityU64BE(value: bigint): Buffer {
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64BE(value, 0);
+  return buf;
+}
+
+function parsePqFinalityHex(value: unknown, label: string): Buffer {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (typeof value === 'string') {
+    const hex = value.startsWith('0x') || value.startsWith('0X') ? value.slice(2) : value;
+    if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+      throw new Error(`${label} must be valid non-empty hex`);
+    }
+    return Buffer.from(hex, 'hex');
+  }
+  throw new Error(`${label} must be a hex string`);
+}
+
+function normalizePqFinalityWitnessSpec(raw: unknown): {
+  canonicalType: 'ml-dsa87' | 'slh-dsa-sha2-128s';
+  agileAlgorithm: 'mldsa87' | 'slh-dsa-sha2-128s';
+  family: 'module-lattice' | 'hash-based';
+} | null {
+  if (typeof raw !== 'string') return null;
+  switch (raw.trim().toLowerCase()) {
+    case 'ml-dsa87':
+    case 'mldsa87':
+      return {
+        canonicalType: 'ml-dsa87',
+        agileAlgorithm: 'mldsa87',
+        family: 'module-lattice',
+      };
+    case 'slh-dsa-sha2-128s':
+    case 'slh_dsa_sha2_128s':
+      return {
+        canonicalType: 'slh-dsa-sha2-128s',
+        agileAlgorithm: 'slh-dsa-sha2-128s',
+        family: 'hash-based',
+      };
+    default:
+      return null;
+  }
+}
+
+export function computePqFinalityDigestSha384Admin(checkpoint: UnknownRecord): Buffer {
+  const tenantId = checkpoint.tenant_id ?? checkpoint.tenantId;
+  const storeId = checkpoint.store_id ?? checkpoint.storeId;
+  if (typeof tenantId !== 'string' || typeof storeId !== 'string') {
+    throw new Error('PQ finality checkpoint tenant_id and store_id must be strings');
+  }
+  const epoch = parsePqFinalityU64(checkpoint.epoch, 'epoch');
+  const startSeq = parsePqFinalityU64(
+    checkpoint.start_sequence ?? checkpoint.startSequence,
+    'start_sequence',
+  );
+  const endSeq = parsePqFinalityU64(
+    checkpoint.end_sequence ?? checkpoint.endSequence,
+    'end_sequence',
+  );
+  const merkleRoot = parsePqFinalityHex(
+    checkpoint.merkle_root_sha384 ?? checkpoint.merkleRootSha384,
+    'merkle_root_sha384',
+  );
+  if (merkleRoot.length !== 48) {
+    throw new Error(`merkle_root_sha384 must be 48 bytes, got ${merkleRoot.length}`);
+  }
+  const prevRaw = checkpoint.previous_checkpoint_sha384 ?? checkpoint.previousCheckpointSha384;
+  let prevBuf: Buffer | null = null;
+  if (prevRaw !== undefined && prevRaw !== null) {
+    prevBuf = parsePqFinalityHex(prevRaw, 'previous_checkpoint_sha384');
+    if (prevBuf.length !== 48) {
+      throw new Error(`previous_checkpoint_sha384 must be 48 bytes, got ${prevBuf.length}`);
+    }
+  }
+
+  const hasher = createHash('sha384')
+    .update(PQ_FINALITY_DOMAIN)
+    .update(encodePqFinalityString(tenantId))
+    .update(encodePqFinalityString(storeId))
+    .update(encodePqFinalityU64BE(epoch))
+    .update(encodePqFinalityU64BE(startSeq))
+    .update(encodePqFinalityU64BE(endSeq))
+    .update(merkleRoot);
+  if (prevBuf) {
+    hasher.update(Buffer.from([1])).update(prevBuf);
+  } else {
+    hasher.update(Buffer.from([0]));
+  }
+  return hasher.digest();
+}
+
+export function verifyPqFinalityOfflineAdmin(
+  input: VerifyPqFinalityInput,
+): PqFinalityVerificationOutput {
+  const verifierEngine = detectVerifierEngine();
+  const baseFail = (errors: string[]): PqFinalityVerificationOutput => ({
+    finalized: false,
+    verifierEngine,
+    checkpointSha384: '',
+    epoch: null,
+    startSequence: null,
+    endSequence: null,
+    quorumThreshold: 0,
+    requireDualFamily: true,
+    verifiedWitnesses: [],
+    verifiedFamilies: [],
+    rejectedAttestations: [],
+    errors,
+  });
+
+  let doc: UnknownRecord;
+  try {
+    const parsed = JSON.parse(input.checkpointJson) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return baseFail(['Checkpoint JSON must be an object']);
+    }
+    doc = parsed as UnknownRecord;
+  } catch (err) {
+    return baseFail([
+      `Invalid checkpoint JSON: ${err instanceof Error ? err.message : String(err)}`,
+    ]);
+  }
+
+  const checkpointRaw =
+    doc.checkpoint && typeof doc.checkpoint === 'object' && !Array.isArray(doc.checkpoint)
+      ? (doc.checkpoint as UnknownRecord)
+      : doc;
+
+  let policyRaw: UnknownRecord | null = null;
+  if (input.policyJson?.trim()) {
+    try {
+      const parsedPolicy = JSON.parse(input.policyJson) as unknown;
+      if (!parsedPolicy || typeof parsedPolicy !== 'object' || Array.isArray(parsedPolicy)) {
+        return baseFail(['Policy JSON must be an object']);
+      }
+      const pObj = parsedPolicy as UnknownRecord;
+      policyRaw =
+        pObj.policy && typeof pObj.policy === 'object' && !Array.isArray(pObj.policy)
+          ? (pObj.policy as UnknownRecord)
+          : pObj;
+    } catch (err) {
+      return baseFail([
+        `Invalid policy JSON: ${err instanceof Error ? err.message : String(err)}`,
+      ]);
+    }
+  } else if (doc.policy && typeof doc.policy === 'object' && !Array.isArray(doc.policy)) {
+    policyRaw = doc.policy as UnknownRecord;
+  }
+
+  if (!policyRaw) {
+    return baseFail([
+      'PQ finality policy is required (provide policyJson or paste an envelope containing "policy")',
+    ]);
+  }
+
+  let checkpointSha384Buf: Buffer;
+  let epochNum: number;
+  let startSeq: bigint;
+  let endSeq: bigint;
+  try {
+    checkpointSha384Buf = computePqFinalityDigestSha384Admin(checkpointRaw);
+    epochNum = Number(parsePqFinalityU64(checkpointRaw.epoch, 'epoch'));
+    startSeq = parsePqFinalityU64(
+      checkpointRaw.start_sequence ?? checkpointRaw.startSequence,
+      'start_sequence',
+    );
+    endSeq = parsePqFinalityU64(
+      checkpointRaw.end_sequence ?? checkpointRaw.endSequence,
+      'end_sequence',
+    );
+  } catch (err) {
+    return baseFail([err instanceof Error ? err.message : String(err)]);
+  }
+
+  const checkpointSha384 = checkpointSha384Buf.toString('hex');
+  const quorumThreshold = Number(policyRaw.quorum_threshold ?? policyRaw.quorumThreshold ?? 0);
+  const requireDualFamily = Boolean(
+    policyRaw.require_dual_family ?? policyRaw.requireDualFamily ?? true,
+  );
+  const strictDual = input.enforceStrictDualFamily ?? isCnsa2StrictEnvEnabled();
+  const witnesses =
+    policyRaw.witnesses && typeof policyRaw.witnesses === 'object' && !Array.isArray(policyRaw.witnesses)
+      ? (policyRaw.witnesses as UnknownRecord)
+      : {};
+
+  const errors: string[] = [];
+  const rejectedAttestations: string[] = [];
+
+  if (!Number.isInteger(quorumThreshold) || quorumThreshold < 1) {
+    errors.push('Policy quorum_threshold must be a positive integer');
+  }
+  if (startSeq > endSeq) {
+    errors.push(`Checkpoint start_sequence (${startSeq}) exceeds end_sequence (${endSeq})`);
+  }
+  if (strictDual && !requireDualFamily) {
+    errors.push('CNSA 2.0 strict mode requires policy.require_dual_family = true');
+  }
+  if (
+    typeof doc.expected_checkpoint_sha384 === 'string' &&
+    doc.expected_checkpoint_sha384.toLowerCase() !== checkpointSha384.toLowerCase()
+  ) {
+    errors.push(
+      `expected_checkpoint_sha384 mismatch: expected ${doc.expected_checkpoint_sha384}, got ${checkpointSha384}`,
+    );
+  }
+
+  const native = getNativePqc();
+  if (!native || typeof native.vesAgileVerifyEventSignature !== 'function') {
+    errors.push(
+      'Dual-family PQ finality verification requires native @stateset/embedded (vesAgileVerifyEventSignature)',
+    );
+    return {
+      finalized: false,
+      verifierEngine,
+      checkpointSha384,
+      epoch: epochNum,
+      startSequence: Number(startSeq),
+      endSequence: Number(endSeq),
+      quorumThreshold,
+      requireDualFamily,
+      verifiedWitnesses: [],
+      verifiedFamilies: [],
+      rejectedAttestations,
+      errors,
+    };
+  }
+
+  const digest32 = createHash('sha256')
+    .update(PQ_FINALITY_DOMAIN)
+    .update(checkpointSha384Buf)
+    .digest();
+  const verifiedWitnesses = new Set<string>();
+  const verifiedFamilies = new Set<'module-lattice' | 'hash-based'>();
+  const attestations = Array.isArray(checkpointRaw.attestations) ? checkpointRaw.attestations : [];
+
+  for (const rawAtt of attestations) {
+    const att = rawAtt as UnknownRecord;
+    const witnessId = att?.witness_id ?? att?.witnessId;
+    if (typeof witnessId !== 'string' || !witnessId.trim()) {
+      rejectedAttestations.push('Attestation missing witness_id');
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(witnesses, witnessId)) {
+      rejectedAttestations.push(`Unknown witness_id "${witnessId}"`);
+      continue;
+    }
+    const pubEntry = witnesses[witnessId] as UnknownRecord;
+    const sigObj = att?.signature as UnknownRecord | undefined;
+    const pubSpec = normalizePqFinalityWitnessSpec(pubEntry?.type);
+    const sigSpec = normalizePqFinalityWitnessSpec(sigObj?.type);
+    if (!pubSpec || !sigSpec) {
+      rejectedAttestations.push(
+        `Unsupported witness algorithm for "${witnessId}" (policy=${String(pubEntry?.type)}, sig=${String(sigObj?.type)})`,
+      );
+      continue;
+    }
+    if (pubSpec.canonicalType !== sigSpec.canonicalType) {
+      rejectedAttestations.push(
+        `Witness "${witnessId}" algorithm mismatch (policy=${pubSpec.canonicalType}, sig=${sigSpec.canonicalType})`,
+      );
+      continue;
+    }
+    try {
+      const pubKeyBytes = parsePqFinalityHex(
+        pubEntry.public_key ?? pubEntry.publicKey,
+        `${witnessId}.public_key`,
+      );
+      const sigBytes = parsePqFinalityHex(sigObj?.signature, `${witnessId}.signature`);
+      const ok = Boolean(
+        native.vesAgileVerifyEventSignature(
+          pubSpec.agileAlgorithm,
+          digest32,
+          null,
+          sigBytes,
+          null,
+          pubKeyBytes,
+        ),
+      );
+      if (ok) {
+        verifiedWitnesses.add(witnessId);
+        verifiedFamilies.add(pubSpec.family);
+      } else {
+        rejectedAttestations.push(`Invalid ${pubSpec.canonicalType} signature from "${witnessId}"`);
+      }
+    } catch (err) {
+      rejectedAttestations.push(
+        `Witness "${witnessId}" verification error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  const sortedWitnesses = [...verifiedWitnesses].sort();
+  const sortedFamilies = [...verifiedFamilies].sort() as Array<'module-lattice' | 'hash-based'>;
+
+  const meetsQuorum = quorumThreshold >= 1 && verifiedWitnesses.size >= quorumThreshold;
+  const meetsDiversity =
+    !requireDualFamily ||
+    (verifiedFamilies.has('module-lattice') && verifiedFamilies.has('hash-based'));
+
+  if (!meetsQuorum && quorumThreshold >= 1) {
+    errors.push(
+      `Insufficient valid PQ finality witnesses: got ${verifiedWitnesses.size}, required ${quorumThreshold}`,
+    );
+  }
+  if (!meetsDiversity) {
+    errors.push(
+      `Dual-family PQ finality requirement not met: observed [${sortedFamilies.join(', ') || 'none'}], required both module-lattice and hash-based`,
+    );
+  }
+
+  return {
+    finalized: errors.length === 0 && meetsQuorum && meetsDiversity,
+    verifierEngine: 'native',
+    checkpointSha384,
+    epoch: epochNum,
+    startSequence: Number(startSeq),
+    endSequence: Number(endSeq),
+    quorumThreshold,
+    requireDualFamily,
+    verifiedWitnesses: sortedWitnesses,
+    verifiedFamilies: sortedFamilies,
+    rejectedAttestations,
+    errors,
   };
 }

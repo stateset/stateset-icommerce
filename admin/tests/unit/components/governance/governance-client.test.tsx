@@ -23,6 +23,7 @@ const getGovernancePqcPostureAction = vi.fn();
 const exportGovernanceStateProof = vi.fn();
 const verifyGovernanceStateProof = vi.fn();
 const verifyGovernanceSignedCheckpoint = vi.fn();
+const verifyGovernancePqFinality = vi.fn();
 
 vi.mock('@/app/actions/governance', () => ({
   getGovernanceOverview: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('@/app/actions/governance', () => ({
   verifyGovernanceStateProof: (...args: unknown[]) => verifyGovernanceStateProof(...args),
   verifyGovernanceSignedCheckpoint: (...args: unknown[]) =>
     verifyGovernanceSignedCheckpoint(...args),
+  verifyGovernancePqFinality: (...args: unknown[]) => verifyGovernancePqFinality(...args),
 }));
 
 import GovernanceClient from '@/components/governance/governance-client';
@@ -325,6 +327,52 @@ describe('GovernanceClient', () => {
       );
       expect(screen.getByText(/Checkpoint Signature Valid/i)).toBeInTheDocument();
       expect(screen.getByText(/Key: pq-k1/i)).toBeInTheDocument();
+    });
+  });
+
+  it('switches to Dual-Family PQ Hard Finality tab and displays verified witness families', async () => {
+    mockOverview();
+    verifyGovernancePqFinality.mockResolvedValue({
+      finalized: true,
+      verifierEngine: 'native',
+      checkpointSha384: 'c'.repeat(96),
+      epoch: 1,
+      startSequence: 1,
+      endSequence: 100,
+      quorumThreshold: 2,
+      requireDualFamily: true,
+      verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+      verifiedFamilies: ['hash-based', 'module-lattice'],
+      rejectedAttestations: [],
+      errors: [],
+    });
+
+    render(<GovernanceClient />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /Dual-Family PQ Hard Finality/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Dual-Family PQ Hard Finality/i }));
+    fireEvent.change(screen.getByLabelText(/Dual-Family PQ Hard Finality Checkpoint/i), {
+      target: { value: '{"schema_version":"stateset.pq_finality_vector.v1"}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Verify PQ hard finality/i }));
+
+    await waitFor(() => {
+      expect(verifyGovernancePqFinality).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enforceStrictDualFamily: true,
+        }),
+      );
+      expect(screen.getByText(/PQ Hard Finalized/i)).toBeInTheDocument();
+      expect(screen.getByText('module-lattice')).toBeInTheDocument();
+      expect(screen.getByText('hash-based')).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          /Verified witnesses \(2\/2\): witness:hash-slh-dsa, witness:lattice-primary/i,
+        ),
+      ).toBeInTheDocument();
     });
   });
 });

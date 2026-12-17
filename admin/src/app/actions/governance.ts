@@ -19,6 +19,7 @@ import { isPositiveDecimal } from '@/lib/finance/decimal';
 import {
   getGovernancePqcPosture,
   parseSecurityPolicy,
+  verifyPqFinalityOfflineAdmin,
   verifySignedCheckpointOfflineAdmin,
   verifyStateProofOfflineAdmin,
 } from '@/lib/governance-pqc';
@@ -28,10 +29,12 @@ import type {
   GovernanceOverview,
   GovernancePqcPosture,
   OfflineBundleVerificationResult,
+  PqFinalityVerificationOutput,
   ProvisionBudgetInput,
   ProvisionBudgetResult,
   SignedCheckpointVerificationOutput,
   StateProofVerificationOutput,
+  VerifyPqFinalityInput,
   VerifySignedCheckpointInput,
   VerifyStateProofInput,
 } from '@/lib/governance-types';
@@ -139,6 +142,18 @@ export async function verifyGovernanceSignedCheckpoint(
     requiredSigner,
     verifyAt,
     securityPolicy: resolvedPolicy,
+  });
+}
+
+export async function verifyGovernancePqFinality(
+  input: VerifyPqFinalityInput,
+): Promise<PqFinalityVerificationOutput> {
+  await requireAdminSession();
+  const checkpointJson = requireNonEmpty(input.checkpointJson, 'checkpointJson');
+  return verifyPqFinalityOfflineAdmin({
+    checkpointJson,
+    policyJson: input.policyJson?.trim() || undefined,
+    enforceStrictDualFamily: input.enforceStrictDualFamily,
   });
 }
 

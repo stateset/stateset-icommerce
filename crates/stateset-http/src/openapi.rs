@@ -435,6 +435,7 @@ use crate::state::AppState;
         crate::routes::kernel::export_audit_bundle,
         crate::routes::kernel::export_state_proof,
         crate::routes::kernel::verify_quorum_state_proof,
+        crate::routes::kernel::verify_pq_finality,
         crate::routes::kernel::list_economic_budgets,
         crate::routes::kernel::get_economic_budget,
         crate::routes::kernel::list_economic_budget_commitments,
@@ -803,6 +804,8 @@ use crate::state::AppState;
         crate::routes::kernel::KernelAuditBundleEntryResponse,
         crate::routes::kernel::KernelAuditBundleResponse,
         crate::routes::kernel::VerifyQuorumStateProofRequest,
+        crate::routes::kernel::VerifyPqFinalityRequest,
+        crate::routes::kernel::VerifyPqFinalityResponse,
         crate::routes::kernel::MoneyWireDto,
         crate::routes::kernel::EconomicBudgetDto,
         crate::routes::kernel::EconomicBudgetStatusResponse,
@@ -987,6 +990,7 @@ mod tests {
             "/api/v1/reports/consumption",
             "/api/v1/kernel/state-proof",
             "/api/v1/kernel/state-proof/verify-quorum",
+            "/api/v1/kernel/pq-finality/verify",
         ] {
             assert!(paths.contains_key(path), "missing {path}");
         }

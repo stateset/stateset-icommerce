@@ -106,7 +106,7 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 
 <!-- BEGIN GENERATED ROUTE TABLE (route_policy.rs) -->
 
-546 routes: 30 owned, 9 owned-list, 9 owned-create, 9 public, 482 operator, 7 infra (8 destructive, 68 manage_finance).
+547 routes: 30 owned, 9 owned-list, 9 owned-create, 9 public, 483 operator, 7 infra (8 destructive, 68 manage_finance).
 
 | Method | Path | Action | Access | Ownership rule |
 |---|---|---|---|---|
@@ -349,6 +349,7 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | GET | `/api/v1/kernel/audit/bundle` | read | operator | customer principals refused (403) |
 | GET | `/api/v1/kernel/state-proof` | read | operator | customer principals refused (403) |
 | POST | `/api/v1/kernel/state-proof/verify-quorum` | read | operator | customer principals refused (403) |
+| POST | `/api/v1/kernel/pq-finality/verify` | read | operator | customer principals refused (403) |
 | GET | `/api/v1/kernel/budgets` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/kernel/budgets` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/kernel/budgets/{budget_id}` | read | operator | customer principals refused (403) |
