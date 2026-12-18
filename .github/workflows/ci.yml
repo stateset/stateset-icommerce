@@ -651,6 +651,7 @@ jobs:
           npm run test:cnsa2-strict
           node cli/bin/stateset-verify.js --verify-quorum-state-proof bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json --trusted-pqc-keys bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json --threshold 2 --security-policy cnsa2_strict --json
           node cli/bin/stateset-verify.js --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json --json
+          node cli/bin/stateset-verify.js --verify-cnsa2-payload bindings/test-vectors/cnsa2-mlkem1024-payload-v1.json --json
           python3 examples/verify-python/verify_audit_bundle.py --self-test
           python3 examples/verify-python/verify_audit_bundle.py --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json --json
 

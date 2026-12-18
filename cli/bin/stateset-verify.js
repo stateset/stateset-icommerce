@@ -1316,6 +1316,220 @@ export function verifyPqFinalityCheckpointOffline(checkpoint, policy) {
   };
 }
 
+function encodeU32BE(n) {
+  const buf = Buffer.alloc(4);
+  buf.writeUInt32BE(n >>> 0, 0);
+  return buf;
+}
+
+function encodeLenPrefixedUtf8(str) {
+  const bytes = Buffer.from(String(str), 'utf8');
+  return Buffer.concat([encodeU32BE(bytes.length), bytes]);
+}
+
+function uuidTo16Bytes(uuid) {
+  const clean = String(uuid || '').replace(/-/g, '');
+  if (!/^[0-9a-fA-F]{32}$/.test(clean)) {
+    throw new Error(`invalid UUID in payload AAD: ${uuid}`);
+  }
+  return Buffer.from(clean, 'hex');
+}
+
+function computeVesPayloadAadHex(aadParams, plainHashHex) {
+  const plainHash = Buffer.from(String(plainHashHex).replace(/^0x/i, ''), 'hex');
+  if (plainHash.length !== 32) {
+    throw new Error('payload_plain_hash must be 32 bytes (64 hex chars)');
+  }
+  const h = createHash('sha256');
+  h.update(Buffer.from('VES_PAYLOAD_AAD_V1', 'ascii'));
+  h.update(encodeU32BE(aadParams.ves_version ?? aadParams.vesVersion ?? 1));
+  h.update(uuidTo16Bytes(aadParams.tenant_id ?? aadParams.tenantId));
+  h.update(uuidTo16Bytes(aadParams.store_id ?? aadParams.storeId));
+  h.update(uuidTo16Bytes(aadParams.event_id ?? aadParams.eventId));
+  h.update(uuidTo16Bytes(aadParams.source_agent_id ?? aadParams.sourceAgentId));
+  h.update(encodeU32BE(aadParams.agent_key_id ?? aadParams.agentKeyId ?? 1));
+  h.update(encodeLenPrefixedUtf8(aadParams.entity_type ?? aadParams.entityType ?? ''));
+  h.update(encodeLenPrefixedUtf8(aadParams.entity_id ?? aadParams.entityId ?? ''));
+  h.update(encodeLenPrefixedUtf8(aadParams.event_type ?? aadParams.eventType ?? ''));
+  h.update(encodeLenPrefixedUtf8(aadParams.created_at ?? aadParams.createdAt ?? ''));
+  h.update(plainHash);
+  return h.digest('hex');
+}
+
+/**
+ * Offline verifier for CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM`
+ * confidential payload envelopes (`payload_encrypted` or shared conformance vector JSON).
+ *
+ * Enforces strict CNSA 2.0 invariants (refuses HKDF-SHA256, ML-KEM-768, or hybrid X25519
+ * shares), validates ML-KEM-1024 ciphertext length (1568 bytes), recomputes AAD if
+ * `aad_params` are provided, and cryptographically decrypts + verifies plaintext when
+ * a 64-byte ML-KEM-1024 seed is available.
+ *
+ * @param {object} doc
+ * @param {{ seedHex?: string, recipientKid?: number }} [options]
+ */
+export function verifyCnsa2PayloadOffline(doc, options = {}) {
+  const errors = [];
+  if (!doc || typeof doc !== 'object') {
+    return {
+      valid: false,
+      profile: null,
+      kem: null,
+      kdf: null,
+      aead: null,
+      recipient_count: 0,
+      decrypted: false,
+      verifier_engine: 'structural',
+      aad_hex: null,
+      errors: ['input must be a JSON object'],
+    };
+  }
+
+  const envelope =
+    doc.payload_encrypted && typeof doc.payload_encrypted === 'object'
+      ? doc.payload_encrypted
+      : doc;
+  const hpke = envelope.hpke && typeof envelope.hpke === 'object' ? envelope.hpke : {};
+  const recipients = Array.isArray(envelope.recipients) ? envelope.recipients : [];
+
+  if (envelope.enc_version !== 4) {
+    errors.push(`CNSA 2.0 payload requires enc_version=4, got ${envelope.enc_version}`);
+  }
+  if (envelope.profile !== 'cnsa-2.0') {
+    errors.push(`CNSA 2.0 payload requires profile="cnsa-2.0", got ${envelope.profile}`);
+  }
+  if (envelope.aead !== 'AES-256-GCM') {
+    errors.push(`CNSA 2.0 payload requires aead="AES-256-GCM", got ${envelope.aead}`);
+  }
+  if (hpke.mode !== 'pqc-cnsa2') {
+    errors.push(`CNSA 2.0 payload requires hpke.mode="pqc-cnsa2", got ${hpke.mode}`);
+  }
+  if (hpke.kem !== 'mlkem1024') {
+    errors.push(`CNSA 2.0 payload requires hpke.kem="mlkem1024", got ${hpke.kem}`);
+  }
+  if (hpke.kdf !== 'HKDF-SHA384') {
+    errors.push(`CNSA 2.0 payload requires hpke.kdf="HKDF-SHA384", got ${hpke.kdf}`);
+  }
+  if (hpke.aead !== 'AES-256-GCM') {
+    errors.push(`CNSA 2.0 payload requires hpke.aead="AES-256-GCM", got ${hpke.aead}`);
+  }
+  if (recipients.length === 0) {
+    errors.push('CNSA 2.0 payload envelope must have at least one ML-KEM-1024 recipient');
+  }
+
+  for (let idx = 0; idx < recipients.length; idx += 1) {
+    const r = recipients[idx];
+    if (r?.wrap_alg !== 'mlkem1024+hkdf-sha384') {
+      errors.push(`recipient[${idx}] wrap_alg must be "mlkem1024+hkdf-sha384", got ${r?.wrap_alg}`);
+    }
+    if (r?.ephemeral_x25519_pk || r?.ephemeral_pk_b64u) {
+      errors.push(`recipient[${idx}] carries forbidden classical X25519 share under cnsa-2.0`);
+    }
+    const ctField = r?.mlkem_ct_b64u ?? r?.ml_kem_ct_b64u ?? r?.ml_kem_ct;
+    if (typeof ctField !== 'string' || !ctField.length) {
+      errors.push(`recipient[${idx}] missing ML-KEM-1024 ciphertext (mlkem_ct_b64u)`);
+    } else {
+      const ctLen = Buffer.from(ctField, 'base64url').length;
+      if (ctLen !== 1568) {
+        errors.push(`recipient[${idx}] ML-KEM-1024 ciphertext must be 1568 bytes, got ${ctLen}`);
+      }
+    }
+  }
+
+  let computedAadHex = null;
+  const plainHashHex = doc.expected_payload_plain_hash_hex ?? doc.payload_plain_hash_hex ?? null;
+  if (doc.aad_params && plainHashHex) {
+    try {
+      computedAadHex = computeVesPayloadAadHex(doc.aad_params, plainHashHex);
+      if (
+        typeof doc.expected_payload_aad_hex === 'string' &&
+        doc.expected_payload_aad_hex.toLowerCase() !== computedAadHex.toLowerCase()
+      ) {
+        errors.push(
+          `expected_payload_aad_hex mismatch: expected ${doc.expected_payload_aad_hex}, got ${computedAadHex}`,
+        );
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  } else if (typeof doc.expected_payload_aad_hex === 'string') {
+    computedAadHex = doc.expected_payload_aad_hex;
+  }
+
+  const seedHex = options.seedHex || doc.recipient?.pq_seed_hex || null;
+  const kid =
+    options.recipientKid ??
+    doc.recipient?.kid ??
+    recipients[0]?.recipient_kid ??
+    recipients[0]?.kid ??
+    null;
+  let decrypted = false;
+  let verifierEngine = 'structural';
+
+  if (seedHex && computedAadHex && plainHashHex && kid !== null && errors.length === 0) {
+    const native = getNativePqc();
+    const wasm = getWasmPqc();
+    try {
+      let plainObj = null;
+      if (native && typeof native.vesCnsa2DecryptPayload === 'function') {
+        const plainStr = native.vesCnsa2DecryptPayload(
+          JSON.stringify(envelope),
+          Buffer.from(computedAadHex.replace(/^0x/i, ''), 'hex'),
+          Number(kid),
+          {
+            algorithm: 'mlkem1024',
+            pqSeed: Buffer.from(String(seedHex).replace(/^0x/i, ''), 'hex'),
+          },
+          Buffer.from(String(plainHashHex).replace(/^0x/i, ''), 'hex'),
+        );
+        plainObj = JSON.parse(plainStr);
+        verifierEngine = 'native';
+      } else if (wasm && typeof wasm.decryptPayloadCnsa2 === 'function') {
+        const plainStr = wasm.decryptPayloadCnsa2(
+          JSON.stringify(envelope),
+          computedAadHex,
+          Number(kid),
+          String(seedHex),
+          String(plainHashHex),
+        );
+        plainObj = JSON.parse(plainStr);
+        verifierEngine = 'wasm';
+      } else {
+        errors.push(
+          'cryptographic ML-KEM-1024 decryption requires @stateset/embedded or @stateset/embedded-wasm',
+        );
+      }
+
+      if (plainObj !== null) {
+        decrypted = true;
+        if (doc.plaintext_payload !== undefined) {
+          if (canonicalJson(plainObj) !== canonicalJson(doc.plaintext_payload)) {
+            decrypted = false;
+            errors.push('decrypted plaintext does not match expected plaintext_payload');
+          }
+        }
+      }
+    } catch (err) {
+      errors.push(
+        `ML-KEM-1024 decryption failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    profile: envelope.profile ?? null,
+    kem: hpke.kem ?? null,
+    kdf: hpke.kdf ?? null,
+    aead: hpke.aead ?? envelope.aead ?? null,
+    recipient_count: recipients.length,
+    decrypted,
+    verifier_engine: verifierEngine,
+    aad_hex: computedAadHex,
+    errors,
+  };
+}
+
 export function checkpointHashIsValid(checkpoint) {
   if (!checkpoint || typeof checkpoint !== 'object') return false;
   if (!SUPPORTED_HASH_ALGORITHMS.has(checkpoint.algorithm)) return false;
@@ -2225,6 +2439,8 @@ function usage() {
     '  --verify-quorum-state-proof <file> Verify an M-of-N quorum state proof (Ed25519 / ML-DSA-87 / hybrid) offline',
     '  --verify-pq-finality <file>    Verify a dual-family PQ hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) offline',
     '  --finality-policy <file.json>  PQ finality witness policy JSON (optional if embedded in --verify-pq-finality envelope)',
+    '  --verify-cnsa2-payload <file>  Verify a CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM encrypted payload envelope',
+    '  --seed-hex <128-hex>           Optional 64-byte ML-KEM-1024 seed hex for cryptographic decryption check',
     '  --pubkeys <id=hex,id=hex>      Comma-separated trusted signer pubkey map (with --verify-quorum-state-proof)',
     '  --trusted-pqc-keys <file.json> JSON map of signer_id -> QuorumTrustedKey (or single QuorumTrustedKey)',
     '  --threshold <M>                Required distinct trusted signers M (with --verify-quorum-state-proof)',
@@ -2259,6 +2475,8 @@ export function runVerifyCli(argv) {
   let verifyQuorumStateProofPath = null;
   let verifyPqFinalityPath = null;
   let finalityPolicyPath = null;
+  let verifyCnsa2PayloadPath = null;
+  let seedHexArg = null;
   let pubkeyHex = null;
   let pubkeysArg = null;
   let trustedPqcKeysPath = null;
@@ -2296,6 +2514,10 @@ export function runVerifyCli(argv) {
       verifyPqFinalityPath = argv[++i];
     } else if (arg === '--finality-policy') {
       finalityPolicyPath = argv[++i];
+    } else if (arg === '--verify-cnsa2-payload') {
+      verifyCnsa2PayloadPath = argv[++i];
+    } else if (arg === '--seed-hex') {
+      seedHexArg = argv[++i];
     } else if (arg === '--pubkey') {
       pubkeyHex = argv[++i];
     } else if (arg === '--pubkeys') {
@@ -2374,6 +2596,38 @@ export function runVerifyCli(argv) {
         return {
           exitCode: 0,
           stdout: `PASS: FINALIZED dual-family PQ checkpoint (${result.verified_witnesses.length}/${result.quorum_threshold} witnesses: ${result.verified_witnesses.join(', ')}; families: ${result.verified_families.join(', ')}; sha384=${result.checkpoint_sha384})\n`,
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `FAIL: ${result.errors.join('; ')}\n`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { exitCode: 2, stdout: '', stderr: `stateset-verify error: ${msg}\n` };
+    }
+  }
+
+  if (verifyCnsa2PayloadPath) {
+    try {
+      const doc = readJsonFileOrStdin(verifyCnsa2PayloadPath);
+      const result = verifyCnsa2PayloadOffline(doc, { seedHex: seedHexArg || undefined });
+      if (jsonOut) {
+        return {
+          exitCode: result.valid ? 0 : 1,
+          stdout: `${JSON.stringify(result, null, 2)}\n`,
+          stderr: '',
+        };
+      }
+      if (result.valid) {
+        const mode = result.decrypted
+          ? `decrypted via ${result.verifier_engine}`
+          : 'envelope verified (structural)';
+        return {
+          exitCode: 0,
+          stdout: `PASS: CNSA 2.0 payload verified (${result.kem} + ${result.kdf} + ${result.aead}; recipients=${result.recipient_count}; ${mode})\n`,
           stderr: '',
         };
       }

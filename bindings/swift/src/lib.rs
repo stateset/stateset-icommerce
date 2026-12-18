@@ -2326,6 +2326,128 @@ pub extern "C" fn stateset_kernel_audit_verify_pq_finality_checkpoint(
     }
 }
 
+/// Verify and durably anchor a dual-family PQ hard-finality checkpoint into the store DB.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_anchor_pq_finality_checkpoint(
+    handle: *mut CommerceHandle,
+    checkpoint_json: *const c_char,
+    policy_json: *const c_char,
+    expected_checkpoint_sha384: *const c_char,
+    strict_cnsa2: std::ffi::c_int,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let cp = cstr_to_string(checkpoint_json).ok_or("Missing checkpoint_json")?;
+        let pol = cstr_to_string(policy_json).ok_or("Missing policy_json")?;
+        let expected = cstr_to_string(expected_checkpoint_sha384);
+        use_handle(handle, |commerce| {
+            let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+            audit
+                .anchor_pq_finality_checkpoint_json(
+                    &cp,
+                    &pol,
+                    expected.as_deref(),
+                    strict_cnsa2 != 0,
+                )
+                .map_err(|e| e.to_string())
+        })
+    })();
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(err) => {
+            set_last_error(err);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_list_pq_finality_checkpoints(
+    handle: *mut CommerceHandle,
+    limit: std::ffi::c_int,
+) -> *mut c_char {
+    let opt_limit = if limit > 0 { u32::try_from(limit).ok() } else { None };
+    let result = use_handle(handle, |commerce| {
+        let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+        audit.list_pq_finality_checkpoints_json(opt_limit).map_err(|e| e.to_string())
+    });
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(err) => {
+            set_last_error(err);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Generate a CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024` recipient keypair as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_generate_mlkem1024_keypair(kid: u32) -> *mut c_char {
+    match stateset_embedded::KernelAudit::generate_mlkem1024_keypair_json(kid) {
+        Ok(val) => to_json_cstr(&val),
+        Err(err) => {
+            set_last_error(err.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Encrypt a JSON payload using CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM`.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_encrypt_payload_cnsa2(
+    payload_json: *const c_char,
+    aad_params_json: *const c_char,
+    recipients_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let payload = cstr_to_string(payload_json).ok_or("Missing payload_json")?;
+        let aad = cstr_to_string(aad_params_json).ok_or("Missing aad_params_json")?;
+        let recipients = cstr_to_string(recipients_json).ok_or("Missing recipients_json")?;
+        stateset_embedded::KernelAudit::encrypt_payload_cnsa2_json(&payload, &aad, &recipients)
+            .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(err) => {
+            set_last_error(err);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Decrypt a CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` payload JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_decrypt_payload_cnsa2(
+    payload_encrypted_json: *const c_char,
+    aad_hex: *const c_char,
+    recipient_kid: u32,
+    pq_seed_hex: *const c_char,
+    expected_plain_hash_hex: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let enc = cstr_to_string(payload_encrypted_json).ok_or("Missing payload_encrypted_json")?;
+        let aad = cstr_to_string(aad_hex).ok_or("Missing aad_hex")?;
+        let seed = cstr_to_string(pq_seed_hex).ok_or("Missing pq_seed_hex")?;
+        let plain_hash =
+            cstr_to_string(expected_plain_hash_hex).ok_or("Missing expected_plain_hash_hex")?;
+        stateset_embedded::KernelAudit::decrypt_payload_cnsa2_json(
+            &enc,
+            &aad,
+            recipient_kid,
+            &seed,
+            &plain_hash,
+        )
+        .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(val) => to_json_cstr(&val),
+        Err(err) => {
+            set_last_error(err);
+            ptr::null_mut()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2564,6 +2686,74 @@ mod tests {
             finality_ok["verified_families"],
             serde_json::json!(["hash-based", "module-lattice"])
         );
+
+        let finality_exp_c =
+            CString::new(finality_vec["expected_checkpoint_sha384"].as_str().unwrap()).unwrap();
+        let anchored = take_json(stateset_kernel_audit_anchor_pq_finality_checkpoint(
+            handle,
+            finality_cp_c.as_ptr(),
+            finality_pol_c.as_ptr(),
+            finality_exp_c.as_ptr(),
+            1,
+        ));
+        assert_eq!(anchored["anchored"], true);
+        let listed = take_json(stateset_kernel_audit_list_pq_finality_checkpoints(handle, 10));
+        assert_eq!(listed["finalized_epoch"], 1);
+        assert_eq!(listed["finalized_sequence"], 100);
+
+        let kem_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-vectors/cnsa2-mlkem1024-payload-v1.json");
+        let kem_vec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(kem_path).unwrap()).unwrap();
+        let kem_enc_c = CString::new(kem_vec["payload_encrypted"].to_string()).unwrap();
+        let kem_aad_c =
+            CString::new(kem_vec["expected_payload_aad_hex"].as_str().unwrap()).unwrap();
+        let kem_seed_c =
+            CString::new(kem_vec["recipient"]["pq_seed_hex"].as_str().unwrap()).unwrap();
+        let kem_ph_c =
+            CString::new(kem_vec["expected_payload_plain_hash_hex"].as_str().unwrap()).unwrap();
+        let kem_dec = take_json(stateset_kernel_audit_decrypt_payload_cnsa2(
+            kem_enc_c.as_ptr(),
+            kem_aad_c.as_ptr(),
+            u32::try_from(kem_vec["recipient"]["kid"].as_u64().unwrap()).unwrap(),
+            kem_seed_c.as_ptr(),
+            kem_ph_c.as_ptr(),
+        ));
+        assert_eq!(kem_dec, kem_vec["plaintext_payload"]);
+
+        let fresh_kp = take_json(stateset_kernel_audit_generate_mlkem1024_keypair(64));
+        let fresh_payload_c = CString::new(
+            serde_json::json!({"order_id": "ORD-SWIFT-1024", "total": "88.00"}).to_string(),
+        )
+        .unwrap();
+        let fresh_aad_c = CString::new(kem_vec["aad_params"].to_string()).unwrap();
+        let fresh_rec_c = CString::new(
+            serde_json::json!([{
+                "kid": 64,
+                "algorithm": "mlkem1024",
+                "pq_public_key_hex": fresh_kp["pq_public_key_hex"],
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let fresh_enc = take_json(stateset_kernel_audit_encrypt_payload_cnsa2(
+            fresh_payload_c.as_ptr(),
+            fresh_aad_c.as_ptr(),
+            fresh_rec_c.as_ptr(),
+        ));
+        assert_eq!(fresh_enc["profile"], "cnsa-2.0");
+        let rt_enc_c = CString::new(fresh_enc["payload_encrypted"].to_string()).unwrap();
+        let rt_aad_c = CString::new(fresh_enc["payload_aad_hex"].as_str().unwrap()).unwrap();
+        let rt_seed_c = CString::new(fresh_kp["pq_seed_hex"].as_str().unwrap()).unwrap();
+        let rt_ph_c = CString::new(fresh_enc["payload_plain_hash_hex"].as_str().unwrap()).unwrap();
+        let rt_dec = take_json(stateset_kernel_audit_decrypt_payload_cnsa2(
+            rt_enc_c.as_ptr(),
+            rt_aad_c.as_ptr(),
+            64,
+            rt_seed_c.as_ptr(),
+            rt_ph_c.as_ptr(),
+        ));
+        assert_eq!(rt_dec["order_id"], "ORD-SWIFT-1024");
 
         destroy_handle(handle);
     }

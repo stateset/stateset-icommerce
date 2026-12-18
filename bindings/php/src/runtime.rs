@@ -5789,6 +5789,55 @@ impl Crypto {
             .map_err(|e| PhpException::from_message(format!("serialize report: {e}")).into())
     }
 
+    /// Generate a CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024` recipient keypair as JSON.
+    pub fn generate_mlkem1024_keypair(kid: i64) -> PhpResult<String> {
+        let kid_u32 = u32::try_from(kid)
+            .map_err(|_| PhpException::from_message("kid must be a non-negative integer"))?;
+        let kp = ::stateset_embedded::KernelAudit::generate_mlkem1024_keypair_json(kid_u32)
+            .map_err(|e| PhpException::from_message(format!("generate_mlkem1024_keypair: {e}")))?;
+        serde_json::to_string(&kp)
+            .map_err(|e| PhpException::from_message(format!("serialize keypair: {e}")).into())
+    }
+
+    /// Encrypt a JSON payload using CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM`.
+    pub fn encrypt_payload_cnsa2(
+        payload_json: String,
+        aad_params_json: String,
+        recipients_json: String,
+    ) -> PhpResult<String> {
+        let enc = ::stateset_embedded::KernelAudit::encrypt_payload_cnsa2_json(
+            &payload_json,
+            &aad_params_json,
+            &recipients_json,
+        )
+        .map_err(|e| PhpException::from_message(format!("encrypt_payload_cnsa2: {e}")))?;
+        serde_json::to_string(&enc)
+            .map_err(|e| PhpException::from_message(format!("serialize ciphertext: {e}")).into())
+    }
+
+    /// Decrypt a CNSA 2.0 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` payload JSON.
+    pub fn decrypt_payload_cnsa2(
+        payload_encrypted_json: String,
+        aad_hex: String,
+        recipient_kid: i64,
+        pq_seed_hex: String,
+        expected_plain_hash_hex: String,
+    ) -> PhpResult<String> {
+        let kid_u32 = u32::try_from(recipient_kid).map_err(|_| {
+            PhpException::from_message("recipient_kid must be a non-negative integer")
+        })?;
+        let plain = ::stateset_embedded::KernelAudit::decrypt_payload_cnsa2_json(
+            &payload_encrypted_json,
+            &aad_hex,
+            kid_u32,
+            &pq_seed_hex,
+            &expected_plain_hash_hex,
+        )
+        .map_err(|e| PhpException::from_message(format!("decrypt_payload_cnsa2: {e}")))?;
+        serde_json::to_string(&plain)
+            .map_err(|e| PhpException::from_message(format!("serialize plaintext: {e}")).into())
+    }
+
     /// Sign a verifiable state proof JSON with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
     pub fn sign_state_proof_mldsa87_sha384(
         proof_json: String,

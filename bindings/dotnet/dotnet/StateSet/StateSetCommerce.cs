@@ -500,6 +500,63 @@ public sealed class StateSetCommerce : IDisposable
     }
 
     /// <summary>
+    /// Verify and durably anchor a dual-family PQ hard-finality checkpoint into the store DB.
+    /// </summary>
+    public string AnchorPqFinalityCheckpoint(string checkpointJson, string policyJson, string? expectedCheckpointSha384 = null, bool strictCnsa2 = false)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_anchor_pq_finality_checkpoint(
+                handle,
+                checkpointJson,
+                policyJson,
+                expectedCheckpointSha384,
+                strictCnsa2 ? 1 : 0),
+            nameof(AnchorPqFinalityCheckpoint));
+    }
+
+    /// <summary>
+    /// List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+    /// </summary>
+    public string ListPqFinalityCheckpoints(int limit = 200)
+    {
+        var handle = GetHandle();
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_list_pq_finality_checkpoints(handle, limit),
+            nameof(ListPqFinalityCheckpoints));
+    }
+
+    /// <summary>
+    /// Generate a CNSA 2.0 Level 5 FIPS 203 ML-KEM-1024 recipient keypair as JSON.
+    /// </summary>
+    public static string GenerateMlKem1024Keypair(uint kid)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_generate_mlkem1024_keypair(kid),
+            nameof(GenerateMlKem1024Keypair));
+    }
+
+    /// <summary>
+    /// Encrypt a JSON payload using CNSA 2.0 Level 5 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM.
+    /// </summary>
+    public static string EncryptPayloadCnsa2(string payloadJson, string aadParamsJson, string recipientsJson)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_encrypt_payload_cnsa2(payloadJson, aadParamsJson, recipientsJson),
+            nameof(EncryptPayloadCnsa2));
+    }
+
+    /// <summary>
+    /// Decrypt a CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM payload JSON.
+    /// </summary>
+    public static string DecryptPayloadCnsa2(string payloadEncryptedJson, string aadHex, uint recipientKid, string pqSeedHex, string expectedPlainHashHex)
+    {
+        return ReadRawJsonRequired(
+            NativeMethods.stateset_kernel_audit_decrypt_payload_cnsa2(payloadEncryptedJson, aadHex, recipientKid, pqSeedHex, expectedPlainHashHex),
+            nameof(DecryptPayloadCnsa2));
+    }
+
+    /// <summary>
     /// Dispose of the commerce instance and release native resources
     /// </summary>
     public void Dispose()

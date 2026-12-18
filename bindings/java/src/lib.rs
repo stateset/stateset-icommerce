@@ -4069,6 +4069,157 @@ pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeVerifyPqFinalit
     jstring_result(&mut env, verify_pq_finality_checkpoint_json(&cp, &pol))
 }
 
+fn anchor_pq_finality_checkpoint_json(
+    ptr: jlong,
+    checkpoint_json: &str,
+    policy_json: &str,
+    expected_checkpoint_sha384: Option<&str>,
+    strict_cnsa2: bool,
+) -> Result<String, String> {
+    let out = use_handle(ptr, |commerce| {
+        let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+        audit
+            .anchor_pq_finality_checkpoint_json(
+                checkpoint_json,
+                policy_json,
+                expected_checkpoint_sha384,
+                strict_cnsa2,
+            )
+            .map_err(|e| e.to_string())
+    })?;
+    serde_json::to_string(&out).map_err(|e| format!("Failed to serialize PQ finality anchor: {e}"))
+}
+
+fn list_pq_finality_checkpoints_json(ptr: jlong, limit: jint) -> Result<String, String> {
+    let opt_limit = if limit > 0 { u32::try_from(limit).ok() } else { None };
+    let out = use_handle(ptr, |commerce| {
+        let audit = commerce.kernel_audit().map_err(|e| e.to_string())?;
+        audit.list_pq_finality_checkpoints_json(opt_limit).map_err(|e| e.to_string())
+    })?;
+    serde_json::to_string(&out)
+        .map_err(|e| format!("Failed to serialize PQ finality checkpoints: {e}"))
+}
+
+fn generate_mlkem1024_keypair_json(kid: jint) -> Result<String, String> {
+    let kid_u32 =
+        u32::try_from(kid).map_err(|_| "kid must be a non-negative integer".to_string())?;
+    let kp = stateset_embedded::KernelAudit::generate_mlkem1024_keypair_json(kid_u32)
+        .map_err(|e| e.to_string())?;
+    serde_json::to_string(&kp).map_err(|e| format!("Failed to serialize ML-KEM-1024 keypair: {e}"))
+}
+
+fn encrypt_payload_cnsa2_json(
+    payload_json: &str,
+    aad_params_json: &str,
+    recipients_json: &str,
+) -> Result<String, String> {
+    let enc = stateset_embedded::KernelAudit::encrypt_payload_cnsa2_json(
+        payload_json,
+        aad_params_json,
+        recipients_json,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&enc).map_err(|e| format!("Failed to serialize CNSA 2.0 ciphertext: {e}"))
+}
+
+fn decrypt_payload_cnsa2_json(
+    payload_encrypted_json: &str,
+    aad_hex: &str,
+    recipient_kid: jint,
+    pq_seed_hex: &str,
+    expected_plain_hash_hex: &str,
+) -> Result<String, String> {
+    let kid_u32 = u32::try_from(recipient_kid)
+        .map_err(|_| "recipient_kid must be a non-negative integer".to_string())?;
+    let plain = stateset_embedded::KernelAudit::decrypt_payload_cnsa2_json(
+        payload_encrypted_json,
+        aad_hex,
+        kid_u32,
+        pq_seed_hex,
+        expected_plain_hash_hex,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string(&plain).map_err(|e| format!("Failed to serialize plaintext: {e}"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeAnchorPqFinalityCheckpoint<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    checkpoint_json: JString<'local>,
+    policy_json: JString<'local>,
+    expected_checkpoint_sha384: JString<'local>,
+    strict_cnsa2: jni::sys::jboolean,
+) -> JString<'local> {
+    let cp = get_string(&mut env, &checkpoint_json);
+    let pol = get_string(&mut env, &policy_json);
+    let expected = optional_jstring(&mut env, &expected_checkpoint_sha384);
+    jstring_result(
+        &mut env,
+        anchor_pq_finality_checkpoint_json(ptr, &cp, &pol, expected.as_deref(), strict_cnsa2 != 0),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeListPqFinalityCheckpoints<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ptr: jlong,
+    limit: jint,
+) -> JString<'local> {
+    jstring_result(&mut env, list_pq_finality_checkpoints_json(ptr, limit))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeGenerateMlKem1024Keypair<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    kid: jint,
+) -> JString<'local> {
+    jstring_result(&mut env, generate_mlkem1024_keypair_json(kid))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeEncryptPayloadCnsa2<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    payload_json: JString<'local>,
+    aad_params_json: JString<'local>,
+    recipients_json: JString<'local>,
+) -> JString<'local> {
+    let payload = get_string(&mut env, &payload_json);
+    let aad = get_string(&mut env, &aad_params_json);
+    let recipients = get_string(&mut env, &recipients_json);
+    jstring_result(&mut env, encrypt_payload_cnsa2_json(&payload, &aad, &recipients))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stateset_embedded_Commerce_nativeDecryptPayloadCnsa2<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    payload_encrypted_json: JString<'local>,
+    aad_hex: JString<'local>,
+    recipient_kid: jint,
+    pq_seed_hex: JString<'local>,
+    expected_plain_hash_hex: JString<'local>,
+) -> JString<'local> {
+    let enc = get_string(&mut env, &payload_encrypted_json);
+    let aad = get_string(&mut env, &aad_hex);
+    let seed = get_string(&mut env, &pq_seed_hex);
+    let plain_hash = get_string(&mut env, &expected_plain_hash_hex);
+    jstring_result(
+        &mut env,
+        decrypt_payload_cnsa2_json(&enc, &aad, recipient_kid, &seed, &plain_hash),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4284,6 +4435,70 @@ mod tests {
             finality_ok["verified_families"],
             serde_json::json!(["hash-based", "module-lattice"])
         );
+
+        let anchored: serde_json::Value = serde_json::from_str(
+            &anchor_pq_finality_checkpoint_json(
+                handle,
+                &finality_cp,
+                &finality_pol,
+                finality_vec["expected_checkpoint_sha384"].as_str(),
+                true,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(anchored["anchored"], true);
+        let listed: serde_json::Value =
+            serde_json::from_str(&list_pq_finality_checkpoints_json(handle, 10).unwrap()).unwrap();
+        assert_eq!(listed["finalized_epoch"], 1);
+        assert_eq!(listed["finalized_sequence"], 100);
+
+        let kem_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-vectors/cnsa2-mlkem1024-payload-v1.json");
+        let kem_vec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(kem_path).unwrap()).unwrap();
+        let kem_dec: serde_json::Value = serde_json::from_str(
+            &decrypt_payload_cnsa2_json(
+                &kem_vec["payload_encrypted"].to_string(),
+                kem_vec["expected_payload_aad_hex"].as_str().unwrap(),
+                i32::try_from(kem_vec["recipient"]["kid"].as_u64().unwrap()).unwrap(),
+                kem_vec["recipient"]["pq_seed_hex"].as_str().unwrap(),
+                kem_vec["expected_payload_plain_hash_hex"].as_str().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kem_dec, kem_vec["plaintext_payload"]);
+
+        let fresh_kp: serde_json::Value =
+            serde_json::from_str(&generate_mlkem1024_keypair_json(61).unwrap()).unwrap();
+        let fresh_enc: serde_json::Value = serde_json::from_str(
+            &encrypt_payload_cnsa2_json(
+                &serde_json::json!({"order_id": "ORD-JAVA-1024", "total": "55.00"}).to_string(),
+                &kem_vec["aad_params"].to_string(),
+                &serde_json::json!([{
+                    "kid": 61,
+                    "algorithm": "mlkem1024",
+                    "pq_public_key_hex": fresh_kp["pq_public_key_hex"],
+                }])
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fresh_enc["profile"], "cnsa-2.0");
+        let fresh_dec: serde_json::Value = serde_json::from_str(
+            &decrypt_payload_cnsa2_json(
+                &fresh_enc["payload_encrypted"].to_string(),
+                fresh_enc["payload_aad_hex"].as_str().unwrap(),
+                61,
+                fresh_kp["pq_seed_hex"].as_str().unwrap(),
+                fresh_enc["payload_plain_hash_hex"].as_str().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fresh_dec["order_id"], "ORD-JAVA-1024");
 
         destroy_handle(handle);
     }

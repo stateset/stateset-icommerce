@@ -112,6 +112,34 @@ class StateSetCommerce(dbPath: String) : Closeable {
             policyJson: String
         ): String = nativeVerifyPqFinalityCheckpoint(checkpointJson, policyJson)
 
+        /** Generate a CNSA 2.0 Level 5 FIPS 203 ML-KEM-1024 recipient keypair as JSON. */
+        @JvmStatic
+        fun generateMlKem1024Keypair(kid: Int): String = nativeGenerateMlKem1024Keypair(kid)
+
+        /** Encrypt a JSON payload using CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM. */
+        @JvmStatic
+        fun encryptPayloadCnsa2(
+            payloadJson: String,
+            aadParamsJson: String,
+            recipientsJson: String
+        ): String = nativeEncryptPayloadCnsa2(payloadJson, aadParamsJson, recipientsJson)
+
+        /** Decrypt a CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM payload JSON. */
+        @JvmStatic
+        fun decryptPayloadCnsa2(
+            payloadEncryptedJson: String,
+            aadHex: String,
+            recipientKid: Int,
+            pqSeedHex: String,
+            expectedPlainHashHex: String
+        ): String = nativeDecryptPayloadCnsa2(
+            payloadEncryptedJson,
+            aadHex,
+            recipientKid,
+            pqSeedHex,
+            expectedPlainHashHex
+        )
+
         @JvmStatic
         private external fun nativeVerifyStateProof(proofJson: String): String
 
@@ -161,6 +189,25 @@ class StateSetCommerce(dbPath: String) : Closeable {
         private external fun nativeVerifyPqFinalityCheckpoint(
             checkpointJson: String,
             policyJson: String
+        ): String
+
+        @JvmStatic
+        private external fun nativeGenerateMlKem1024Keypair(kid: Int): String
+
+        @JvmStatic
+        private external fun nativeEncryptPayloadCnsa2(
+            payloadJson: String,
+            aadParamsJson: String,
+            recipientsJson: String
+        ): String
+
+        @JvmStatic
+        private external fun nativeDecryptPayloadCnsa2(
+            payloadEncryptedJson: String,
+            aadHex: String,
+            recipientKid: Int,
+            pqSeedHex: String,
+            expectedPlainHashHex: String
         ): String
     }
 
@@ -299,6 +346,29 @@ class StateSetCommerce(dbPath: String) : Closeable {
         )
     }
 
+    /** Verify and durably anchor a dual-family PQ hard-finality checkpoint into the store DB. */
+    fun anchorPqFinalityCheckpoint(
+        checkpointJson: String,
+        policyJson: String,
+        expectedCheckpointSha384: String? = null,
+        strictCnsa2: Boolean = false
+    ): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeAnchorPqFinalityCheckpoint(
+            nativePtr,
+            checkpointJson,
+            policyJson,
+            expectedCheckpointSha384,
+            strictCnsa2
+        )
+    }
+
+    /** List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch. */
+    fun listPqFinalityCheckpoints(limit: Int = 200): String {
+        if (nativePtr == 0L) throw StateSetException("Commerce instance is closed")
+        return nativeListPqFinalityCheckpoints(nativePtr, limit)
+    }
+
     override fun close() {
         if (nativePtr != 0L) {
             nativeDestroy(nativePtr)
@@ -344,6 +414,14 @@ class StateSetCommerce(dbPath: String) : Closeable {
         mldsa87SeedHex: String,
         storeId: String?
     ): String
+    private external fun nativeAnchorPqFinalityCheckpoint(
+        ptr: Long,
+        checkpointJson: String,
+        policyJson: String,
+        expectedCheckpointSha384: String?,
+        strictCnsa2: Boolean
+    ): String
+    private external fun nativeListPqFinalityCheckpoints(ptr: Long, limit: Int): String
 
     // Customer natives
     @JvmName("nativeCustomerCreate")

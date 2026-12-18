@@ -32,6 +32,17 @@ async function resolveAuditStore(ctx) {
   );
 }
 
+function resolveKernelAudit(commerce) {
+  if (!commerce || typeof commerce !== 'object') return null;
+  const raw = commerce.kernelAudit;
+  if (typeof raw === 'function') return raw.call(commerce);
+  return raw ?? null;
+}
+
+function parseMaybeJson(value) {
+  return typeof value === 'string' ? JSON.parse(value) : value;
+}
+
 /**
  * Audit tool definitions
  */
@@ -476,6 +487,170 @@ export const auditTools = [
         };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'audit_list_pq_finality_checkpoints',
+    description:
+      'List durably anchored dual-family post-quantum hard-finality checkpoints (ML-DSA-87 + SLH-DSA-SHA2-128s) persisted in the store kernel audit chain, ordered from highest epoch descending.',
+    inputSchema: {
+      limit: z
+        .number()
+        .int()
+        .positive()
+        .max(500)
+        .optional()
+        .describe('Maximum anchored checkpoints to return (default: 50, max: 500)'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      try {
+        const audit = resolveKernelAudit(commerce);
+        if (!audit || typeof audit.listPqFinalityCheckpoints !== 'function') {
+          return {
+            success: false,
+            error:
+              'Store kernelAudit.listPqFinalityCheckpoints() is unavailable on this commerce engine handle.',
+          };
+        }
+        const raw = await audit.listPqFinalityCheckpoints(params?.limit ?? 50);
+        const summary = parseMaybeJson(raw);
+        return {
+          success: true,
+          ...summary,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'audit_anchor_pq_finality',
+    description:
+      'Verify and durably anchor a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) into the store kernel audit chain. Preview-only by default; pass --apply to persist. Enforces strict CNSA 2.0 dual-family quorum, SHA-384 chain continuity, and equivocation protection.',
+    inputSchema: {
+      checkpoint: z
+        .record(z.any())
+        .optional()
+        .describe(
+          'PqFinalityCheckpoint JSON object or conformance vector envelope ({ checkpoint, policy, expected_checkpoint_sha384? })',
+        ),
+      policy: z
+        .record(z.any())
+        .optional()
+        .describe(
+          'PqFinalityPolicy JSON object ({ quorum_threshold, require_dual_family, witnesses }; optional if embedded in checkpoint envelope)',
+        ),
+      expectedCheckpointSha384: z
+        .string()
+        .length(96)
+        .optional()
+        .describe('Optional expected 96-char hex SHA-384 checkpoint digest to cross-check'),
+      strictCnsa2: z
+        .boolean()
+        .optional()
+        .describe('Require dual-family quorum (module-lattice + hash-based). Default: true'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      try {
+        if (!params?.checkpoint || typeof params.checkpoint !== 'object') {
+          return {
+            success: false,
+            anchored: false,
+            error:
+              'Provide checkpoint (PqFinalityCheckpoint or { checkpoint, policy } envelope) to anchor.',
+          };
+        }
+        const doc = params.checkpoint;
+        const checkpoint =
+          doc.checkpoint && typeof doc.checkpoint === 'object' ? doc.checkpoint : doc;
+        const policyRaw = params.policy ?? doc.policy;
+        const policy =
+          policyRaw?.policy && typeof policyRaw.policy === 'object' ? policyRaw.policy : policyRaw;
+        if (!policy || typeof policy !== 'object') {
+          return {
+            success: false,
+            anchored: false,
+            error:
+              'Provide policy ({ quorum_threshold, require_dual_family, witnesses }) or embed it in checkpoint envelope.',
+          };
+        }
+
+        const strictCnsa2 = params.strictCnsa2 !== false;
+        const verification = verifyPqFinalityCheckpointOffline(checkpoint, policy);
+        if (
+          strictCnsa2 &&
+          (policy.require_dual_family === false || policy.requireDualFamily === false)
+        ) {
+          verification.finalized = false;
+          verification.errors.push(
+            'CNSA 2.0 strict mode requires policy.require_dual_family = true',
+          );
+        }
+        const expected = params.expectedCheckpointSha384 ?? doc.expected_checkpoint_sha384 ?? null;
+        if (
+          typeof expected === 'string' &&
+          expected.toLowerCase() !== String(verification.checkpoint_sha384 || '').toLowerCase()
+        ) {
+          verification.finalized = false;
+          verification.errors.push(
+            `expected_checkpoint_sha384 mismatch: expected ${expected}, got ${verification.checkpoint_sha384}`,
+          );
+        }
+
+        if (!verification.finalized) {
+          return {
+            success: false,
+            anchored: false,
+            error: `PQ finality verification failed: ${verification.errors.join('; ') || 'checkpoint not finalized'}`,
+            verification,
+          };
+        }
+
+        if (!allowApply) {
+          return {
+            success: true,
+            preview: true,
+            anchored: false,
+            wouldDo: `Anchor verified dual-family PQ finality checkpoint epoch #${checkpoint.epoch} (seq ${checkpoint.start_sequence}..${checkpoint.end_sequence}, sha384=${verification.checkpoint_sha384})`,
+            hint: 'Run with --apply to durably persist this verified PQ finality checkpoint.',
+            verification,
+          };
+        }
+
+        const audit = resolveKernelAudit(commerce);
+        if (!audit || typeof audit.anchorPqFinalityCheckpoint !== 'function') {
+          return {
+            success: false,
+            anchored: false,
+            error:
+              'Store kernelAudit.anchorPqFinalityCheckpoint() is unavailable on this commerce engine handle.',
+            verification,
+          };
+        }
+
+        const raw = await audit.anchorPqFinalityCheckpoint(
+          JSON.stringify(checkpoint),
+          JSON.stringify(policy),
+          expected,
+          strictCnsa2,
+        );
+        const anchored = parseMaybeJson(raw);
+        return {
+          success: Boolean(anchored?.anchored),
+          ...anchored,
+          verification,
+        };
+      } catch (err) {
+        return {
+          success: false,
+          anchored: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
       }
     },
   },
