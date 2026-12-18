@@ -6,8 +6,61 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-18
+
+[Release notes](docs/releases/2.7.0.md)
+
+### Security
+
+- **Dependency & Gateway Hardening** (`admin/`, `cli/package.json`,
+  `crates/stateset-http/`): patched `semver` ReDoS (`CVE-2026-137201`) and
+  critical `vite` advisory, fixed `cli` `commander` range, hardened Admin
+  webhook replay / gateway proxy / upstream timeouts / middleware, and added
+  graceful shutdown + standard security headers to `stateset-http`.
+
 ### Added
 
+- **Tier 2 Binding ML-KEM-1024 & PQ Finality Parity, Offline CNSA 2.0 Payload
+  Verifier & Governed MCP Finality Tools** (`bindings/{java,kotlin,dotnet,swift,ruby,php}/`,
+  `cli/bin/stateset-verify.js`, `cli/src/tools/audit.js`,
+  `kernel/host-effects.json`, `crates/stateset-core/src/models/host_effect_commands.json`):
+  exposed CNSA 2.0 Level 5 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` payload
+  encryption across all 10 language bindings plus durable SQLite PQ hard
+  finality anchoring/listing in Java, Kotlin, .NET, and Swift; added offline
+  `stateset-verify --verify-cnsa2-payload` and CI gate enforcement; added
+  `audit_list_pq_finality_checkpoints` and preview-first `--apply`-gated
+  `audit_anchor_pq_finality` (`525/525` governed MCP mutations, `0` blocked).
+- **Automatic PQ Hard Finality Ingestion, Durable SQLite/Postgres Anchoring,
+  HTTP/Admin Governance & ML-KEM-1024 Tier 1 Parity** (`crates/stateset-sync/`,
+  `crates/stateset-db/migrations/126_kernel_pq_finality_checkpoints.sql`,
+  `crates/stateset-db/migrations/postgres/135_kernel_pq_finality_checkpoints.sql`,
+  `crates/stateset-http/src/routes/kernel.rs`, `admin/src/components/governance/`,
+  `bindings/test-vectors/cnsa2-mlkem1024-payload-v1.json`): wired automatic
+  dual-family PQ finality checkpoint verification and persistence into Rust
+  and CLI `stateset-sync` `pull()`, added SQLite + PostgreSQL anchoring with
+  SHA-384 chain continuity and equivocation protection, exposed
+  `GET/POST /api/v1/kernel/pq-finality/checkpoints`, added the Admin
+  `/governance` Anchored PQ Hard Finality Timeline & preview-first anchoring
+  workflow, and verified `cnsa2-mlkem1024-payload-v1.json` across Rust, Node,
+  Python, WASM, and Go.
+- **Dual-Family Post-Quantum Hard Finality (`VES_PQ_FINALITY_SHA384_V1`) &
+  Full-SHA384 CNSA 2.0 PQC Quorums/Checkpoints** (`crates/stateset-crypto/`,
+  `crates/stateset-sync/`, `crates/stateset-db/src/kernel/`,
+  `bindings/test-vectors/pq-finality-dual-family-v1.json`,
+  `bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json`,
+  `examples/cnsa2-strict-commerce/demo.mjs`, `examples/verify-python/verify_audit_bundle.py`,
+  `.github/workflows/ci.yml`): implemented dual-family PQ hard finality
+  requiring independent `module-lattice` (`ML-DSA-87`) and `hash-based`
+  (`LMS-SHA256` / `SLH-DSA-SHA2-128s`) witness quorums over domain-separated
+  SHA-384 digests, added full-48-byte SHA-384 PQC signed checkpoints and
+  quorum proofs across Rust, WASM, Node, Python, Go, Java, Kotlin, .NET,
+  Swift, Ruby, PHP, CLI, HTTP, and Admin UI, achieved `100/100 (A+)` (`8/8`)
+  CNSA 2.0 CBOM strict compliance, and gated CI with the CNSA 2.0 conformance
+  suite.
+- **Official MCP Registry OIDC, MCPB Bundles & `llms-install.md`**
+  (`server.json`, `extensions/mcpb/`, `.github/workflows/`): fixed `server.json`
+  schema, added Official MCP Registry OIDC & MCPB packaging workflows, and
+  added `llms-install.md`.
 - **Verifiable CNSA 2.0 (`SHA-384`) Store State Root & Offline Audit Proofs**
   (`crates/stateset-db/src/kernel/state_proof.rs`,
   `crates/stateset-db/src/sqlite/mod.rs`,

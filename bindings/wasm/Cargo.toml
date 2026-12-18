@@ -1,6 +1,6 @@
 [package]
 name = "stateset-embedded-wasm"
-version = "2.6.0"
+version = "2.7.0"
 edition = "2021"
 description = "WASM bindings for StateSet Embedded Commerce"
 license = "MIT OR Apache-2.0"
@@ -10,9 +10,9 @@ repository = "https://github.com/stateset/stateset-icommerce"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-stateset-core = { path = "../../crates/stateset-core", version = "2.6.0" }
-stateset-pricing = { path = "../../crates/stateset-pricing", version = "2.6.0" }
-stateset-crypto = { path = "../../crates/stateset-crypto", version = "2.6.0", features = ["pqc"] }
+stateset-core = { path = "../../crates/stateset-core", version = "2.7.0" }
+stateset-pricing = { path = "../../crates/stateset-pricing", version = "2.7.0" }
+stateset-crypto = { path = "../../crates/stateset-crypto", version = "2.7.0", features = ["pqc"] }
 ed25519-dalek = { workspace = true }
 serde_jcs = { workspace = true }
 serde_json = "1.0"
