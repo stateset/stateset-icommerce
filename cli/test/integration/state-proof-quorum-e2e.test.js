@@ -20,7 +20,7 @@ function startOpsNode({ serverName, signerId, signingKeyHex, federation }) {
     const raw = Buffer.concat(chunks).toString('utf8');
     const handled = await handleOpsRoutes(req, res, url.pathname, req.method, url, {
       allowApply: false,
-      meta: { serverName, version: '2.6.0' },
+      meta: { serverName, version: '2.7.0' },
       federation,
       stateProofSignerId: signerId,
       stateProofSigningKeyHex: signingKeyHex,

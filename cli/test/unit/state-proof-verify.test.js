@@ -152,7 +152,7 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
     const responses = [];
     const ctx = {
       allowApply: false,
-      meta: { serverName: 'store:fleet-hq', version: '2.6.0' },
+      meta: { serverName: 'store:fleet-hq', version: '2.7.0' },
       federation: { orgId: 'org:hq', orgName: 'HQ Inc.', securityProfile: 'cnsa-2.0' },
       requireAuth: () => ({ principal: { id: 'op-1', name: 'Operator', role: 'operator' } }),
       sendJson: (_res, status, payload) => responses.push({ status, payload }),
