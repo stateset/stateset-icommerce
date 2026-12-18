@@ -354,7 +354,7 @@ failure, and prove what happened?"
 
 ### Kernel-executed commerce
 
-**In 2.6.0, the Trust Kernel covers 524/524 MCP tools that can change state.**
+**In 2.6.0, the Trust Kernel covers 525/525 MCP tools that can change state.**
 An agent can post a journal entry, approve a supplier bill, apply a customer payment,
 adjust stock, renew a subscription, or receive a purchase order under an explicit
 grant. The catalog covers 355 native writes, 167 host commands, and two tools that

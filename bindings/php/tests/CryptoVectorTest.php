@@ -244,4 +244,58 @@ class CryptoVectorTest extends TestCase
         $this->assertSame($vec['expected_checkpoint_sha384'], $verdict['checkpoint_sha384']);
         $this->assertSame(['hash-based', 'module-lattice'], $verdict['verified_families']);
     }
+
+    public function testCnsa2MlKem1024PayloadVectorAndRoundtrip(): void
+    {
+        $vectorsDir = __DIR__ . '/../../test-vectors';
+        $vec = json_decode(
+            (string) file_get_contents($vectorsDir . '/cnsa2-mlkem1024-payload-v1.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $dec = json_decode(
+            Crypto::decryptPayloadCnsa2(
+                json_encode($vec['payload_encrypted'], JSON_THROW_ON_ERROR),
+                (string) $vec['expected_payload_aad_hex'],
+                (int) $vec['recipient']['kid'],
+                (string) $vec['recipient']['pq_seed_hex'],
+                (string) $vec['expected_payload_plain_hash_hex'],
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertSame($vec['plaintext_payload'], $dec);
+
+        $kp = json_decode(Crypto::generateMlkem1024Keypair(72), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('mlkem1024', $kp['algorithm']);
+        $enc = json_decode(
+            Crypto::encryptPayloadCnsa2(
+                json_encode(['order_id' => 'ORD-PHP-1024', 'total' => '64.00'], JSON_THROW_ON_ERROR),
+                json_encode($vec['aad_params'], JSON_THROW_ON_ERROR),
+                json_encode(
+                    [['kid' => 72, 'algorithm' => 'mlkem1024', 'pq_public_key_hex' => $kp['pq_public_key_hex']]],
+                    JSON_THROW_ON_ERROR,
+                ),
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertSame('cnsa-2.0', $enc['profile']);
+        $rt = json_decode(
+            Crypto::decryptPayloadCnsa2(
+                json_encode($enc['payload_encrypted'], JSON_THROW_ON_ERROR),
+                (string) $enc['payload_aad_hex'],
+                72,
+                (string) $kp['pq_seed_hex'],
+                (string) $enc['payload_plain_hash_hex'],
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $this->assertSame('ORD-PHP-1024', $rt['order_id']);
+    }
 }

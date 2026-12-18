@@ -74,6 +74,8 @@ function protectedOptions(name, args, command) {
     (args.verifyStrict === false || args.requireCertified === false || args.force === true)
   )
     throw new Error('Connector execution must retain the configured trust checks');
+  if (name === 'audit_anchor_pq_finality' && args.strictCnsa2 === false)
+    throw new Error('PQ finality anchoring must retain strict CNSA 2.0 dual-family checks');
   for (const key of ['callbackUrl', 'endpointUrl', 'siteUrl']) {
     if (args[key] !== undefined && !command.allowedUrls?.includes(args[key]))
       throw new Error(`An operator-owned URL binding is required for ${key}`);

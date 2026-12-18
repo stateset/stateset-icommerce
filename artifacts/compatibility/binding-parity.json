@@ -6991,9 +6991,9 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 57,
+      "exposedCount": 59,
       "applicableCount": 1269,
-      "coverage": 4.5,
+      "coverage": 4.6,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
         "commerce": {
@@ -7084,6 +7084,13 @@
             "get_stock"
           ]
         },
+        "kernel_audit": {
+          "coverage": 14.3,
+          "exposed": [
+            "anchor_pq_finality_checkpoint_json",
+            "list_pq_finality_checkpoints_json"
+          ]
+        },
         "lots": {
           "coverage": 5.7,
           "exposed": [
@@ -7161,9 +7168,9 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 86,
+      "exposedCount": 88,
       "applicableCount": 1269,
-      "coverage": 6.8,
+      "coverage": 6.9,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
         "commerce": {
@@ -7275,6 +7282,13 @@
             "reserve"
           ]
         },
+        "kernel_audit": {
+          "coverage": 14.3,
+          "exposed": [
+            "anchor_pq_finality_checkpoint_json",
+            "list_pq_finality_checkpoints_json"
+          ]
+        },
         "lots": {
           "coverage": 11.4,
           "exposed": [
@@ -7365,9 +7379,9 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 70,
+      "exposedCount": 72,
       "applicableCount": 1269,
-      "coverage": 5.5,
+      "coverage": 5.7,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
         "commerce": {
@@ -7458,6 +7472,13 @@
             "adjust",
             "create_item",
             "get_stock"
+          ]
+        },
+        "kernel_audit": {
+          "coverage": 14.3,
+          "exposed": [
+            "anchor_pq_finality_checkpoint_json",
+            "list_pq_finality_checkpoints_json"
           ]
         },
         "lots": {
@@ -7915,9 +7936,9 @@
       "evidence": "native reach: engine calls anywhere in the Rust layer",
       "engineBacked": true,
       "gated": false,
-      "exposedCount": 60,
+      "exposedCount": 62,
       "applicableCount": 1269,
-      "coverage": 4.7,
+      "coverage": 4.9,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
         "commerce": {
@@ -8008,6 +8029,13 @@
             "adjust",
             "create_item",
             "get_stock"
+          ]
+        },
+        "kernel_audit": {
+          "coverage": 14.3,
+          "exposed": [
+            "anchor_pq_finality_checkpoint_json",
+            "list_pq_finality_checkpoints_json"
           ]
         },
         "lots": {
@@ -8117,9 +8145,9 @@
       ]
     },
     "dotnet": {
-      "shared": 54,
+      "shared": 56,
       "referenceExposed": 1252,
-      "parity": 4.3,
+      "parity": 4.5,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8127,9 +8155,9 @@
       ]
     },
     "java": {
-      "shared": 83,
+      "shared": 85,
       "referenceExposed": 1252,
-      "parity": 6.6,
+      "parity": 6.8,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8137,9 +8165,9 @@
       ]
     },
     "kotlin": {
-      "shared": 67,
+      "shared": 69,
       "referenceExposed": 1252,
-      "parity": 5.4,
+      "parity": 5.5,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8163,9 +8191,9 @@
       "beyondReference": []
     },
     "swift": {
-      "shared": 57,
+      "shared": 59,
       "referenceExposed": 1252,
-      "parity": 4.6,
+      "parity": 4.7,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",

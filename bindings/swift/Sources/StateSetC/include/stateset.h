@@ -137,6 +137,31 @@ char *stateset_kernel_audit_verify_pq_finality_checkpoint(
     const char *checkpoint_json,
     const char *policy_json);
 
+char *stateset_kernel_audit_anchor_pq_finality_checkpoint(
+    StateSetHandle handle,
+    const char *checkpoint_json,
+    const char *policy_json,
+    const char *expected_checkpoint_sha384,
+    int strict_cnsa2);
+
+char *stateset_kernel_audit_list_pq_finality_checkpoints(
+    StateSetHandle handle,
+    int limit);
+
+char *stateset_kernel_audit_generate_mlkem1024_keypair(uint32_t kid);
+
+char *stateset_kernel_audit_encrypt_payload_cnsa2(
+    const char *payload_json,
+    const char *aad_params_json,
+    const char *recipients_json);
+
+char *stateset_kernel_audit_decrypt_payload_cnsa2(
+    const char *payload_encrypted_json,
+    const char *aad_hex,
+    uint32_t recipient_kid,
+    const char *pq_seed_hex,
+    const char *expected_plain_hash_hex);
+
 #ifdef __cplusplus
 }
 #endif

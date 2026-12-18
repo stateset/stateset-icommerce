@@ -2383,6 +2383,31 @@ class Crypto
     ): string {}
 
     /**
+     * Generate a CNSA 2.0 Level 5 FIPS 203 ML-KEM-1024 recipient keypair as JSON.
+     */
+    public static function generateMlkem1024Keypair(int $kid): string {}
+
+    /**
+     * Encrypt a JSON payload using CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM.
+     */
+    public static function encryptPayloadCnsa2(
+        string $payloadJson,
+        string $aadParamsJson,
+        string $recipientsJson
+    ): string {}
+
+    /**
+     * Decrypt a CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM payload JSON.
+     */
+    public static function decryptPayloadCnsa2(
+        string $payloadEncryptedJson,
+        string $aadHex,
+        int $recipientKid,
+        string $pqSeedHex,
+        string $expectedPlainHashHex
+    ): string {}
+
+    /**
      * Sign a verifiable state proof JSON with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
      *
      * @param string $proofJson JSON-encoded VerifiableStateProof

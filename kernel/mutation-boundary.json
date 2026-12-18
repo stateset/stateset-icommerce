@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:d4f47421f8995bf8dd995bc08c6295e0a56ed2eff0b605cb3ee738d007b00def",
+  "digest": "sha256:54224189b957c90c0afedff9b71dc6eb420369e83aee55d0269b37d3e21f3502",
   "counts": {
-    "total": 1079,
-    "readOnly": 555,
-    "mutations": 524,
-    "governed": 522,
+    "total": 1081,
+    "readOnly": 556,
+    "mutations": 525,
+    "governed": 523,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1881,6 +1881,15 @@
       "commandType": "receiving.put_away.assign"
     },
     {
+      "name": "audit_anchor_pq_finality",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.audit_anchor_pq_finality",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
       "name": "audit_export",
       "permission": "admin",
       "mutation": true,
@@ -1891,6 +1900,13 @@
     },
     {
       "name": "audit_export_state_proof",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "audit_list_pq_finality_checkpoints",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

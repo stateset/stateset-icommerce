@@ -33,9 +33,9 @@ describe('auditTools — store scoping', () => {
 // ---------------------------------------------------------------------------
 
 describe('auditTools — module exports', () => {
-  it('exports an array of 4 tools', () => {
+  it('exports an array of 9 tools', () => {
     assert.ok(Array.isArray(auditTools));
-    assert.equal(auditTools.length, 4);
+    assert.equal(auditTools.length, 9);
   });
 
   it('exports expected tool names', () => {
@@ -45,6 +45,11 @@ describe('auditTools — module exports', () => {
       'audit_summary',
       'audit_export',
       'audit_retention',
+      'audit_export_state_proof',
+      'audit_verify_state_proof',
+      'audit_verify_pq_finality',
+      'audit_list_pq_finality_checkpoints',
+      'audit_anchor_pq_finality',
     ]);
   });
 
@@ -74,12 +79,17 @@ describe('auditTools — module exports', () => {
     const byName = Object.fromEntries(auditTools.map((t) => [t.name, t]));
     assert.equal(byName['audit_query'].permission, 'read');
     assert.equal(byName['audit_summary'].permission, 'read');
+    assert.equal(byName['audit_export_state_proof'].permission, 'read');
+    assert.equal(byName['audit_verify_state_proof'].permission, 'read');
+    assert.equal(byName['audit_verify_pq_finality'].permission, 'read');
+    assert.equal(byName['audit_list_pq_finality_checkpoints'].permission, 'read');
   });
 
   it('admin tools have admin permission', () => {
     const byName = Object.fromEntries(auditTools.map((t) => [t.name, t]));
     assert.equal(byName['audit_export'].permission, 'admin');
     assert.equal(byName['audit_retention'].permission, 'admin');
+    assert.equal(byName['audit_anchor_pq_finality'].permission, 'admin');
   });
 });
 

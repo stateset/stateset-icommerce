@@ -528,6 +528,11 @@ export const TOOL_PERMISSIONS = {
   audit_summary: 'read',
   audit_export: 'admin',
   audit_retention: 'admin',
+  audit_export_state_proof: 'read',
+  audit_verify_state_proof: 'read',
+  audit_verify_pq_finality: 'read',
+  audit_list_pq_finality_checkpoints: 'read',
+  audit_anchor_pq_finality: 'admin',
 
   // Policy Engine
   evaluate_policy: 'read',

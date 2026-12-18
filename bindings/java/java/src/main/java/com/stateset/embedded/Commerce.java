@@ -294,6 +294,55 @@ public class Commerce implements AutoCloseable {
     }
 
     /**
+     * Verify and durably anchor a dual-family PQ hard-finality checkpoint into the store DB.
+     */
+    public String anchorPqFinalityCheckpoint(
+            String checkpointJson,
+            String policyJson,
+            String expectedCheckpointSha384,
+            boolean strictCnsa2) {
+        checkOpen();
+        return nativeAnchorPqFinalityCheckpoint(
+                nativePtr, checkpointJson, policyJson, expectedCheckpointSha384, strictCnsa2);
+    }
+
+    /**
+     * List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+     */
+    public String listPqFinalityCheckpoints(int limit) {
+        checkOpen();
+        return nativeListPqFinalityCheckpoints(nativePtr, limit);
+    }
+
+    /**
+     * Generate a CNSA 2.0 Level 5 FIPS 203 ML-KEM-1024 recipient keypair as JSON.
+     */
+    public static String generateMlKem1024Keypair(int kid) {
+        return nativeGenerateMlKem1024Keypair(kid);
+    }
+
+    /**
+     * Encrypt a JSON payload using CNSA 2.0 Level 5 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM.
+     */
+    public static String encryptPayloadCnsa2(
+            String payloadJson, String aadParamsJson, String recipientsJson) {
+        return nativeEncryptPayloadCnsa2(payloadJson, aadParamsJson, recipientsJson);
+    }
+
+    /**
+     * Decrypt a CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM payload JSON.
+     */
+    public static String decryptPayloadCnsa2(
+            String payloadEncryptedJson,
+            String aadHex,
+            int recipientKid,
+            String pqSeedHex,
+            String expectedPlainHashHex) {
+        return nativeDecryptPayloadCnsa2(
+                payloadEncryptedJson, aadHex, recipientKid, pqSeedHex, expectedPlainHashHex);
+    }
+
+    /**
      * Close the commerce instance and release native resources.
      */
     @Override
@@ -338,4 +387,20 @@ public class Commerce implements AutoCloseable {
             String quorumJson, String trustedPqcKeysJson, int requiredThreshold, String policy);
     private static native String nativeVerifyPqFinalityCheckpoint(
             String checkpointJson, String policyJson);
+    private static native String nativeAnchorPqFinalityCheckpoint(
+            long ptr,
+            String checkpointJson,
+            String policyJson,
+            String expectedCheckpointSha384,
+            boolean strictCnsa2);
+    private static native String nativeListPqFinalityCheckpoints(long ptr, int limit);
+    private static native String nativeGenerateMlKem1024Keypair(int kid);
+    private static native String nativeEncryptPayloadCnsa2(
+            String payloadJson, String aadParamsJson, String recipientsJson);
+    private static native String nativeDecryptPayloadCnsa2(
+            String payloadEncryptedJson,
+            String aadHex,
+            int recipientKid,
+            String pqSeedHex,
+            String expectedPlainHashHex);
 }

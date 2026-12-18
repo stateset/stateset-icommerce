@@ -670,4 +670,34 @@ internal static partial class NativeMethods
     internal static extern IntPtr stateset_kernel_audit_verify_pq_finality_checkpoint(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string checkpointJson,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_anchor_pq_finality_checkpoint(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string checkpointJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string policyJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? expectedCheckpointSha384,
+        int strictCnsa2);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_list_pq_finality_checkpoints(
+        IntPtr handle,
+        int limit);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_generate_mlkem1024_keypair(uint kid);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_encrypt_payload_cnsa2(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string payloadJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string aadParamsJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string recipientsJson);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr stateset_kernel_audit_decrypt_payload_cnsa2(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string payloadEncryptedJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string aadHex,
+        uint recipientKid,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string pqSeedHex,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string expectedPlainHashHex);
 }

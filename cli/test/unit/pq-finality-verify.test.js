@@ -18,14 +18,20 @@ import { readSyncStatus } from '../../src/sync/status.js';
 import {
   computePqFinalityDigestSha384 as verifyBinComputeDigestSha384,
   runVerifyCli,
+  verifyCnsa2PayloadOffline,
   verifyPqFinalityCheckpointOffline,
 } from '../../bin/stateset-verify.js';
 import { auditTools } from '../../src/tools/audit.js';
+import { prepareHostEffect } from '../../src/kernel-host-catalog.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 const GOLDEN_VECTOR_PATH = path.join(
   REPO_ROOT,
   'bindings/test-vectors/pq-finality-dual-family-v1.json',
+);
+const CNSA2_PAYLOAD_VECTOR_PATH = path.join(
+  REPO_ROOT,
+  'bindings/test-vectors/cnsa2-mlkem1024-payload-v1.json',
 );
 
 describe('Dual-family PQ hard finality (VES_PQ_FINALITY_SHA384_V1)', () => {
@@ -448,5 +454,175 @@ describe('Dual-family PQ hard finality (VES_PQ_FINALITY_SHA384_V1)', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('verifies CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM payload offline via stateset-verify and rejects downgrades', () => {
+    const vector = JSON.parse(fs.readFileSync(CNSA2_PAYLOAD_VECTOR_PATH, 'utf8'));
+
+    // 1. Offline API verifies & decrypts the shared golden vector
+    const ok = verifyCnsa2PayloadOffline(vector);
+    assert.equal(ok.valid, true, ok.errors.join('; '));
+    assert.equal(ok.profile, 'cnsa-2.0');
+    assert.equal(ok.kem, 'mlkem1024');
+    assert.equal(ok.kdf, 'HKDF-SHA384');
+    assert.equal(ok.aead, 'AES-256-GCM');
+    assert.equal(ok.decrypted, true);
+    assert.equal(ok.verifier_engine, 'native');
+
+    // 2. CLI --verify-cnsa2-payload succeeds with exit 0
+    const cliOk = runVerifyCli(['--verify-cnsa2-payload', CNSA2_PAYLOAD_VECTOR_PATH, '--json']);
+    assert.equal(cliOk.exitCode, 0, cliOk.stderr || cliOk.stdout);
+    const parsedOk = JSON.parse(cliOk.stdout);
+    assert.equal(parsedOk.valid, true);
+    assert.equal(parsedOk.decrypted, true);
+
+    // 3. Tampered AAD, downgraded KDF, and classical X25519 share all fail closed with exit 1
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-cnsa2-payload-'));
+    try {
+      const tamperedAad = structuredClone(vector);
+      tamperedAad.aad_params.entity_id = 'ord-cnsa2-tampered';
+      const tamperedPath = path.join(tmpDir, 'tampered-aad.json');
+      fs.writeFileSync(tamperedPath, JSON.stringify(tamperedAad, null, 2));
+      const resTampered = runVerifyCli(['--verify-cnsa2-payload', tamperedPath, '--json']);
+      assert.equal(resTampered.exitCode, 1);
+      assert.equal(JSON.parse(resTampered.stdout).valid, false);
+
+      const downgraded = structuredClone(vector);
+      downgraded.payload_encrypted.hpke.kdf = 'HKDF-SHA256';
+      const downgradedPath = path.join(tmpDir, 'downgraded-kdf.json');
+      fs.writeFileSync(downgradedPath, JSON.stringify(downgraded, null, 2));
+      const resDowngraded = runVerifyCli(['--verify-cnsa2-payload', downgradedPath, '--json']);
+      assert.equal(resDowngraded.exitCode, 1);
+      assert.ok(JSON.parse(resDowngraded.stdout).errors.some((e) => e.includes('HKDF-SHA384')));
+
+      const hybridShare = structuredClone(vector);
+      hybridShare.payload_encrypted.recipients[0].ephemeral_x25519_pk = 'aa'.repeat(32);
+      const hybridRes = verifyCnsa2PayloadOffline(hybridShare);
+      assert.equal(hybridRes.valid, false);
+      assert.ok(hybridRes.errors.some((e) => e.includes('forbidden classical X25519')));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('lists and durably anchors PQ finality checkpoints via governed MCP tools (preview, --apply, replay, and strict host boundary)', async () => {
+    const { Commerce } = await import('@stateset/embedded');
+    const vector = JSON.parse(fs.readFileSync(GOLDEN_VECTOR_PATH, 'utf8'));
+    const listTool = auditTools.find((t) => t.name === 'audit_list_pq_finality_checkpoints');
+    const anchorTool = auditTools.find((t) => t.name === 'audit_anchor_pq_finality');
+    assert.ok(listTool, 'audit_list_pq_finality_checkpoints must exist');
+    assert.ok(anchorTool, 'audit_anchor_pq_finality must exist');
+    assert.equal(listTool.permission, 'read');
+    assert.equal(anchorTool.permission, 'admin');
+
+    const commerce = new Commerce(':memory:');
+
+    // 1. Empty store returns zero anchored checkpoints
+    const empty = await listTool.handler({ commerce, params: { limit: 10 } });
+    assert.equal(empty.success, true);
+    assert.equal(empty.total, 0);
+    assert.equal(empty.finalized_sequence, 0);
+    assert.equal(empty.finalized_epoch, null);
+
+    // 2. Preview mode (allowApply=false) verifies without persisting
+    const preview = await anchorTool.handler({
+      commerce,
+      params: { checkpoint: vector },
+      allowApply: false,
+    });
+    assert.equal(preview.success, true);
+    assert.equal(preview.preview, true);
+    assert.equal(preview.anchored, false);
+    assert.equal(preview.verification.finalized, true);
+    const stillEmpty = await listTool.handler({ commerce, params: { limit: 10 } });
+    assert.equal(stillEmpty.total, 0);
+
+    // 3. Invalid lattice-only checkpoint fails closed even in preview mode
+    const latticeOnly = structuredClone(vector);
+    latticeOnly.checkpoint.attestations = [vector.checkpoint.attestations[0]];
+    const rejected = await anchorTool.handler({
+      commerce,
+      params: { checkpoint: latticeOnly },
+      allowApply: false,
+    });
+    assert.equal(rejected.success, false);
+    assert.equal(rejected.anchored, false);
+
+    // 4. --apply persists epoch #1 durably
+    const applied = await anchorTool.handler({
+      commerce,
+      params: { checkpoint: vector },
+      allowApply: true,
+    });
+    assert.equal(applied.success, true);
+    assert.equal(applied.anchored, true);
+    assert.equal(applied.idempotent_replay, false);
+    assert.equal(applied.record.epoch, 1);
+    assert.equal(applied.record.checkpoint_sha384, vector.expected_checkpoint_sha384);
+
+    // 5. Idempotent replay succeeds cleanly
+    const replay = await anchorTool.handler({
+      commerce,
+      params: { checkpoint: vector },
+      allowApply: true,
+    });
+    assert.equal(replay.success, true);
+    assert.equal(replay.anchored, true);
+    assert.equal(replay.idempotent_replay, true);
+
+    // 6. List tool reflects anchored checkpoint
+    const listed = await listTool.handler({ commerce, params: { limit: 10 } });
+    assert.equal(listed.success, true);
+    assert.equal(listed.total, 1);
+    assert.equal(listed.finalized_epoch, 1);
+    assert.equal(listed.finalized_sequence, 100);
+    assert.equal(listed.latest_checkpoint_sha384, vector.expected_checkpoint_sha384);
+
+    // 7. Strict kernel host boundary enforces CNSA 2.0 checks and confirms receipt summary
+    const kernelCtx = {
+      kernel: {
+        principal: {
+          id: 'operator:pq-auditor',
+          tenantId: vector.checkpoint.tenant_id,
+          capabilities: ['host.audit_anchor_pq_finality'],
+        },
+        policy: {
+          commands: {
+            'host.audit_anchor_pq_finality': {
+              required_capabilities: ['host.audit_anchor_pq_finality'],
+            },
+          },
+        },
+        storeId: vector.checkpoint.store_id,
+        hostEffects: {},
+      },
+      toolContext: { commerce },
+      toolDef: anchorTool,
+    };
+
+    await assert.rejects(
+      prepareHostEffect(
+        'audit_anchor_pq_finality',
+        { checkpoint: vector, strictCnsa2: false },
+        kernelCtx,
+      ),
+      /strict CNSA 2\.0 dual-family checks/,
+    );
+
+    const prepared = await prepareHostEffect(
+      'audit_anchor_pq_finality',
+      { checkpoint: vector },
+      kernelCtx,
+    );
+    const hostResult = await prepared.invoke(prepared.args, {
+      commandId: crypto.randomUUID(),
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const proof = prepared.proveResult(hostResult);
+    assert.equal(proof.confirmed, true);
+    assert.deepEqual(proof.summary, {
+      epoch: 1,
+      checkpoint_sha384: vector.expected_checkpoint_sha384,
+    });
   });
 });

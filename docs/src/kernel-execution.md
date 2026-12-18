@@ -5,8 +5,8 @@ commerce kernel contract adds a uniform control plane around them: a versioned
 command enters, policy and concurrency guards run, the domain mutation and its
 event commit atomically, and a machine-readable receipt leaves.
 
-Strict mode covers all 524 mutations in the MCP registry. Of those, 355 call
-native commands, 167 use named host commands, and two orchestrate governed
+Strict mode covers all 525 mutations in the MCP registry. Of those, 355 call
+native commands, 168 use named host commands, and two orchestrate governed
 steps for plans and replay. Each endpoint still limits the available tools by
 profile, operator policy and principal. External integrations require their
 configured drivers. Each host entry in the [generated boundary](../../kernel/mutation-boundary.json)

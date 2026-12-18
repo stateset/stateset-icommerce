@@ -406,6 +406,100 @@ public final class StateSetCommerce {
         defer { stateset_string_free(ptr) }
         return String(cString: ptr)
     }
+
+    /// Verify and durably anchor a dual-family PQ hard-finality checkpoint into the store DB.
+    public func anchorPqFinalityCheckpoint(
+        _ checkpointJSON: String,
+        policyJSON: String,
+        expectedCheckpointSha384: String? = nil,
+        strictCnsa2: Bool = false
+    ) throws -> String {
+        guard let handle = handle else {
+            throw StateSetError.invalidHandle
+        }
+        let ptr: UnsafeMutablePointer<CChar>?
+        if let expected = expectedCheckpointSha384 {
+            ptr = stateset_kernel_audit_anchor_pq_finality_checkpoint(
+                handle,
+                checkpointJSON,
+                policyJSON,
+                expected,
+                strictCnsa2 ? 1 : 0
+            )
+        } else {
+            ptr = stateset_kernel_audit_anchor_pq_finality_checkpoint(
+                handle,
+                checkpointJSON,
+                policyJSON,
+                nil,
+                strictCnsa2 ? 1 : 0
+            )
+        }
+        guard let resultPtr = ptr else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(resultPtr) }
+        return String(cString: resultPtr)
+    }
+
+    /// List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+    public func listPqFinalityCheckpoints(limit: Int32 = 200) throws -> String {
+        guard let handle = handle else {
+            throw StateSetError.invalidHandle
+        }
+        guard let ptr = stateset_kernel_audit_list_pq_finality_checkpoints(handle, limit) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Generate a CNSA 2.0 Level 5 FIPS 203 ML-KEM-1024 recipient keypair as JSON.
+    public static func generateMlKem1024Keypair(kid: UInt32) throws -> String {
+        guard let ptr = stateset_kernel_audit_generate_mlkem1024_keypair(kid) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Encrypt a JSON payload using CNSA 2.0 Level 5 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM.
+    public static func encryptPayloadCnsa2(
+        _ payloadJSON: String,
+        aadParamsJSON: String,
+        recipientsJSON: String
+    ) throws -> String {
+        guard let ptr = stateset_kernel_audit_encrypt_payload_cnsa2(
+            payloadJSON,
+            aadParamsJSON,
+            recipientsJSON
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    /// Decrypt a CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM payload JSON.
+    public static func decryptPayloadCnsa2(
+        _ payloadEncryptedJSON: String,
+        aadHex: String,
+        recipientKid: UInt32,
+        pqSeedHex: String,
+        expectedPlainHashHex: String
+    ) throws -> String {
+        guard let ptr = stateset_kernel_audit_decrypt_payload_cnsa2(
+            payloadEncryptedJSON,
+            aadHex,
+            recipientKid,
+            pqSeedHex,
+            expectedPlainHashHex
+        ) else {
+            throw StateSetError.nullPointer
+        }
+        defer { stateset_string_free(ptr) }
+        return String(cString: ptr)
+    }
 }
 
 /// StateSet error types

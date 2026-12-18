@@ -12946,6 +12946,7 @@ export type KernelHostCommandType =
   | 'host.agent_tick'
   | 'host.agent_trip_all_breakers'
   | 'host.agent_trip_breaker'
+  | 'host.audit_anchor_pq_finality'
   | 'host.audit_export'
   | 'host.audit_retention'
   | 'host.backup_database'

@@ -436,7 +436,7 @@ test('deployment inventory identifies every provider dependency and rejects unco
         (out[hostAdapterDelivery(name)] ??= []).push(name);
         return out;
       }, {});
-  assert.equal(groups.endpoint.length, 138);
+  assert.equal(groups.endpoint.length, 139);
   assert.equal(groups['bundled-provider'].length, 17);
   assert.equal(groups['operator-provider'].length, 12);
   for (const name of groups['operator-provider']) {

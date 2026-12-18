@@ -66,6 +66,7 @@ const direct = new Set([
   'a2a_quarantine_failed_webhooks',
   'a2a_purge_dlq',
   'a2a_replay_dlq_entry',
+  'audit_anchor_pq_finality',
   'audit_export',
   'audit_retention',
   'export_audit_trail',
@@ -193,6 +194,13 @@ export function localSummary(name, args, result) {
       break;
     case 'a2a_purge_dlq':
       if (Number.isSafeInteger(result.purged)) return { purged: result.purged };
+      break;
+    case 'audit_anchor_pq_finality':
+      if (result.anchored && result.record)
+        return {
+          epoch: result.record.epoch,
+          checkpoint_sha384: result.record.checkpoint_sha384,
+        };
       break;
     case 'audit_export':
       if (Number.isSafeInteger(result.exportedEntries)) return { entries: result.exportedEntries };

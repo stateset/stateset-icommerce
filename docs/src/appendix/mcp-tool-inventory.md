@@ -13,20 +13,20 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1097 |
+| Total tools | 1099 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 564 |
+| Read tools | 565 |
 | Write tools | 411 |
 | Delete tools | 20 |
-| Admin tools | 102 |
+| Admin tools | 103 |
 | Unknown permission | 0 |
 
 ## MCP Server Counts
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1079 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1081 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -47,7 +47,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | agent_runtime | 29 |
 | agentic | 15 |
 | analytics | 14 |
-| audit | 7 |
+| audit | 9 |
 | backorders | 20 |
 | carts | 30 |
 | catalog | 6 |
@@ -130,9 +130,9 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Permission | Tools |
 | --- | --- |
-| admin | 102 |
+| admin | 103 |
 | delete | 20 |
-| read | 564 |
+| read | 565 |
 | write | 411 |
 
 ## Tool Registry
@@ -381,8 +381,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `assess_wasm_connector_safety` | `stateset-commerce` | `connectors` | `read` |
 | `assign_pick_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `assign_put_away` | `stateset-commerce` | `receiving` | `write` |
+| `audit_anchor_pq_finality` | `stateset-commerce` | `audit` | `admin` |
 | `audit_export` | `stateset-commerce` | `audit` | `admin` |
 | `audit_export_state_proof` | `stateset-commerce` | `audit` | `read` |
+| `audit_list_pq_finality_checkpoints` | `stateset-commerce` | `audit` | `read` |
 | `audit_query` | `stateset-commerce` | `audit` | `read` |
 | `audit_retention` | `stateset-commerce` | `audit` | `admin` |
 | `audit_summary` | `stateset-commerce` | `audit` | `read` |

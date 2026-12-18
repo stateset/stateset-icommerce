@@ -44,12 +44,12 @@ described as supported for production. A binding moves up a tier by being added 
 | Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1252/1269 | 98.7% | reference |
 | Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1255/1269 | 98.9% | 100% |
 | Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1255/1269 | 98.9% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 57/1269 | 4.5% | 4.3% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 86/1269 | 6.8% | 6.6% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 70/1269 | 5.5% | 5.4% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1269 | 4.6% | 4.5% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1269 | 6.9% | 6.8% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1269 | 5.7% | 5.5% |
 | PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1269 | 14.7% | 14.7% |
 | Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1269 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 60/1269 | 4.7% | 4.6% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1269 | 4.9% | 4.7% |
 | WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1269 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
@@ -97,7 +97,7 @@ Cells are exposed / applicable engine methods.
 | `integration_mappings` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `inventory` | 17 | 0 | 17/17 | 17/17 | 17/17 | 3/17 | 8/17 | 3/17 | 8/17 | 0/17 | 3/17 | 0/17 |
 | `invoices` | 21 | 0 | 21/21 | 21/21 | 21/21 | 0/21 | 0/21 | 0/21 | 10/21 | 0/21 | 0/21 | 0/21 |
-| `kernel_audit` | 14 | 0 | 9/14 | 9/14 | 9/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 |
+| `kernel_audit` | 14 | 0 | 9/14 | 9/14 | 9/14 | 2/14 | 2/14 | 2/14 | 0/14 | 0/14 | 2/14 | 0/14 |
 | `lots` | 35 | 0 | 35/35 | 35/35 | 35/35 | 2/35 | 4/35 | 2/35 | 5/35 | 0/35 | 2/35 | 0/35 |
 | `loyalty` | 14 | 0 | 14/14 | 14/14 | 14/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 |
 | `maintenance` | 10 | 0 | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |

@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1097,
+  "totalTools": 1099,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1079
+      "count": 1081
     },
     {
       "name": "stateset-scaffold",
@@ -75,7 +75,7 @@
     },
     {
       "name": "audit",
-      "count": 7
+      "count": 9
     },
     {
       "name": "backorders",
@@ -389,7 +389,7 @@
   "permissions": [
     {
       "name": "admin",
-      "count": 102
+      "count": 103
     },
     {
       "name": "delete",
@@ -397,7 +397,7 @@
     },
     {
       "name": "read",
-      "count": 564
+      "count": 565
     },
     {
       "name": "write",
@@ -405,9 +405,9 @@
     }
   ],
   "permissionCounts": {
-    "admin": 102,
+    "admin": 103,
     "delete": 20,
-    "read": 564,
+    "read": 565,
     "write": 411
   },
   "tools": [
@@ -2590,6 +2590,15 @@
       "permission": "write"
     },
     {
+      "name": "audit_anchor_pq_finality",
+      "description": "Verify and durably anchor a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) into the store kernel audit chain. Preview-only by default; pass --apply to persist. Enforces strict CNSA 2.0 dual-family quorum, SHA-384 chain continuity, and equivocation protection.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__audit_anchor_pq_finality",
+      "policyDomain": "audit",
+      "permission": "admin"
+    },
+    {
       "name": "audit_export",
       "description": "Export the full audit log for compliance purposes. Returns all entries with metadata for external archival.",
       "serverName": "stateset-commerce",
@@ -2604,6 +2613,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__audit_export_state_proof",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
+      "name": "audit_list_pq_finality_checkpoints",
+      "description": "List durably anchored dual-family post-quantum hard-finality checkpoints (ML-DSA-87 + SLH-DSA-SHA2-128s) persisted in the store kernel audit chain, ordered from highest epoch descending.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__audit_list_pq_finality_checkpoints",
       "policyDomain": "audit",
       "permission": "read"
     },

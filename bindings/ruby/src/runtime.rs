@@ -421,6 +421,204 @@ fn crypto_verify_pq_finality_checkpoint(
     })
 }
 
+fn ruby_encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn ruby_decode_hex(raw: &str, field: &str) -> Result<Vec<u8>, Error> {
+    let s = raw.trim().strip_prefix("0x").unwrap_or_else(|| raw.trim());
+    if s.len() % 2 != 0 {
+        return Err(Error::new(
+            magnus::exception::arg_error(),
+            format!("{field} must have even hex length"),
+        ));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        let byte = u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| {
+            Error::new(magnus::exception::arg_error(), format!("{field} contains invalid hex"))
+        })?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+fn crypto_generate_mlkem1024_keypair(kid: i64) -> Result<String, Error> {
+    let kid_u32 = u32::try_from(kid).map_err(|_| {
+        Error::new(magnus::exception::arg_error(), "kid must be a non-negative u32 integer")
+    })?;
+    let kp = ::stateset_crypto::pqc::generate_agile_recipient_keypair(
+        kid_u32,
+        ::stateset_crypto::pqc::KemAlgorithm::MlKem1024,
+    )
+    .map_err(|e| Error::new(magnus::exception::runtime_error(), e.to_string()))?;
+    serde_json::to_string(&serde_json::json!({
+        "kid": kp.public.kid,
+        "algorithm": "mlkem1024",
+        "pq_public_key_hex": ruby_encode_hex(&kp.public.pq_public_key),
+        "pq_seed_hex": ruby_encode_hex(&kp.private.pq_seed),
+    }))
+    .map_err(|e| Error::new(magnus::exception::runtime_error(), e.to_string()))
+}
+
+fn crypto_encrypt_payload_cnsa2(
+    payload_json: String,
+    aad_params_json: String,
+    recipients_json: String,
+) -> Result<String, Error> {
+    let payload: serde_json::Value = serde_json::from_str(&payload_json).map_err(|e| {
+        Error::new(magnus::exception::arg_error(), format!("invalid payload JSON: {e}"))
+    })?;
+    let aad_in: serde_json::Value = serde_json::from_str(&aad_params_json).map_err(|e| {
+        Error::new(magnus::exception::arg_error(), format!("invalid aad_params JSON: {e}"))
+    })?;
+    let rec_list: Vec<serde_json::Value> = serde_json::from_str(&recipients_json).map_err(|e| {
+        Error::new(magnus::exception::arg_error(), format!("invalid recipients JSON: {e}"))
+    })?;
+
+    let mut recipients = Vec::with_capacity(rec_list.len());
+    for r in rec_list {
+        let kid =
+            u32::try_from(r["kid"].as_u64().ok_or_else(|| {
+                Error::new(magnus::exception::arg_error(), "missing recipient kid")
+            })?)
+            .map_err(|_| {
+                Error::new(magnus::exception::arg_error(), "recipient kid out of u32 range")
+            })?;
+        let alg_str = r["algorithm"].as_str().ok_or_else(|| {
+            Error::new(magnus::exception::arg_error(), "missing recipient algorithm")
+        })?;
+        let algorithm: ::stateset_crypto::pqc::KemAlgorithm = alg_str.parse().map_err(|e| {
+            Error::new(magnus::exception::arg_error(), format!("invalid KEM algorithm: {e}"))
+        })?;
+        let pq_public_key = ruby_decode_hex(
+            r["pq_public_key_hex"].as_str().ok_or_else(|| {
+                Error::new(magnus::exception::arg_error(), "missing pq_public_key_hex")
+            })?,
+            "pq_public_key_hex",
+        )?;
+        let x25519_public_key = match r["x25519_public_key_hex"].as_str() {
+            Some(h) if !h.trim().is_empty() => {
+                let arr: [u8; 32] =
+                    ruby_decode_hex(h, "x25519_public_key_hex")?.try_into().map_err(|_| {
+                        Error::new(
+                            magnus::exception::arg_error(),
+                            "x25519_public_key_hex must be 32 bytes",
+                        )
+                    })?;
+                Some(arr)
+            }
+            _ => None,
+        };
+        recipients.push(::stateset_crypto::pqc::AgileRecipientPublicKey {
+            kid,
+            algorithm,
+            x25519_public_key,
+            pq_public_key,
+        });
+    }
+
+    let get_str = |key: &str| -> Result<&str, Error> {
+        aad_in[key].as_str().ok_or_else(|| {
+            Error::new(magnus::exception::arg_error(), format!("missing aad_params.{key}"))
+        })
+    };
+    let ves_version = u32::try_from(aad_in["ves_version"].as_u64().unwrap_or(1))
+        .map_err(|_| Error::new(magnus::exception::arg_error(), "ves_version out of u32 range"))?;
+    let agent_key_id = u32::try_from(aad_in["agent_key_id"].as_u64().unwrap_or(1))
+        .map_err(|_| Error::new(magnus::exception::arg_error(), "agent_key_id out of u32 range"))?;
+    let zero_hash = [0u8; 32];
+    let aad_params = ::stateset_crypto::hash::PayloadAadParams {
+        ves_version,
+        tenant_id: get_str("tenant_id")?,
+        store_id: get_str("store_id")?,
+        event_id: get_str("event_id")?,
+        source_agent_id: get_str("source_agent_id")?,
+        agent_key_id,
+        entity_type: get_str("entity_type")?,
+        entity_id: get_str("entity_id")?,
+        event_type: get_str("event_type")?,
+        created_at: get_str("created_at")?,
+        payload_plain_hash: &zero_hash,
+    };
+    let encrypted =
+        ::stateset_crypto::pqc::encrypt_payload_cnsa2(&payload, &aad_params, &recipients)
+            .map_err(|e| Error::new(magnus::exception::arg_error(), e.to_string()))?;
+    let actual_aad =
+        ::stateset_crypto::hash::compute_payload_aad(&::stateset_crypto::hash::PayloadAadParams {
+            payload_plain_hash: &encrypted.payload_plain_hash,
+            ..aad_params
+        })
+        .map_err(|e| Error::new(magnus::exception::runtime_error(), e.to_string()))?;
+
+    serde_json::to_string(&serde_json::json!({
+        "algorithm": encrypted.algorithm.as_str(),
+        "profile": "cnsa-2.0",
+        "payload_encrypted": encrypted.payload_encrypted,
+        "payload_plain_hash_hex": ruby_encode_hex(&encrypted.payload_plain_hash),
+        "payload_cipher_hash_hex": ruby_encode_hex(&encrypted.payload_cipher_hash),
+        "payload_aad_hex": ruby_encode_hex(&actual_aad),
+    }))
+    .map_err(|e| Error::new(magnus::exception::runtime_error(), e.to_string()))
+}
+
+fn crypto_decrypt_payload_cnsa2(
+    payload_encrypted_json: String,
+    aad_hex: String,
+    recipient_kid: i64,
+    pq_seed_hex: String,
+    expected_plain_hash_hex: String,
+) -> Result<String, Error> {
+    let kid_u32 = u32::try_from(recipient_kid).map_err(|_| {
+        Error::new(magnus::exception::arg_error(), "recipient_kid must be a non-negative u32")
+    })?;
+    let payload_encrypted: serde_json::Value = serde_json::from_str(&payload_encrypted_json)
+        .map_err(|e| {
+            Error::new(
+                magnus::exception::arg_error(),
+                format!("invalid payload_encrypted JSON: {e}"),
+            )
+        })?;
+    let aad: [u8; 32] = ruby_decode_hex(&aad_hex, "aad_hex")?
+        .try_into()
+        .map_err(|_| Error::new(magnus::exception::arg_error(), "aad_hex must be 32 bytes"))?;
+    let plain_hash: [u8; 32] = ruby_decode_hex(
+        &expected_plain_hash_hex,
+        "expected_plain_hash_hex",
+    )?
+    .try_into()
+    .map_err(|_| {
+        Error::new(magnus::exception::arg_error(), "expected_plain_hash_hex must be 32 bytes")
+    })?;
+    let pq_seed = ruby_decode_hex(&pq_seed_hex, "pq_seed_hex")?;
+    if pq_seed.len() != 64 {
+        return Err(Error::new(
+            magnus::exception::arg_error(),
+            "ML-KEM-1024 pq_seed_hex must be 64 bytes",
+        ));
+    }
+    let priv_key = ::stateset_crypto::pqc::AgileRecipientPrivateKey {
+        algorithm: ::stateset_crypto::pqc::KemAlgorithm::MlKem1024,
+        x25519_private_key: None,
+        pq_seed,
+    };
+    let plain = ::stateset_crypto::pqc::decrypt_payload_cnsa2(
+        &payload_encrypted,
+        &aad,
+        kid_u32,
+        &priv_key,
+        &plain_hash,
+    )
+    .map_err(|e| Error::new(magnus::exception::arg_error(), e.to_string()))?;
+    serde_json::to_string(&plain)
+        .map_err(|e| Error::new(magnus::exception::runtime_error(), e.to_string()))
+}
+
 fn crypto_sign_state_proof_mldsa87_sha384(
     proof_json: String,
     signer_id: String,
@@ -1506,6 +1704,18 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     crypto_module.define_singleton_method(
         "verify_pq_finality_checkpoint",
         function!(crypto_verify_pq_finality_checkpoint, 2),
+    )?;
+    crypto_module.define_singleton_method(
+        "generate_mlkem1024_keypair",
+        function!(crypto_generate_mlkem1024_keypair, 1),
+    )?;
+    crypto_module.define_singleton_method(
+        "encrypt_payload_cnsa2",
+        function!(crypto_encrypt_payload_cnsa2, 3),
+    )?;
+    crypto_module.define_singleton_method(
+        "decrypt_payload_cnsa2",
+        function!(crypto_decrypt_payload_cnsa2, 5),
     )?;
     crypto_module.define_singleton_method(
         "sign_state_proof_mldsa87_sha384",

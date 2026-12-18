@@ -198,5 +198,40 @@ RSpec.describe StateSet::Crypto do
       expect(verdict['checkpoint_sha384']).to eq(vec['expected_checkpoint_sha384'])
       expect(verdict['verified_families']).to eq(['hash-based', 'module-lattice'])
     end
+
+    it 'decrypts shared CNSA 2.0 ML-KEM-1024 golden vector and round-trips live encryption' do
+      vec = JSON.parse(File.read(File.join(vectors_dir, 'cnsa2-mlkem1024-payload-v1.json')))
+      dec = JSON.parse(
+        StateSet::Crypto.decrypt_payload_cnsa2(
+          vec['payload_encrypted'].to_json,
+          vec['expected_payload_aad_hex'],
+          vec['recipient']['kid'],
+          vec['recipient']['pq_seed_hex'],
+          vec['expected_payload_plain_hash_hex']
+        )
+      )
+      expect(dec).to eq(vec['plaintext_payload'])
+
+      kp = JSON.parse(StateSet::Crypto.generate_mlkem1024_keypair(71))
+      expect(kp['algorithm']).to eq('mlkem1024')
+      enc = JSON.parse(
+        StateSet::Crypto.encrypt_payload_cnsa2(
+          { 'order_id' => 'ORD-RUBY-1024', 'total' => '55.00' }.to_json,
+          vec['aad_params'].to_json,
+          [{ 'kid' => 71, 'algorithm' => 'mlkem1024', 'pq_public_key_hex' => kp['pq_public_key_hex'] }].to_json
+        )
+      )
+      expect(enc['profile']).to eq('cnsa-2.0')
+      rt = JSON.parse(
+        StateSet::Crypto.decrypt_payload_cnsa2(
+          enc['payload_encrypted'].to_json,
+          enc['payload_aad_hex'],
+          71,
+          kp['pq_seed_hex'],
+          enc['payload_plain_hash_hex']
+        )
+      )
+      expect(rt['order_id']).to eq('ORD-RUBY-1024')
+    end
   end
 end
