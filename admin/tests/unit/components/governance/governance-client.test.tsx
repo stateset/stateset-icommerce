@@ -24,6 +24,7 @@ const exportGovernanceStateProof = vi.fn();
 const verifyGovernanceStateProof = vi.fn();
 const verifyGovernanceSignedCheckpoint = vi.fn();
 const verifyGovernancePqFinality = vi.fn();
+const verifyGovernanceCnsa2Payload = vi.fn();
 const listGovernancePqFinalityCheckpoints = vi.fn();
 const anchorGovernancePqFinalityCheckpoint = vi.fn();
 
@@ -39,6 +40,7 @@ vi.mock('@/app/actions/governance', () => ({
   verifyGovernanceSignedCheckpoint: (...args: unknown[]) =>
     verifyGovernanceSignedCheckpoint(...args),
   verifyGovernancePqFinality: (...args: unknown[]) => verifyGovernancePqFinality(...args),
+  verifyGovernanceCnsa2Payload: (...args: unknown[]) => verifyGovernanceCnsa2Payload(...args),
   listGovernancePqFinalityCheckpoints: (...args: unknown[]) =>
     listGovernancePqFinalityCheckpoints(...args),
   anchorGovernancePqFinalityCheckpoint: (...args: unknown[]) =>
@@ -451,6 +453,43 @@ describe('GovernanceClient', () => {
         }),
       );
       expect(screen.getByText(/Finalized Epoch #1 \(seq ≤ 100\)/i)).toBeInTheDocument();
+    });
+  });
+
+  it('switches to ML-KEM-1024 Payloads tab and inspects a CNSA 2.0 encrypted envelope', async () => {
+    mockOverview();
+    verifyGovernanceCnsa2Payload.mockResolvedValue({
+      valid: true,
+      profile: 'cnsa-2.0',
+      kem: 'mlkem1024',
+      kdf: 'HKDF-SHA384',
+      aead: 'AES-256-GCM',
+      recipientCount: 1,
+      decrypted: true,
+      verifierEngine: 'native',
+      aadHex: '7a9ca2b44dd0a56ffa4d5140d2b187d46bc300537abd19028e55ea61665f993f',
+      errors: [],
+    });
+
+    render(<GovernanceClient />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /ML-KEM-1024 Payloads/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /ML-KEM-1024 Payloads/i }));
+    fireEvent.change(screen.getByLabelText(/CNSA 2\.0 Encrypted Payload Envelope/i), {
+      target: { value: '{"enc_version":4,"profile":"cnsa-2.0"}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Inspect CNSA 2\.0 payload/i }));
+
+    await waitFor(() => {
+      expect(verifyGovernanceCnsa2Payload).toHaveBeenCalledWith({
+        documentJson: '{"enc_version":4,"profile":"cnsa-2.0"}',
+        seedHex: undefined,
+      });
+      expect(screen.getByText(/CNSA 2\.0 Envelope Valid/i)).toBeInTheDocument();
+      expect(screen.getByText(/Decrypted \(native\)/i)).toBeInTheDocument();
     });
   });
 });

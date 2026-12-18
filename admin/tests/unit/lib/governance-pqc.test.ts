@@ -5,7 +5,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computePqFinalityDigestSha384Admin,
+  computeVesPayloadAadHexAdmin,
   getGovernancePqcPosture,
+  verifyCnsa2PayloadOfflineAdmin,
   verifyPqFinalityOfflineAdmin,
   verifySignedCheckpointOfflineAdmin,
   verifyStateProofOfflineAdmin,
@@ -269,5 +271,59 @@ describe('governance-pqc offline verifier & CNSA 2.0 posture', () => {
     });
     expect(nonDualRes.finalized).toBe(false);
     expect(nonDualRes.errors.some((e) => e.includes('require_dual_family'))).toBe(true);
+  });
+
+  it('verifies and decrypts the golden CNSA 2.0 ML-KEM-1024 payload vector and rejects downgrades', () => {
+    const raw = readVector('cnsa2-mlkem1024-payload-v1.json');
+    const parsed = JSON.parse(raw) as {
+      aad_params: Record<string, unknown>;
+      expected_payload_plain_hash_hex: string;
+      expected_payload_aad_hex: string;
+      payload_encrypted: {
+        hpke: { kdf: string };
+        recipients: Array<Record<string, unknown>>;
+      };
+    };
+
+    const aadHex = computeVesPayloadAadHexAdmin(
+      parsed.aad_params,
+      parsed.expected_payload_plain_hash_hex,
+    );
+    expect(aadHex).toBe(parsed.expected_payload_aad_hex);
+
+    const ok = verifyCnsa2PayloadOfflineAdmin({ documentJson: raw });
+    expect(ok.valid).toBe(true);
+    expect(ok.profile).toBe('cnsa-2.0');
+    expect(ok.kem).toBe('mlkem1024');
+    expect(ok.kdf).toBe('HKDF-SHA384');
+    expect(ok.aead).toBe('AES-256-GCM');
+    expect(ok.recipientCount).toBe(1);
+    expect(ok.decrypted).toBe(true);
+    expect(['native', 'wasm']).toContain(ok.verifierEngine);
+    expect(ok.aadHex).toBe(parsed.expected_payload_aad_hex);
+    expect(ok.errors).toEqual([]);
+
+    // Tampered AAD must fail closed
+    const tamperedAad = structuredClone(parsed);
+    tamperedAad.aad_params.entity_id = 'ord-cnsa2-tampered';
+    const badAad = verifyCnsa2PayloadOfflineAdmin({ documentJson: JSON.stringify(tamperedAad) });
+    expect(badAad.valid).toBe(false);
+    expect(badAad.errors.some((e) => e.includes('expected_payload_aad_hex mismatch'))).toBe(true);
+
+    // KDF downgrade to HKDF-SHA256 must fail closed
+    const downgradedKdf = structuredClone(parsed);
+    downgradedKdf.payload_encrypted.hpke.kdf = 'HKDF-SHA256';
+    const badKdf = verifyCnsa2PayloadOfflineAdmin({ documentJson: JSON.stringify(downgradedKdf) });
+    expect(badKdf.valid).toBe(false);
+    expect(badKdf.errors.some((e) => e.includes('HKDF-SHA384'))).toBe(true);
+
+    // Classical X25519 share under cnsa-2.0 must fail closed
+    const hybridShare = structuredClone(parsed);
+    hybridShare.payload_encrypted.recipients[0].ephemeral_x25519_pk = 'aa'.repeat(32);
+    const badHybrid = verifyCnsa2PayloadOfflineAdmin({
+      documentJson: JSON.stringify(hybridShare),
+    });
+    expect(badHybrid.valid).toBe(false);
+    expect(badHybrid.errors.some((e) => e.includes('forbidden classical X25519'))).toBe(true);
   });
 });
