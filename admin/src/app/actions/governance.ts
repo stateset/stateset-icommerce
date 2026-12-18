@@ -19,6 +19,7 @@ import { isPositiveDecimal } from '@/lib/finance/decimal';
 import {
   getGovernancePqcPosture,
   parseSecurityPolicy,
+  verifyCnsa2PayloadOfflineAdmin,
   verifyPqFinalityOfflineAdmin,
   verifySignedCheckpointOfflineAdmin,
   verifyStateProofOfflineAdmin,
@@ -26,6 +27,7 @@ import {
 import type {
   AnchorPqFinalityInput,
   AnchorPqFinalityOutput,
+  Cnsa2PayloadVerificationOutput,
   GovernanceBudgetCommitment,
   GovernanceBudgetSummary,
   GovernanceOverview,
@@ -37,6 +39,7 @@ import type {
   ProvisionBudgetResult,
   SignedCheckpointVerificationOutput,
   StateProofVerificationOutput,
+  VerifyCnsa2PayloadInput,
   VerifyPqFinalityInput,
   VerifySignedCheckpointInput,
   VerifyStateProofInput,
@@ -157,6 +160,24 @@ export async function verifyGovernancePqFinality(
     checkpointJson,
     policyJson: input.policyJson?.trim() || undefined,
     enforceStrictDualFamily: input.enforceStrictDualFamily,
+  });
+}
+
+export async function verifyGovernanceCnsa2Payload(
+  input: VerifyCnsa2PayloadInput,
+): Promise<Cnsa2PayloadVerificationOutput> {
+  await requireAdminSession();
+  const documentJson = requireNonEmpty(input.documentJson, 'documentJson');
+  if (
+    input.recipientKid !== undefined &&
+    (!Number.isInteger(input.recipientKid) || input.recipientKid < 0)
+  ) {
+    throw AppError.validationError('recipientKid must be a non-negative integer');
+  }
+  return verifyCnsa2PayloadOfflineAdmin({
+    documentJson,
+    seedHex: input.seedHex?.trim() || undefined,
+    recipientKid: input.recipientKid,
   });
 }
 

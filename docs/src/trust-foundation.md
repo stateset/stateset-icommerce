@@ -1,7 +1,7 @@
 # Trust Foundation
 
 Status: active repo policy
-Last reviewed: 2026-09-05
+Last reviewed: 2026-12-18
 Applies to: `stateset-icommerce` and the adjacent trilogy repos referenced from this workspace
 
 This document is the canonical trust inventory for this repository.
@@ -71,11 +71,23 @@ The remaining [release gates](kernel-release-gates.md) are explicit.
 
 The current PQC specification is explicit about this boundary:
 
-- `pq soft finality` is defined.
-- `classical hard finality` is defined.
-- `pq hard finality` is not yet defined.
+- `pq soft finality` is implemented across VES sync, receipts, and store state proofs.
+- `classical hard finality` is documented for adjacent EVM L2 anchoring repos (`set`).
+- **In-repo dual-family `pq hard finality` (`VES_PQ_FINALITY_SHA384_V1`)** is implemented in `stateset-crypto::pq_finality`, automatically verified & ingested by Rust and CLI `stateset-sync`, durably anchored in SQLite (`126_kernel_pq_finality_checkpoints.sql`) and PostgreSQL (`135_kernel_pq_finality_checkpoints.sql`), exposed via HTTP (`GET/POST /api/v1/kernel/pq-finality/checkpoints`), Admin `/governance`, and governed MCP tools (`audit_verify_pq_finality`, `audit_list_pq_finality_checkpoints`, `audit_anchor_pq_finality`), and verified offline by Node `stateset-verify` and Python `verify_audit_bundle.py`.
+- **External public EVM L2 anchoring** in the adjacent `set` settlement repository remains classical (`secp256k1`); never conflate EVM L2 anchoring with in-repo dual-family PQ witness finality.
 
-That means the stack can make a truthful PQ migration claim only up to the soft-finality boundary today.
+### CNSA 2.0 & Dual-Family PQ Hard Finality Operational Runbook
+
+1. **Inspect live cryptographic posture (CBOM):**
+   `node cli/bin/stateset-verify.js --crypto-inventory --cnsa2-strict --json` (targets `100/100 (A+)`, `8/8` CNSA 2.0 controls; full walkthrough via `npm run test:cnsa2-strict`).
+2. **Verify offline `SHA-384` store state proofs and M-of-N PQC quorums:**
+   `node cli/bin/stateset-verify.js --verify-quorum-state-proof <file.json> --trusted-pqc-keys <keys.json> --threshold <M> --security-policy cnsa2_strict --json`.
+3. **Verify and durably anchor a dual-family PQ hard finality checkpoint:**
+   - Offline check (Node or Python): `node cli/bin/stateset-verify.js --verify-pq-finality <checkpoint.json> --json` or `python3 examples/verify-python/verify_audit_bundle.py --verify-pq-finality <checkpoint.json> --json`.
+   - Governed MCP / Admin / HTTP anchoring: preview first (default), then apply with `audit_anchor_pq_finality` (`host.audit_anchor_pq_finality`, `--apply`, strict CNSA 2.0 dual-family enforcement cannot be disabled in strict kernel mode), `POST /api/v1/kernel/pq-finality/checkpoints`, or Admin `/governance` → **Dual-Family PQ Hard Finality**.
+   - Automatic sync ingestion: configure `pqFinalityPolicy` on `stateset-sync`; `pull()` verifies every epoch checkpoint fail-closed and enforces SHA-384 chain continuity and equivocation protection.
+4. **Inspect `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` encrypted payloads offline:**
+   `node cli/bin/stateset-verify.js --verify-cnsa2-payload <envelope.json> [--seed-hex <128-hex>] --json` or `python3 examples/verify-python/verify_audit_bundle.py --verify-cnsa2-payload <envelope.json> [--seed-hex <128-hex>] --json` (or Admin `/governance` → **ML-KEM-1024 Payloads**). Enforces `enc_version=4`, `profile="cnsa-2.0"`, 1568-byte ML-KEM-1024 ciphertexts, `HKDF-SHA384`, and `VES_PAYLOAD_AAD_V1` integrity while rejecting X25519 shares and KDF downgrades.
 
 ## Residual Classical Dependencies
 
@@ -114,8 +126,8 @@ The original compatibility contract continues to govern the published `v1.x` lin
 
 | Area | Status | Evidence in or from this repo | What is still missing |
 |------|--------|-------------------------------|-----------------------|
-| PQC control-plane, transport & CNSA 2.0 | implemented; in-repo CBOM scores `84/100` with 8 open CNSA 2.0 exclusivity gaps | `stateset-crypto` (`ML-DSA-87`, `ML-KEM-1024`, `HKDF-SHA384`, `SHA-384`, RFC 8554 `LMS-SHA256`, `SLH-DSA-SHA2-128s`, `PqFinalityCheckpoint`), `rustls` + `aws-lc-rs` (`MLKEM1024` + `TLS13_AES_256_GCM_SHA384`), PQ Caddy ingress, `cnsa-2.0` sync profile, `ML-DSA-87` on `x402`, `EconomicReceipt`, `KernelPolicy`, OAuth/DPoP, `sha384-jcs-v1` Node/Python verifiers, `stateset-pqc-sign` (`ML-DSA-87` + `LMS`), and `stateset-verify --crypto-inventory` CBOM | external public EVM L2 chain anchoring (`secp256k1` in adjacent `set` repo), operator provisioning of live offline LMS/ML-DSA-87 release keys, stable upstream `slh-dsa` crate release |
-| Finality model | documented | `docs/PQC_INITIAL_SPEC.md` and trilogy docs distinguish soft vs hard finality | `pq hard finality` definition and deployment plan |
+| PQC control-plane, transport & CNSA 2.0 | implemented; in-repo strict CBOM scores `100/100 (A+)` (`8/8` controls complete under `--cnsa2-strict`) | `stateset-crypto` (`ML-DSA-87`, `ML-KEM-1024`, `HKDF-SHA384`, `SHA-384`, RFC 8554 `LMS-SHA256`, `SLH-DSA-SHA2-128s`, `PqFinalityCheckpoint`), `rustls` + `aws-lc-rs` (`MLKEM1024` + `TLS13_AES_256_GCM_SHA384`), PQ Caddy ingress, `cnsa-2.0` sync profile, full-SHA384 PQC state proofs & quorums, `ML-KEM-1024` across all 10 bindings, `stateset-verify` + Python offline verifiers, Admin `/governance` PQC & ML-KEM-1024 console, and CI CNSA 2.0 conformance gate (`npm run test:cnsa2-strict`) | external public EVM L2 chain anchoring (`secp256k1` in adjacent `set` repo), operator provisioning of live offline LMS/ML-DSA-87 release keys, stable upstream `slh-dsa` crate release |
+| Finality model | implemented in-repo (`VES_PQ_FINALITY_SHA384_V1`); external EVM bridge open | dual-family `PqFinalityCheckpoint` (`ML-DSA-87` + `LMS-SHA256`/`SLH-DSA-SHA2-128s`), automatic Rust/CLI sync ingestion, durable SQLite/PostgreSQL anchoring, `GET/POST /api/v1/kernel/pq-finality/checkpoints`, Admin timeline, and governed `audit_anchor_pq_finality` MCP tool | external public EVM L2 PQ settlement bridge in adjacent `set` repo |
 | Security disclosure process | implemented in this repo | `SECURITY.md` defines reporting channel and response targets | public advisory index, CVE process, bug bounty |
 | Independent security audits | open gap | no public third-party audit reports are linked from this repo | published audit reports and remediation tracking |
 | General mutation auditing | partial | governed receipt chains and domain facts; transaction-bound customer lifecycle/address facts on both backends; opt-in SQLite `audit_log` helper and required atomic auditing for operator receipt resolution; coverage: `docs/MUTATION_AUDIT_COVERAGE.md` | drain the remaining mutation-fact backlog with backend-specific rollback and payload tests; a zero audit-failure counter does not prove complete coverage |
@@ -152,7 +164,7 @@ The operating rule from this point forward is:
 These are defensible claims today:
 
 - strong embedded commerce engineering in a multi-crate Rust workspace with broad bindings coverage;
-- documented PQ migration strategy with explicit residual classical dependencies;
+- end-to-end CNSA 2.0 strict-mode PQC posture (`100/100 A+` CBOM) including `ML-KEM-1024` confidentiality across all 10 bindings, verifiable `SHA-384` store state proofs & M-of-N PQC quorums, and in-repo dual-family PQ hard finality (`VES_PQ_FINALITY_SHA384_V1`) with explicit scoping of classical external EVM L2 anchoring;
 - observability primitives, benchmark harnesses, and deployment assets present in-repo;
 - A2A identity, discovery, and reputation primitives in code;
 - operator-owned economic agent identities and tiered authority compiled into
@@ -171,7 +183,7 @@ These are defensible claims today:
 
 These are not yet defensible as shipped, globally trustworthy claims:
 
-- PQ hard finality
+- public EVM L2 post-quantum on-chain settlement finality (external `set` chain remains classical `secp256k1`)
 - end-to-end formal verification of the commerce engine
 - public third-party audit coverage
 - SOC 2 readiness or hosted control assurance
@@ -183,12 +195,12 @@ These are not yet defensible as shipped, globally trustworthy claims:
 1. Publish third-party audit scope, reports, and remediation history.
 2. Turn benchmark and observability scaffolding into public operating evidence.
 3. Split A2A into a standalone normative spec with conformance tests.
-4. Define and publish the `pq hard finality` design before making institutional-grade PQ claims.
+4. Bridge external `set` EVM L2 anchoring to post-quantum settlement once L2 verification precompiles are live.
 5. Replace hand-maintained tool-count marketing with generated inventories.
 
 ## Non-Negotiable Selling Rules
 
-- Do not claim `pq hard finality`.
+- Distinguish in-repo dual-family PQ witness hard finality (`VES_PQ_FINALITY_SHA384_V1`) from external public EVM L2 anchoring; never claim classical EVM anchoring is post-quantum.
 - Name the exact checked models and theorems when claiming formal results;
   do not claim that the whole engine or its Rust code has been proved.
 - Do not claim public audit coverage until reports are linked.

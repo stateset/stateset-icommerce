@@ -234,3 +234,25 @@ export interface AnchorPqFinalityOutput {
   verification: PqFinalityVerificationOutput;
   record: AnchoredPqFinalityCheckpoint | null;
 }
+
+export interface VerifyCnsa2PayloadInput {
+  /** CNSA 2.0 encrypted payload (`payload_encrypted`) or conformance vector JSON. */
+  documentJson: string;
+  /** Optional 128-hex (64-byte) ML-KEM-1024 recipient seed for cryptographic decryption. */
+  seedHex?: string;
+  /** Optional recipient key id override. */
+  recipientKid?: number;
+}
+
+export interface Cnsa2PayloadVerificationOutput {
+  valid: boolean;
+  profile: string | null;
+  kem: string | null;
+  kdf: string | null;
+  aead: string | null;
+  recipientCount: number;
+  decrypted: boolean;
+  verifierEngine: 'native' | 'wasm' | 'structural';
+  aadHex: string | null;
+  errors: string[];
+}

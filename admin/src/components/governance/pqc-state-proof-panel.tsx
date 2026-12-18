@@ -12,12 +12,14 @@ import {
   exportGovernanceStateProof,
   getGovernancePqcPostureAction,
   listGovernancePqFinalityCheckpoints,
+  verifyGovernanceCnsa2Payload,
   verifyGovernancePqFinality,
   verifyGovernanceSignedCheckpoint,
   verifyGovernanceStateProof,
 } from '@/app/actions/governance';
 import type {
   AnchorPqFinalityOutput,
+  Cnsa2PayloadVerificationOutput,
   GovernancePqcPosture,
   PqFinalityTimelineSummary,
   PqFinalityVerificationOutput,
@@ -54,9 +56,9 @@ const POLICY_OPTIONS: Array<{
 ];
 
 export function PqcStateProofPanel() {
-  const [activeTab, setActiveTab] = useState<'state-proof' | 'checkpoint' | 'pq-finality'>(
-    'state-proof',
-  );
+  const [activeTab, setActiveTab] = useState<
+    'state-proof' | 'checkpoint' | 'pq-finality' | 'cnsa2-payload'
+  >('state-proof');
   const [posture, setPosture] = useState<GovernancePqcPosture | null>(null);
   const [policy, setPolicy] = useState<StateProofSecurityPolicy>('cnsa2_strict');
   const [storeId, setStoreId] = useState('');
@@ -86,6 +88,13 @@ export function PqcStateProofPanel() {
   const [finalityResult, setFinalityResult] = useState<PqFinalityVerificationOutput | null>(null);
   const [anchorOutcome, setAnchorOutcome] = useState<AnchorPqFinalityOutput | null>(null);
   const [finalityTimeline, setFinalityTimeline] = useState<PqFinalityTimelineSummary | null>(null);
+
+  // CNSA 2.0 ML-KEM-1024 payload inspector state
+  const [kemPayloadJson, setKemPayloadJson] = useState('');
+  const [kemSeedHex, setKemSeedHex] = useState('');
+  const [verifyingKem, setVerifyingKem] = useState(false);
+  const [kemError, setKemError] = useState<string | null>(null);
+  const [kemResult, setKemResult] = useState<Cnsa2PayloadVerificationOutput | null>(null);
 
   const refreshFinalityTimeline = async () => {
     try {
@@ -221,6 +230,23 @@ export function PqcStateProofPanel() {
     }
   };
 
+  const handleVerifyCnsa2Payload = async () => {
+    if (!kemPayloadJson.trim()) return;
+    setVerifyingKem(true);
+    setKemError(null);
+    try {
+      const output = await verifyGovernanceCnsa2Payload({
+        documentJson: kemPayloadJson,
+        seedHex: kemSeedHex.trim() || undefined,
+      });
+      setKemResult(output);
+    } catch (err) {
+      setKemError(err instanceof Error ? err.message : 'CNSA 2.0 payload inspection failed');
+    } finally {
+      setVerifyingKem(false);
+    }
+  };
+
   const activePolicyMeta = POLICY_OPTIONS.find((item) => item.value === policy);
 
   return (
@@ -332,6 +358,19 @@ export function PqcStateProofPanel() {
           >
             Dual-Family PQ Hard Finality
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'cnsa2-payload'}
+            onClick={() => setActiveTab('cnsa2-payload')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === 'cnsa2-payload'
+                ? 'bg-ds-accent/15 text-ds-accent'
+                : 'text-ds-muted-foreground hover:text-ds-foreground'
+            }`}
+          >
+            ML-KEM-1024 Payloads
+          </button>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
@@ -394,12 +433,20 @@ export function PqcStateProofPanel() {
                 className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
               />
             </div>
-          ) : (
+          ) : activeTab === 'pq-finality' ? (
             <div className="rounded-lg border border-ds-border bg-ds-muted/30 p-2.5 text-[11px] text-ds-muted-foreground">
               <span className="font-medium text-ds-foreground">VES_PQ_FINALITY_SHA384_V1</span>
               <p className="mt-0.5">
                 Requires independent FIPS 204 <code>ML-DSA-87</code> (module-lattice) + FIPS 205{' '}
                 <code>SLH-DSA-SHA2-128s</code> (hash-based) witnesses.
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-ds-border bg-ds-muted/30 p-2.5 text-[11px] text-ds-muted-foreground">
+              <span className="font-medium text-ds-foreground">FIPS 203 Level 5 CNSA 2.0</span>
+              <p className="mt-0.5">
+                Enforces <code>ML-KEM-1024</code> (1568-byte CT) + <code>HKDF-SHA384</code> +{' '}
+                <code>AES-256-GCM</code>; rejects X25519 shares &amp; KDF downgrades.
               </p>
             </div>
           )}
@@ -750,6 +797,89 @@ export function PqcStateProofPanel() {
                 </p>
               )}
             </div>
+          </>
+        ) : activeTab === 'cnsa2-payload' ? (
+          <>
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-kem-payload-json"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                CNSA 2.0 Encrypted Payload Envelope or Conformance Vector JSON (
+                <code>ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM</code>)
+              </label>
+              <textarea
+                id="pqc-kem-payload-json"
+                rows={5}
+                value={kemPayloadJson}
+                onChange={(event) => setKemPayloadJson(event.target.value)}
+                placeholder='Paste a payload_encrypted JSON object or bindings/test-vectors/cnsa2-mlkem1024-payload-v1.json…'
+                className="w-full rounded-lg border border-ds-border bg-ds-background p-2.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="pqc-kem-seed-hex"
+                className="block text-xs font-medium text-ds-muted-foreground"
+              >
+                Optional 64-Byte ML-KEM-1024 Recipient Seed (128 hex chars — enables native/WASM
+                decryption; never persisted)
+              </label>
+              <input
+                id="pqc-kem-seed-hex"
+                type="password"
+                autoComplete="off"
+                value={kemSeedHex}
+                onChange={(event) => setKemSeedHex(event.target.value)}
+                placeholder="Optional 128-hex ML-KEM-1024 seed (auto-read from conformance vectors)"
+                className="w-full rounded-lg border border-ds-border bg-ds-background px-2.5 py-1.5 font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                size="sm"
+                disabled={!kemPayloadJson.trim() || verifyingKem}
+                onClick={() => void handleVerifyCnsa2Payload()}
+              >
+                <ShieldCheckIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                {verifyingKem ? 'Inspecting…' : 'Inspect CNSA 2.0 payload'}
+              </Button>
+              {kemError && <span className="text-xs text-ds-status-error">{kemError}</span>}
+            </div>
+
+            {kemResult && (
+              <div
+                role="status"
+                className="space-y-2 rounded-lg border border-ds-border bg-ds-muted/20 p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={kemResult.valid ? 'success' : 'danger'}>
+                    {kemResult.valid ? 'CNSA 2.0 Envelope Valid' : 'Envelope Rejected'}
+                  </Badge>
+                  {kemResult.kem && <Badge variant="accent">{kemResult.kem}</Badge>}
+                  {kemResult.kdf && <Badge variant="accent">{kemResult.kdf}</Badge>}
+                  {kemResult.aead && <Badge variant="accent">{kemResult.aead}</Badge>}
+                  <Badge variant={kemResult.decrypted ? 'success' : 'accent'}>
+                    {kemResult.decrypted
+                      ? `Decrypted (${kemResult.verifierEngine})`
+                      : `Structural (${kemResult.verifierEngine})`}
+                  </Badge>
+                </div>
+                <p className="font-mono text-ds-muted-foreground">
+                  Recipients: {kemResult.recipientCount} · Profile: {kemResult.profile ?? '—'} ·
+                  VES AAD: {shortDigest(kemResult.aadHex)}
+                </p>
+                {kemResult.errors.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-ds-status-error">
+                    {kemResult.errors.map((errMsg, idx) => (
+                      <li key={`${idx}-${errMsg}`}>{errMsg}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </>
         ) : null}
       </CardContent>

@@ -14,12 +14,14 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type {
+  Cnsa2PayloadVerificationOutput,
   GovernancePqcPosture,
   PqFinalityVerificationOutput,
   PqcVerifierEngine,
   SignedCheckpointVerificationOutput,
   StateProofSecurityPolicy,
   StateProofVerificationOutput,
+  VerifyCnsa2PayloadInput,
   VerifyPqFinalityInput,
   VerifySignedCheckpointInput,
   VerifyStateProofInput,
@@ -66,9 +68,23 @@ interface NativePqcModule {
     edPk: Buffer | null,
     pqPk: Buffer,
   ) => boolean;
+  vesCnsa2DecryptPayload?: (
+    payloadEncryptedJson: string,
+    aad: Buffer,
+    recipientKid: number,
+    recipientKey: { algorithm: string; pqSeed: Buffer },
+    expectedPlainHash: Buffer,
+  ) => string;
 }
 
 interface WasmPqcModule {
+  decryptPayloadCnsa2?: (
+    payloadEncryptedJson: string,
+    aadHex: string,
+    recipientKid: number,
+    pqSeedHex: string,
+    expectedPlainHashHex: string,
+  ) => string;
   verifySignedStateProofWithPolicy?: (
     signedJson: string,
     trustedKeyJson: string,
@@ -1808,6 +1824,260 @@ export function verifyPqFinalityOfflineAdmin(
     verifiedWitnesses: sortedWitnesses,
     verifiedFamilies: sortedFamilies,
     rejectedAttestations,
+    errors,
+  };
+}
+
+function encodeU32BE(n: number): Buffer {
+  const buf = Buffer.alloc(4);
+  buf.writeUInt32BE(n >>> 0, 0);
+  return buf;
+}
+
+function encodeLenPrefixedUtf8(str: string): Buffer {
+  const bytes = Buffer.from(str, 'utf8');
+  return Buffer.concat([encodeU32BE(bytes.length), bytes]);
+}
+
+function uuidTo16Bytes(value: unknown, label: string): Buffer {
+  const clean = typeof value === 'string' ? value.replace(/-/g, '') : '';
+  if (!/^[0-9a-fA-F]{32}$/.test(clean)) {
+    throw new Error(`Invalid UUID for ${label}: ${String(value)}`);
+  }
+  return Buffer.from(clean, 'hex');
+}
+
+export function computeVesPayloadAadHexAdmin(
+  aadParams: UnknownRecord,
+  plainHashHex: string,
+): string {
+  const plainHash = Buffer.from(plainHashHex.replace(/^0x/i, ''), 'hex');
+  if (plainHash.length !== 32) {
+    throw new Error(`payload_plain_hash must be 32 bytes, got ${plainHash.length}`);
+  }
+  const h = createHash('sha256');
+  h.update(Buffer.from('VES_PAYLOAD_AAD_V1', 'ascii'));
+  h.update(encodeU32BE(Number(aadParams.ves_version ?? aadParams.vesVersion ?? 1)));
+  h.update(uuidTo16Bytes(aadParams.tenant_id ?? aadParams.tenantId, 'tenant_id'));
+  h.update(uuidTo16Bytes(aadParams.store_id ?? aadParams.storeId, 'store_id'));
+  h.update(uuidTo16Bytes(aadParams.event_id ?? aadParams.eventId, 'event_id'));
+  h.update(uuidTo16Bytes(aadParams.source_agent_id ?? aadParams.sourceAgentId, 'source_agent_id'));
+  h.update(encodeU32BE(Number(aadParams.agent_key_id ?? aadParams.agentKeyId ?? 1)));
+  h.update(encodeLenPrefixedUtf8(String(aadParams.entity_type ?? aadParams.entityType ?? '')));
+  h.update(encodeLenPrefixedUtf8(String(aadParams.entity_id ?? aadParams.entityId ?? '')));
+  h.update(encodeLenPrefixedUtf8(String(aadParams.event_type ?? aadParams.eventType ?? '')));
+  h.update(encodeLenPrefixedUtf8(String(aadParams.created_at ?? aadParams.createdAt ?? '')));
+  h.update(plainHash);
+  return h.digest('hex');
+}
+
+/**
+ * Offline CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM`
+ * payload envelope inspector and verifier for Admin `/governance`.
+ *
+ * Enforces strict CNSA 2.0 invariants, validates 1568-byte ML-KEM-1024 ciphertexts,
+ * rejects classical X25519 shares and KDF downgrades, recomputes `VES_PAYLOAD_AAD_V1`,
+ * and cryptographically decrypts + compares canonical plaintext via native/WASM when
+ * a 64-byte recipient seed is available.
+ */
+export function verifyCnsa2PayloadOfflineAdmin(
+  input: VerifyCnsa2PayloadInput,
+): Cnsa2PayloadVerificationOutput {
+  const errors: string[] = [];
+  let doc: UnknownRecord;
+  try {
+    const parsed = JSON.parse(input.documentJson) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Input must be a JSON object');
+    }
+    doc = parsed as UnknownRecord;
+  } catch (err) {
+    return {
+      valid: false,
+      profile: null,
+      kem: null,
+      kdf: null,
+      aead: null,
+      recipientCount: 0,
+      decrypted: false,
+      verifierEngine: 'structural',
+      aadHex: null,
+      errors: [err instanceof Error ? err.message : 'Invalid JSON input'],
+    };
+  }
+
+  const envelope =
+    doc.payload_encrypted && typeof doc.payload_encrypted === 'object'
+      ? (doc.payload_encrypted as UnknownRecord)
+      : doc;
+  const hpke =
+    envelope.hpke && typeof envelope.hpke === 'object' ? (envelope.hpke as UnknownRecord) : {};
+  const recipients = Array.isArray(envelope.recipients)
+    ? (envelope.recipients as UnknownRecord[])
+    : [];
+
+  if (envelope.enc_version !== 4) {
+    errors.push(`CNSA 2.0 payload requires enc_version=4, got ${String(envelope.enc_version)}`);
+  }
+  if (envelope.profile !== 'cnsa-2.0') {
+    errors.push(`CNSA 2.0 payload requires profile="cnsa-2.0", got ${String(envelope.profile)}`);
+  }
+  if (envelope.aead !== 'AES-256-GCM') {
+    errors.push(`CNSA 2.0 payload requires aead="AES-256-GCM", got ${String(envelope.aead)}`);
+  }
+  if (hpke.mode !== 'pqc-cnsa2') {
+    errors.push(`CNSA 2.0 payload requires hpke.mode="pqc-cnsa2", got ${String(hpke.mode)}`);
+  }
+  if (hpke.kem !== 'mlkem1024') {
+    errors.push(`CNSA 2.0 payload requires hpke.kem="mlkem1024", got ${String(hpke.kem)}`);
+  }
+  if (hpke.kdf !== 'HKDF-SHA384') {
+    errors.push(`CNSA 2.0 payload requires hpke.kdf="HKDF-SHA384", got ${String(hpke.kdf)}`);
+  }
+  if (hpke.aead !== 'AES-256-GCM') {
+    errors.push(`CNSA 2.0 payload requires hpke.aead="AES-256-GCM", got ${String(hpke.aead)}`);
+  }
+  if (recipients.length === 0) {
+    errors.push('CNSA 2.0 payload envelope must have at least one ML-KEM-1024 recipient');
+  }
+
+  for (let idx = 0; idx < recipients.length; idx += 1) {
+    const r = recipients[idx];
+    if (r?.wrap_alg !== 'mlkem1024+hkdf-sha384') {
+      errors.push(
+        `recipient[${idx}] wrap_alg must be "mlkem1024+hkdf-sha384", got ${String(r?.wrap_alg)}`,
+      );
+    }
+    if (r?.ephemeral_x25519_pk || r?.ephemeral_pk_b64u) {
+      errors.push(`recipient[${idx}] carries forbidden classical X25519 share under cnsa-2.0`);
+    }
+    const ctField = r?.mlkem_ct_b64u ?? r?.ml_kem_ct_b64u ?? r?.ml_kem_ct;
+    if (typeof ctField !== 'string' || !ctField.length) {
+      errors.push(`recipient[${idx}] missing ML-KEM-1024 ciphertext (mlkem_ct_b64u)`);
+    } else {
+      const ctLen = Buffer.from(ctField, 'base64url').length;
+      if (ctLen !== 1568) {
+        errors.push(`recipient[${idx}] ML-KEM-1024 ciphertext must be 1568 bytes, got ${ctLen}`);
+      }
+    }
+  }
+
+  let computedAadHex: string | null = null;
+  const plainHashHex =
+    typeof doc.expected_payload_plain_hash_hex === 'string'
+      ? doc.expected_payload_plain_hash_hex
+      : typeof doc.payload_plain_hash_hex === 'string'
+        ? doc.payload_plain_hash_hex
+        : null;
+  if (doc.aad_params && typeof doc.aad_params === 'object' && plainHashHex) {
+    try {
+      computedAadHex = computeVesPayloadAadHexAdmin(
+        doc.aad_params as UnknownRecord,
+        plainHashHex,
+      );
+      if (
+        typeof doc.expected_payload_aad_hex === 'string' &&
+        doc.expected_payload_aad_hex.toLowerCase() !== computedAadHex.toLowerCase()
+      ) {
+        errors.push(
+          `expected_payload_aad_hex mismatch: expected ${doc.expected_payload_aad_hex}, got ${computedAadHex}`,
+        );
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  } else if (typeof doc.expected_payload_aad_hex === 'string') {
+    computedAadHex = doc.expected_payload_aad_hex;
+  }
+
+  const recipientMeta =
+    doc.recipient && typeof doc.recipient === 'object' ? (doc.recipient as UnknownRecord) : {};
+  const effectiveSeed =
+    input.seedHex?.trim() ||
+    (typeof recipientMeta.pq_seed_hex === 'string' ? recipientMeta.pq_seed_hex : null);
+  const firstRecipient = recipients[0];
+  const rawKid =
+    input.recipientKid ??
+    recipientMeta.kid ??
+    firstRecipient?.recipient_kid ??
+    firstRecipient?.kid ??
+    null;
+  const effectiveKid = typeof rawKid === 'number' && Number.isInteger(rawKid) ? rawKid : null;
+
+  let decrypted = false;
+  let verifierEngine: 'native' | 'wasm' | 'structural' = 'structural';
+
+  if (
+    effectiveSeed &&
+    computedAadHex &&
+    plainHashHex &&
+    effectiveKid !== null &&
+    errors.length === 0
+  ) {
+    const native = getNativePqc();
+    const wasm = getWasmPqc();
+    try {
+      let plainObj: unknown = null;
+      if (native && typeof native.vesCnsa2DecryptPayload === 'function') {
+        const plainStr = native.vesCnsa2DecryptPayload(
+          JSON.stringify(envelope),
+          Buffer.from(computedAadHex.replace(/^0x/i, ''), 'hex'),
+          effectiveKid,
+          {
+            algorithm: 'mlkem1024',
+            pqSeed: Buffer.from(effectiveSeed.replace(/^0x/i, ''), 'hex'),
+          },
+          Buffer.from(plainHashHex.replace(/^0x/i, ''), 'hex'),
+        );
+        plainObj = JSON.parse(plainStr);
+        verifierEngine = 'native';
+      } else if (wasm && typeof wasm.decryptPayloadCnsa2 === 'function') {
+        const plainStr = wasm.decryptPayloadCnsa2(
+          JSON.stringify(envelope),
+          computedAadHex,
+          effectiveKid,
+          effectiveSeed,
+          plainHashHex,
+        );
+        plainObj = JSON.parse(plainStr);
+        verifierEngine = 'wasm';
+      } else {
+        errors.push(
+          'Cryptographic ML-KEM-1024 decryption requires @stateset/embedded or @stateset/embedded-wasm',
+        );
+      }
+
+      if (plainObj !== null) {
+        decrypted = true;
+        if (doc.plaintext_payload !== undefined) {
+          if (canonicalJson(plainObj) !== canonicalJson(doc.plaintext_payload)) {
+            decrypted = false;
+            errors.push('Decrypted plaintext does not match expected plaintext_payload');
+          }
+        }
+      }
+    } catch (err) {
+      errors.push(
+        `ML-KEM-1024 decryption failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    profile: typeof envelope.profile === 'string' ? envelope.profile : null,
+    kem: typeof hpke.kem === 'string' ? hpke.kem : null,
+    kdf: typeof hpke.kdf === 'string' ? hpke.kdf : null,
+    aead:
+      typeof hpke.aead === 'string'
+        ? hpke.aead
+        : typeof envelope.aead === 'string'
+          ? envelope.aead
+          : null,
+    recipientCount: recipients.length,
+    decrypted,
+    verifierEngine,
+    aadHex: computedAadHex,
     errors,
   };
 }

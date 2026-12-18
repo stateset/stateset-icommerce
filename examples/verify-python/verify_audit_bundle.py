@@ -25,17 +25,20 @@ Usage:
   python3 examples/verify-python/verify_audit_bundle.py --bundle ./audit-bundle.json
   python3 examples/verify-python/verify_audit_bundle.py --bundle ./audit-bundle.json --pin ./checkpoint.json
   python3 examples/verify-python/verify_audit_bundle.py --verify-pq-finality bindings/test-vectors/pq-finality-dual-family-v1.json --json
+  python3 examples/verify-python/verify_audit_bundle.py --verify-cnsa2-payload bindings/test-vectors/cnsa2-mlkem1024-payload-v1.json --json
   python3 examples/verify-python/verify_audit_bundle.py --self-test
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import struct
 import sys
+import uuid
 from typing import Any
 
 
@@ -421,6 +424,217 @@ def verify_pq_finality_digest_and_policy(
     }
 
 
+def _decode_base64url(value: str) -> bytes:
+    padded = value + "=" * ((4 - len(value) % 4) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def _uuid_to_16_bytes(value: Any, label: str) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError(f"invalid UUID for {label}: {value!r}")
+    try:
+        return uuid.UUID(value).bytes
+    except ValueError as exc:
+        raise ValueError(f"invalid UUID for {label}: {value!r}") from exc
+
+
+def compute_ves_payload_aad_hex(aad_params: Any, plain_hash_hex: str) -> str:
+    """Compute the 32-byte `VES_PAYLOAD_AAD_V1` SHA-256 digest (hex).
+
+    Byte-identical to Rust `stateset_crypto::encrypt::compute_payload_aad` and
+    Node `stateset-verify.js` `computeVesPayloadAadHex`.
+    """
+    if not isinstance(aad_params, dict):
+        raise ValueError("aad_params must be a JSON object")
+    plain_hash = _parse_hex_bytes(plain_hash_hex, "payload_plain_hash")
+    if len(plain_hash) != 32:
+        raise ValueError(f"payload_plain_hash must be 32 bytes, got {len(plain_hash)}")
+
+    ves_version = aad_params.get("ves_version", aad_params.get("vesVersion", 1))
+    agent_key_id = aad_params.get("agent_key_id", aad_params.get("agentKeyId", 1))
+    if isinstance(ves_version, bool) or not isinstance(ves_version, int) or ves_version < 0:
+        raise ValueError("ves_version must be a non-negative integer")
+    if isinstance(agent_key_id, bool) or not isinstance(agent_key_id, int) or agent_key_id < 0:
+        raise ValueError("agent_key_id must be a non-negative integer")
+
+    h = hashlib.sha256()
+    h.update(b"VES_PAYLOAD_AAD_V1")
+    h.update(struct.pack(">I", ves_version & 0xFFFFFFFF))
+    h.update(_uuid_to_16_bytes(aad_params.get("tenant_id", aad_params.get("tenantId")), "tenant_id"))
+    h.update(_uuid_to_16_bytes(aad_params.get("store_id", aad_params.get("storeId")), "store_id"))
+    h.update(_uuid_to_16_bytes(aad_params.get("event_id", aad_params.get("eventId")), "event_id"))
+    h.update(
+        _uuid_to_16_bytes(
+            aad_params.get("source_agent_id", aad_params.get("sourceAgentId")), "source_agent_id"
+        )
+    )
+    h.update(struct.pack(">I", agent_key_id & 0xFFFFFFFF))
+    h.update(_encode_ves_string(str(aad_params.get("entity_type", aad_params.get("entityType", "")))))
+    h.update(_encode_ves_string(str(aad_params.get("entity_id", aad_params.get("entityId", "")))))
+    h.update(_encode_ves_string(str(aad_params.get("event_type", aad_params.get("eventType", "")))))
+    h.update(_encode_ves_string(str(aad_params.get("created_at", aad_params.get("createdAt", "")))))
+    h.update(plain_hash)
+    return h.hexdigest()
+
+
+def verify_cnsa2_payload_offline(
+    doc: Any, seed_hex: str | None = None, recipient_kid: int | None = None
+) -> dict[str, Any]:
+    """Verify a CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` payload envelope.
+
+    Enforces strict CNSA 2.0 invariants (rejects `HKDF-SHA256`, `ML-KEM-768`, and
+    classical X25519 shares), checks 1568-byte ML-KEM-1024 ciphertext length,
+    recomputes `VES_PAYLOAD_AAD_V1` SHA-256 when `aad_params` are provided, and
+    automatically upgrades to full native ML-KEM-1024 decryption when
+    `stateset_embedded` is installed and a 64-byte recipient seed is available.
+    """
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        return {
+            "valid": False,
+            "profile": None,
+            "kem": None,
+            "kdf": None,
+            "aead": None,
+            "recipient_count": 0,
+            "decrypted": False,
+            "verifier_engine": "structural",
+            "aad_hex": None,
+            "errors": ["input must be a JSON object"],
+        }
+
+    envelope = (
+        doc["payload_encrypted"]
+        if isinstance(doc.get("payload_encrypted"), dict)
+        else doc
+    )
+    hpke = envelope.get("hpke") if isinstance(envelope.get("hpke"), dict) else {}
+    recipients = envelope.get("recipients") if isinstance(envelope.get("recipients"), list) else []
+
+    if envelope.get("enc_version") != 4:
+        errors.append(f"CNSA 2.0 payload requires enc_version=4, got {envelope.get('enc_version')}")
+    if envelope.get("profile") != "cnsa-2.0":
+        errors.append(
+            f"CNSA 2.0 payload requires profile=\"cnsa-2.0\", got {envelope.get('profile')}"
+        )
+    if envelope.get("aead") != "AES-256-GCM":
+        errors.append(f"CNSA 2.0 payload requires aead=\"AES-256-GCM\", got {envelope.get('aead')}")
+    if hpke.get("mode") != "pqc-cnsa2":
+        errors.append(f"CNSA 2.0 payload requires hpke.mode=\"pqc-cnsa2\", got {hpke.get('mode')}")
+    if hpke.get("kem") != "mlkem1024":
+        errors.append(f"CNSA 2.0 payload requires hpke.kem=\"mlkem1024\", got {hpke.get('kem')}")
+    if hpke.get("kdf") != "HKDF-SHA384":
+        errors.append(f"CNSA 2.0 payload requires hpke.kdf=\"HKDF-SHA384\", got {hpke.get('kdf')}")
+    if hpke.get("aead") != "AES-256-GCM":
+        errors.append(
+            f"CNSA 2.0 payload requires hpke.aead=\"AES-256-GCM\", got {hpke.get('aead')}"
+        )
+    if len(recipients) == 0:
+        errors.append("CNSA 2.0 payload envelope must have at least one ML-KEM-1024 recipient")
+
+    for idx, rec in enumerate(recipients):
+        if not isinstance(rec, dict):
+            errors.append(f"recipient[{idx}] must be a JSON object")
+            continue
+        if rec.get("wrap_alg") != "mlkem1024+hkdf-sha384":
+            errors.append(
+                f"recipient[{idx}] wrap_alg must be \"mlkem1024+hkdf-sha384\", got {rec.get('wrap_alg')}"
+            )
+        if rec.get("ephemeral_x25519_pk") or rec.get("ephemeral_pk_b64u"):
+            errors.append(
+                f"recipient[{idx}] carries forbidden classical X25519 share under cnsa-2.0"
+            )
+        ct_field = rec.get("mlkem_ct_b64u") or rec.get("ml_kem_ct_b64u") or rec.get("ml_kem_ct")
+        if not isinstance(ct_field, str) or not ct_field:
+            errors.append(f"recipient[{idx}] missing ML-KEM-1024 ciphertext (mlkem_ct_b64u)")
+        else:
+            try:
+                ct_len = len(_decode_base64url(ct_field))
+                if ct_len != 1568:
+                    errors.append(
+                        f"recipient[{idx}] ML-KEM-1024 ciphertext must be 1568 bytes, got {ct_len}"
+                    )
+            except Exception as exc:
+                errors.append(f"recipient[{idx}] invalid base64url ML-KEM-1024 ciphertext: {exc}")
+
+    computed_aad_hex: str | None = None
+    plain_hash_hex = doc.get("expected_payload_plain_hash_hex") or doc.get("payload_plain_hash_hex")
+    if isinstance(doc.get("aad_params"), dict) and isinstance(plain_hash_hex, str):
+        try:
+            computed_aad_hex = compute_ves_payload_aad_hex(doc["aad_params"], plain_hash_hex)
+            expected_aad = doc.get("expected_payload_aad_hex")
+            if isinstance(expected_aad, str) and expected_aad.lower() != computed_aad_hex.lower():
+                errors.append(
+                    f"expected_payload_aad_hex mismatch: expected {expected_aad}, got {computed_aad_hex}"
+                )
+        except Exception as exc:
+            errors.append(str(exc))
+    elif isinstance(doc.get("expected_payload_aad_hex"), str):
+        computed_aad_hex = doc["expected_payload_aad_hex"]
+
+    rec_meta = doc.get("recipient") if isinstance(doc.get("recipient"), dict) else {}
+    effective_seed = seed_hex or rec_meta.get("pq_seed_hex")
+    first_rec = recipients[0] if recipients and isinstance(recipients[0], dict) else {}
+    effective_kid = (
+        recipient_kid
+        if recipient_kid is not None
+        else rec_meta.get("kid", first_rec.get("recipient_kid", first_rec.get("kid")))
+    )
+
+    decrypted = False
+    verifier_engine = "structural"
+    if (
+        isinstance(effective_seed, str)
+        and effective_seed
+        and isinstance(computed_aad_hex, str)
+        and isinstance(plain_hash_hex, str)
+        and effective_kid is not None
+        and len(errors) == 0
+    ):
+        native_decrypt = None
+        try:
+            import stateset_embedded  # type: ignore[import-not-found]
+
+            kernel_audit_cls = getattr(stateset_embedded, "KernelAudit", None)
+            native_decrypt = getattr(kernel_audit_cls, "decrypt_payload_cnsa2", None)
+        except Exception:
+            native_decrypt = None
+
+        if callable(native_decrypt):
+            try:
+                plain_str = native_decrypt(
+                    json.dumps(envelope),
+                    computed_aad_hex,
+                    int(effective_kid),
+                    effective_seed,
+                    plain_hash_hex,
+                )
+                plain_obj = json.loads(plain_str)
+                verifier_engine = "stateset_embedded"
+                decrypted = True
+                if "plaintext_payload" in doc:
+                    if canonical_json(plain_obj) != canonical_json(doc["plaintext_payload"]):
+                        decrypted = False
+                        errors.append(
+                            "decrypted plaintext does not match expected plaintext_payload"
+                        )
+            except Exception as exc:
+                errors.append(f"ML-KEM-1024 decryption failed: {exc}")
+
+    return {
+        "valid": len(errors) == 0,
+        "profile": envelope.get("profile"),
+        "kem": hpke.get("kem"),
+        "kdf": hpke.get("kdf"),
+        "aead": hpke.get("aead") or envelope.get("aead"),
+        "recipient_count": len(recipients),
+        "decrypted": decrypted,
+        "verifier_engine": verifier_engine,
+        "aad_hex": computed_aad_hex,
+        "errors": errors,
+    }
+
+
 def build_sample_bundle() -> dict[str, Any]:
     records = [
         (
@@ -538,8 +752,38 @@ def run_self_test() -> int:
         assert pq_res["matched_families"] == ["hash-based", "module-lattice"]
         pq_note = f", PQ finality SHA-384={pq_res['checkpoint_sha384'][:16]}..."
 
+    # Cross-check golden CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM vector if available
+    golden_kem_path = os.path.join(
+        repo_root, "bindings", "test-vectors", "cnsa2-mlkem1024-payload-v1.json"
+    )
+    kem_note = ""
+    if os.path.exists(golden_kem_path):
+        with open(golden_kem_path, "r", encoding="utf-8") as fh:
+            golden_kem = json.load(fh)
+        kem_res = verify_cnsa2_payload_offline(golden_kem)
+        assert kem_res["valid"] is True, f"Golden CNSA 2.0 ML-KEM payload failed: {kem_res}"
+        assert kem_res["aad_hex"] == golden_kem["expected_payload_aad_hex"]
+        assert kem_res["kem"] == "mlkem1024" and kem_res["kdf"] == "HKDF-SHA384"
+
+        # Tampered AAD must fail closed
+        tampered_aad = json.loads(json.dumps(golden_kem))
+        tampered_aad["aad_params"]["entity_id"] = "ord-tampered"
+        assert verify_cnsa2_payload_offline(tampered_aad)["valid"] is False
+
+        # Downgraded KDF must fail closed
+        downgraded_kdf = json.loads(json.dumps(golden_kem))
+        downgraded_kdf["payload_encrypted"]["hpke"]["kdf"] = "HKDF-SHA256"
+        assert verify_cnsa2_payload_offline(downgraded_kdf)["valid"] is False
+
+        # Classical X25519 share must fail closed under cnsa-2.0
+        hybrid_share = json.loads(json.dumps(golden_kem))
+        hybrid_share["payload_encrypted"]["recipients"][0]["ephemeral_x25519_pk"] = "aa" * 32
+        assert verify_cnsa2_payload_offline(hybrid_share)["valid"] is False
+
+        kem_note = f", ML-KEM-1024 payload AAD={kem_res['aad_hex'][:16]}... ({kem_res['verifier_engine']})"
+
     print(
-        f"PYTHON OFFLINE VERIFIER SELF-TEST: PASS (entries={res['entries']}, head={res['head_hash'][:16]}..., sha384-jcs-v1 ok, 1c tamper & truncation caught{pq_note})"
+        f"PYTHON OFFLINE VERIFIER SELF-TEST: PASS (entries={res['entries']}, head={res['head_hash'][:16]}..., sha384-jcs-v1 ok, 1c tamper & truncation caught{pq_note}{kem_note})"
     )
     return 0
 
@@ -558,12 +802,48 @@ def main() -> int:
         "--finality-policy",
         help="Optional path to PqFinalityPolicy JSON (when not embedded in --verify-pq-finality envelope)",
     )
+    parser.add_argument(
+        "--verify-cnsa2-payload",
+        help="Path to CNSA 2.0 ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM payload or conformance vector JSON",
+    )
+    parser.add_argument(
+        "--seed-hex",
+        help="Optional 128-hex (64-byte) ML-KEM-1024 recipient seed for native decryption with --verify-cnsa2-payload",
+    )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     parser.add_argument("--self-test", action="store_true", help="Run built-in verification self-test")
     args = parser.parse_args()
 
     if args.self_test:
         return run_self_test()
+
+    if args.verify_cnsa2_payload:
+        try:
+            with open(args.verify_cnsa2_payload, "r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+            kem_res = verify_cnsa2_payload_offline(doc, seed_hex=args.seed_hex)
+        except Exception as exc:
+            if args.json:
+                print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"verify_audit_bundle error: {exc}", file=sys.stderr)
+            return 2
+
+        if args.json:
+            print(json.dumps(kem_res, indent=2))
+        elif kem_res["valid"]:
+            decrypt_note = (
+                f"decrypted via {kem_res['verifier_engine']}"
+                if kem_res["decrypted"]
+                else "structural + AAD verified"
+            )
+            print(
+                f"PASS: CNSA 2.0 payload verified ({kem_res['kem']} + {kem_res['kdf']} + {kem_res['aead']}; "
+                f"recipients={kem_res['recipient_count']}; {decrypt_note})"
+            )
+        else:
+            print(f"FAIL: {'; '.join(kem_res['errors'])}", file=sys.stderr)
+        return 0 if kem_res["valid"] else 1
 
     if args.verify_pq_finality:
         try:
